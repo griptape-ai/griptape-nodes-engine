@@ -1,9 +1,13 @@
 import asyncio
 import contextlib
+import dataclasses
+import functools
 import json
 import logging
 import os
 import socket
+import types
+import typing
 import uuid
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable
@@ -109,6 +113,7 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     GetParameterValueRequest,
     SetParameterValueRequest,
 )
+from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.events.undo_events import RedoRequest, UndoRequest
 from griptape_nodes.retained_mode.events.validation_events import ValidateFlowDependenciesRequest
 from griptape_nodes.retained_mode.events.workflow_events import (
@@ -120,6 +125,7 @@ from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.event_manager import ResultContext
 from griptape_nodes.retained_mode.managers.secrets_manager import SecretsManager
+from griptape_nodes.serialization.values import DisplayValue
 
 SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     # Workflows
@@ -331,7 +337,7 @@ def _trim_response(result: dict) -> dict:
     The raw response wraps the real payload in engine/session/routing metadata and an echoed
     request. Agents only need to know whether the call succeeded and the payload fields the
     handler produced, so we surface a success discriminator, a terse `details` string, and the
-    rest of the inner `result` object with its null-valued keys left out.
+    rest of the inner `result` object with its null-valued fields left out.
     """
     inner = dict(result.get("result") or {})
     result_type = result.get("result_type", "")
@@ -340,22 +346,106 @@ def _trim_response(result: dict) -> dict:
     trimmed: dict = {"ok": result_type.endswith("Success")}
     if details is not None:
         trimmed["details"] = details
-    trimmed.update(_drop_none_fields(inner))
+    trimmed.update(_drop_none_fields(inner, PayloadRegistry.get_type(result_type)))
     return trimmed
 
 
-def _drop_none_fields(value: Any) -> Any:
-    """Remove dict keys whose value is None, recursing through nested dicts and lists.
+def _drop_none_fields(value: dict, payload_type: type | None) -> dict:
+    """Leave out the payload's null fields, guided by the result dataclass's type hints.
 
     Optional fields left unset make up a large share of some responses (a node type description
     is about 40% nulls), and they cost the model tokens without telling it anything; a missing
-    key reads as null. Falsy values that are not None (False, 0, "", [], {}) are kept.
+    field reads as null. Values typed `DisplayValue` are the user's own data, where a null entry
+    and a missing one differ (a client edits the value and sends it back whole), so their contents
+    are never touched. When the result type is unknown, only the top-level nulls are dropped.
+    Falsy values that are not None (False, 0, "", [], {}) are kept.
     """
+    hints = _payload_type_hints(payload_type)
+    if hints is None:
+        return {key: item for key, item in value.items() if item is not None}
+    return _drop_none_by_hints(value, hints)
+
+
+def _drop_none_by_hints(value: dict, hints: dict[str, Any]) -> dict:
+    """Drop the dataclass fields that are None, recursing into each field by its declared type."""
+    kept: dict = {}
+    for key, item in value.items():
+        if item is None:
+            continue
+        if key not in hints:
+            kept[key] = item
+            continue
+        kept[key] = _drop_none_by_type(item, hints[key])
+    return kept
+
+
+def _drop_none_by_type(value: Any, hint: Any) -> Any:  # noqa: PLR0911
+    """Drop nulls from `value` as far as `hint` says it is schema data, not user data."""
+    if hint is DisplayValue or hint is Any:
+        return value
+    args = [arg for arg in typing.get_args(hint) if arg is not type(None)]
+    origin = typing.get_origin(hint)
+    if origin in (types.UnionType, typing.Union):
+        if any(_holds_display_value(arg) for arg in args):
+            return value
+        return _drop_none_by_type(value, _union_member_for(value, args))
     if isinstance(value, dict):
-        return {key: _drop_none_fields(item) for key, item in value.items() if item is not None}
+        hints = _payload_type_hints(hint if dataclasses.is_dataclass(hint) else None)
+        if hints is not None:
+            return _drop_none_by_hints(value, hints)
+        if origin is dict and len(args) == 2:  # noqa: PLR2004
+            return {key: _drop_none_by_type(item, args[1]) for key, item in value.items()}
+        return _drop_none_untyped(value)
     if isinstance(value, list):
-        return [_drop_none_fields(item) for item in value]
+        item_hint = Any
+        if origin is list and args:
+            item_hint = args[0]
+        elif origin is None:
+            item_hint = dict
+        return [_drop_none_by_type(item, item_hint) for item in value]
     return value
+
+
+def _union_member_for(value: Any, members: list[Any]) -> Any:
+    """The union member to read `value` as: its dataclass for a dict, its list type for a list."""
+    if isinstance(value, dict):
+        dataclass_members = [member for member in members if dataclasses.is_dataclass(member)]
+        if len(dataclass_members) == 1:
+            return dataclass_members[0]
+        return dict
+    if isinstance(value, list):
+        for member in members:
+            if member is list or typing.get_origin(member) is list:
+                return member
+    return Any
+
+
+def _holds_display_value(hint: Any) -> bool:
+    """Whether a value of this type can carry user data (`DisplayValue`) at any depth."""
+    if hint is DisplayValue or hint is Any:
+        return True
+    return any(_holds_display_value(arg) for arg in typing.get_args(hint))
+
+
+def _drop_none_untyped(value: Any) -> Any:
+    """Drop None-valued keys at every depth of plain schema data (e.g. `ui_options`)."""
+    if isinstance(value, dict):
+        return {key: _drop_none_untyped(item) for key, item in value.items() if item is not None}
+    if isinstance(value, list):
+        return [_drop_none_untyped(item) for item in value]
+    return value
+
+
+@functools.cache
+def _payload_type_hints(payload_type: type | None) -> dict[str, Any] | None:
+    """Field type hints of a result dataclass, or None when they can't be read."""
+    if payload_type is None or not dataclasses.is_dataclass(payload_type):
+        return None
+    try:
+        return typing.get_type_hints(payload_type)
+    except NameError:
+        # A few payloads annotate fields with names only imported under TYPE_CHECKING.
+        return None
 
 
 def _event_request_batch_input_schema(tool_names: list[str]) -> dict[str, Any]:

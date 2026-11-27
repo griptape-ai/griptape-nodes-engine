@@ -131,14 +131,25 @@ class TestTrimResponse:
 
         assert trimmed == {"ok": True}
 
-    def test_drops_null_fields_at_every_depth(self) -> None:
+    def test_drops_null_fields_of_nested_descriptions(self) -> None:
         raw = {
             "result_type": "DescribeNodeTypeResultSuccess",
             "result": {
                 "result_details": None,
+                "library": "Probe Library",
                 "node_type": "Probe",
-                "tooltip": None,
-                "parameter": {"name": "prompt", "ui_options": None, "traits": {"options": None, "kind": "text"}},
+                "metadata": None,
+                "parameters": [
+                    {
+                        "name": "prompt",
+                        "type": "str",
+                        "default_value": None,
+                        "tooltip": None,
+                        "ui_options": {"display_name": "Prompt", "placeholder_text": None},
+                        "parent_container_name": None,
+                        "max_items": None,
+                    },
+                ],
             },
         }
 
@@ -146,27 +157,52 @@ class TestTrimResponse:
 
         assert trimmed == {
             "ok": True,
+            "library": "Probe Library",
             "node_type": "Probe",
-            "parameter": {"name": "prompt", "traits": {"kind": "text"}},
+            "parameters": [{"name": "prompt", "type": "str", "ui_options": {"display_name": "Prompt"}}],
         }
 
-    def test_drops_null_fields_inside_list_items(self) -> None:
+    def test_keeps_null_entries_inside_parameter_values(self) -> None:
+        # A client edits the value and sends it back whole, so a dropped null key would be lost.
         raw = {
-            "result_type": "ListParametersResultSuccess",
+            "result_type": "GetParameterValueResultSuccess",
             "result": {
+                "input_types": ["dict"],
+                "type": "dict",
+                "output_type": "dict",
+                "value": {"prompt": "x", "seed": None, "nested": {"steps": None}},
+            },
+        }
+
+        trimmed = _trim_response(raw)
+
+        assert trimmed["value"] == {"prompt": "x", "seed": None, "nested": {"steps": None}}
+
+    def test_keeps_null_entries_inside_description_defaults_and_options(self) -> None:
+        raw = {
+            "result_type": "DescribeNodeTypeResultSuccess",
+            "result": {
+                "library": "Probe Library",
+                "node_type": "Probe",
                 "parameters": [
-                    {"name": "a", "parent_container_name": None},
-                    {"name": "b", "tooltip": None, "children": [{"name": "c", "default": None}]},
+                    {"name": "config", "default_value": {"seed": None}, "options": [None, "a"]},
                 ],
             },
         }
 
         trimmed = _trim_response(raw)
 
-        assert trimmed["parameters"] == [
-            {"name": "a"},
-            {"name": "b", "children": [{"name": "c"}]},
-        ]
+        assert trimmed["parameters"] == [{"name": "config", "default_value": {"seed": None}, "options": [None, "a"]}]
+
+    def test_drops_only_top_level_nulls_for_an_unknown_result_type(self) -> None:
+        raw = {
+            "result_type": "SomethingSuccess",
+            "result": {"tooltip": None, "nested": {"value": None}},
+        }
+
+        trimmed = _trim_response(raw)
+
+        assert trimmed == {"ok": True, "nested": {"value": None}}
 
     def test_keeps_falsy_values_that_are_not_null(self) -> None:
         raw = {
