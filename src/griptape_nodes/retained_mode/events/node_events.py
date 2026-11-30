@@ -488,6 +488,12 @@ class SerializedNodeCommands:
 
     This is useful for encapsulating a Node, either for saving a workflow, copy/paste, etc.
 
+    PERSISTENCE COUPLING: artifact provenance records (written by an artifact
+    capture hook, see retained_mode/managers/artifact_capture.py) persist this
+    shape and rehydrate it via the event converter. Renaming or reshaping these
+    fields -- or SerializeNodeToCommandsResultSuccess's outputs -- must keep
+    old records structurable.
+
     Attributes:
         create_node_command (CreateNodeRequest): The command to create the node.
         element_modification_commands (list[RequestPayload]): A list of commands to create or modify the elements (including Parameters) of the node.

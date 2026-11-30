@@ -19,6 +19,7 @@ from griptape_nodes.common.macro_parser import (
     ParsedMacro,
 )
 from griptape_nodes.common.macro_parser.segments import ParsedVariable
+from griptape_nodes.common.project_templates.provenance_settings import ProvenanceFailurePolicy
 from griptape_nodes.common.project_templates.situation import BuiltInSituation
 from griptape_nodes.files.file import canonical_extension
 from griptape_nodes.files.media_variables import (
@@ -53,7 +54,14 @@ from griptape_nodes.retained_mode.events.project_events import (
     GetSituationResultSuccess,
     MacroPath,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent, ProvenanceWriteDetails
 from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import write_sidecar
+from griptape_nodes.retained_mode.managers.artifact_capture import (
+    ArtifactCaptureHook,
+    ArtifactWriteFacts,
+    ProvenanceCapturePlan,
+    ProvenanceCaptureResult,
+)
 from griptape_nodes.retained_mode.managers.artifact_providers import WriteVettingPolicy
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
 from griptape_nodes.retained_mode.request_handlers import handles
@@ -133,6 +141,18 @@ class _WriteTarget(NamedTuple):
     path_display: str
 
 
+class _AlignedTarget(NamedTuple):
+    """The resolved write target with its suffix aligned to the sniffed byte format."""
+
+    file_path: Path
+    path_display: str
+    # Non-None only when the on-disk suffix was rewritten to match the sniffed format.
+    swapped_ext: str | None
+    # The requested suffix when the on-disk suffix was rewritten, so a provenance record can
+    # report what the swap renamed the file from.
+    extension_coerced_from: str | None
+
+
 @dataclass(frozen=True)
 class _CreateNewWrite:
     """A CREATE_NEW write whose target is resolved and whose content is ready."""
@@ -164,9 +184,35 @@ class _WrittenFile(NamedTuple):
     used_indexed_fallback: bool
 
 
+@dataclass
+class _ProvenanceCapture:
+    """One write's provenance capture: the hook's plan, and what capture has produced so far.
+
+    Exists only when a capture hook is installed, the request elected provenance, and the hook's
+    plan records something. ``provenance`` is this write's copy of the election, its situation
+    variables rewritten to match the path the write resolved.
+    """
+
+    hook: ArtifactCaptureHook
+    provenance: ProvenanceContent
+    plan: ProvenanceCapturePlan
+    workflow: "WorkflowRuntime | None"
+    # The requested suffix when the sniff-and-swap renamed the file, None otherwise.
+    extension_coerced_from: str | None
+    # True under fail_artifact_save: a failed capture fails the save.
+    fails_save_on_error: bool
+    # True for an atomic overwrite under fail_artifact_save: the record is written before the
+    # replace, so a record failure leaves the prior file untouched.
+    captures_before_write: bool
+    details: ProvenanceWriteDetails | None = None
+    # The record failure a kept save reports, under warn_and_continue or for an append.
+    warning: str | None = None
+
+
 class FileWriter(EngineScoped):
     def __init__(self, event_manager: EventManager, *, engine: Engine | None = None) -> None:
         super().__init__(engine)
+        self._event_manager = event_manager
         event_manager.register_request_handlers(self)
 
     @handles(WriteFileRequest)
@@ -213,33 +259,18 @@ class FileWriter(EngineScoped):
                 return media_variables
             request = self._bind_media_variables(request, media_variables)
 
-        target = self._resolve_write_target(request, workflow)
-        if isinstance(target, WriteFileResultFailure):
-            return target
-        path_display = target.path_display
-
-        # Align the destination suffix to the sniffed format before any scan,
-        # write, or candidate generation runs. Without this, the scan globs
-        # the template's suffix while the post-write rename moves the file to
-        # the sniffed suffix; the next CREATE_NEW save with the same bytes
-        # globs the wrong family, returns an already-used index, writes, and
-        # the rename clobbers the prior save.
-        # (https://github.com/griptape-ai/griptape-nodes-engine/issues/4924)
-        # Strict mode fails here before touching the disk.
-        alignment = self._apply_extension_coercion(request, target.file_path, sniffed_ext)
-        if isinstance(alignment, WriteFileResultFailure):
-            return alignment
-        file_path = alignment.aligned_path
-        # ``alignment.sniffed_ext`` is the *swap-only* signal: non-None only
-        # when the on-disk suffix was actually rewritten. Do NOT reuse the raw
-        # ``sniffed_ext`` local for on-disk-name-sensitive downstream code
-        # (indexed-fallback walk, sidecar update). The raw sniff is truthy
-        # for alias pairs too (jpg/jpeg, tif/tiff, m4v/mp4), where the file
-        # lands at the caller's requested suffix and downstream consumers
-        # would otherwise disagree with the on-disk name.
-        swapped_ext = alignment.sniffed_ext
+        aligned = self._resolve_aligned_target(request, workflow, sniffed_ext)
+        if isinstance(aligned, WriteFileResultFailure):
+            return aligned
+        file_path = aligned.file_path
+        path_display = aligned.path_display
+        swapped_ext = aligned.swapped_ext
 
         content = await self._inject_workflow_metadata(request, file_path, workflow)
+
+        capture = self._prepare_capture(request, aligned, content, workflow)
+        if isinstance(capture, WriteFileResultFailure):
+            return capture
 
         if request.existing_file_policy is ExistingFilePolicy.CREATE_NEW:
             written = await self._write_create_new(
@@ -255,21 +286,11 @@ class FileWriter(EngineScoped):
         else:
             written = await self._write_in_place(request, file_path, content)
         if isinstance(written, WriteFileResultFailure):
+            # A record captured before the write must not describe a save that never happened.
+            self._rollback_capture(capture)
             return written
 
-        self._write_sidecar(request, written.file_path, swapped_ext, workflow)
-
-        if written.used_indexed_fallback:
-            msg = f"File written to indexed path: {written.file_path} (original path '{path_display}' already existed)"
-            result_details = ResultDetails(message=msg, level=logging.DEBUG)
-        else:
-            result_details = f"File written successfully: {written.file_path}"
-
-        return WriteFileResultSuccess(
-            final_file_path=str(written.file_path),
-            bytes_written=written.bytes_written,
-            result_details=result_details,
-        )
+        return self._finish_write(request, written, content, aligned, capture=capture, workflow=workflow)
 
     @handles(WriteTempFileRequest)
     def on_write_temp_file_request(
@@ -301,6 +322,268 @@ class FileWriter(EngineScoped):
             result_details=f"Temp file written at {outcome.staged_path}",
         )
 
+    def _finish_write(  # noqa: PLR0913
+        self,
+        request: WriteFileRequest,
+        written: _WrittenFile,
+        content: str | bytes,
+        aligned: _AlignedTarget,
+        *,
+        capture: _ProvenanceCapture | None,
+        workflow: "WorkflowRuntime | None",
+    ) -> ResultPayload:
+        """Capture provenance for a landed write, write its sidecar, and build the result."""
+        post_write_capture_failure = self._capture_after_write(capture, request, written, content)
+        if post_write_capture_failure is not None:
+            return post_write_capture_failure
+        self._write_sidecar(request, written.file_path, aligned.swapped_ext, workflow)
+        return self._success_result(written, aligned.path_display, capture)
+
+    def _prepare_capture(
+        self,
+        request: WriteFileRequest,
+        aligned: _AlignedTarget,
+        content: str | bytes,
+        workflow: "WorkflowRuntime | None",
+    ) -> _ProvenanceCapture | WriteFileResultFailure | None:
+        """Plan this write's provenance capture and run the steps that must come before the write.
+
+        None when there is nothing to capture. Returns a failure when the save must stop before any
+        bytes move: see `_plan_capture` and `_capture_before_write`.
+        """
+        capture = self._plan_capture(request, aligned, workflow)
+        if isinstance(capture, WriteFileResultFailure):
+            return capture
+        pre_write_capture_failure = self._capture_before_write(capture, request, aligned.file_path, content)
+        if pre_write_capture_failure is not None:
+            return pre_write_capture_failure
+        return capture
+
+    def _success_result(
+        self, written: _WrittenFile, path_display: str, capture: _ProvenanceCapture | None
+    ) -> WriteFileResultSuccess:
+        """Build the success result, surfacing an indexed fallback or a kept-save provenance failure."""
+        result_details: ResultDetails | str
+        if written.used_indexed_fallback:
+            msg = f"File written to indexed path: {written.file_path} (original path '{path_display}' already existed)"
+            result_details = ResultDetails(message=msg, level=logging.DEBUG)
+        else:
+            result_details = f"File written successfully: {written.file_path}"
+
+        provenance_details = None
+        if capture is not None:
+            provenance_details = capture.details
+            if capture.warning is not None:
+                warned_msg = (
+                    f"File written successfully: {written.file_path}. Provenance record failed: {capture.warning}"
+                )
+                result_details = ResultDetails(message=warned_msg, level=logging.WARNING)
+
+        return WriteFileResultSuccess(
+            final_file_path=str(written.file_path),
+            bytes_written=written.bytes_written,
+            provenance=provenance_details,
+            result_details=result_details,
+        )
+
+    def _plan_capture(
+        self, request: WriteFileRequest, aligned: _AlignedTarget, workflow: "WorkflowRuntime | None"
+    ) -> _ProvenanceCapture | WriteFileResultFailure | None:
+        """Ask the capture hook to plan this write's provenance, before any bytes move.
+
+        None when there is nothing to capture: no hook is installed, the request elected nothing, or
+        the hook's plan records nothing. The write then goes ahead exactly as it would with no hook.
+        Returns a failure when the save must stop first: the hook raised while planning (its failure
+        policy is unknown, so the save fails closed), or an append under fail_artifact_save failed
+        its pre-flight (appends cannot be rolled back).
+        """
+        file_path = aligned.file_path
+        hook = self._event_manager.artifact_capture_hook
+        if hook is None:
+            return None
+        provenance = self._provenance_election(request)
+        if provenance is None:
+            return None
+        try:
+            plan = hook.plan_capture(provenance, file_path, workflow)
+        except Exception as e:
+            logger.exception("The artifact capture hook raised while planning provenance for '%s'", file_path)
+            msg = (
+                f"Attempted to write to file '{file_path}'. The save was stopped before changing the file "
+                f"because its provenance record could not be planned: {e}"
+            )
+            return WriteFileResultFailure(
+                failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg
+            )
+        if plan is None:
+            return None
+
+        # Rewrite the situation block for THIS write without touching the caller's object: a
+        # destination can hand the same ProvenanceContent to several writes, and each record must
+        # describe only its own.
+        if provenance.situation is not None:
+            variables = self._situation_variables(request, provenance.situation.variables, aligned.swapped_ext)
+            situation = provenance.situation.model_copy(update={"variables": variables})
+            provenance = provenance.model_copy(update={"situation": situation})
+
+        fails_save_on_error = plan.failure_policy == ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE
+        is_atomic_overwrite = request.existing_file_policy is ExistingFilePolicy.OVERWRITE and not request.append
+        capture = _ProvenanceCapture(
+            hook=hook,
+            provenance=provenance,
+            plan=plan,
+            workflow=workflow,
+            extension_coerced_from=aligned.extension_coerced_from,
+            fails_save_on_error=fails_save_on_error,
+            captures_before_write=fails_save_on_error and is_atomic_overwrite,
+        )
+
+        if request.append and fails_save_on_error:
+            preflight_error = self._preflight_capture(capture, file_path)
+            if preflight_error is not None:
+                msg = (
+                    f"Attempted to write to file '{file_path}'. The save was stopped before changing the file "
+                    f"because this project requires provenance and the record could not be prepared: "
+                    f"{preflight_error} Set the provenance failure policy to 'warn_and_continue' to save "
+                    f"without records."
+                )
+                return WriteFileResultFailure(
+                    failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg
+                )
+        return capture
+
+    def _capture_before_write(
+        self, capture: _ProvenanceCapture | None, request: WriteFileRequest, file_path: Path, content: str | bytes
+    ) -> WriteFileResultFailure | None:
+        """Capture the record BEFORE an atomic overwrite replaces the prior file.
+
+        Only for the OVERWRITE policy without append, and only when a record failure must fail the
+        save: the final path is already fixed (overwrites never collision-walk), so a record failure
+        here returns with the prior file untouched. If the replace itself then fails, the record is
+        rolled back so no record describes a save that never happened.
+        """
+        if capture is None or not capture.captures_before_write:
+            return None
+        content_bytes = self._content_bytes_for_provenance(content, request.encoding)
+        if content_bytes is None:
+            return None
+        result = self._run_capture(
+            capture,
+            ArtifactWriteFacts(
+                final_file_path=file_path,
+                final_content_bytes=content_bytes,
+                extension_coerced_from=capture.extension_coerced_from,
+            ),
+        )
+        if result.failed:
+            msg = (
+                f"Attempted to write to file '{file_path}'. The save was stopped (the previous "
+                f"file is unchanged) because this project requires provenance and the record "
+                f"could not be written: {result.error_message} Set the provenance failure "
+                f"policy to 'warn_and_continue' to save without records."
+            )
+            return WriteFileResultFailure(
+                failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg
+            )
+        capture.details = result.details
+        return None
+
+    def _capture_after_write(
+        self, capture: _ProvenanceCapture | None, request: WriteFileRequest, written: _WrittenFile, content: str | bytes
+    ) -> WriteFileResultFailure | None:
+        """Capture the record for every write that did not capture before it, now the final path is known.
+
+        A failed capture under fail_artifact_save removes the file this write exclusively created
+        and fails the save. A failed capture on an append (pre-flighted; cannot be rolled back) or
+        under warn_and_continue keeps the save and reports the failure in the result.
+        """
+        if capture is None or capture.captures_before_write:
+            return None
+        result = self._capture_written_file(capture, request, written, content)
+        if result is None:
+            return None
+        if not result.failed:
+            capture.details = result.details
+            return None
+        if capture.fails_save_on_error and not request.append:
+            # FAIL and CREATE_NEW exclusively created this file, and an OVERWRITE under
+            # fail_artifact_save captured before the write, so no prior content is lost here.
+            with contextlib.suppress(OSError):
+                written.file_path.unlink(missing_ok=True)
+            msg = (
+                f"Attempted to write to file '{written.file_path}'. The file could not keep its required "
+                f"provenance record, so the save was rolled back: {result.error_message} Set the "
+                f"provenance failure policy to 'warn_and_continue' to save without records."
+            )
+            return WriteFileResultFailure(
+                failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg
+            )
+        capture.warning = result.error_message
+        logger.warning("Provenance record failed for '%s' (save kept): %s", written.file_path, result.error_message)
+        return None
+
+    def _capture_written_file(
+        self, capture: _ProvenanceCapture, request: WriteFileRequest, written: _WrittenFile, content: str | bytes
+    ) -> ProvenanceCaptureResult | None:
+        """Run the hook's capture over the bytes now on disk. None when text content has no bytes to hash."""
+        if request.append:
+            # The record hash covers the whole resulting file, not this save's appended chunk.
+            try:
+                content_bytes = written.file_path.read_bytes()
+            except OSError as e:
+                return ProvenanceCaptureResult(
+                    error_message=f"Attempted to read '{written.file_path.name}' back to record it. Failed due to: {e}"
+                )
+        else:
+            encoded = self._content_bytes_for_provenance(content, request.encoding)
+            if encoded is None:
+                return None
+            content_bytes = encoded
+        return self._run_capture(
+            capture,
+            ArtifactWriteFacts(
+                final_file_path=written.file_path,
+                final_content_bytes=content_bytes,
+                append=request.append,
+                extension_coerced_from=capture.extension_coerced_from,
+            ),
+        )
+
+    def _rollback_capture(self, capture: _ProvenanceCapture | None) -> None:
+        """Ask the hook to remove a record captured before a write that then failed."""
+        if capture is None or capture.details is None:
+            return
+        try:
+            capture.hook.rollback_capture(capture.details, capture.workflow)
+        except Exception:
+            # The write's own failure is what the caller needs; a failed rollback leaves a record of
+            # a save that never happened, which the log names.
+            logger.exception(
+                "The artifact capture hook could not roll back provenance record '%s'", capture.details.record_path
+            )
+
+    def _preflight_capture(self, capture: _ProvenanceCapture, file_path: Path) -> str | None:
+        """Run the hook's pre-flight, counting an exception as a failed pre-flight."""
+        try:
+            return capture.hook.preflight_capture(file_path, capture.workflow)
+        except Exception as e:
+            logger.exception("The artifact capture hook raised during the provenance pre-flight for '%s'", file_path)
+            return f"Attempted to prepare the provenance record for '{file_path.name}'. Failed due to: {e}"
+
+    def _run_capture(self, capture: _ProvenanceCapture, facts: ArtifactWriteFacts) -> ProvenanceCaptureResult:
+        """Run the hook's capture, counting an exception as a failed capture so the failure policy applies."""
+        try:
+            return capture.hook.capture_artifact_save(facts, capture.provenance, capture.plan, capture.workflow)
+        except Exception as e:
+            logger.exception(
+                "The artifact capture hook raised while recording provenance for '%s'", facts.final_file_path
+            )
+            return ProvenanceCaptureResult(
+                error_message=(
+                    f"Attempted to write a provenance record for '{facts.final_file_path.name}'. Failed due to: {e}"
+                )
+            )
+
     def _write_sidecar(
         self,
         request: WriteFileRequest,
@@ -317,15 +600,19 @@ class FileWriter(EngineScoped):
         if file_metadata is None:
             return
         if file_metadata.situation is not None:
-            variables = self._sidecar_variables(request, file_metadata.situation.variables, swapped_ext)
+            variables = self._situation_variables(request, file_metadata.situation.variables, swapped_ext)
             situation = file_metadata.situation.model_copy(update={"variables": variables})
             file_metadata = file_metadata.model_copy(update={"situation": situation})
         write_sidecar(file_path, file_metadata, self.engine, workflow)
 
-    def _sidecar_variables(
+    def _situation_variables(
         self, request: WriteFileRequest, variables: dict[str, str] | None, swapped_ext: str | None
     ) -> dict[str, str] | None:
-        """Return this write's sidecar situation variables as a new dict, or None when there are none."""
+        """Return this write's situation variables, for its sidecar or provenance record, as a new dict.
+
+        None when there are none. The recorded macro and variables must still reproduce the
+        written path, so they carry the values the path actually resolved with.
+        """
         # Callers cannot supply `media.*` variables, so every one in the request was read from
         # this write's bytes.
         media_variables: dict[str, str] = {}
@@ -336,19 +623,19 @@ class FileWriter(EngineScoped):
         if variables is None and not media_variables:
             return None
 
-        sidecar_variables = dict(variables or {})
-        # Sidecar provenance must reflect the on-disk extension, not the requested one.
+        situation_variables = dict(variables or {})
+        # The recorded situation must reflect the on-disk extension, not the requested one.
         # The reconciliation already happened in the sniff-and-swap; this just keeps the
-        # sidecar's file_extension variable (when present) consistent with what the bytes
+        # recorded file_extension variable (when present) consistent with what the bytes
         # turned out to be. ``swapped_ext`` is non-None only when a genuine swap happened:
         # for alias pairs (jpg/jpeg, tif/tiff, m4v/mp4) the file lands at the caller's
-        # requested suffix, and the sidecar's ``file_extension`` stays what the caller supplied.
-        if swapped_ext is not None and "file_extension" in sidecar_variables:
-            sidecar_variables["file_extension"] = swapped_ext
-        # Record the `media.*` values the path was resolved with, so the sidecar's macro and
+        # requested suffix, and the recorded ``file_extension`` stays what the caller supplied.
+        if swapped_ext is not None and "file_extension" in situation_variables:
+            situation_variables["file_extension"] = swapped_ext
+        # Record the `media.*` values the path was resolved with, so the recorded macro and
         # variables still reproduce the path.
-        sidecar_variables.update(media_variables)
-        return sidecar_variables
+        situation_variables.update(media_variables)
+        return situation_variables
 
     def _reserved_variables_failure(self, request: WriteFileRequest) -> WriteFileResultFailure | None:
         """Refuse a macro path whose caller-supplied variables use the reserved `media.` prefix."""
@@ -376,6 +663,41 @@ class FileWriter(EngineScoped):
             return request
         bound_path = MacroPath(request.file_path.parsed_macro, {**request.file_path.variables, **media_variables})
         return replace(request, file_path=bound_path)
+
+    def _resolve_aligned_target(
+        self, request: WriteFileRequest, workflow: "WorkflowRuntime | None", sniffed_ext: str | None
+    ) -> "_AlignedTarget | WriteFileResultFailure":
+        """Resolve the write's target path and align its suffix to the sniffed byte format.
+
+        The alignment runs before any scan, write, or candidate generation. Without it, the
+        scan globs the template's suffix while the post-write rename moves the file to the
+        sniffed suffix; the next CREATE_NEW save with the same bytes globs the wrong family,
+        returns an already-used index, writes, and the rename clobbers the prior save.
+        (https://github.com/griptape-ai/griptape-nodes-engine/issues/4924)
+        Strict mode fails here before touching the disk.
+        """
+        target = self._resolve_write_target(request, workflow)
+        if isinstance(target, WriteFileResultFailure):
+            return target
+        alignment = self._apply_extension_coercion(request, target.file_path, sniffed_ext)
+        if isinstance(alignment, WriteFileResultFailure):
+            return alignment
+        # ``alignment.sniffed_ext`` is the *swap-only* signal: non-None only
+        # when the on-disk suffix was actually rewritten. Do NOT reuse the raw
+        # ``sniffed_ext`` local for on-disk-name-sensitive downstream code
+        # (indexed-fallback walk, sidecar update). The raw sniff is truthy
+        # for alias pairs too (jpg/jpeg, tif/tiff, m4v/mp4), where the file
+        # lands at the caller's requested suffix and downstream consumers
+        # would otherwise disagree with the on-disk name.
+        extension_coerced_from = None
+        if alignment.sniffed_ext is not None:
+            extension_coerced_from = target.file_path.suffix.lstrip(".").lower() or None
+        return _AlignedTarget(
+            file_path=alignment.aligned_path,
+            path_display=target.path_display,
+            swapped_ext=alignment.sniffed_ext,
+            extension_coerced_from=extension_coerced_from,
+        )
 
     def _resolve_write_target(
         self, request: WriteFileRequest, workflow: "WorkflowRuntime | None"
@@ -1379,6 +1701,41 @@ class FileWriter(EngineScoped):
                 with contextlib.suppress(OSError):
                     Path(normalized_path).unlink()
             raise
+
+    @staticmethod
+    def _provenance_election(request: WriteFileRequest) -> ProvenanceContent | None:
+        """The provenance election this write offers the capture hook, or None for no capture.
+
+        A request that carries `file_metadata` but no `provenance` (a caller that only asked for a
+        sidecar) is offered with warn_and_continue: nobody required provenance on that save, so a
+        record failure must never fail it.
+        """
+        if request.provenance is not None:
+            return request.provenance
+        if request.file_metadata is not None:
+            return ProvenanceContent(
+                failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE,
+                situation=request.file_metadata.situation,
+            )
+        return None
+
+    @staticmethod
+    def _content_bytes_for_provenance(content: str | bytes, encoding: str) -> bytes | None:
+        """The exact bytes the write pipeline puts on disk, for record hashing.
+
+        Mirrors the text-mode newline translation the write helpers apply so a record's content
+        hash matches the on-disk bytes on every platform. Returns None when the text cannot be
+        encoded -- the write itself fails with ENCODING_ERROR, so no record should exist for it.
+        """
+        if isinstance(content, bytes):
+            return content
+        text = content
+        if os.linesep != "\n":
+            text = text.replace("\n", os.linesep)
+        try:
+            return text.encode(encoding)
+        except UnicodeEncodeError:
+            return None
 
     @staticmethod
     def _collision_walk_start_index(request: WriteFileRequest, padded_index_var: ParsedVariable) -> int:
