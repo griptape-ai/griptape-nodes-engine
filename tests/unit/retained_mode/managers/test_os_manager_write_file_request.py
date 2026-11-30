@@ -28,7 +28,10 @@ from griptape_nodes.common.project_templates.default_project_template import DEF
 from griptape_nodes.common.project_templates.situation import SituationFilePolicy
 from griptape_nodes.files.file import File, FileDestination, FileLoadError, FileWriteError
 from griptape_nodes.retained_mode.engine import Engine
-from griptape_nodes.retained_mode.events.artifact_events import RegisterArtifactProviderRequest
+from griptape_nodes.retained_mode.events.artifact_events import (
+    RegisterArtifactProviderRequest,
+    RegisterArtifactProviderResultSuccess,
+)
 from griptape_nodes.retained_mode.events.base_events import ResultDetails, ResultPayload, ResultPayloadFailure
 from griptape_nodes.retained_mode.events.os_events import (
     ExistingFilePolicy,
@@ -497,7 +500,7 @@ class TestOnDemandCandidateGeneration:
 class TestMetadataInjection:
     """Test workflow metadata injection in WriteFileRequest handler."""
 
-    INJECT_PATH = "griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider.collect_workflow_metadata"
+    INJECT_PATH = "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.collect_workflow_metadata"
 
     @pytest.fixture(autouse=True)
     def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
@@ -612,20 +615,19 @@ class TestMetadataInjection:
         self, engine: Engine, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
         """Test that injection failure logs a warning and the write succeeds with original content."""
-        engine.artifact_manager.on_handle_register_artifact_provider_request(
-            RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider)
-        )
-        os_manager = engine.os_manager
+        registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+        assert isinstance(registration, RegisterArtifactProviderResultSuccess)
         file_path = tmp_path / "image.png"
         original_bytes = b"fake png bytes"
 
         request = WriteFileRequest(file_path=str(file_path), content=original_bytes)
 
         with patch(self.INJECT_PATH, side_effect=RuntimeError("injection failed")), caplog.at_level(logging.WARNING):
-            result = os_manager.engine.handle_request(request)
+            result = engine.handle_request(request)
 
         assert isinstance(result, WriteFileResultSuccess)
-        assert file_path.read_bytes() == original_bytes
+        written = file_path.read_bytes()
+        assert written == original_bytes
         assert any("Attempted to collect workflow metadata" in record.message for record in caplog.records)
 
     def test_injected_content_is_written_to_disk(self, engine: Engine, tmp_path: Path) -> None:
