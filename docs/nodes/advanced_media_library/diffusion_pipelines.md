@@ -148,7 +148,7 @@ For a deeper treatment of the underlying concepts, see the upstream [🤗 Diffus
 
 ## Common Issues
 
-- **Missing API Key**: Ensure the Hugging Face API token is set as `HUGGINGFACE_HUB_ACCESS_TOKEN`; instructions for that are in [this guide](../../guides/integrations/hugging_face.md)
+- **Missing API Key**: Ensure the Hugging Face API token is set as `HF_TOKEN`; instructions for that are in [this guide](../../guides/integrations/hugging_face.md)
 - **Pipeline Not Found**: If you see cache errors, ensure the builder node has been executed successfully
 - **Memory Constraints**: Large models or high-resolution generation may require significant GPU memory
 - **Provider Compatibility**: Ensure your selected model is compatible with the chosen pipeline type
