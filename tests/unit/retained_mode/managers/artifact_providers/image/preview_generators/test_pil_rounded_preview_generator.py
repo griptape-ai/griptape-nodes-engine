@@ -237,6 +237,10 @@ class TestPILRoundedPreviewGeneratorGeneration:
             # Image should be resized to fit 150x150
             assert img.width <= 150  # noqa: PLR2004
             assert img.height <= 150  # noqa: PLR2004
+            corner = img.getpixel((0, 0))
+            centre = img.getpixel((img.width // 2, img.height // 2))
+            assert corner == (255, 0, 0, 0)
+            assert centre == (255, 0, 0, 255)
 
     @pytest.mark.asyncio
     async def test_generate_no_rounding(self, temp_test_image: str, temp_output_dir: str) -> None:
@@ -289,9 +293,12 @@ class TestPILRoundedPreviewGeneratorGeneration:
         output_path = Path(temp_output_dir) / result_filename
         assert output_path.exists()
 
-        # Verify output has transparency
         with Image.open(output_path) as img:
             assert img.mode == "RGBA"
+            corner = img.getpixel((0, 0))
+            centre = img.getpixel((img.width // 2, img.height // 2))
+            assert corner == (255, 0, 0, 0)
+            assert centre == (255, 0, 0, 255)
 
     @pytest.mark.asyncio
     async def test_generate_png_output(self, temp_test_image: str, temp_output_dir: str) -> None:
