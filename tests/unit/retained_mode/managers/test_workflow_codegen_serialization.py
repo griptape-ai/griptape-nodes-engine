@@ -636,6 +636,24 @@ class TestGenerateWorkflowFileContentIntegration:
         assert first == second
 
 
+class TestRenderWorkflowFileContent:
+    """`WorkflowManager.render_workflow_file_content` renders a save's .py text without saving anything."""
+
+    def test_renders_runnable_source_without_registering_or_writing(self, engine: Engine) -> None:
+        flow_commands = _empty_flow_commands(
+            flow_initialization_command=CreateFlowRequest(parent_flow_name=None, flow_name="parent_flow")
+        )
+        registered_before = set(engine.workflow_registry.list_workflows())
+
+        content = engine.workflow_manager.render_workflow_file_content(
+            serialized_flow_commands=flow_commands, file_name="snapshot"
+        )
+
+        ast.parse(content)
+        assert "parent_flow" in content
+        assert set(engine.workflow_registry.list_workflows()) == registered_before
+
+
 class TestImportRecorder:
     """Tracks module-level imports for the generated file, deduped and deterministically ordered."""
 

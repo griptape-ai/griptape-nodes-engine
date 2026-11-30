@@ -289,6 +289,22 @@ class ArtifactManager(EngineScoped):
         """
         return self._provider_for_format(Path(file_name).suffix.lstrip(".").lower())
 
+    def artifact_kind_for_path(self, file_path: Path) -> str | None:
+        """The kind of artifact `file_path` holds, judged by its extension, or None when no provider claims it.
+
+        The kind is the claiming provider's friendly name, lowercased: ``"image"``, ``"video"`` or
+        ``"audio"`` for the built-in providers. These are the keys of a project's provenance
+        ``per_artifact_type`` table. When several providers claim the extension, the first
+        registered wins, as in every other provider lookup here.
+        """
+        extension = file_path.suffix.lstrip(".").lower()
+        if not extension:
+            return None
+        provider_classes = self._registry.get_provider_classes_by_format(extension)
+        if not provider_classes:
+            return None
+        return provider_classes[0].get_friendly_name().lower()
+
     def get_write_vetting_policy(self, detected_format: str) -> WriteVettingPolicy | None:
         """Return the vetting mode the format's provider needs, or ``None``.
 
