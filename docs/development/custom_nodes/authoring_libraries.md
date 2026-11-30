@@ -230,7 +230,7 @@ Both fields are optional. Use the message to name the replacement. The editor sh
 
 A node-level `lifecycle_stage` of `DEPRECATED` also marks the node deprecated, with no message. Prefer `deprecation`, since it tells artists what to use instead.
 
-The engine sends deprecated nodes in the `deprecated_nodes` list of `LoadLibraryMetadataFromFileResultSuccess`, not in the library's problems. A library whose only issue is deprecated nodes loads as healthy, and the editor shows a notice instead of an error. A node that only inherits a deprecated library's stage isn't listed, because the library's own stage already says so.
+The engine sends deprecated nodes in the `deprecated_nodes` list of `LoadLibraryMetadataFromFileResultSuccess`, not in the library's problems. A library whose only issue is deprecated nodes loads as healthy, and clients can show its deprecated nodes as a notice instead of an error. A node that only inherits a deprecated library's stage isn't listed, because the library's own stage already says so.
 
 #### `model_catalog`
 
