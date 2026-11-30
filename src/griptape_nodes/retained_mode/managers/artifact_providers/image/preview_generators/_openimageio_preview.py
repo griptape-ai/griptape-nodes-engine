@@ -97,7 +97,23 @@ class OpenImageIOPreview:
             msg = f"Attempted to load image '{self.source_file_location}'. Failed due to {reason}."
             raise OSError(msg)
 
+        self._normalize_alpha_channel(image)
         return image
+
+    def _normalize_alpha_channel(self, image: oiio.ImageBuf) -> None:
+        spec = image.specmod()
+        if -1 <= spec.alpha_channel < spec.nchannels:
+            return
+
+        spec.alpha_channel = -1
+        if image.nativespec().get_string_attribute("oiio:SourceFileFormat") != "gif":
+            return
+        if spec.channelnames.count("A") != 1:
+            return
+
+        # The GIF reader can report an out-of-range alpha index. It supplies straight RGBA from the palette.
+        spec.alpha_channel = spec.channelnames.index("A")
+        spec.attribute("oiio:UnassociatedAlpha", 1)
 
     def _output_pixel_format(self, image: oiio.ImageBuf) -> oiio.BASETYPE:
         if self.preview_format == "png" and image.nativespec().format == oiio.UINT16:
