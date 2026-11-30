@@ -443,6 +443,15 @@ A few rules worth knowing:
 - **Engines released before library schema `0.14.0` ignore `beta_features`.** Set
     `library_schema_version` to `0.14.0` or later when you add them.
 
+### `__init__` runs before placement
+
+A node's `__init__` runs before the node joins a flow, so asking the engine for the node's own
+flow or its flow-scoped variables there will come back empty — and the engine also builds
+short-lived copies of your node (for example while saving a workflow) that are never placed at
+all. Declare parameters and static choices in `__init__`; fill in anything that depends on where
+the node sits (flow variables, connected neighbors) in hooks that run after placement, such as
+`after_value_set` or your `process` method.
+
 ## Library Structure with uv Dependency Management
 
 **Modern Approach**: Use `uv` for fast, reproducible dependency management following the Minimax library pattern.

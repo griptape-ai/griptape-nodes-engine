@@ -89,6 +89,7 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifa
 )
 from griptape_nodes.retained_mode.managers.filesystem.file_writing import FileWriteAttemptResult
 from griptape_nodes.retained_mode.managers.provenance_manager import ArtifactWriteFacts, ProvenanceCaptureResult
+from tests.workflow_context import push_unsaved_workflow
 
 PROVENANCE_STORE_DIR = "griptape-nodes-provenance"
 
@@ -556,6 +557,16 @@ class _ProvProbeNode(DataNode):
         )
         self.add_parameter(
             Parameter(
+                name="api_key",
+                tooltip="Secret",
+                type="str",
+                default_value="",
+                allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                exclude_from_metadata=True,
+            )
+        )
+        self.add_parameter(
+            Parameter(
                 name="reference_image",
                 tooltip="Reference",
                 type="ImageUrlArtifact",
@@ -596,8 +607,11 @@ class TestFaithfulPayload:
         library.register_new_node_type(
             _ProvProbeNode, NodeMetadata(category="t", description="d", display_name="Probe")
         )
-        engine.handle_request(EnsureWorkflowAndFlowRequest(display_name="prov_wf", flow_name="prov_flow"))
-        create_result = engine.handle_request(
+        # Bind the test thread to a workflow: unbound work no longer falls back to
+        # the only open workflow (#6383), so push + ensure-the-flow, then dispatch bound.
+        push_unsaved_workflow(engine, "prov_wf")
+        engine.handle_request(EnsureWorkflowAndFlowRequest(flow_name="prov_flow"))
+        create_result = engine.current_workflow().handle_request(
             CreateNodeRequest(node_type="_ProvProbeNode", specific_library_name=self._LIBRARY, node_name="Probe_1")
         )
         assert isinstance(create_result, CreateNodeResultSuccess)
@@ -605,6 +619,7 @@ class TestFaithfulPayload:
         node = engine.object_manager.attempt_get_object_by_name_as_type(node_name, _ProvProbeNode)
         assert node is not None
         node.set_parameter_value("prompt", "a left-handed warrior of tremendous strength")
+        node.set_parameter_value("api_key", "sk-terribly-secret")
         reference = engine.config_manager.workspace_path / "kb_reference.png"
         reference.write_bytes(_tiny_png_bytes())
         # A plain STRING path in a declared-image parameter: the field case
@@ -615,6 +630,43 @@ class TestFaithfulPayload:
         finally:
             engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
             LibraryRegistry._clear()
+
+    def test_excluded_parameters_are_redacted_from_the_faithful_payload(
+        self, engine: Engine, temp_dir: Path, producing_node_name: str
+    ) -> None:
+        """Redaction is not just the preview: the payload carries no excluded value anywhere.
+
+        The serialize-node protocol keeps excluded values (copy/paste and workflow save
+        must), so provenance strips them at the record boundary. The redaction stays
+        visible on the envelope's parameters_omitted.
+        """
+        provenance = ProvenanceContent(
+            capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY,
+            failure_policy=ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE,
+            producing_node=ProducingNodeIdentity(name=producing_node_name, node_type="_ProvProbeNode"),
+        )
+        result = engine.handle_request(
+            WriteFileRequest(file_path=str(temp_dir / "hero.txt"), content="pixels", provenance=provenance)
+        )
+        assert isinstance(result, WriteFileResultSuccess)
+        record = _load_single_record(_record_dir_for(temp_dir, "hero.txt"))
+
+        # The secret appears nowhere in the record file, payload included.
+        record_text = Path(result.provenance.record_path).read_text(encoding="utf-8") if result.provenance else ""
+        assert "sk-terribly-secret" not in record_text
+        # The kept parameter's value is still faithfully present.
+        assert "a left-handed warrior of tremendous strength" in record_text
+        # The redaction is visible, not silent.
+        assert record.parameters_omitted is not None
+        assert "api_key" in record.parameters_omitted
+        # And no set-value command targets the excluded parameter.
+        assert record.payload.serialized_node is not None
+        from griptape_nodes.retained_mode.events.node_events import SerializedSelectedNodesCommands
+        from griptape_nodes.serialization.commands import decode_commands
+
+        decoded = decode_commands(record.payload.serialized_node.node_commands, SerializedSelectedNodesCommands)
+        commands = next(iter(decoded.set_parameter_value_commands.values()))
+        assert all(entry.set_parameter_value_command.parameter_name != "api_key" for entry in commands)
 
     def test_full_capture_payload_is_rehydratable_and_embeds_workflow_file(
         self, engine: Engine, temp_dir: Path, producing_node_name: str
@@ -929,7 +981,8 @@ class TestProducingNodeInference:
     """No attested identity: the resolving-node heuristic fills in, flagged as inferred."""
 
     def test_resolving_node_is_inferred_and_flagged(self, engine: Engine) -> None:
-        engine.handle_request(EnsureWorkflowAndFlowRequest(display_name="inf_wf", flow_name="inf_flow"))
+        push_unsaved_workflow(engine, "inf_wf")
+        engine.handle_request(EnsureWorkflowAndFlowRequest(flow_name="inf_flow"))
         try:
             with patch.object(type(engine.flow_manager), "flow_state_in", return_value=([], ["GhostNode"], [])):
                 identity = engine.provenance_manager._resolve_producing_node(ProvenanceContent())
@@ -942,7 +995,8 @@ class TestProducingNodeInference:
         assert identity.identity_source == ProducingNodeIdentitySource.INFERRED_RESOLVING_NODE
 
     def test_no_resolving_nodes_means_no_identity(self, engine: Engine) -> None:
-        engine.handle_request(EnsureWorkflowAndFlowRequest(display_name="inf_wf2", flow_name="inf_flow2"))
+        push_unsaved_workflow(engine, "inf_wf2")
+        engine.handle_request(EnsureWorkflowAndFlowRequest(flow_name="inf_flow2"))
         try:
             with patch.object(type(engine.flow_manager), "flow_state_in", return_value=([], [], [])):
                 identity = engine.provenance_manager._resolve_producing_node(ProvenanceContent())

@@ -12,6 +12,7 @@ Design: docs/development/designs/artifact_provenance.md (§7, §8).
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import tempfile
 from dataclasses import dataclass
@@ -49,6 +50,10 @@ from griptape_nodes.retained_mode.events.os_events import (
     ExistingFilePolicy,
     WriteFileRequest,
     WriteFileResultSuccess,
+)
+from griptape_nodes.retained_mode.events.parameter_events import (
+    AddParameterToNodeRequest,
+    AlterParameterDetailsRequest,
 )
 from griptape_nodes.retained_mode.events.project_events import (
     AttemptMapAbsolutePathToProjectRequest,
@@ -526,6 +531,25 @@ class ProvenanceManager(EngineScoped):
         extension = artifact_path.suffix.lstrip(".").lower()
         return self.engine.artifact_manager.artifact_kind_for_format(extension)
 
+    def _excluded_parameter_names(self, node_name: str) -> set[str]:
+        """Names of the node's exclude_from_metadata parameters, for payload redaction."""
+        try:
+            node = self.engine.object_manager.attempt_get_object_by_name_as_type(node_name, BaseNode)
+        except Exception:
+            return set()
+        if node is None:
+            return set()
+        return {parameter.name for parameter in node.parameters if parameter.exclude_from_metadata}
+
+    @staticmethod
+    def _without_excluded_default(command: Any, excluded: set[str]) -> Any:
+        """Return ``command`` with its default_value dropped when it targets an excluded parameter."""
+        if not isinstance(command, AddParameterToNodeRequest | AlterParameterDetailsRequest):
+            return command
+        if command.parameter_name not in excluded or command.default_value is None:
+            return command
+        return dataclasses.replace(command, default_value=None)
+
     def _is_engine_scratch_path(self, artifact_path: Path) -> bool:
         """Whether a save landed in the OS temp root OUTSIDE the workspace.
 
@@ -938,9 +962,37 @@ class ProvenanceManager(EngineScoped):
             logger.warning("Provenance: failed to serialize node '%s' commands", node_name)
             return ProvenancePayload()
         node_commands = serialize_result.serialized_node_commands
+        set_value_commands = serialize_result.set_parameter_value_commands
+
+        # Redaction holds in the FAITHFUL payload too, not just the preview: records are
+        # work product users commit and serve, so an exclude_from_metadata value must not
+        # ride in on the serialize-node protocol (which rightly keeps such values for
+        # copy/paste and workflow save). The redacted names are already visible on the
+        # record envelope's parameters_omitted. The parameter rehydrates to its default.
+        excluded = self._excluded_parameter_names(node_name)
+        if excluded:
+            set_value_commands = [
+                command
+                for command in set_value_commands
+                if command.set_parameter_value_command.parameter_name not in excluded
+            ]
+            # The value pool is content-deduplicated, so a uuid survives if ANY kept
+            # command still references it.
+            kept_uuids = {command.unique_value_uuid for command in set_value_commands}
+            unique_values = {uuid: value for uuid, value in unique_values.items() if uuid in kept_uuids}
+            # A dynamically added parameter can carry its value as the Add/Alter
+            # command's default_value; scrub those for excluded names as well.
+            node_commands = dataclasses.replace(
+                node_commands,
+                element_modification_commands=[
+                    self._without_excluded_default(command, excluded)
+                    for command in node_commands.element_modification_commands
+                ],
+            )
+
         selected = SerializedSelectedNodesCommands(
             serialized_node_commands=[node_commands],
-            set_parameter_value_commands={node_commands.node_uuid: serialize_result.set_parameter_value_commands},
+            set_parameter_value_commands={node_commands.node_uuid: set_value_commands},
             set_lock_commands_per_node={},
             serialized_connection_commands=[],
         )
