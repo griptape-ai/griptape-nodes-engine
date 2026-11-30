@@ -602,8 +602,23 @@ ParameterList(
 
 **Rows and whole lists:** a row accepts one item, a `list[...]` of the item type, or an untyped `list`. A row that
 receives a list adds its items to the list, so the list value is the concatenation of its rows, and `max_items` counts
-those items. A row value exceeding `max_items` is refused. Over a connection, it fails the run with an error naming
-the list. When the list's own items may be lists (`list`, `any` or `all`), a list in a row is one item.
+those items. A row value exceeding `max_items` is refused, and so is a connection that would deliver more items than
+fit: it is refused before the connection is made, with an error naming the list and the limit. Adding an item is
+refused once the list holds `max_items` items. An item with no value yet counts nothing. A source that has not
+run yet has no items to count, so a flow that overruns the limit fails when it runs instead. A list in a row adds its
+items when the list names a concrete item type, even if it also declares `list` or `list[...]` to say a row may take a
+list. They are added the way `get_parameter_list_value` reads them: lists inside lists are opened at every depth and
+`None` is skipped, so `get_parameter_value` and `get_parameter_list_value` return the same items. A list in a row is
+one item only when the list's own items may be lists (`any`, `all` or `list` on its own).
+
+**When a connected list grows past the limit:** when what is connected to a list built with `max_items` adds up
+to more than `max_items`, for example because an upstream list grew, the list keeps its previous items and the
+engine sets its `over_limit` to `{"item_count": ..., "max_items": ...}`. The editor shows a "Too many items" message
+under the list from it, including lists inside a group. `over_limit` goes back to `None` once they fit again: when
+the upstream list shrinks, the connection is deleted, or rows are removed. It is also checked when the upstream node
+runs, when a workflow is opened, and when the node is locked or unlocked (a locked node doesn't run, so it is never
+over the limit). It is not saved with the workflow, it leaves the list's badge alone, and it adds no element to the
+node, so the names and indices your node lays out stay as they are.
 
 **Setting a whole list:** a list nothing is connected to holds its items in rows and has no value of its own: reading
 it builds it from the rows. Setting a whole list, with `SetParameterValueRequest` or with
@@ -872,6 +887,32 @@ self.add_parameter(
     )
 )
 ```
+
+### Lists Driven by Another List
+
+Pass `driven_by` to make a list hold one row for each row of another list on the same node, in the same order. Declare the driver first. A list that names a driver the node hasn't declared raises an error.
+
+```python
+self.add_parameter(ParameterList(name="cases", type="str", tooltip="Cases", allowed_modes={ParameterMode.INPUT}))
+self.add_parameter(
+    ParameterList(
+        name="optional_inputs",
+        type="any",
+        tooltip="Data to pass on for each case",
+        allowed_modes={ParameterMode.INPUT},
+        driven_by="cases",
+        label_from_driver_value=True,
+    )
+)
+```
+
+The engine adds, removes and reorders the driven rows as the driver's rows change, so the two lists never fall out of step. A driven row is named from its driver row, so it keeps its value and connection when the driver is reordered. Removing a driver row removes its driven row and any connection into it. Requests to add, remove or reorder a row of a driven list are rejected. Several lists can name the same driver, and a driven list can drive others.
+
+A driven row is named `<driven list>_for_<driver row name>`. A list that is already saved in workflows under its own row names would lose those rows, and their values and connections, the first time its driver changes if it switched to the default names. To keep them, pass `driven_row_name`, a function that takes the driver row and returns the name the driven row already has. The name must be unique in the node and the same every time for the same driver row.
+
+By default a driven row is numbered like any list row. With `label_from_driver_value=True` it shows its driver row's value instead, and keeps its number while that value is empty.
+
+To read a driven list next to its driver, go row by row and look up each driven row by name (`<driven list>_for_<driver row name>`). A list's own value skips empty rows, which would shift the pairing.
 
 ### Controlling Parameter Order in the UI
 
