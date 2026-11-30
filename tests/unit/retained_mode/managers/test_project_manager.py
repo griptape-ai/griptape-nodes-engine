@@ -22,6 +22,7 @@ if TYPE_CHECKING:
     from griptape_nodes.retained_mode.events.project_events import LoadProjectTemplateResultFailure
     from griptape_nodes.retained_mode.managers.context_manager import ContextManager
 
+from griptape_nodes.common import macro_parser
 from griptape_nodes.common.macro_parser import MacroMatchFailureReason
 from griptape_nodes.common.project_templates import (
     DEFAULT_PROJECT_TEMPLATE,
@@ -14131,3 +14132,12 @@ class TestRefreshProjectTemplates:
 
         skipped = [r for r in caplog.records if r.getMessage().startswith("Skipping")]
         assert len(skipped) == 1
+
+
+def test_default_temp_location_resolves_through_project(engine: Engine) -> None:
+    """The default project provides an absolute temp location."""
+    result = engine.handle_request(
+        GetPathForMacroRequest(parsed_macro=macro_parser.ParsedMacro("{temp}"), variables={})
+    )
+    assert isinstance(result, GetPathForMacroResultSuccess)
+    assert result.absolute_path.is_absolute()

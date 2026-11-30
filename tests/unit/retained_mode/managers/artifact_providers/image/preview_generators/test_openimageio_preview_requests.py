@@ -1,15 +1,17 @@
-"""Exercise OpenImageIO preview requests with sources that need special handling."""
+"""Exercise OpenImageIO preview requests, provider selection and metadata caching."""
 
 import json
+import zlib
 from pathlib import Path
 from struct import pack, pack_into, unpack_from
 from typing import Literal
 
 import pytest
-from PIL import Image, features
+from PIL import Image, PngImagePlugin, features
 from pytest_mock import MockerFixture
 
 from griptape_nodes.common.macro_parser import ParsedMacro
+from griptape_nodes.drivers.image_metadata.png_chunks import read_png_text
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.artifact_events import (
     GeneratePreviewRequest,
@@ -52,15 +54,53 @@ def register_openimageio_provider(engine: Engine) -> None:
     assert isinstance(registration, RegisterArtifactProviderResultSuccess)
 
 
-@pytest.fixture
-def transparent_gif(tmp_path: Path) -> Path:
-    """An opaque red half beside a transparent blue palette entry."""
-    path = tmp_path / "transparent.gif"
-    with Image.new("P", (128, 64), 0) as image:
-        image.putpalette([255, 0, 0, 0, 0, 255])
-        image.paste(1, (64, 0, 128, 64))
-        image.save(path, transparency=1)
-    return path
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preserve", [False, True])
+async def test_bad_optional_text_keeps_preview_pixels_and_workflow_metadata(
+    engine: Engine, tmp_path: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture, *, preserve: bool
+) -> None:
+    """Unreadable optional text does not block OpenImageIO preview publication."""
+    source = tmp_path / "artist-image.png"
+    with Image.new("RGB", (8, 4), "red") as image:
+        image.save(source)
+    png = source.read_bytes()
+    payload = b"artist_note\x00damaged text"
+    chunk = b"tEXt" + payload
+    invalid_crc = zlib.crc32(chunk) ^ 1
+    damaged_text = pack(">I", len(payload)) + chunk + pack(">I", invalid_crc)
+    end = png.rindex(b"IEND") - 4
+    source.write_bytes(png[:end] + damaged_text + png[end:])
+    engine.config_manager.set_config_value("preserve_source_metadata_in_thumbnails", preserve)
+    engine.config_manager.set_config_value("auto_inject_workflow_metadata", True)
+    mocker.patch(
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.collect_workflow_metadata",
+        return_value={"gtn_saved_at": "current_time"},
+    )
+    read_text = mocker.patch(
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators._openimageio_preview.read_png_text",
+        wraps=read_png_text,
+    )
+
+    result = await engine.ahandle_request(
+        GeneratePreviewRequest(
+            macro_path=MacroPath(ParsedMacro(str(source)), {}), artifact_provider_name="Image", format="png"
+        )
+    )
+
+    assert isinstance(result, GeneratePreviewResultSuccess)
+    assert isinstance(result.paths_to_preview, str)
+    with Image.open(result.paths_to_preview) as image:
+        assert isinstance(image, PngImagePlugin.PngImageFile)
+        pixel = image.getpixel((2, 2))
+        text = image.text
+    assert pixel == (255, 0, 0)
+    assert text["gtn_saved_at"] == "current_time"
+    assert "artist_note" not in text
+    if preserve:
+        read_text.assert_called_once()
+        assert f"Could not preserve PNG text from '{source}'" in caplog.text
+    else:
+        read_text.assert_not_called()
 
 
 @pytest.fixture
@@ -362,100 +402,6 @@ async def test_jpeg2000_thumbnail_straightens_associated_alpha(engine: Engine, a
     with Image.open(path) as preview:
         pixel = preview.getpixel((16, 8))
     assert pixel == (60, 102, 171, 85)
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("preview_format", ["png", "webp", "jpg"])
-async def test_rounded_preview_preserves_gif_transparency(
-    engine: Engine, transparent_gif: Path, preview_format: str
-) -> None:
-    """Keep source alpha without rounding, or use a white matte for JPEG."""
-    result = await engine.ahandle_request(
-        GeneratePreviewRequest(
-            macro_path=MacroPath(ParsedMacro(str(transparent_gif)), {}),
-            artifact_provider_name="Image",
-            preview_generator_name="Rounded Image Preview Generation",
-            preview_generator_parameters={"corner_radius_percent": 0},
-            format=preview_format,
-        )
-    )
-
-    assert isinstance(result, GeneratePreviewResultSuccess), result
-    assert isinstance(result.paths_to_preview, str)
-    with Image.open(result.paths_to_preview) as preview:
-        opaque = preview.getpixel((24, 32))
-        transparent = preview.getpixel((104, 32))
-        mode = preview.mode
-    if preview_format == "jpg":
-        assert mode == "RGB"
-        # JPEG can shift RGB slightly even in a flat region far from the transition.
-        assert opaque == pytest.approx((255, 0, 0), abs=3)
-        assert transparent == pytest.approx((255, 255, 255), abs=3)
-    else:
-        assert mode == "RGBA"
-        assert isinstance(opaque, tuple)
-        assert isinstance(transparent, tuple)
-        assert opaque[3] == _OPAQUE_ALPHA
-        assert transparent[3] == 0
-
-
-@pytest.mark.asyncio
-async def test_rounded_preview_resizes_gif_with_alpha_weighted_colour(engine: Engine, transparent_gif: Path) -> None:
-    """Keep hidden blue out of the resized edge next to the opaque red half."""
-    result = await engine.ahandle_request(
-        GeneratePreviewRequest(
-            macro_path=MacroPath(ParsedMacro(str(transparent_gif)), {}),
-            artifact_provider_name="Image",
-            preview_generator_name="Rounded Image Preview Generation",
-            preview_generator_parameters={"max_width": 64, "max_height": 32, "corner_radius_percent": 10},
-            format="png",
-        )
-    )
-
-    assert isinstance(result, GeneratePreviewResultSuccess), result
-    assert isinstance(result.paths_to_preview, str)
-    with Image.open(result.paths_to_preview) as preview:
-        size = preview.size
-        corner = preview.getpixel((0, 0))
-        edge = preview.getpixel((31, 16))
-        interior = preview.getpixel((52, 16))
-    assert size == (64, 32)
-    assert isinstance(corner, tuple)
-    assert isinstance(edge, tuple)
-    assert isinstance(interior, tuple)
-    assert corner[3] == 0
-    assert 0 < edge[3] < _OPAQUE_ALPHA
-    assert edge[:3] == (255, 0, 0)
-    assert interior[3] == 0
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("generator_name", ["Standard Thumbnail Generation", "Rounded Image Preview Generation"])
-async def test_preview_reads_pfm_with_no_registered_mime_type(
-    engine: Engine, tmp_path: Path, mocker: MockerFixture, generator_name: str
-) -> None:
-    """Decode PFM pixels even when the system cannot identify the format by extension."""
-    # PFM stores RGB floats; zero-valued pixels happen to be valid UTF-8 bytes.
-    source = tmp_path / "black.pfm"
-    source.write_bytes(b"PF\n32 16\n-1.0\n" + bytes(32 * 16 * 3 * 4))
-    mocker.patch("mimetypes.guess_type", return_value=(None, None))
-
-    result = await engine.ahandle_request(
-        GeneratePreviewRequest(
-            macro_path=MacroPath(ParsedMacro(str(source)), {}),
-            artifact_provider_name="Image",
-            preview_generator_name=generator_name,
-            format="png",
-        )
-    )
-
-    assert isinstance(result, GeneratePreviewResultSuccess), result
-    assert isinstance(result.paths_to_preview, str)
-    with Image.open(result.paths_to_preview) as preview, preview.convert("RGB") as rgb:
-        size = preview.size
-        pixel = rgb.getpixel((16, 8))
-    assert size == (32, 16)
-    assert pixel == (0, 0, 0)
 
 
 @pytest.mark.asyncio

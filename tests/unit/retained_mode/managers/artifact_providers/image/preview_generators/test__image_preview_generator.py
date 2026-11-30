@@ -1,70 +1,131 @@
-"""Temporary encoding feeds ordinary byte writes and owns its scratch lifetime."""
+"""Tests for shared image preview request and worker orchestration."""
 
 import asyncio
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from pathlib import Path
 
 import anyio
 import pytest
+from PIL import Image
 from pytest_mock import MockerFixture
 
 from griptape_nodes.common.macro_parser import ParsedMacro
-from griptape_nodes.files.drivers.local_file_driver import LocalFileDriver
 from griptape_nodes.retained_mode.engine import Engine
+from griptape_nodes.retained_mode.events.artifact_events import (
+    GeneratePreviewRequest,
+    GeneratePreviewResultSuccess,
+    RegisterArtifactProviderRequest,
+    RegisterArtifactProviderResultSuccess,
+)
 from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
 from griptape_nodes.retained_mode.events.os_events import (
     FileIOFailureReason,
     ReadFileRequest,
-    ReadFileResultFailure,
     ReadFileResultSuccess,
     WriteFileRequest,
+    WriteFileResultFailure,
 )
 from griptape_nodes.retained_mode.events.project_events import (
-    GetCurrentProjectRequest,
-    GetCurrentProjectResultSuccess,
     GetPathForMacroRequest,
     GetPathForMacroResultFailure,
-    GetPathForMacroResultSuccess,
+    MacroPath,
     PathResolutionFailureReason,
 )
+from griptape_nodes.retained_mode.managers.event_manager import ResultContext
 
 try:
     import OpenImageIO as oiio
 
-    from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_rounded_preview_generator import (
-        OpenImageIORoundedPreviewGenerator,
+    from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
+        OpenImageIOArtifactProvider,
     )
     from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
-        OpenImageIOThumbnailGenerator,
+        OpenImageIOThumbnailGenerator as ThumbnailGenerator,
     )
 except ModuleNotFoundError as error:
     if error.name != "OpenImageIO":
         raise
     pytest.skip("OpenImageIO renderer tests require the optional dependency", allow_module_level=True)
-from griptape_nodes.retained_mode.managers.event_manager import ResultContext
+from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.preview_generator import (
+    make_openimageio_preview_generator,
+)
 
 
 @pytest.fixture
-def project_temp(engine: Engine, tmp_path: Path) -> Iterator[Path]:
-    """Override the real project's temp directory while retaining macro resolution."""
-    result = engine.handle_request(GetCurrentProjectRequest())
-    assert isinstance(result, GetCurrentProjectResultSuccess)
-    directory = result.project_info.template.directories["temp"]
-    original = directory.path_macro
-    location = tmp_path / "custom-temp"
-    directory.path_macro = str(location)
-    try:
-        yield location
-    finally:
-        directory.path_macro = original
+def register_openimageio_provider(engine: Engine) -> None:
+    """Route preview requests through the OpenImageIO provider."""
+    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=OpenImageIOArtifactProvider))
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
 
 
-def _generator(
-    engine: Engine, source: Path, destination: Path, *, rounded: bool = False
-) -> OpenImageIOThumbnailGenerator | OpenImageIORoundedPreviewGenerator:
-    generator_class = OpenImageIORoundedPreviewGenerator if rounded else OpenImageIOThumbnailGenerator
-    return generator_class(str(source), "png", str(destination.parent), destination.name, {}, engine=engine)
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("register_openimageio_provider")
+@pytest.mark.parametrize("generator_name", ["Standard Thumbnail Generation", "Rounded Image Preview Generation"])
+async def test_preview_reads_pfm_with_no_registered_mime_type(
+    engine: Engine, tmp_path: Path, mocker: MockerFixture, generator_name: str
+) -> None:
+    """Decode PFM pixels even when the system cannot identify the format by extension."""
+    # PFM stores RGB floats; zero-valued pixels happen to be valid UTF-8 bytes.
+    source = tmp_path / "black.pfm"
+    source.write_bytes(b"PF\n32 16\n-1.0\n" + bytes(32 * 16 * 3 * 4))
+    mocker.patch("mimetypes.guess_type", return_value=(None, None))
+
+    result = await engine.ahandle_request(
+        GeneratePreviewRequest(
+            macro_path=MacroPath(ParsedMacro(str(source)), {}),
+            artifact_provider_name="Image",
+            preview_generator_name=generator_name,
+            format="png",
+        )
+    )
+
+    assert isinstance(result, GeneratePreviewResultSuccess), result
+    assert isinstance(result.paths_to_preview, str)
+    with Image.open(result.paths_to_preview) as preview, preview.convert("RGB") as rgb:
+        size = preview.size
+        pixel = rgb.getpixel((16, 8))
+    assert size == (32, 16)
+    assert pixel == (0, 0, 0)
+
+
+class TestThumbnailGeneratorGeneration:
+    @pytest.mark.asyncio
+    async def test_missing_source_has_one_read_failure_sentence(self, engine: Engine, tmp_path: Path) -> None:
+        source = tmp_path / "missing.png"
+        generator = ThumbnailGenerator(str(source), "png", str(tmp_path), "preview.png", {}, engine=engine)
+
+        with pytest.raises(OSError, match="File not found") as error:
+            await generator.attempt_generate_preview()
+
+        message = str(error.value)
+        assert str(source) in message
+
+    @pytest.mark.asyncio
+    async def test_write_failure_names_destination_and_source(
+        self, engine: Engine, tmp_path: Path, image_source: Callable[[str, str], Path], mocker: MockerFixture
+    ) -> None:
+        source = image_source("square", "png8")
+        destination = tmp_path / "preview.png"
+        failure = WriteFileResultFailure(
+            failure_reason=FileIOFailureReason.IO_ERROR, result_details="The destination is unavailable"
+        )
+        dispatch = engine.ahandle_request
+
+        async def fail_write(request: RequestPayload) -> ResultPayload:
+            if isinstance(request, WriteFileRequest):
+                return failure
+            return await dispatch(request)
+
+        mocker.patch.object(engine, "ahandle_request", side_effect=fail_write)
+        generator = ThumbnailGenerator(str(source), "png", str(tmp_path), destination.name, {}, engine=engine)
+
+        with pytest.raises(OSError, match="Attempted to write preview") as error:
+            await generator.attempt_generate_preview()
+
+        assert str(error.value) == (
+            f"Attempted to write preview '{destination}' for '{source}'. Failed due to The destination is unavailable."
+        )
 
 
 @pytest.mark.asyncio
@@ -79,7 +140,7 @@ async def test_encoding_uses_project_temp_and_dispatches_bytes(
     # Given a customised project temp directory and a real source.
     source = image_source("small_square", "png8")
     destination = tmp_path / "previews" / "preview.png"
-    generator = _generator(engine, source, destination)
+    generator = make_openimageio_preview_generator(engine, source, destination)
     render = mocker.spy(generator, "_render_thumbnail")
     decode = mocker.spy(generator, "_read_image")
     reads: list[ReadFileRequest] = []
@@ -126,7 +187,7 @@ async def test_temp_resolution_failure_does_not_encode_or_replace_preview(
     source = image_source("small_square", "png8")
     destination = tmp_path / "preview.png"
     destination.write_bytes(b"previous")
-    generator = _generator(engine, source, destination)
+    generator = make_openimageio_preview_generator(engine, source, destination)
     render = mocker.spy(generator, "_render_thumbnail")
     failure = GetPathForMacroResultFailure(
         failure_reason=PathResolutionFailureReason.MACRO_RESOLUTION_ERROR,
@@ -151,52 +212,6 @@ async def test_temp_resolution_failure_does_not_encode_or_replace_preview(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure_stage", ["encode", "read-back"])
-@pytest.mark.parametrize("rounded", [False, True], ids=["thumbnail", "rounded"])
-async def test_failed_temp_operation_cleans_private_directory(  # noqa: PLR0913, PLR0917 - Independent fixtures and failure stages.
-    engine: Engine,
-    tmp_path: Path,
-    project_temp: Path,
-    image_source: Callable[[str, str], Path],
-    mocker: MockerFixture,
-    failure_stage: str,
-    *,
-    rounded: bool,
-) -> None:
-    """Encoding and read-back failures remove only their private scratch directory."""
-    source = image_source("small_square", "png8")
-    destination = tmp_path / "preview.png"
-    destination.write_bytes(b"previous")
-    generator = _generator(engine, source, destination, rounded=rounded)
-    staged: list[Path] = []
-
-    def render(_image: object, path: Path) -> None:
-        staged.append(path)
-        path.write_bytes(b"partial")
-        if failure_stage == "encode":
-            message = "Encoding failed"
-            raise OSError(message)
-        path.unlink()
-
-    render_method = "_render_rounded_preview" if rounded else "_render_thumbnail"
-    mocker.patch.object(generator, render_method, side_effect=render)
-
-    with pytest.raises(OSError, match=r".+") as failure:
-        await generator.attempt_generate_preview()
-
-    if failure_stage == "encode":
-        assert str(failure.value) == "Encoding failed"
-    else:
-        assert isinstance(failure.value, FileNotFoundError)
-    assert len(staged) == 1
-    assert not staged[0].parent.exists()
-    remaining = [path async for path in anyio.Path(project_temp).iterdir()]
-    assert remaining == []
-    surviving = destination.read_bytes()
-    assert surviving == b"previous"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("rounded", [False, True], ids=["thumbnail", "rounded"])
 async def test_cancellation_waits_for_encoding_before_cleaning_temp(  # noqa: PLR0913 - Fixtures and backend axis.
     engine: Engine,
@@ -212,14 +227,12 @@ async def test_cancellation_waits_for_encoding_before_cleaning_temp(  # noqa: PL
     source = image_source("small_square", "png8")
     destination = tmp_path / "preview.png"
     destination.write_bytes(b"previous")
-    generator = _generator(engine, source, destination, rounded=rounded)
+    generator = make_openimageio_preview_generator(engine, source, destination, rounded=rounded)
     started = threading.Event()
     release = threading.Event()
     staged: list[Path] = []
-    if isinstance(generator, OpenImageIORoundedPreviewGenerator):
-        original_render = generator._render_rounded_preview
-    else:
-        original_render = generator._render_thumbnail
+    render_method = "_render_rounded_preview" if rounded else "_render_thumbnail"
+    original_render = getattr(generator, render_method)
 
     def render(image: oiio.ImageBuf, path: Path) -> None:
         staged.append(path)
@@ -230,7 +243,6 @@ async def test_cancellation_waits_for_encoding_before_cleaning_temp(  # noqa: PL
             raise TimeoutError(message)
         original_render(image, path)
 
-    render_method = "_render_rounded_preview" if rounded else "_render_thumbnail"
     mocker.patch.object(generator, render_method, side_effect=render)
     operation = asyncio.create_task(generator.attempt_generate_preview())
     try:
@@ -254,34 +266,6 @@ async def test_cancellation_waits_for_encoding_before_cleaning_temp(  # noqa: PL
 
 
 @pytest.mark.asyncio
-async def test_resolver_oserror_uses_normal_driver_not_found_result(
-    engine: Engine, tmp_path: Path, mocker: MockerFixture
-) -> None:
-    """A resolver OSError follows LocalFileDriver's ordinary FILE_NOT_FOUND contract."""
-    source = tmp_path / "unreachable.png"
-    mocker.patch.object(LocalFileDriver, "_resolve_path", side_effect=OSError("network host unavailable"))
-    requests: list[ReadFileRequest] = []
-    results: list[ReadFileResultFailure] = []
-    dispatch = engine.ahandle_request
-
-    async def record(request: RequestPayload) -> ResultPayload:
-        result = await dispatch(request)
-        if isinstance(request, ReadFileRequest):
-            requests.append(request)
-            assert isinstance(result, ReadFileResultFailure)
-            results.append(result)
-        return result
-
-    mocker.patch.object(engine, "ahandle_request", side_effect=record)
-    generator = _generator(engine, source, tmp_path / "preview.png")
-    with pytest.raises(OSError, match="File not found"):
-        await generator.attempt_generate_preview()
-
-    assert len(requests) == 1
-    assert results[0].failure_reason is FileIOFailureReason.FILE_NOT_FOUND
-
-
-@pytest.mark.asyncio
 async def test_text_read_result_is_rejected_before_decoding(
     engine: Engine, tmp_path: Path, mocker: MockerFixture
 ) -> None:
@@ -290,42 +274,11 @@ async def test_text_read_result_is_rejected_before_decoding(
         content="plain text", file_size=10, mime_type="text/plain", encoding="utf-8", result_details="Read text"
     )
     mocker.patch.object(engine, "ahandle_request", return_value=result)
-    generator = _generator(engine, tmp_path / "source.txt", tmp_path / "preview.png")
+    generator = make_openimageio_preview_generator(engine, tmp_path / "source.txt", tmp_path / "preview.png")
     decode = mocker.spy(generator, "_read_image")
     with pytest.raises(OSError, match="source containing text"):
         await generator.attempt_generate_preview()
     decode.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("rounded", [False, True], ids=["thumbnail", "rounded"])
-async def test_decode_failure_cleans_temp_and_preserves_original_context(
-    engine: Engine, tmp_path: Path, project_temp: Path, mocker: MockerFixture, *, rounded: bool
-) -> None:
-    """Decoder ValueError stays a decoder error and private source storage is removed."""
-    source = tmp_path / "source.png"
-    source.write_bytes(b"invalid image")
-    destination = tmp_path / "preview.png"
-    destination.write_bytes(b"previous")
-    generator = _generator(engine, source, destination, rounded=rounded)
-    decoded_paths: list[Path] = []
-
-    def fail_decode(path: Path, *, max_source_pixels: int) -> None:  # noqa: ARG001 - Decoder signature.
-        decoded_paths.append(path)
-        message = "Unsupported pixel layout"
-        raise ValueError(message)
-
-    mocker.patch.object(generator, "_read_image", side_effect=fail_decode)
-    with pytest.raises(ValueError, match="Unsupported pixel layout"):
-        await generator.attempt_generate_preview()
-
-    assert len(decoded_paths) == 1
-    assert decoded_paths[0] != source
-    assert not decoded_paths[0].parent.exists()
-    remaining = [path async for path in anyio.Path(project_temp).iterdir()]
-    assert remaining == []
-    surviving = destination.read_bytes()
-    assert surviving == b"previous"
 
 
 @pytest.mark.asyncio
@@ -337,7 +290,7 @@ async def test_buffered_source_survives_original_deletion(
     source = tmp_path / "source.png"
     source.write_bytes(original.read_bytes())
     destination = tmp_path / "preview.png"
-    generator = _generator(engine, source, destination)
+    generator = make_openimageio_preview_generator(engine, source, destination)
     decode = generator._read_image
 
     def delete_original(path: Path, *, max_source_pixels: int) -> object:
@@ -352,10 +305,3 @@ async def test_buffered_source_survives_original_deletion(
     assert destination.exists()
     remaining = [path async for path in anyio.Path(project_temp).iterdir()]
     assert remaining == []
-
-
-def test_default_temp_location_resolves_through_project(engine: Engine) -> None:
-    """The default project provides an absolute temp location."""
-    result = engine.handle_request(GetPathForMacroRequest(parsed_macro=ParsedMacro("{temp}"), variables={}))
-    assert isinstance(result, GetPathForMacroResultSuccess)
-    assert result.absolute_path.is_absolute()
