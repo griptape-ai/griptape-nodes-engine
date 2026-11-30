@@ -1,10 +1,14 @@
 """Test that the built-in image provider selects the standard thumbnail backend."""
 
+import builtins
 import os
+import runpy
 import subprocess
 import sys
 from importlib.util import find_spec
+from inspect import getfile
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,6 +17,7 @@ from griptape_nodes.retained_mode.events.artifact_events import (
     RegisterArtifactProviderRequest,
     RegisterArtifactProviderResultSuccess,
 )
+from griptape_nodes.retained_mode.managers.artifact_providers.image import image_artifact_provider_selection
 from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import ImageArtifactProvider
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.pil_thumbnail_generator import (
     PILThumbnailGenerator,
@@ -146,3 +151,34 @@ def test_explicit_pillow_registration_uses_pillow_with_openimageio_installed(eng
         if generator.get_friendly_name() == provider.get_default_preview_generator()
     ]
     assert standard == [PILThumbnailGenerator]
+
+
+def test_selection_falls_back_when_openimageio_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Select the Pillow provider when OpenImageIO is absent."""
+    namespace = _run_selection_with_missing_dependency(monkeypatch, "OpenImageIO")
+    selected_provider = namespace["get_image_artifact_provider_class"]()
+
+    assert selected_provider is ImageArtifactProvider
+
+
+def test_selection_propagates_other_missing_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Report missing dependencies of an installed OpenImageIO backend."""
+    with pytest.raises(ModuleNotFoundError) as failure:
+        _run_selection_with_missing_dependency(monkeypatch, "native_dependency")
+
+    assert failure.value.name == "native_dependency"
+
+
+def _run_selection_with_missing_dependency(monkeypatch: pytest.MonkeyPatch, missing: str) -> dict[str, Any]:
+    original_import = builtins.__import__
+    provider_module = f"{image_artifact_provider_selection.__package__}.openimageio_artifact_provider"
+
+    def import_provider(name: str, *args: Any, **kwargs: Any) -> Any:
+        if name == provider_module:
+            msg = f"No module named {missing!r}"
+            raise ModuleNotFoundError(msg, name=missing)
+        return original_import(name, *args, **kwargs)
+
+    with monkeypatch.context() as scoped_patch:
+        scoped_patch.setattr(builtins, "__import__", import_provider)
+        return runpy.run_path(getfile(image_artifact_provider_selection))
