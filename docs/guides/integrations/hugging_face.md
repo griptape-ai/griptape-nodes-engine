@@ -194,15 +194,10 @@ huggingface-cli download black-forest-labs/FLUX.1-dev
 
 ### 2. Add your Hugging Face Token in API Keys & Secrets
 
-1. In the Configuration Editor, locate **API Keys and Secrets** in the bottom left
-1. Click to expand this section
-1. Scroll down to the **HUGGINGFACE_HUB_ACCESS_TOKEN** field
-1. Paste your previously created token into this field
-1. Close the Configuration Editor to automatically save your settings
-
-<p align="center">
-  <img src="../assets/huggingface_08_GN_HFToken.png" alt="Token Configuration" width="500"/>
-</p>
+1. In the Configuration Editor, select **API Keys & Secrets**
+1. Find the **HF_TOKEN** secret
+1. Paste your previously created token as its value, then click outside the field
+1. Wait for the "Secret saved successfully" message before closing the Configuration Editor
 
 !!! success "Setup Complete"
 
