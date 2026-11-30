@@ -228,14 +228,15 @@ class TestElection:
         assert isinstance(result, WriteFileResultSuccess)
         assert hook.plans == []
 
-    def test_sidecar_only_request_is_offered_with_warn_and_continue(
+    def test_sidecar_only_request_inherits_the_project_policies(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
         situation = SituationMetadata(name="save_node_output", macro="{outputs}/a.txt")
         result = _write(engine, tmp_path / "a.txt", file_metadata=SidecarContent(situation=situation))
         assert isinstance(result, WriteFileResultSuccess)
         assert len(hook.plans) == 1
-        assert hook.plans[0].failure_policy == ProvenanceFailurePolicy.WARN_AND_CONTINUE
+        assert hook.plans[0].failure_policy is None
+        assert hook.plans[0].capture_policy is None
         assert hook.plans[0].situation == situation
 
     def test_plan_none_saves_as_without_a_hook(self, engine: Engine, tmp_path: Path, hook: _RecordingHook) -> None:

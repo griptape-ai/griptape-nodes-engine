@@ -1,5 +1,6 @@
 """Unit tests for ProjectFileParameter: build_file reading a connected settings node, and attested producing-node identity."""
 
+import dataclasses
 from collections.abc import Generator
 from typing import cast
 from unittest import mock
@@ -7,6 +8,7 @@ from unittest import mock
 import pytest
 
 from griptape_nodes.common.macro_parser import ParsedMacro
+from griptape_nodes.common.project_templates.provenance_settings import ProvenanceFailurePolicy
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
@@ -20,6 +22,8 @@ from griptape_nodes.node_library.library_registry import (
 from griptape_nodes.retained_mode.events import destination_events
 from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy
 from griptape_nodes.retained_mode.events.project_events import MacroPath
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProvenanceContent
+from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent, SituationMetadata
 
 _SPEC = destination_events.FileDestinationSpec(
     file_path=MacroPath(ParsedMacro("{outputs}/{name}.png"), {"name": "render"}),
@@ -32,11 +36,16 @@ _SPEC = destination_events.FileDestinationSpec(
 )
 
 
+_IDENTITY = ProducingNodeIdentity(name="Saver", node_type="_SaverNode", library_name="lib", library_version="1.0.0")
+
+
 def _make_param(result: object) -> ProjectFileParameter:
     node = mock.MagicMock()
     node.name = "Saver"
     node._handle_request_in_workflow.return_value = result
-    return ProjectFileParameter(node, "output_file", default_filename="default.png")
+    param = ProjectFileParameter(node, "output_file", default_filename="default.png")
+    param._producing_node_identity = mock.MagicMock(return_value=_IDENTITY)
+    return param
 
 
 class TestBuildFileFromConnectedSettings:
@@ -59,7 +68,44 @@ class TestBuildFileFromConnectedSettings:
         destination = param.build_file()
 
         assert isinstance(destination, ProjectFileDestination)
-        assert destination.to_spec() == _SPEC
+        assert destination.to_spec() == dataclasses.replace(
+            _SPEC, provenance=ProvenanceContent(producing_node=_IDENTITY)
+        )
+
+    def test_names_this_node_and_keeps_the_settings_nodes_election(self) -> None:
+        situation = SituationMetadata(name="save_node_output", macro="{outputs}/{name}.png")
+        spec = dataclasses.replace(
+            _SPEC,
+            file_path="/elsewhere/render.png",
+            map_to_project=False,
+            file_metadata=SidecarContent(situation=situation),
+            provenance=ProvenanceContent(failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE),
+        )
+        param = _make_param(
+            destination_events.GetConnectedFileDestinationResultSuccess(destination=spec, result_details="ok")
+        )
+
+        provenance = param.build_file().to_spec().provenance
+
+        assert provenance == ProvenanceContent(
+            failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE, producing_node=_IDENTITY
+        )
+
+    def test_an_absolute_path_with_no_election_still_carries_one(self) -> None:
+        situation = SituationMetadata(name="save_node_output", macro="{outputs}/{name}.png")
+        spec = dataclasses.replace(
+            _SPEC,
+            file_path="/elsewhere/render.png",
+            map_to_project=False,
+            file_metadata=SidecarContent(situation=situation),
+        )
+        param = _make_param(
+            destination_events.GetConnectedFileDestinationResultSuccess(destination=spec, result_details="ok")
+        )
+
+        provenance = param.build_file().to_spec().provenance
+
+        assert provenance == ProvenanceContent(producing_node=_IDENTITY, situation=situation)
 
     def test_a_failed_read_raises(self) -> None:
         param = _make_param(

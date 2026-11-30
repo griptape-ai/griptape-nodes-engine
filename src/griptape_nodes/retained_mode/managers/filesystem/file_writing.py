@@ -1716,16 +1716,13 @@ class FileWriter(EngineScoped):
         """The provenance election this write offers the capture hook, or None for no capture.
 
         A request that carries `file_metadata` but no `provenance` (a caller that only asked for a
-        sidecar) is offered with warn_and_continue: nobody required provenance on that save, so a
-        record failure must never fail it.
+        sidecar) is offered with both policies inherited from the project, so the project's
+        failure policy covers every save that gets a record, whichever API wrote it.
         """
         if request.provenance is not None:
             return request.provenance
         if request.file_metadata is not None:
-            return ProvenanceContent(
-                failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE,
-                situation=request.file_metadata.situation,
-            )
+            return ProvenanceContent(situation=request.file_metadata.situation)
         return None
 
     @staticmethod

@@ -4,7 +4,7 @@ Directories are logical name-to-path mappings. Instead of hard-coding a path lik
 
 ## Default directories
 
-The system defaults define seven directories:
+The system defaults define seven directories (six before template schema 1.x, which adds `griptape-nodes-provenance`):
 
 | Name                        | Default path                                | Description                                                                                                           |
 | --------------------------- | ------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |

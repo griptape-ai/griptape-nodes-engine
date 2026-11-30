@@ -797,8 +797,8 @@ class WriteFileRequest(RequestPayload):
             metadata file.
         provenance: Optional provenance election for this save, handed to the artifact capture hook
             (`EventManager.set_artifact_capture_hook`). With no hook installed it is ignored. When it is
-            None but `file_metadata` is set, the hook is offered the save with warn_and_continue; with
-            both None the save is never captured. When the hook records the save, its failure policy
+            None but `file_metadata` is set, the hook is offered the save with the project's policies;
+            with both None the save is never captured. When the hook records the save, its failure policy
             decides whether a failed record fails the save (`PROVENANCE_WRITE_FAILED`).
         coerce_extension_to_match_bytes: If True (default), when the sniffed format of the bytes disagrees
             with the destination suffix, the on-disk file is renamed to match the sniffed extension and a

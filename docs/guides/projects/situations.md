@@ -160,7 +160,7 @@ policy:   fail, create_dirs: true
 fallback: none
 ```
 
-Where a provenance record for a saved file goes, when provenance is recorded (see [Provenance settings](customization.md#provenance-settings)). Each save gets its own record, named by a unique record id, so records are never overwritten. The folders under `by-path` mirror where the saved file lives.
+In the template schema 1.x defaults only. Where a provenance record for a saved file goes, when provenance is recorded (see [Provenance settings](customization.md#provenance-settings)). Each save gets its own record, named by a unique record id, so records are never overwritten. The folders under `by-path` mirror where the saved file lives.
 
 ### `save_workflow`
 

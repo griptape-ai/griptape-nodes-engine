@@ -4,6 +4,9 @@ Wraps a MacroPath into a FileDestination with a baked-in write policy, deferring
 path resolution to execution time via the situation-based macro system.
 """
 
+import dataclasses
+from typing import TYPE_CHECKING
+
 from griptape_nodes.common.project_templates.situation import BuiltInSituation
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.exe_types.node_types import BaseNode
@@ -12,11 +15,15 @@ from griptape_nodes.files.file import FileDestination
 from griptape_nodes.files.project_file import ProjectFileDestination, file_destination_from_spec
 from griptape_nodes.node_library.library_registry import LibraryRegistry, LibraryRegistryError
 from griptape_nodes.retained_mode.events.destination_events import (
+    FileDestinationSpec,
     GetConnectedFileDestinationRequest,
     GetConnectedFileDestinationResultSuccess,
 )
-from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProvenanceContent
 from griptape_nodes.traits.file_system_picker import FileSystemPicker
+
+if TYPE_CHECKING:
+    from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 
 class ProjectFileParameter(ProjectOutputParameter):
@@ -89,7 +96,8 @@ class ProjectFileParameter(ProjectOutputParameter):
         """Build a FileDestination with a MacroPath from the parameter's current value.
 
         If a settings node (e.g. FileOutputSettings) is connected to this parameter, its
-        ``FileDestination`` is used. A connected settings node with no destination set raises
+        ``FileDestination`` is used, carrying this node as the producing node of its saves'
+        provenance records. A connected settings node with no destination set raises
         instead of silently falling back to the default situation, since that fallback hides
         user intent.
 
@@ -112,7 +120,7 @@ class ProjectFileParameter(ProjectOutputParameter):
         upstream = self._get_upstream_destination(
             GetConnectedFileDestinationRequest(node_name=self._node.name, parameter_name=self._name),
             GetConnectedFileDestinationResultSuccess,
-            file_destination_from_spec,
+            self._destination_from_upstream_spec,
         )
         if upstream is not None:
             return upstream
@@ -130,6 +138,24 @@ class ProjectFileParameter(ProjectOutputParameter):
             producing_node=self._producing_node_identity(),
             **extra_vars,
         )
+
+    def _destination_from_upstream_spec(
+        self, spec: FileDestinationSpec, workflow: "WorkflowRuntime | None"
+    ) -> FileDestination:
+        """Rebuild a connected settings node's destination, naming this node in its provenance election.
+
+        The settings node says where and how to write, not which node is saving, so its spec
+        carries no producing node. Without one the save would be recorded under an inferred
+        node, and a save to an absolute path would carry no election at all.
+        """
+        provenance = spec.provenance
+        if provenance is None:
+            situation = None
+            if spec.file_metadata is not None:
+                situation = spec.file_metadata.situation
+            provenance = ProvenanceContent(situation=situation)
+        elected = provenance.model_copy(update={"producing_node": self._producing_node_identity()})
+        return file_destination_from_spec(dataclasses.replace(spec, provenance=elected), workflow)
 
     def _producing_node_identity(self) -> ProducingNodeIdentity:
         """Attested identity of the saving node, for the provenance record.

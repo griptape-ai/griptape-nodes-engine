@@ -136,7 +136,7 @@ situations:
 
 ## Provenance settings
 
-A provenance record notes where a saved file came from: the node and settings that made it, the files it was made from, and the workflow. Griptape Nodes records them only with a license that includes artifact provenance and the **Artifact provenance** beta feature turned on; otherwise these settings change nothing.
+A provenance record notes where a saved file came from: the node and settings that made it, the files it was made from, and the workflow. Griptape Nodes records them only with a license that includes artifact provenance, the **Artifact provenance** beta feature turned on, and a project on template schema 1.x (whose defaults add the `griptape-nodes-provenance` directory and `save_artifact_provenance` situation); otherwise these settings change nothing.
 
 The `provenance` block sets what is recorded for each kind of file, and whether a save fails when its record can't be written:
 
@@ -149,7 +149,7 @@ provenance:
 ```
 
 - `per_artifact_type` maps a kind of file (`image`, `video`, `audio`) to what its record holds: `full_workflow_snapshot` (the node, its settings and the whole workflow), `producing_node_only` (the node and its settings), or `no_provenance_recorded`. A kind left out records nothing. Without a `provenance` block, images, video and audio record a full workflow snapshot.
-- `default_failure_policy` is `fail_artifact_save` (the save fails when its record can't be written; this is the default) or `warn_and_continue` (the file is saved and a warning is logged).
+- `default_failure_policy` is `fail_artifact_save` (the save fails when its record can't be written; this is the default) or `warn_and_continue` (the file is saved and a warning is logged). It applies to every save that gets a record, unless the node saving the file asks for a policy of its own.
 
 The block is replaced as a whole: setting `per_artifact_type` replaces the whole table, and `provenance: null` removes a block inherited from a base project. Records go where the [`save_artifact_provenance`](situations.md#save_artifact_provenance) situation says, under the [`griptape-nodes-provenance`](directories.md) directory.
 
