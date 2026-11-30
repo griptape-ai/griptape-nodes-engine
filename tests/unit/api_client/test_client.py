@@ -4,11 +4,17 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
 
 import pytest
+import truststore
 
+from griptape_nodes.api_client import client as client_module
 from griptape_nodes.api_client.client import LARGE_PAYLOAD_WARNING_THRESHOLD, Client
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 class TestClientLargePayloadWarning:
@@ -51,3 +57,25 @@ class TestClientLargePayloadWarning:
         await client._send_message(message)
 
         client._websocket.send.assert_called_once_with(json.dumps(message))
+
+
+class TestClientTls:
+    @pytest.mark.asyncio
+    async def test_secure_connection_verifies_against_the_os_store(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The events connection trusts the OS store, so a CA in the macOS Keychain is honored."""
+        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+        monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+        connect_kwargs: dict[str, Any] = {}
+
+        async def no_connections() -> AsyncIterator[Any]:
+            return
+            yield
+
+        def fake_connect(_url: str, **kwargs: Any) -> AsyncIterator[Any]:
+            connect_kwargs.update(kwargs)
+            return no_connections()
+
+        monkeypatch.setattr(client_module, "connect", fake_connect)
+        await Client(api_key="test_key", url="wss://api.nodes.griptape.ai/ws")._manage_connection()
+
+        assert isinstance(connect_kwargs.get("ssl"), truststore.SSLContext)
