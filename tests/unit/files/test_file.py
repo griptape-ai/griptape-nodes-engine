@@ -9,6 +9,7 @@ import pytest
 from PIL import Image
 
 from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
+from griptape_nodes.common.project_templates.provenance_settings import ProvenanceFailurePolicy
 from griptape_nodes.files.drivers.static_server_file_driver import StaticServerFileDriver
 from griptape_nodes.files.file import (
     File,
@@ -31,6 +32,7 @@ from griptape_nodes.retained_mode.events.project_events import (
     MacroPath,
     PathResolutionFailureReason,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent
 
 HANDLE_REQUEST_PATH = "griptape_nodes.files.workflow_requests.GriptapeNodes.handle_request"
 AHANDLE_REQUEST_PATH = "griptape_nodes.files.workflow_requests.GriptapeNodes.ahandle_request"
@@ -1022,6 +1024,19 @@ class TestFileBuildFileMetadata:
 
         request = mock_handle.call_args.args[0]
         assert request.file_metadata is metadata
+
+    def test_provenance_passed_through_write_bytes(self) -> None:
+        provenance = ProvenanceContent(failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE)
+        success_result = WriteFileResultSuccess(
+            result_details="OK",
+            final_file_path="/workspace/output.txt",
+            bytes_written=5,
+        )
+        with patch(HANDLE_REQUEST_PATH, return_value=success_result) as mock_handle:
+            FileDestination("workspace/output.txt", provenance=provenance).write_bytes(b"hello")
+
+        request = mock_handle.call_args.args[0]
+        assert request.provenance is provenance
 
     def test_macro_path_metadata_passed_through_write_bytes(self) -> None:
         from griptape_nodes.retained_mode.events.os_events import WriteFileRequest
