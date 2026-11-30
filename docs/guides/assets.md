@@ -40,8 +40,7 @@ customize all of it.
 
 ## Thumbnail precision
 
-The engine selects its standard thumbnail backend at startup and logs the image provider variant
-at INFO level when it first creates the provider.
+The engine selects its standard thumbnail backend at startup and logs its name at INFO level.
 It uses OpenImageIO when installed and Pillow otherwise; selection remains fixed until restart.
 Install `griptape-nodes-engine[openimageio]` to enable OpenImageIO. App packaging is updated
 separately, so the app's dependency declaration determines whether the extra is installed.

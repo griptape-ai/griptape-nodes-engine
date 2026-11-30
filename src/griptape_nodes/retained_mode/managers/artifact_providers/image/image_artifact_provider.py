@@ -20,11 +20,9 @@ from griptape_nodes.retained_mode.managers.artifact_providers.base_artifact_prov
 )
 
 if TYPE_CHECKING:
-    from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.managers.artifact_providers.base_artifact_preview_generator import (
         BaseArtifactPreviewGenerator,
     )
-    from griptape_nodes.retained_mode.managers.artifact_providers.provider_registry import ProviderRegistry
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 logger = logging.getLogger("griptape_nodes")
@@ -52,16 +50,7 @@ class ImageArtifactMetadata(BaseArtifactMetadata):
 class ImageArtifactProvider(BaseArtifactProvider):
     """Provider for image artifacts using Pillow for standard thumbnails and source metadata."""
 
-    def __init__(self, registry: ProviderRegistry, engine: Engine | None = None) -> None:
-        """Initialize the image artifact provider.
-
-        Args:
-            registry: The ProviderRegistry that manages this provider
-            engine: The engine this provider belongs to
-        """
-        super().__init__(registry, engine)
-        logger.info("Loaded Image artifact provider: Pillow")
-
+    standard_thumbnail_backend: ClassVar[str] = "Pillow"
 
     @classmethod
     def get_friendly_name(cls) -> str:

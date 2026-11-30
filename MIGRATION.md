@@ -15,9 +15,8 @@ These modules live under `griptape_nodes.retained_mode.managers.artifact_provide
 The generator's friendly name remains "Standard Thumbnail Generation", so existing preview
 settings keep the same configuration key. OpenImageIO is optional: install
 `griptape-nodes-engine[openimageio]` to prefer it, or use a plain engine installation for Pillow.
-The engine logs the image provider variant when it first creates the provider. Pillow retains its
-existing format and 16-bit colour decoding limitations; PNG metadata injection still preserves
-encoded pixels.
+The engine logs the selected backend at startup. Pillow retains its existing format and
+16-bit colour decoding limitations; PNG metadata injection still preserves encoded pixels.
 
 ## Flow and node context belongs to the caller
 

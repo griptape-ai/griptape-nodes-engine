@@ -27,7 +27,9 @@ def test_startup_registers_image_provider_and_generates_preview(tmp_path: Path, 
     script = """
 import asyncio
 import importlib.abc
+import logging
 import sys
+from io import StringIO
 from pathlib import Path
 from PIL import Image
 
@@ -46,7 +48,20 @@ from griptape_nodes.retained_mode.events.artifact_events import ListArtifactProv
 
 async def main():
     engine = Engine()
+    messages = StringIO()
+    logger = logging.getLogger("griptape_nodes")
+    logger.setLevel(logging.INFO)
+    logger.addHandler(logging.StreamHandler(messages))
+
+    def backend_messages():
+        return [
+            line for line in messages.getvalue().splitlines()
+            if line.startswith(("Standard thumbnail backend:", "Loaded Image artifact provider:"))
+        ]
+
     await engine.artifact_manager.on_app_initialization_complete(AppInitializationComplete())
+    expected_messages = [f"Standard thumbnail backend: {sys.argv[2]}"]
+    assert backend_messages() == expected_messages, messages.getvalue()
     result = await engine.ahandle_request(ListArtifactProvidersRequest())
     assert isinstance(result, ListArtifactProvidersResultSuccess), result
     assert result.friendly_names.count("Image") == 1
@@ -81,6 +96,7 @@ async def main():
         pass
     else:
         raise AssertionError("Corrupt source unexpectedly succeeded")
+    assert backend_messages() == expected_messages, messages.getvalue()
 
 asyncio.run(main())
 """
@@ -94,7 +110,7 @@ asyncio.run(main())
 
 
 def test_broken_openimageio_import_is_not_hidden_by_fallback(tmp_path: Path) -> None:
-    """An installed backend loader failure surfaces at registration."""
+    """An installed backend failure surfaces when the engine imports it."""
     package = tmp_path / "OpenImageIO.py"
     package.write_text("raise ImportError('native library failed to load')\n", encoding="utf-8")
     env = os.environ.copy()

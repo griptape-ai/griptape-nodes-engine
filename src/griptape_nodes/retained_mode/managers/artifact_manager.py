@@ -448,7 +448,8 @@ class ArtifactManager(EngineScoped):
         # Register default providers (order matters: Image, Video, Audio)
         # Generator settings are now registered automatically via _register_provider_settings()
         failures = []
-        for provider_class in [get_image_artifact_provider_class(), VideoArtifactProvider, AudioArtifactProvider]:
+        image_provider_class = get_image_artifact_provider_class()
+        for provider_class in [image_provider_class, VideoArtifactProvider, AudioArtifactProvider]:
             request = RegisterArtifactProviderRequest(provider_class=provider_class)
             result = self.on_handle_register_artifact_provider_request(request)
             if isinstance(result, RegisterArtifactProviderResultFailure):
@@ -462,6 +463,8 @@ class ArtifactManager(EngineScoped):
                 f"Failed due to: {failure_details}"
             )
             raise RuntimeError(error_message)
+
+        logger.info("Standard thumbnail backend: %s", image_provider_class.standard_thumbnail_backend)
 
     @handles(GeneratePreviewRequest)
     async def on_handle_generate_preview_request(  # noqa: PLR0911, C901, PLR0912, PLR0915
