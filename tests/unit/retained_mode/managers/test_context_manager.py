@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import tempfile
 import uuid
 from collections.abc import Generator, Iterator
 from contextlib import contextmanager
@@ -13,7 +12,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from griptape_nodes.common.macro_parser import ParsedMacro
-from griptape_nodes.exe_types.core_types import BaseNodeElement, Parameter, ParameterMode
+from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_types import BaseNode, DataNode
 from griptape_nodes.node_library.library_registry import LibraryMetadata, LibraryRegistry, LibrarySchema, NodeMetadata
@@ -34,7 +33,7 @@ from griptape_nodes.retained_mode.events.project_events import (
     GetPathForMacroResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.context_manager import ContextManager
-from tests.workflow_context import empty_workflow_registry
+from tests.workflow_context import bind, empty_workflow_registry, the_open_workflow
 
 
 def _file_path(context_manager: ContextManager) -> str | None:
@@ -85,90 +84,96 @@ class TestPushWorkflow:
         finally:
             context_manager.pop_workflow()
 
-    def test_push_workflow_with_file_path_inside_workspace(self, engine: Engine) -> None:
+    def test_push_workflow_with_file_path_inside_workspace(self, engine: Engine, tmp_path: Path) -> None:
         """file_path inside workspace produces a workspace-relative registry key."""
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir)
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
+        workspace = tmp_path
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            workflow_file = workspace / "subdir" / "my_flow.py"
+            workflow_file.parent.mkdir()
+            workflow_file.write_text("# stub")
+            result = context_manager.push_workflow(file_path=str(workflow_file))
             try:
-                workflow_file = workspace / "subdir" / "my_flow.py"
-                workflow_file.parent.mkdir()
-                workflow_file.write_text("# stub")
-                result = context_manager.push_workflow(file_path=str(workflow_file))
-                try:
-                    assert result == "subdir/my_flow"
-                    assert context_manager.get_current_workflow_name() == "subdir/my_flow"
-                finally:
-                    context_manager.pop_workflow()
+                assert result == "subdir/my_flow"
+                assert context_manager.get_current_workflow_name() == "subdir/my_flow"
             finally:
-                config_manager.workspace_path = original
+                context_manager.pop_workflow()
+        finally:
+            config_manager.workspace_path = original
 
-    def test_push_workflow_with_file_path_outside_workspace(self, engine: Engine) -> None:
+    def test_push_workflow_with_file_path_outside_workspace(self, engine: Engine, tmp_path: Path) -> None:
         """file_path outside workspace uses the absolute path as the registry key."""
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as workspace_dir, tempfile.TemporaryDirectory() as other_dir:
-            workspace = Path(workspace_dir)
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
+        workspace_dir = tmp_path / "workspace_dir"
+        workspace_dir.mkdir()
+        other_dir = tmp_path / "other_dir"
+        other_dir.mkdir()
+        workspace = workspace_dir
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            workflow_file = other_dir / "my_flow.py"
+            workflow_file.write_text("# stub")
+            result = context_manager.push_workflow(file_path=str(workflow_file))
             try:
-                workflow_file = Path(other_dir) / "my_flow.py"
-                workflow_file.write_text("# stub")
-                result = context_manager.push_workflow(file_path=str(workflow_file))
-                try:
-                    expected = (Path(other_dir) / "my_flow").as_posix()
-                    assert result == expected
-                    assert context_manager.get_current_workflow_name() == expected
-                finally:
-                    context_manager.pop_workflow()
+                expected = (other_dir / "my_flow").as_posix()
+                assert result == expected
+                assert context_manager.get_current_workflow_name() == expected
             finally:
-                config_manager.workspace_path = original
+                context_manager.pop_workflow()
+        finally:
+            config_manager.workspace_path = original
 
-    def test_push_workflow_by_file_registers_it_unlisted(self, engine: Engine) -> None:
+    def test_push_workflow_by_file_registers_it_unlisted(self, engine: Engine, tmp_path: Path) -> None:
         """Opening a file the registry does not know registers it, without adding it to the workflow list."""
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as workspace_dir, tempfile.TemporaryDirectory() as other_dir:
-            original = config_manager.workspace_path
-            config_manager.workspace_path = Path(workspace_dir)
+        workspace_dir = tmp_path / "workspace_dir"
+        workspace_dir.mkdir()
+        other_dir = tmp_path / "other_dir"
+        other_dir.mkdir()
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace_dir
+        try:
+            workflow_file = other_dir / "my_flow.py"
+            workflow_file.write_text("# stub")
+            name = context_manager.push_workflow(file_path=str(workflow_file))
             try:
-                workflow_file = Path(other_dir) / "my_flow.py"
-                workflow_file.write_text("# stub")
-                name = context_manager.push_workflow(file_path=str(workflow_file))
-                try:
-                    workflow = engine.workflow_registry.find_by_path(workflow_file)
-                    assert workflow is not None
-                    assert workflow.workflow_id == context_manager.get_current_workflow_id()
-                    assert workflow.listed is False
-                    assert name not in engine.workflow_registry.list_workflows()
-                finally:
-                    context_manager.pop_workflow()
+                workflow = engine.workflow_registry.find_by_path(workflow_file)
+                assert workflow is not None
+                assert workflow.workflow_id == context_manager.get_current_workflow_id()
+                assert workflow.listed is False
+                assert name not in engine.workflow_registry.list_workflows()
             finally:
-                config_manager.workspace_path = original
+                context_manager.pop_workflow()
+        finally:
+            config_manager.workspace_path = original
 
-    def test_push_workflow_by_a_missing_file_opens_an_unsaved_workflow_in_its_folder(self, engine: Engine) -> None:
+    def test_push_workflow_by_a_missing_file_opens_an_unsaved_workflow_in_its_folder(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
         """A path with no file behind it opens as an unsaved workflow whose folder is the path's."""
         context_manager = engine.context_manager
 
-        with tempfile.TemporaryDirectory() as other_dir:
-            workflow_file = Path(other_dir).resolve() / "not_written_yet.py"
-            context_manager.push_workflow(file_path=str(workflow_file))
-            try:
-                workflow = context_manager.get_current_workflow()
-                assert not workflow.is_saved
-                assert workflow.metadata.name == "not_written_yet"
-                assert _file_path(context_manager) is None
-                assert context_manager.get_current_workflow().working_directory == str(workflow_file.parent)
-            finally:
-                context_manager.pop_workflow()
+        workflow_file = tmp_path / "not_written_yet.py"
+        context_manager.push_workflow(file_path=str(workflow_file))
+        try:
+            workflow = context_manager.get_current_workflow()
+            assert not workflow.is_saved
+            assert workflow.metadata.name == "not_written_yet"
+            assert _file_path(context_manager) is None
+            assert context_manager.get_current_workflow().working_directory == str(workflow_file.parent)
+        finally:
+            context_manager.pop_workflow()
 
-    def test_push_workflow_retains_file_path_independent_of_workspace(self, engine: Engine) -> None:
+    def test_push_workflow_retains_file_path_independent_of_workspace(self, engine: Engine, tmp_path: Path) -> None:
         """The pushed file path is retained verbatim and does NOT move with the workspace.
 
         Regression guard: the registry key is derived against whatever workspace is active at
@@ -178,22 +183,25 @@ class TestPushWorkflow:
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as workspace_dir, tempfile.TemporaryDirectory() as other_dir:
-            original = config_manager.workspace_path
-            config_manager.workspace_path = Path(workspace_dir)
-            try:
-                workflow_file = Path(other_dir) / "my_flow.py"
-                workflow_file.write_text("# stub")
-                context_manager.push_workflow(file_path=str(workflow_file))
+        workspace_dir = tmp_path / "workspace_dir"
+        workspace_dir.mkdir()
+        other_dir = tmp_path / "other_dir"
+        other_dir.mkdir()
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace_dir
+        try:
+            workflow_file = other_dir / "my_flow.py"
+            workflow_file.write_text("# stub")
+            context_manager.push_workflow(file_path=str(workflow_file))
 
-                assert _file_path(context_manager) == str(workflow_file)
+            assert _file_path(context_manager) == str(workflow_file)
 
-                # Simulate a project switch: the workspace moves under the open workflow.
-                config_manager.workspace_path = Path(other_dir)
-                assert _file_path(context_manager) == str(workflow_file)
-            finally:
-                config_manager.workspace_path = original
-                context_manager.pop_workflow()
+            # Simulate a project switch: the workspace moves under the open workflow.
+            config_manager.workspace_path = other_dir
+            assert _file_path(context_manager) == str(workflow_file)
+        finally:
+            config_manager.workspace_path = original
+            context_manager.pop_workflow()
 
     def test_push_workflow_by_name_captures_path_while_key_is_valid(self, engine: Engine) -> None:
         """Entering by key resolves the path immediately, not lazily at read time.
@@ -210,7 +218,7 @@ class TestPushWorkflow:
         finally:
             context_manager.pop_workflow()
 
-    def test_push_workflow_by_name_resolves_registered_path_and_keeps_it(self, engine: Engine) -> None:
+    def test_push_workflow_by_name_resolves_registered_path_and_keeps_it(self, engine: Engine, tmp_path: Path) -> None:
         """A registered workflow entered by key gets its complete path cached, and keeps it.
 
         This is the branch the interactive open-workflow flow takes for every already-saved
@@ -222,40 +230,43 @@ class TestPushWorkflow:
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as workspace_dir, tempfile.TemporaryDirectory() as other_dir:
-            workspace = Path(workspace_dir)
-            workflow_file = workspace / "subdir" / "my_flow.py"
-            workflow_file.parent.mkdir()
-            # Workflow.from_disk verifies the file exists; a stub is enough here.
-            workflow_file.write_text("# stub")
-            metadata = WorkflowMetadata(
-                name="my_flow",
-                schema_version=WorkflowMetadata.LATEST_SCHEMA_VERSION,
-                engine_version_created_with="test",
-                node_libraries_referenced=[],
-                creation_date=datetime.now(UTC),
-            )
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                with empty_workflow_registry(engine):
-                    # Registered workspace-RELATIVE, so resolving the key genuinely depends on
-                    # which workspace is active.
-                    engine.workflow_registry.generate_new_workflow(
-                        registry_key="subdir/my_flow", metadata=metadata, file_path="subdir/my_flow.py"
-                    )
-                    context_manager.push_workflow(workflow_name="subdir/my_flow")
-                    try:
-                        expected = str(workflow_file.resolve())
-                        assert _file_path(context_manager) == expected
+        workspace_dir = tmp_path / "workspace_dir"
+        workspace_dir.mkdir()
+        other_dir = tmp_path / "other_dir"
+        other_dir.mkdir()
+        workspace = workspace_dir
+        workflow_file = workspace / "subdir" / "my_flow.py"
+        workflow_file.parent.mkdir()
+        # Workflow.from_disk verifies the file exists; a stub is enough here.
+        workflow_file.write_text("# stub")
+        metadata = WorkflowMetadata(
+            name="my_flow",
+            schema_version=WorkflowMetadata.LATEST_SCHEMA_VERSION,
+            engine_version_created_with="test",
+            node_libraries_referenced=[],
+            creation_date=datetime.now(UTC),
+        )
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            with empty_workflow_registry(engine):
+                # Registered workspace-RELATIVE, so resolving the key genuinely depends on
+                # which workspace is active.
+                engine.workflow_registry.generate_new_workflow(
+                    registry_key="subdir/my_flow", metadata=metadata, file_path="subdir/my_flow.py"
+                )
+                context_manager.push_workflow(workflow_name="subdir/my_flow")
+                try:
+                    expected = str(workflow_file.resolve())
+                    assert _file_path(context_manager) == expected
 
-                        # Simulate a project switch: the key is now meaningless, the path is not.
-                        config_manager.workspace_path = Path(other_dir)
-                        assert _file_path(context_manager) == expected
-                    finally:
-                        context_manager.pop_workflow()
-            finally:
-                config_manager.workspace_path = original
+                    # Simulate a project switch: the key is now meaningless, the path is not.
+                    config_manager.workspace_path = other_dir
+                    assert _file_path(context_manager) == expected
+                finally:
+                    context_manager.pop_workflow()
+        finally:
+            config_manager.workspace_path = original
 
     def test_push_workflow_raises_when_both_provided(self, engine: Engine) -> None:
         """Raises ValueError when both workflow_name and file_path are given."""
@@ -271,22 +282,21 @@ class TestPushWorkflow:
         with pytest.raises(ValueError, match="must be provided"):
             context_manager.push_workflow()
 
-    def test_push_workflow_strips_extension(self, engine: Engine) -> None:
+    def test_push_workflow_strips_extension(self, engine: Engine, tmp_path: Path) -> None:
         """Registry key derived from file_path has no file extension."""
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir)
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                workflow_file = workspace / "my_workflow.py"
-                workflow_file.write_text("# stub")
-                result = context_manager.push_workflow(file_path=str(workflow_file))
-                context_manager.pop_workflow()
-            finally:
-                config_manager.workspace_path = original
+        workspace = tmp_path
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            workflow_file = workspace / "my_workflow.py"
+            workflow_file.write_text("# stub")
+            result = context_manager.push_workflow(file_path=str(workflow_file))
+            context_manager.pop_workflow()
+        finally:
+            config_manager.workspace_path = original
 
         assert result == "my_workflow"
         assert "." not in result
@@ -303,40 +313,40 @@ class TestWorkflowWorkingDirectory:
     """
 
     def _resolve_outputs(self, engine: Engine) -> Path:
-        """Resolve `{workflow_dir?:/}outputs/img.png` the way a saving node would."""
-        result = engine.handle_request(
+        """Resolve `{workflow_dir?:/}outputs/img.png` the way a saving node would, in its workflow."""
+        result = engine.current_workflow().handle_request(
             GetPathForMacroRequest(parsed_macro=ParsedMacro("{workflow_dir?:/}outputs/img.png"), variables={})
         )
         assert isinstance(result, GetPathForMacroResultSuccess)
         return result.absolute_path
 
-    def test_unsaved_workflow_outputs_land_in_the_supplied_folder(self, engine: Engine) -> None:
+    def test_unsaved_workflow_outputs_land_in_the_supplied_folder(self, engine: Engine, tmp_path: Path) -> None:
         """The whole point: an unsaved workflow's outputs resolve under the folder it was created in."""
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir).resolve()
-            browsed = workspace / "shots" / "sh010"
-            browsed.mkdir(parents=True)
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                result = engine.handle_request(
-                    SetWorkflowContextRequest(display_name="Untitled", working_directory=str(browsed))
-                )
-                assert isinstance(result, SetWorkflowContextSuccess)
-                # The folder is NOT the registry key: the workflow is still unsaved.
-                assert result.workflow_name.startswith(engine.workflow_registry.UNSAVED_KEY_PREFIX)
-                assert _file_path(context_manager) is None
+        workspace = tmp_path
+        browsed = workspace / "shots" / "sh010"
+        browsed.mkdir(parents=True)
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            result = engine.handle_request(
+                SetWorkflowContextRequest(display_name="Untitled", working_directory=str(browsed))
+            )
+            assert isinstance(result, SetWorkflowContextSuccess)
+            bind(the_open_workflow(engine))
+            # The folder is NOT the registry key: the workflow is still unsaved.
+            assert result.workflow_name.startswith(engine.workflow_registry.UNSAVED_KEY_PREFIX)
+            assert _file_path(context_manager) is None
 
-                assert self._resolve_outputs(engine) == browsed / "outputs" / "img.png"
-            finally:
-                config_manager.workspace_path = original
-                while context_manager.has_current_workflow():
-                    context_manager.pop_workflow()
+            assert self._resolve_outputs(engine) == browsed / "outputs" / "img.png"
+        finally:
+            config_manager.workspace_path = original
+            while context_manager.has_current_workflow():
+                context_manager.pop_workflow()
 
-    def test_omitting_the_folder_keeps_the_workspace_root_fallback(self, engine: Engine) -> None:
+    def test_omitting_the_folder_keeps_the_workspace_root_fallback(self, engine: Engine, tmp_path: Path) -> None:
         """The field is optional, so the pre-existing behavior has to survive untouched.
 
         Only one of the places the editor creates a workflow has a folder to offer; the others
@@ -345,22 +355,24 @@ class TestWorkflowWorkingDirectory:
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir).resolve()
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                result = engine.handle_request(SetWorkflowContextRequest(display_name="Untitled"))
-                assert isinstance(result, SetWorkflowContextSuccess)
-                assert context_manager.get_current_workflow().working_directory is None
+        workspace = tmp_path
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            result = engine.handle_request(SetWorkflowContextRequest(display_name="Untitled"))
+            assert isinstance(result, SetWorkflowContextSuccess)
+            bind(the_open_workflow(engine))
+            assert context_manager.get_current_workflow().working_directory is None
 
-                assert self._resolve_outputs(engine) == workspace / "outputs" / "img.png"
-            finally:
-                config_manager.workspace_path = original
-                while context_manager.has_current_workflow():
-                    context_manager.pop_workflow()
+            assert self._resolve_outputs(engine) == workspace / "outputs" / "img.png"
+        finally:
+            config_manager.workspace_path = original
+            while context_manager.has_current_workflow():
+                context_manager.pop_workflow()
 
-    def test_omitting_the_folder_does_not_warn(self, engine: Engine, caplog: pytest.LogCaptureFixture) -> None:
+    def test_omitting_the_folder_does_not_warn(
+        self, engine: Engine, caplog: pytest.LogCaptureFixture, tmp_path: Path
+    ) -> None:
         """A workflow nobody named a folder for still answers `workflow_dir`, so nothing degrades.
 
         The folder its first save would default to is a prediction rather than a fact, but it is
@@ -370,26 +382,26 @@ class TestWorkflowWorkingDirectory:
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir).resolve()
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                result = engine.handle_request(SetWorkflowContextRequest(display_name="Untitled"))
-                assert isinstance(result, SetWorkflowContextSuccess)
+        workspace = tmp_path
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            result = engine.handle_request(SetWorkflowContextRequest(display_name="Untitled"))
+            assert isinstance(result, SetWorkflowContextSuccess)
+            bind(the_open_workflow(engine))
 
-                with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
-                    resolved = self._resolve_outputs(engine)
+            with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+                resolved = self._resolve_outputs(engine)
 
-                assert resolved == workspace / "outputs" / "img.png"
-                warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-                assert not warnings, f"Expected no degradation warnings but got: {[r.getMessage() for r in warnings]}"
-            finally:
-                config_manager.workspace_path = original
-                while context_manager.has_current_workflow():
-                    context_manager.pop_workflow()
+            assert resolved == workspace / "outputs" / "img.png"
+            warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+            assert not warnings, f"Expected no degradation warnings but got: {[r.getMessage() for r in warnings]}"
+        finally:
+            config_manager.workspace_path = original
+            while context_manager.has_current_workflow():
+                context_manager.pop_workflow()
 
-    def test_required_workflow_dir_resolves_without_a_folder(self, engine: Engine) -> None:
+    def test_required_workflow_dir_resolves_without_a_folder(self, engine: Engine, tmp_path: Path) -> None:
         """`{workflow_dir}` with no `?` resolves too, rather than failing the whole request.
 
         A macro that names the directory outright has no degraded form to fall back to, so a
@@ -398,26 +410,26 @@ class TestWorkflowWorkingDirectory:
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir).resolve()
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                result = engine.handle_request(SetWorkflowContextRequest(display_name="Untitled"))
-                assert isinstance(result, SetWorkflowContextSuccess)
+        workspace = tmp_path
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            result = engine.handle_request(SetWorkflowContextRequest(display_name="Untitled"))
+            assert isinstance(result, SetWorkflowContextSuccess)
+            bind(the_open_workflow(engine))
 
-                resolved = engine.handle_request(
-                    GetPathForMacroRequest(parsed_macro=ParsedMacro("{workflow_dir}/notes.txt"), variables={})
-                )
+            resolved = engine.current_workflow().handle_request(
+                GetPathForMacroRequest(parsed_macro=ParsedMacro("{workflow_dir}/notes.txt"), variables={})
+            )
 
-                assert isinstance(resolved, GetPathForMacroResultSuccess)
-                assert resolved.absolute_path == workspace / "notes.txt"
-            finally:
-                config_manager.workspace_path = original
-                while context_manager.has_current_workflow():
-                    context_manager.pop_workflow()
+            assert isinstance(resolved, GetPathForMacroResultSuccess)
+            assert resolved.absolute_path == workspace / "notes.txt"
+        finally:
+            config_manager.workspace_path = original
+            while context_manager.has_current_workflow():
+                context_manager.pop_workflow()
 
-    def test_relative_folder_is_anchored_to_the_workspace(self, engine: Engine) -> None:
+    def test_relative_folder_is_anchored_to_the_workspace(self, engine: Engine, tmp_path: Path) -> None:
         """A relative folder resolves against the workspace, not the process working directory.
 
         The path a caller holds is often built from the project base directory, which sits a
@@ -427,25 +439,25 @@ class TestWorkflowWorkingDirectory:
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir).resolve()
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                result = engine.handle_request(
-                    SetWorkflowContextRequest(display_name="Untitled", working_directory="shots/sh020")
-                )
-                assert isinstance(result, SetWorkflowContextSuccess)
+        workspace = tmp_path
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            result = engine.handle_request(
+                SetWorkflowContextRequest(display_name="Untitled", working_directory="shots/sh020")
+            )
+            assert isinstance(result, SetWorkflowContextSuccess)
+            bind(the_open_workflow(engine))
 
-                expected = workspace / "shots" / "sh020"
-                assert context_manager.get_current_workflow().working_directory == str(expected)
-                assert self._resolve_outputs(engine) == expected / "outputs" / "img.png"
-            finally:
-                config_manager.workspace_path = original
-                while context_manager.has_current_workflow():
-                    context_manager.pop_workflow()
+            expected = workspace / "shots" / "sh020"
+            assert context_manager.get_current_workflow().working_directory == str(expected)
+            assert self._resolve_outputs(engine) == expected / "outputs" / "img.png"
+        finally:
+            config_manager.workspace_path = original
+            while context_manager.has_current_workflow():
+                context_manager.pop_workflow()
 
-    def test_saved_location_wins_over_the_supplied_folder(self, engine: Engine) -> None:
+    def test_saved_location_wins_over_the_supplied_folder(self, engine: Engine, tmp_path: Path) -> None:
         """Saving elsewhere repoints `{workflow_dir}`; the creation folder does not linger.
 
         The folder is only an answer for a workflow with no file of its own. Once there is a
@@ -455,32 +467,32 @@ class TestWorkflowWorkingDirectory:
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir).resolve()
-            browsed = workspace / "shots" / "sh010"
-            browsed.mkdir(parents=True)
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                result = engine.handle_request(
-                    SetWorkflowContextRequest(display_name="Untitled", working_directory=str(browsed))
-                )
-                assert isinstance(result, SetWorkflowContextSuccess)
-                assert self._resolve_outputs(engine) == browsed / "outputs" / "img.png"
+        workspace = tmp_path
+        browsed = workspace / "shots" / "sh010"
+        browsed.mkdir(parents=True)
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            result = engine.handle_request(
+                SetWorkflowContextRequest(display_name="Untitled", working_directory=str(browsed))
+            )
+            assert isinstance(result, SetWorkflowContextSuccess)
+            bind(the_open_workflow(engine))
+            assert self._resolve_outputs(engine) == browsed / "outputs" / "img.png"
 
-                # What the save path does once the workflow gets a file.
-                saved_to = workspace / "elsewhere" / "my_flow.py"
-                saved_to.parent.mkdir()
-                saved_to.write_text("# stub")
-                engine.workflow_registry.set_file_path(context_manager.get_current_workflow(), saved_to)
+            # What the save path does once the workflow gets a file.
+            saved_to = workspace / "elsewhere" / "my_flow.py"
+            saved_to.parent.mkdir()
+            saved_to.write_text("# stub")
+            engine.workflow_registry.set_file_path(context_manager.get_current_workflow(), saved_to)
 
-                assert self._resolve_outputs(engine) == saved_to.parent / "outputs" / "img.png"
-            finally:
-                config_manager.workspace_path = original
-                while context_manager.has_current_workflow():
-                    context_manager.pop_workflow()
+            assert self._resolve_outputs(engine) == saved_to.parent / "outputs" / "img.png"
+        finally:
+            config_manager.workspace_path = original
+            while context_manager.has_current_workflow():
+                context_manager.pop_workflow()
 
-    def test_supplying_a_file_as_the_folder_is_refused(self, engine: Engine) -> None:
+    def test_supplying_a_file_as_the_folder_is_refused(self, engine: Engine, tmp_path: Path) -> None:
         """A file where a folder was meant fails loudly rather than writing beside the file.
 
         The value becomes the parent of everything the workflow writes, so accepting a file
@@ -490,26 +502,25 @@ class TestWorkflowWorkingDirectory:
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir)
-            not_a_folder = workspace / "notes.txt"
-            not_a_folder.write_text("not a folder")
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                result = engine.handle_request(
-                    SetWorkflowContextRequest(display_name="Untitled", working_directory=str(not_a_folder))
-                )
+        workspace = tmp_path
+        not_a_folder = workspace / "notes.txt"
+        not_a_folder.write_text("not a folder")
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            result = engine.handle_request(
+                SetWorkflowContextRequest(display_name="Untitled", working_directory=str(not_a_folder))
+            )
 
-                assert isinstance(result, SetWorkflowContextFailure)
-                # Rejected before the context was pushed, so there is nothing to unwind.
-                assert not context_manager.has_current_workflow()
-            finally:
-                config_manager.workspace_path = original
-                while context_manager.has_current_workflow():
-                    context_manager.pop_workflow()
+            assert isinstance(result, SetWorkflowContextFailure)
+            # Rejected before the context was pushed, so there is nothing to unwind.
+            assert not context_manager.has_current_workflow()
+        finally:
+            config_manager.workspace_path = original
+            while context_manager.has_current_workflow():
+                context_manager.pop_workflow()
 
-    def test_folder_need_not_exist_yet(self, engine: Engine) -> None:
+    def test_folder_need_not_exist_yet(self, engine: Engine, tmp_path: Path) -> None:
         """A folder that has not been created yet is accepted.
 
         Project directories are created on demand at write time, so requiring the folder to
@@ -518,25 +529,25 @@ class TestWorkflowWorkingDirectory:
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir).resolve()
-            not_yet = workspace / "shots" / "sh030"
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                result = engine.handle_request(
-                    SetWorkflowContextRequest(display_name="Untitled", working_directory=str(not_yet))
-                )
+        workspace = tmp_path
+        not_yet = workspace / "shots" / "sh030"
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            result = engine.handle_request(
+                SetWorkflowContextRequest(display_name="Untitled", working_directory=str(not_yet))
+            )
 
-                assert isinstance(result, SetWorkflowContextSuccess)
-                assert self._resolve_outputs(engine) == not_yet / "outputs" / "img.png"
-            finally:
-                config_manager.workspace_path = original
-                while context_manager.has_current_workflow():
-                    context_manager.pop_workflow()
+            assert isinstance(result, SetWorkflowContextSuccess)
+            bind(the_open_workflow(engine))
+            assert self._resolve_outputs(engine) == not_yet / "outputs" / "img.png"
+        finally:
+            config_manager.workspace_path = original
+            while context_manager.has_current_workflow():
+                context_manager.pop_workflow()
 
     def test_folder_silences_the_unresolved_workflow_dir_warning(
-        self, engine: Engine, caplog: pytest.LogCaptureFixture
+        self, engine: Engine, caplog: pytest.LogCaptureFixture, tmp_path: Path
     ) -> None:
         """With a folder to answer with, `{workflow_dir?:/}` no longer degrades.
 
@@ -547,27 +558,27 @@ class TestWorkflowWorkingDirectory:
         context_manager = engine.context_manager
         config_manager = engine.config_manager
 
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            workspace = Path(tmp_dir)
-            browsed = workspace / "shots" / "sh010"
-            browsed.mkdir(parents=True)
-            original = config_manager.workspace_path
-            config_manager.workspace_path = workspace
-            try:
-                result = engine.handle_request(
-                    SetWorkflowContextRequest(display_name="Untitled", working_directory=str(browsed))
-                )
-                assert isinstance(result, SetWorkflowContextSuccess)
+        workspace = tmp_path
+        browsed = workspace / "shots" / "sh010"
+        browsed.mkdir(parents=True)
+        original = config_manager.workspace_path
+        config_manager.workspace_path = workspace
+        try:
+            result = engine.handle_request(
+                SetWorkflowContextRequest(display_name="Untitled", working_directory=str(browsed))
+            )
+            assert isinstance(result, SetWorkflowContextSuccess)
+            bind(the_open_workflow(engine))
 
-                with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
-                    self._resolve_outputs(engine)
+            with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+                self._resolve_outputs(engine)
 
-                warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-                assert not warnings, f"Expected no degradation warnings but got: {[r.getMessage() for r in warnings]}"
-            finally:
-                config_manager.workspace_path = original
-                while context_manager.has_current_workflow():
-                    context_manager.pop_workflow()
+            warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+            assert not warnings, f"Expected no degradation warnings but got: {[r.getMessage() for r in warnings]}"
+        finally:
+            config_manager.workspace_path = original
+            while context_manager.has_current_workflow():
+                context_manager.pop_workflow()
 
 
 class TestUnsavedWorkflowNames:
@@ -735,6 +746,7 @@ class TestEnsureWorkflowAndFlowRequest:
         )
 
         assert isinstance(result, EnsureWorkflowAndFlowResultSuccess)
+        bind(the_open_workflow(engine))
         assert result.workflow_name.startswith(engine.workflow_registry.UNSAVED_KEY_PREFIX)
         assert result.workflow_id == context_manager.get_current_workflow_id()
         assert context_manager.get_current_workflow().metadata.name == "my_workflow"
@@ -760,9 +772,12 @@ class TestEnsureWorkflowAndFlowRequest:
             EnsureWorkflowAndFlowRequest(display_name="scratch", flow_name="canvas")
         )
         assert isinstance(first, EnsureWorkflowAndFlowResultSuccess)
+        assert first.workflow_id is not None
 
         # Calling again with different names should be a no-op: existing context wins.
-        second = engine.handle_request(EnsureWorkflowAndFlowRequest(workflow_name="ignored", flow_name="also_ignored"))
+        second = engine.open_workflows.get(first.workflow_id).handle_request(
+            EnsureWorkflowAndFlowRequest(workflow_name="ignored", flow_name="also_ignored")
+        )
 
         assert isinstance(second, EnsureWorkflowAndFlowResultSuccess)
         assert second.workflow_name == first.workflow_name
@@ -851,7 +866,7 @@ class TestRunningANodeForAnotherEngineProcess:
     """An orchestrator and a worker are separate engines: each gives the files it scans ids of its own."""
 
     def test_the_worker_takes_the_orchestrators_id_for_the_file_and_runs_the_node_in_it(self, tmp_path: Path) -> None:
-        workspace = tmp_path.resolve() / "workspace"
+        workspace = tmp_path / "workspace"
         workflow_file = workspace / "shot.py"
         workflow_file.parent.mkdir()
         workflow_file.write_text(
@@ -906,9 +921,9 @@ class TestRunningANodeForAnotherEngineProcess:
         self, tmp_path: Path
     ) -> None:
         """The scan does not find a file outside the workspace, but the worker still runs that workflow's nodes."""
-        workspace = tmp_path.resolve() / "workspace"
+        workspace = tmp_path / "workspace"
         workspace.mkdir()
-        workflow_file = tmp_path.resolve() / "elsewhere" / "shot.py"
+        workflow_file = tmp_path / "elsewhere" / "shot.py"
         workflow_file.parent.mkdir()
         workflow_file.write_text("print('body')\n", encoding="utf-8")
         worker = Engine()
@@ -923,21 +938,17 @@ class TestRunningANodeForAnotherEngineProcess:
 WAIT_SECONDS = 5
 
 
-class FlowStackFixtures:
-    """Fixtures that build ParentFlow with two children, FA and FB, and ParentFlow as the shared current flow."""
+class FlowContextFixtures:
+    """Fixtures that build top-level ParentFlow with two children, FA and FB."""
 
     @pytest.fixture
     def flows(self, engine: Engine) -> Generator[dict[str, ControlFlow]]:
         engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
-        engine.context_manager.push_workflow("flow_stack_wf")
-        result = engine.handle_request(
-            CreateFlowRequest(parent_flow_name=None, flow_name="ParentFlow", set_as_new_context=True)
-        )
+        engine.context_manager.push_workflow("flow_context_wf")
+        result = engine.handle_request(CreateFlowRequest(parent_flow_name=None, flow_name="ParentFlow"))
         assert isinstance(result, CreateFlowResultSuccess)
         for name in ("FA", "FB"):
-            child = engine.handle_request(
-                CreateFlowRequest(parent_flow_name="ParentFlow", flow_name=name, set_as_new_context=False)
-            )
+            child = engine.handle_request(CreateFlowRequest(parent_flow_name="ParentFlow", flow_name=name))
             assert isinstance(child, CreateFlowResultSuccess)
         created: dict[str, ControlFlow] = {}
         for name in ("ParentFlow", "FA", "FB"):
@@ -947,158 +958,89 @@ class FlowStackFixtures:
         yield created
         engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
 
-    def shared_stack_names(self, engine: Engine) -> list[str]:
-        workflow_stack = engine.context_manager._current_context()
-        return [flow_state._flow.name for flow_state in workflow_stack._flow_stack]
+    @pytest.fixture
+    def node(self, flows: dict[str, ControlFlow]) -> BaseNode:
+        node = Mock(spec=BaseNode)
+        node.name = "NodeInFA"
+        flows["FA"].nodes[node.name] = node
+        return node
 
 
-class TestTaskLocalFlowStack(FlowStackFixtures):
-    """Tests for ContextManager.task_local_flow_stack."""
+class TestFlowAndNodeBlocks(FlowContextFixtures):
+    def test_outside_any_block_the_current_flow_is_the_top_level_flow(
+        self, engine: Engine, flows: dict[str, ControlFlow]
+    ) -> None:
+        assert engine.context_manager.get_current_flow() is flows["ParentFlow"]
 
-    def test_snapshot_keeps_the_existing_flows_visible(self, engine: Engine, flows: dict[str, ControlFlow]) -> None:
-        with engine.current_workflow().context.task_local_flow_stack():
-            assert engine.context_manager.get_current_flow() is flows["ParentFlow"]
-
-    def test_pushes_and_pops_leave_the_shared_stack_untouched(
+    def test_a_flow_block_makes_its_flow_current_until_it_ends(
         self, engine: Engine, flows: dict[str, ControlFlow]
     ) -> None:
         context_manager = engine.context_manager
-        before = self.shared_stack_names(engine)
-
-        with engine.current_workflow().context.task_local_flow_stack():
-            context_manager.push_flow(flows["FA"])
+        with context_manager.flow("FA"):
             assert context_manager.get_current_flow() is flows["FA"]
-            assert self.shared_stack_names(engine) == before
-            assert context_manager.pop_flow() is flows["FA"]
-            assert context_manager.pop_flow() is flows["ParentFlow"]
-            assert not context_manager.has_current_flow()
-            with pytest.raises(context_manager.EmptyStackError):
-                context_manager.pop_flow()
-
-        assert self.shared_stack_names(engine) == before
+            with context_manager.flow(flows["FB"]):
+                assert context_manager.get_current_flow() is flows["FB"]
+            assert context_manager.get_current_flow() is flows["FA"]
         assert context_manager.get_current_flow() is flows["ParentFlow"]
 
-    def test_task_local_stack_is_invisible_outside_the_block(
-        self, engine: Engine, flows: dict[str, ControlFlow]
+    def test_a_node_block_makes_its_node_current_and_a_flow_block_inside_it_has_none(
+        self, engine: Engine, flows: dict[str, ControlFlow], node: BaseNode
     ) -> None:
         context_manager = engine.context_manager
-
-        with engine.current_workflow().context.task_local_flow_stack():
-            context_manager.push_flow(flows["FA"])
-
-        assert context_manager.get_current_flow() is flows["ParentFlow"]
-
-    def test_node_stacks_are_not_shared_with_the_shared_stack(
-        self, engine: Engine, flows: dict[str, ControlFlow]
-    ) -> None:
-        context_manager = engine.context_manager
-        node = Mock(spec=BaseNode)
-        node.name = "SomeNode"
-
-        with engine.current_workflow().context.task_local_flow_stack():
-            context_manager.push_node(node)
-            assert context_manager.has_current_node()
-
+        with context_manager.flow("FA"), context_manager.node(node.name):
+            assert context_manager.get_current_node() is node
+            assert context_manager.get_current_flow() is flows["FA"]
+            with context_manager.flow("FB"):
+                assert not context_manager.has_current_node()
+            assert context_manager.get_current_node() is node
         assert not context_manager.has_current_node()
-        assert flows["ParentFlow"] is context_manager.get_current_flow()
 
-    def test_nodes_and_elements_push_and_pop_inside_the_block(
+    @pytest.mark.usefixtures("flows")
+    def test_outside_a_node_block_no_node_is_current(self, engine: Engine) -> None:
+        with pytest.raises(ContextManager.EmptyStackError, match="No node is current"):
+            engine.context_manager.get_current_node()
+
+    def test_an_exception_in_the_block_still_ends_it(self, engine: Engine, flows: dict[str, ControlFlow]) -> None:
+        context_manager = engine.context_manager
+        with pytest.raises(RuntimeError, match="boom"), context_manager.flow("FA"):
+            raise RuntimeError("boom")  # noqa: EM101
+        assert context_manager.get_current_flow() is flows["ParentFlow"]
+
+    def test_entering_without_a_workflow_fails(self, engine: Engine, flows: dict[str, ControlFlow]) -> None:
+        context_manager = engine.context_manager
+        flow = flows["FA"]
+        context_manager.pop_workflow()
+
+        with pytest.raises(context_manager.NoActiveWorkflowError):
+            context_manager.flow(flow)
+
+    def test_set_as_new_context_leaves_the_current_flow_alone(
         self, engine: Engine, flows: dict[str, ControlFlow]
     ) -> None:
-        context_manager = engine.context_manager
-        node = Mock(spec=BaseNode)
-        node.name = "SomeNode"
-        element = Mock(spec=BaseNodeElement)
+        result = engine.handle_request(
+            CreateFlowRequest(parent_flow_name="ParentFlow", flow_name="Sticky", set_as_new_context=True)
+        )
 
-        with engine.current_workflow().context.task_local_flow_stack():
-            assert context_manager.get_current_flow() is flows["ParentFlow"]
-            assert not context_manager.has_current_node()
-            context_manager.push_node(node)
-            assert not context_manager.has_current_element()
-            context_manager.push_element(element)
-
-            assert context_manager.has_current_node()
-            assert context_manager.has_current_element()
-            assert context_manager.get_current_node() is node
-            assert context_manager.get_current_element() is element
-            assert context_manager.pop_element() is element
-            assert not context_manager.has_current_element()
-            assert context_manager.pop_node() is node
-            assert not context_manager.has_current_node()
-
-        shared_flow_state = engine.context_manager._current_context()._flow_stack[-1]
-        assert shared_flow_state._node_stack == []
-
-    def test_snapshot_copies_node_and_element_stacks(self, engine: Engine, flows: dict[str, ControlFlow]) -> None:
-        context_manager = engine.context_manager
-        node = Mock(spec=BaseNode)
-        node.name = "SharedNode"
-        element = Mock(spec=BaseNodeElement)
-        extra_element = Mock(spec=BaseNodeElement)
-        extra_node = Mock(spec=BaseNode)
-        extra_node.name = "ExtraNode"
-        context_manager.push_node(node)
-        context_manager.push_element(element)
-
-        with engine.current_workflow().context.task_local_flow_stack():
-            assert context_manager.get_current_flow() is flows["ParentFlow"]
-            assert context_manager.get_current_node() is node
-            assert context_manager.get_current_element() is element
-            context_manager.push_element(extra_element)
-            context_manager.push_node(extra_node)
-            assert context_manager.get_current_node() is extra_node
-
-        assert context_manager.get_current_node() is node
-        assert context_manager.get_current_element() is element
-        shared_flow_state = engine.context_manager._current_context()._flow_stack[-1]
-        assert len(shared_flow_state._node_stack) == 1
-        assert shared_flow_state._node_stack[0]._element_stack == [element]
-
-    def test_exiting_a_flow_context_restores_the_stack_it_entered_with(
-        self, engine: Engine, flows: dict[str, ControlFlow]
-    ) -> None:
-        context_manager = engine.context_manager
-        before = self.shared_stack_names(engine)
-
-        with engine.current_workflow().context.task_local_flow_stack():
-            with context_manager.flow(flows["FA"]):
-                # A bare push, as CreateFlowRequest(set_as_new_context=True) does.
-                context_manager.push_flow(flows["FB"])
-            assert context_manager.get_current_flow() is flows["ParentFlow"]
-            assert self.shared_stack_names(engine) == before
-
-    def test_flow_context_without_a_task_local_stack_pops_the_shared_stack(
-        self, engine: Engine, flows: dict[str, ControlFlow]
-    ) -> None:
-        context_manager = engine.context_manager
-
-        with context_manager.flow(flows["FA"]):
-            assert self.shared_stack_names(engine) == ["ParentFlow", "FA"]
-
-        assert self.shared_stack_names(engine) == ["ParentFlow"]
+        assert isinstance(result, CreateFlowResultSuccess)
+        assert engine.context_manager.get_current_flow() is flows["ParentFlow"]
 
 
-class TestConcurrentTaskLocalFlowStacks(FlowStackFixtures):
-    """Concurrent tasks with task-local flow stacks do not see each other's flows."""
-
+class TestBlocksBelongToTheirCaller(FlowContextFixtures):
     @pytest.mark.asyncio
     async def test_interleaved_tasks_each_keep_their_own_flow(
         self, engine: Engine, flows: dict[str, ControlFlow]
     ) -> None:
-        before = self.shared_stack_names(engine)
         entered = {"FA": asyncio.Event(), "FB": asyncio.Event()}
         created = {"FA": asyncio.Event(), "FB": asyncio.Event()}
         created_parents: dict[str, str | None] = {}
 
         async def run_task(own: str, other: str) -> None:
-            with engine.current_workflow().context.task_local_flow_stack(), engine.context_manager.flow(flows[own]):
+            with engine.context_manager.flow(flows[own]):
                 entered[own].set()
                 await asyncio.wait_for(entered[other].wait(), WAIT_SECONDS)
                 assert engine.context_manager.get_current_flow() is flows[own]
 
-                result = engine.handle_request(
-                    CreateFlowRequest(parent_flow_name=None, flow_name=f"{own}_child", set_as_new_context=False)
-                )
+                result = engine.handle_request(CreateFlowRequest(parent_flow_name=None, flow_name=f"{own}_child"))
                 assert isinstance(result, CreateFlowResultSuccess)
                 created_parents[own] = engine.flow_manager.get_parent_flow_in(
                     engine.current_workflow(), result.flow_name
@@ -1111,94 +1053,42 @@ class TestConcurrentTaskLocalFlowStacks(FlowStackFixtures):
         await asyncio.gather(run_task("FA", "FB"), run_task("FB", "FA"))
 
         assert created_parents == {"FA": "FA", "FB": "FB"}
-        assert self.shared_stack_names(engine) == before
-
-
-class TestFlowContext(FlowStackFixtures):
-    """Tests for ContextManager.FlowContext."""
-
-    def test_shared_exit_pops_only_the_top_flow(self, engine: Engine, flows: dict[str, ControlFlow]) -> None:
-        context_manager = engine.context_manager
-
-        with context_manager.flow(flows["FA"]):
-            context_manager.push_flow(flows["FB"])
-
-        assert self.shared_stack_names(engine) == ["ParentFlow", "FA"]
-
-    def test_entering_without_a_workflow_names_the_flow(self, engine: Engine, flows: dict[str, ControlFlow]) -> None:
-        context_manager = engine.context_manager
-        flow = flows["FA"]
-        context_manager.pop_workflow()
-
-        with pytest.raises(context_manager.NoActiveWorkflowError, match="'FA'"), context_manager.flow(flow):
-            pytest.fail("should not enter")
-
-
-class TestNestedAndSpawnedTaskLocalStacks(FlowStackFixtures):
-    """Task-local flow stacks nest, and a spawned task's pushes stay in its own context."""
-
-    def test_nested_task_local_stacks_restore_each_level(self, engine: Engine, flows: dict[str, ControlFlow]) -> None:
-        context_manager = engine.context_manager
-        before = self.shared_stack_names(engine)
-
-        with engine.current_workflow().context.task_local_flow_stack(), context_manager.flow(flows["FA"]):
-            with engine.current_workflow().context.task_local_flow_stack():
-                assert context_manager.get_current_flow() is flows["FA"]
-                with context_manager.flow(flows["FB"]):
-                    # A bare push, as CreateFlowRequest(set_as_new_context=True) does.
-                    context_manager.push_flow(flows["FA"])
-                    assert self.shared_stack_names(engine) == before
-                assert context_manager.get_current_flow() is flows["FA"]
-            assert context_manager.get_current_flow() is flows["FA"]
-            assert self.shared_stack_names(engine) == before
-
-        assert context_manager.get_current_flow() is flows["ParentFlow"]
-        assert self.shared_stack_names(engine) == before
-
-    def test_a_second_task_local_block_after_the_first_starts_clean(
-        self, engine: Engine, flows: dict[str, ControlFlow]
-    ) -> None:
-        context_manager = engine.context_manager
-
-        for _ in range(2):
-            with engine.current_workflow().context.task_local_flow_stack():
-                assert context_manager.get_current_flow() is flows["ParentFlow"]
-                context_manager.push_flow(flows["FA"])
-
-        assert self.shared_stack_names(engine) == ["ParentFlow"]
-
-    def test_exception_in_the_block_still_resets_the_task_local_stack(
-        self, engine: Engine, flows: dict[str, ControlFlow]
-    ) -> None:
-        context_manager = engine.context_manager
-        before = self.shared_stack_names(engine)
-
-        def fail_inside_block() -> None:
-            with engine.current_workflow().context.task_local_flow_stack():
-                context_manager.push_flow(flows["FA"])
-                msg = "boom"
-                raise RuntimeError(msg)
-
-        with pytest.raises(RuntimeError, match="boom"):
-            fail_inside_block()
-
-        assert self.shared_stack_names(engine) == before
+        assert engine.context_manager.get_current_flow() is flows["ParentFlow"]
 
     @pytest.mark.asyncio
-    async def test_spawned_task_push_does_not_reach_the_parent(
+    async def test_another_task_does_not_see_a_block_it_was_not_started_in(
+        self, engine: Engine, flows: dict[str, ControlFlow]
+    ) -> None:
+        entered = asyncio.Event()
+        release = asyncio.Event()
+
+        async def hold_block() -> None:
+            with engine.context_manager.flow(flows["FA"]):
+                entered.set()
+                await asyncio.wait_for(release.wait(), WAIT_SECONDS)
+
+        holder = asyncio.create_task(hold_block())
+        await asyncio.wait_for(entered.wait(), WAIT_SECONDS)
+        seen = engine.context_manager.get_current_flow()
+        release.set()
+        await holder
+
+        assert seen is flows["ParentFlow"]
+
+    @pytest.mark.asyncio
+    async def test_a_task_started_in_a_block_sees_it_and_its_own_blocks_stay_its_own(
         self, engine: Engine, flows: dict[str, ControlFlow]
     ) -> None:
         context_manager = engine.context_manager
-        before = self.shared_stack_names(engine)
-        seen_in_child: list[ControlFlow] = []
+        seen: dict[str, ControlFlow] = {}
 
         async def child() -> None:
-            context_manager.push_flow(flows["FB"])
-            seen_in_child.append(context_manager.get_current_flow())
+            seen["inherited"] = context_manager.get_current_flow()
+            with context_manager.flow(flows["FB"]):
+                await asyncio.sleep(0)
 
-        with engine.current_workflow().context.task_local_flow_stack(), context_manager.flow(flows["FA"]):
+        with context_manager.flow(flows["FA"]):
             await asyncio.create_task(child())
-            assert context_manager.get_current_flow() is flows["FA"]
+            seen["after_child"] = context_manager.get_current_flow()
 
-        assert seen_in_child == [flows["FB"]]
-        assert self.shared_stack_names(engine) == before
+        assert seen == {"inherited": flows["FA"], "after_child": flows["FA"]}

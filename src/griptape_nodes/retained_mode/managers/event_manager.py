@@ -24,11 +24,14 @@ from griptape_nodes.retained_mode.engine import EngineScoped, engine_scope
 from griptape_nodes.retained_mode.events import converters
 from griptape_nodes.retained_mode.events.app_events import ReportsOpenWorkflow
 from griptape_nodes.retained_mode.events.base_events import (
+    AppEvent,
     AppPayload,
     BaseEvent,
+    BelongsToBoundWorkflow,
     EventRequest,
     EventResultFailure,
     EventResultSuccess,
+    ExecutionEvent,
     ExecutionGriptapeNodeEvent,
     ExecutionPayload,
     GraphAccessMixin,
@@ -63,7 +66,7 @@ from griptape_nodes.retained_mode.request_handlers import (
 )
 from griptape_nodes.retained_mode.runtime.binding import NO_WORKFLOW, NoWorkflow, bound_workflow
 from griptape_nodes.retained_mode.runtime.read_observer import observe_dispatch
-from griptape_nodes.retained_mode.unmigrated_requests import ONLY_OPEN_UNTIL_CLIENTS_NAME
+from griptape_nodes.retained_mode.runtime.undo_history import StepStillRunningError
 from griptape_nodes.utils.async_utils import call_function, to_thread
 
 if TYPE_CHECKING:
@@ -113,13 +116,7 @@ class RemoteWorkerRequest(NamedTuple):
 class WorkerRequestSender(Protocol):
     """How a worker sends a request to the engine it works for and awaits the raw result payload."""
 
-    async def request_from_worker(
-        self,
-        event_request: EventRequest,
-        request_topic: str,
-        worker_response_topic: str,
-        timeout_ms: int | None = None,
-    ) -> dict[str, Any]: ...
+    async def request_from_worker(self, event_request: EventRequest) -> dict[str, Any]: ...
 
 
 RP = TypeVar("RP", bound=RequestPayload, default=RequestPayload)
@@ -159,8 +156,8 @@ _active_post_dispatch_hooks: ContextVar[tuple[tuple[type[RequestPayload], Any], 
     "_event_manager_active_post_dispatch_hooks", default=()
 )
 
-# Result/payload types whose broadcast is suppressed for the *current logical chain* only.
-# EventSuppressionContext writes this; should_suppress_event reads it.
+# The suppressions in effect for the *current logical chain* only, each with the result/payload
+# types whose broadcast it hides. EventSuppressionContext writes this; should_suppress_event reads it.
 #
 # Scoped to the context rather than to the manager on purpose. Suppression exists to hide
 # engine-internal bookkeeping -- rebuilding and tearing down the short-lived flows a loop runs
@@ -173,14 +170,16 @@ _active_post_dispatch_hooks: ContextVar[tuple[tuple[type[RequestPayload], Any], 
 # dispatches -- which is exactly the lineage meant to be hidden -- and is invisible to any task
 # or thread the engine did not spawn from inside the window.
 #
+# A task spawned inside the window copies the context, and with it this value, and may run on
+# long after the window closes. So each suppression ends when its block exits, for every context
+# holding it, rather than whenever each context happens to reset the variable.
+#
 # It fails open: work handed to a thread the engine does not control (a library-internal
 # ThreadPoolExecutor) starts from a fresh context and loses the flag, so its results are
 # broadcast as they are today. Over-broadcasting is a cosmetic event; over-suppressing desyncs
-# the editor. Frozensets are replaced, never mutated, because the value object itself is shared
+# the editor. The tuple is replaced, never mutated, because the value object itself is shared
 # with every context that copied it.
-_suppressed_event_types: ContextVar[frozenset[type]] = ContextVar(
-    "_event_manager_suppressed_event_types", default=frozenset()
-)
+_event_suppressions: ContextVar[tuple[_Suppression, ...]] = ContextVar("_event_manager_event_suppressions", default=())
 
 # Post-dispatch hooks are deliberately unbounded -- every result gets its own task so a
 # notification hook never misses a request. This is purely a "something is wrong" signal
@@ -213,20 +212,33 @@ def _suppression_candidates(event: Any) -> list[Any]:
 
 
 def _name_bound_workflow(event: Any) -> None:
-    """Name the bound workflow on an execution event built without `open_workflow_id`.
+    """Name the bound workflow on an event built without `open_workflow_id` that belongs to it.
 
     Node libraries build events without it, and an event that names no workflow reaches every
     client on the session. One built with `open_workflow_id=None` belongs to no workflow and keeps it.
     """
-    if not isinstance(event, ExecutionGriptapeNodeEvent):
+    envelope = _envelope_naming_workflow(event)
+    if envelope is None:
         return
-    execution_event = event.wrapped_event
-    if "open_workflow_id" in execution_event.model_fields_set:
+    if "open_workflow_id" in envelope.model_fields_set:
         return
     workflow = bound_workflow.get()
     if workflow is None or workflow is NO_WORKFLOW:
         return
-    execution_event.open_workflow_id = workflow.workflow_id
+    envelope.open_workflow_id = workflow.workflow_id
+
+
+def _envelope_naming_workflow(event: Any) -> ExecutionEvent | AppEvent | None:
+    """The envelope of `event` that names the workflow it belongs to, or None for an event that belongs to none."""
+    if isinstance(event, ExecutionGriptapeNodeEvent):
+        return event.wrapped_event
+    if (
+        isinstance(event, AppEvent)
+        and isinstance(event.payload, BelongsToBoundWorkflow)
+        and event.payload.belongs_to_bound_workflow()
+    ):
+        return event
+    return None
 
 
 def _is_async_callable(callback: Any) -> bool:
@@ -434,10 +446,7 @@ class EventManager(EngineScoped):
         # configure_worker_forwarding() is called at worker startup.
         self._worker_forwarding_enabled: bool = False
         self._worker_request_client: WorkerRequestSender | None = None
-        self._orchestrator_request_topic: str | None = None
-        self._worker_response_topic: str | None = None
         self._websocket_event_loop: asyncio.AbstractEventLoop | None = None
-        self._forward_timeout_ms: int | None = None
         # Node-execution refcount. Incremented on node_execution_scope entry,
         # decremented on exit. Plain instance state guarded by a lock so any thread
         # -- including threads spawned inside third-party libraries (diffusers,
@@ -513,9 +522,14 @@ class EventManager(EngineScoped):
 
         Matching is by ``isinstance``, so a set may name a base class such as ``ResultPayload``.
 
-        Suppression is scoped to the current context; see ``_suppressed_event_types``.
+        Suppression is scoped to the current context; see ``_event_suppressions``.
         """
-        suppressed_types = _suppressed_event_types.get()
+        suppressed_types = [
+            suppressed_type
+            for suppression in _event_suppressions.get()
+            if suppression.active
+            for suppressed_type in suppression.events
+        ]
         if not suppressed_types:
             return False
 
@@ -532,7 +546,7 @@ class EventManager(EngineScoped):
         that opened it (``EventSuppressionContext`` restores the previous value on exit) and is
         invisible to other contexts, so this is a no-op in the normal case.
         """
-        _suppressed_event_types.set(frozenset())
+        _event_suppressions.set(())
 
     def initialize_queue(self, queue: asyncio.Queue | None = None) -> None:
         """Set the event queue for this manager.
@@ -1256,8 +1270,7 @@ class EventManager(EngineScoped):
         Raises:
             ValueError: The request type already has a handler.
             TypeError: The callback's signature does not say what the request acts on (see
-                `scope_from_signature`), or the request type is in `ONLY_OPEN_UNTIL_CLIENTS_NAME` and
-                the callback is not OPTIONAL_WORKFLOW.
+                `scope_from_signature`).
         """
         existing_manager = self._request_type_to_manager.get(request_type)
         if existing_manager is not None:
@@ -1269,12 +1282,6 @@ class EventManager(EngineScoped):
             scope = scope_from_signature(callback)
         if scope is None:
             scope = without_workflow
-        if request_type.__name__ in ONLY_OPEN_UNTIL_CLIENTS_NAME and scope is not RequestScope.OPTIONAL_WORKFLOW:
-            msg = (
-                f"Attempted to register a handler for {request_type.__name__}. Failed because it is listed in "
-                "ONLY_OPEN_UNTIL_CLIENTS_NAME, which only an OPTIONAL_WORKFLOW handler can use."
-            )
-            raise TypeError(msg)
         self._request_type_to_manager[request_type] = callback
         if scope is not None:
             self._request_scopes[request_type] = scope
@@ -1358,27 +1365,18 @@ class EventManager(EngineScoped):
         self,
         *,
         request_client: WorkerRequestSender,
-        orchestrator_request_topic: str,
-        worker_response_topic: str,
         websocket_event_loop: asyncio.AbstractEventLoop,
-        timeout_ms: int | None = None,
     ) -> None:
         """Enable worker -> orchestrator forwarding for requests originated from node execution.
 
-        Called once at worker startup after the RequestClient is constructed and topics
-        are subscribed. Inert on the orchestrator (never called there).
+        Called once at worker startup. Inert on the orchestrator (never called there).
 
-        websocket_event_loop is the loop that owns the Client (the daemon thread's loop).
-        Forwarding is dispatched there via run_coroutine_threadsafe so the sync
-        handle_request path can block its own thread on the result, which is only safe when
-        the coroutine runs on another thread's loop. RequestClient's own state is
-        loop-agnostic, so the hop is about the blocking caller rather than about reaching it.
+        Forwarding is dispatched onto websocket_event_loop via run_coroutine_threadsafe so the
+        sync handle_request path can block its own thread on the result, which is only safe
+        when the coroutine runs on another thread's loop.
         """
         self._worker_request_client = request_client
-        self._orchestrator_request_topic = orchestrator_request_topic
-        self._worker_response_topic = worker_response_topic
         self._websocket_event_loop = websocket_event_loop
-        self._forward_timeout_ms = timeout_ms
         self._worker_forwarding_enabled = True
 
     @contextmanager
@@ -1464,22 +1462,11 @@ class EventManager(EngineScoped):
         payload, and reconstructs it as an EventResultSuccess/EventResultFailure whose
         shape matches the locally-dispatched path.
 
-        The send/track/await is dispatched onto the websocket event loop (configured via
-        configure_worker_forwarding), the loop that owns the transport. Reaching
-        RequestClient state does not require that -- the state is loop-agnostic -- but the
-        sync handle_request path does, since it blocks its own thread on the result and can
-        only do so when the coroutine runs on another thread's loop.
+        The send is dispatched onto the loop configure_worker_forwarding was given, since the
+        sync handle_request path blocks its own thread on the result and can only do so when
+        the coroutine runs on another thread's loop.
         """
-        if self._orchestrator_request_topic is None or self._worker_response_topic is None:
-            msg = "Worker forwarding is enabled but not fully configured."
-            raise RuntimeError(msg)
-
-        response_payload = await self._send_from_worker(
-            request,
-            request_topic=self._orchestrator_request_topic,
-            response_topic=self._worker_response_topic,
-            open_workflow_id=self._bound_worker_workflow_id(),
-        )
+        response_payload = await self._send_from_worker(request, open_workflow_id=self._bound_worker_workflow_id())
         result_payload = read_forwarded_result(request, response_payload)
 
         event_cls: type[EventResultSuccess | EventResultFailure]
@@ -1495,10 +1482,8 @@ class EventManager(EngineScoped):
             engine_id=self.engine.get_engine_id(),
         )
 
-    async def _send_from_worker(
-        self, request: RequestPayload, *, request_topic: str, response_topic: str, open_workflow_id: str | None = None
-    ) -> dict:
-        """Publish `request` from this worker on `request_topic` and await the raw reply on `response_topic`.
+    async def _send_from_worker(self, request: RequestPayload, *, open_workflow_id: str | None = None) -> dict:
+        """Send `request` from this worker to the engine it works for and await the raw reply.
 
         `open_workflow_id` names the workflow the request runs in on the engine that receives it.
         """
@@ -1507,10 +1492,7 @@ class EventManager(EngineScoped):
             raise RuntimeError(msg)
         response_future = asyncio.run_coroutine_threadsafe(
             self._worker_request_client.request_from_worker(
-                event_request=EventRequest(request=request, open_workflow_id=open_workflow_id),
-                request_topic=request_topic,
-                worker_response_topic=response_topic,
-                timeout_ms=self._forward_timeout_ms,
+                EventRequest(request=request, open_workflow_id=open_workflow_id)
             ),
             self._websocket_event_loop,
         )
@@ -1645,6 +1627,8 @@ class EventManager(EngineScoped):
             # from coming in and immediately being flagged as being dirty.
             if workflow_mgr.should_squelch_workflow_altered():
                 callback_result.altered_workflow_state = False
+            self._record_workflow_altered(callback_result, request_workflow)
+            self.engine.report_workflow_details()
 
             # Override failure log level if requested, except for a crash: `failure_log_level`
             # silences failures its caller EXPECTS, so honoring it for an exception a handler or
@@ -1695,6 +1679,14 @@ class EventManager(EngineScoped):
         self._fire_post_dispatch_hooks(request, callback_result)
 
         return result_event
+
+    def _record_workflow_altered(self, result: ResultPayload, request_workflow: _RequestWorkflow | None) -> None:
+        """Mark the workflow a request acted on as having unsaved changes when its result says it changed it."""
+        if not result.altered_workflow_state or request_workflow is None or request_workflow.workflow is None:
+            return
+        workflow = request_workflow.workflow
+        workflow.has_unsaved_changes = True
+        self.engine.report_workflow_state(workflow)
 
     def _result_for_handler_exception(
         self, request: RP, exception: Exception, *, context: ResultContext, request_workflow: _RequestWorkflow
@@ -1758,17 +1750,16 @@ class EventManager(EngineScoped):
         open workflow. Otherwise it names its caller's binding, if there is one.
 
         - HOST binds NO_WORKFLOW, whatever the request names, and never checks its envelope id.
-        - WORKFLOW binds the workflow the request names, else the only open one, and hands it over.
+        - WORKFLOW binds the workflow the request names and hands it over, and fails when it names
+          none.
         - OPTIONAL_WORKFLOW binds the workflow the request names and hands it over, else binds
-          NO_WORKFLOW and hands over None. Only a request type in `ONLY_OPEN_UNTIL_CLIENTS_NAME`
-          that names nothing falls back to the only open workflow (see `_optional_workflow`).
-        - With no scope, see `_unscoped_request_workflow`.
+          NO_WORKFLOW and hands over None.
+        - With no scope (a library handler with no `workflow` parameter), the request binds what it
+          names and hands over nothing. Naming none, it keeps the caller's binding, or none.
 
         Raises:
             _RequestWorkflowError: The envelope id names no open workflow, or the caller is bound to
-                a workflow that has closed, or a WORKFLOW request names no workflow, or names nothing
-                while none or several are open, or a listed OPTIONAL_WORKFLOW request names nothing
-                while several are open.
+                a workflow that has closed, or a WORKFLOW request names no workflow.
         """
         named: WorkflowRuntime | NoWorkflow | None
         if scope is RequestScope.HOST:
@@ -1781,46 +1772,23 @@ class EventManager(EngineScoped):
             named = self._caller_workflow(request)
 
         if scope is None:
-            return self._unscoped_request_workflow(named, addressed=open_workflow_id is not None or sender is not None)
+            return _RequestWorkflow(binding=named, workflow=None)
 
         workflow: WorkflowRuntime | None = None
         if scope is RequestScope.OPTIONAL_WORKFLOW:
-            workflow = self._optional_workflow(request, named)
+            workflow = self._optional_workflow(named)
         elif scope is RequestScope.WORKFLOW:
             workflow = self._workflow_for_workflow_request(request, named)
         if workflow is None:
             return _RequestWorkflow(binding=NO_WORKFLOW, workflow=None)
         return _RequestWorkflow(binding=workflow, workflow=workflow)
 
-    def _optional_workflow(
-        self, request: RequestPayload, named: WorkflowRuntime | NoWorkflow | None
-    ) -> WorkflowRuntime | None:
-        """The workflow an OPTIONAL_WORKFLOW request acts on: the one it names, else None.
-
-        A request type in `ONLY_OPEN_UNTIL_CLIENTS_NAME` that names nothing gets the only open
-        workflow, and None when none is open.
-
-        Raises:
-            _RequestWorkflowError: A listed request names nothing while several are open, answered
-                with `WorkflowNotNamedResultFailure`: its client means the open one, and which that
-                is can't be told.
-        """
-        if named is NO_WORKFLOW:
+    @staticmethod
+    def _optional_workflow(named: WorkflowRuntime | NoWorkflow | None) -> WorkflowRuntime | None:
+        """The workflow an OPTIONAL_WORKFLOW request acts on: the one it names, else None."""
+        if named is None or named is NO_WORKFLOW:
             return None
-        if named is not None:
-            return named
-        if type(request).__name__ not in ONLY_OPEN_UNTIL_CLIENTS_NAME:
-            return None
-        open_workflows = self.engine.open_workflows.all_open()
-        if len(open_workflows) > 1:
-            msg = (
-                f"Attempted to run {type(request).__name__}. Failed because {len(open_workflows)} workflows are open "
-                "and the request did not name one. Name one on the request envelope."
-            )
-            raise _RequestWorkflowError(WorkflowNotNamedResultFailure(result_details=msg))
-        if not open_workflows:
-            return None
-        return open_workflows[0]
+        return named
 
     def _open_workflow_named_by_envelope(self, request: RequestPayload, open_workflow_id: str) -> WorkflowRuntime:
         """The open workflow an envelope id names.
@@ -1861,31 +1829,15 @@ class EventManager(EngineScoped):
             open_workflows=self.engine.open_workflow_infos(), result_details=result_details
         )
 
-    def _unscoped_request_workflow(
-        self, named: WorkflowRuntime | NoWorkflow | None, *, addressed: bool
-    ) -> _RequestWorkflow:
-        """The binding for a request whose handler declares no scope.
-
-        A request whose envelope or sender names a workflow, or none, is bound to it. Otherwise it
-        keeps the caller's binding, and unbound work is bound to the only open workflow, so a run it
-        starts keeps that workflow across awaits as one started with an id does. With none open, or
-        several, it stays unbound.
-        """
-        if addressed or named is not None:
-            return _RequestWorkflow(binding=named, workflow=None)
-        open_workflows = self.engine.open_workflows.all_open()
-        if len(open_workflows) != 1:
-            return _RequestWorkflow(binding=None, workflow=None)
-        return _RequestWorkflow(binding=open_workflows[0], workflow=None)
-
     def _workflow_for_workflow_request(
         self, request: RequestPayload, named: WorkflowRuntime | NoWorkflow | None
     ) -> WorkflowRuntime:
-        """The workflow a WORKFLOW request acts on: the one it names, else the only open one.
+        """The workflow a WORKFLOW request acts on: the one it names.
 
         Raises:
-            _RequestWorkflowError: The request names no workflow, or names nothing while none or
-                several are open, answered with `WorkflowNotNamedResultFailure`.
+            _RequestWorkflowError: The request names no workflow, answered with
+                `WorkflowNotNamedResultFailure`. The message says how many workflows are open, so a
+                client knows whether to open one or to name one of them.
         """
         request_name = type(request).__name__
         if named is NO_WORKFLOW:
@@ -1894,20 +1846,23 @@ class EventManager(EngineScoped):
         if named is not None:
             return named
 
-        open_workflows = self.engine.open_workflows.all_open()
-        if not open_workflows:
+        open_count = len(self.engine.open_workflows.all_open())
+        if open_count == 0:
             msg = (
                 f"Attempted to run {request_name}. Failed because the request names no workflow and none is open. "
                 "Open a workflow, or name one on the request envelope."
             )
-            raise _RequestWorkflowError(WorkflowNotNamedResultFailure(result_details=msg))
-        if len(open_workflows) > 1:
+        elif open_count == 1:
             msg = (
-                f"Attempted to run {request_name}. Failed because {len(open_workflows)} workflows are open and "
+                f"Attempted to run {request_name}. Failed because the request names no workflow. "
+                "Name the open workflow on the request envelope."
+            )
+        else:
+            msg = (
+                f"Attempted to run {request_name}. Failed because {open_count} workflows are open and "
                 "the request did not name one. Name one on the request envelope."
             )
-            raise _RequestWorkflowError(WorkflowNotNamedResultFailure(result_details=msg))
-        return open_workflows[0]
+        raise _RequestWorkflowError(WorkflowNotNamedResultFailure(result_details=msg))
 
     @staticmethod
     def _handler_with_workflow(
@@ -1941,7 +1896,6 @@ class EventManager(EngineScoped):
                 handler ignores open_workflow_id (see `RequestScope`). The result's envelope names
                 the workflow the request ran in (see `_result_workflow_id`).
         """
-        operation_depth_mgr = self.engine.operation_depth_manager
         if result_context is None:
             result_context = ResultContext()
 
@@ -1985,14 +1939,12 @@ class EventManager(EngineScoped):
         binding_token = self._bind_request_workflow(handler_call.request_workflow)
         try:
             try:
-                # Actually make the handler callback (support both sync and async):
-                with observe_dispatch(request_type, self._request_scopes.get(request_type), bound_workflow.get()):
-                    result_payload: ResultPayload = await call_function(handler_call.function, request)
-
-                # Queue flush request for async context (unless result type should skip flush)
-                with operation_depth_mgr:
-                    if type(result_payload) not in RESULT_TYPES_THAT_SKIP_FLUSH:
-                        self._flush_tracked_parameter_changes()
+                result_payload = await self._dispatch(
+                    handler_call.function,
+                    request,
+                    handler_call.request_workflow.workflow,
+                    outermost=is_outermost_request,
+                )
             except Exception as exc:
                 return self._result_for_handler_exception(
                     request, exc, context=result_context, request_workflow=handler_call.request_workflow
@@ -2081,7 +2033,6 @@ class EventManager(EngineScoped):
                 handler ignores open_workflow_id (see `RequestScope`). The result's envelope names
                 the workflow the request ran in (see `_result_workflow_id`).
         """
-        operation_depth_mgr = self.engine.operation_depth_manager
         if result_context is None:
             result_context = ResultContext()
 
@@ -2124,6 +2075,7 @@ class EventManager(EngineScoped):
 
         # Expose the dispatching request type to detectors (see current_request_type).
         is_outermost_request = _active_request_type.get() is None
+        request_workflow = handler_call.request_workflow.workflow
         token = _active_request_type.set(request_type)
         sender_token = _active_request_sender.set(result_context.get("sender"))
         request_id_token = _active_request_id.set(result_context.get("request_id"))
@@ -2131,13 +2083,9 @@ class EventManager(EngineScoped):
         binding_token = self._bind_request_workflow(handler_call.request_workflow)
         try:
             try:
-                with observe_dispatch(request_type, self._request_scopes.get(request_type), bound_workflow.get()):
-                    result_payload = self._invoke_handler_from_sync(callback, handler_call.function, request)
-
-                # Queue flush request for sync context (unless result type should skip flush)
-                with operation_depth_mgr:
-                    if type(result_payload) not in RESULT_TYPES_THAT_SKIP_FLUSH:
-                        self._flush_tracked_parameter_changes()
+                result_payload = self._dispatch_from_sync(
+                    callback, handler_call.function, request, request_workflow, outermost=is_outermost_request
+                )
             except Exception as exc:
                 return self._result_for_handler_exception(
                     request, exc, context=result_context, request_workflow=handler_call.request_workflow
@@ -2157,6 +2105,51 @@ class EventManager(EngineScoped):
             if is_outermost_request:
                 self.flush_coalesced_events()
             bound_workflow.reset(binding_token)
+
+    async def _dispatch(
+        self, callback: Callable, request: RequestPayload, workflow: WorkflowRuntime | None, *, outermost: bool
+    ) -> ResultPayload:
+        """Call a request handler, sync or async, as undo records it (see `UndoManager.dispatch`)."""
+        request_type = type(request)
+        async with self.engine.undo_manager.dispatch(request, workflow, outermost=outermost) as undo:
+            with observe_dispatch(request_type, self._request_scopes.get(request_type), bound_workflow.get()):
+                result_payload: ResultPayload = await call_function(callback, request)
+            undo.note(result_payload)
+
+            # Queue flush request for async context (unless result type should skip flush)
+            with self.engine.operation_depth_manager:
+                if type(result_payload) not in RESULT_TYPES_THAT_SKIP_FLUSH:
+                    self._flush_tracked_parameter_changes()
+        return result_payload
+
+    def _dispatch_from_sync(
+        self,
+        registered: Callable | ForwardingHandler,
+        callback: Callable,
+        request: RequestPayload,
+        workflow: WorkflowRuntime | None,
+        *,
+        outermost: bool,
+    ) -> ResultPayload:
+        """Call a request handler from sync code, as undo records it.
+
+        A request that would have to wait for an undo step to finish is refused instead, since sync
+        code cannot wait (see `UndoManager.dispatch_now`).
+        """
+        request_type = type(request)
+        try:
+            with self.engine.undo_manager.dispatch_now(request, workflow, outermost=outermost) as undo:
+                with observe_dispatch(request_type, self._request_scopes.get(request_type), bound_workflow.get()):
+                    result_payload = self._invoke_handler_from_sync(registered, callback, request)
+                undo.note(result_payload)
+
+                # Queue flush request for sync context (unless result type should skip flush)
+                with self.engine.operation_depth_manager:
+                    if type(result_payload) not in RESULT_TYPES_THAT_SKIP_FLUSH:
+                        self._flush_tracked_parameter_changes()
+        except StepStillRunningError as err:
+            return GenericResultFailure(result_details=str(err))
+        return result_payload
 
     def _invoke_handler_from_sync(
         self, registered: Callable | ForwardingHandler, callback: Callable, request: RequestPayload
@@ -2429,9 +2422,10 @@ class EventSuppressionContext:
     and in-process callers still receive every result in full.
 
     Suppression applies to the current context and to any nested request dispatched from inside
-    the block, not to the manager as a whole -- see ``_suppressed_event_types`` for why that
-    distinction is load-bearing. Nesting composes: the previous value is restored on exit, so an
-    inner block adding a type does not unsuppress what an outer block was already hiding.
+    the block, not to the manager as a whole -- see ``_event_suppressions`` for why that
+    distinction is load-bearing. A task spawned inside the block is suppressed only until the block
+    exits. Nesting composes: the previous value is restored on exit, so an inner block adding a type
+    does not unsuppress what an outer block was already hiding.
 
     One instance may be entered more than once, whether nested in itself or reused for a later
     block. Tokens are therefore kept on a stack rather than in a single field: with one field, a
@@ -2446,11 +2440,12 @@ class EventSuppressionContext:
     def __init__(self, manager: EventManager, events_to_suppress: AbstractSet[type]):
         self.manager = manager
         self.events_to_suppress = events_to_suppress
-        self._tokens: list[contextvars.Token[frozenset[type]]] = []
+        self._entered: list[tuple[contextvars.Token[tuple[_Suppression, ...]], _Suppression]] = []
 
     def __enter__(self) -> None:
-        currently_suppressed = _suppressed_event_types.get()
-        self._tokens.append(_suppressed_event_types.set(currently_suppressed | frozenset(self.events_to_suppress)))
+        suppression = _Suppression(events=frozenset(self.events_to_suppress))
+        token = _event_suppressions.set((*_event_suppressions.get(), suppression))
+        self._entered.append((token, suppression))
 
     def __exit__(
         self,
@@ -2458,10 +2453,21 @@ class EventSuppressionContext:
         exc_value: BaseException | None,
         exc_traceback: types.TracebackType | None,
     ) -> None:
-        if not self._tokens:
+        if not self._entered:
             return
 
-        _suppressed_event_types.reset(self._tokens.pop())
+        token, suppression = self._entered.pop()
+        # Ends it for the tasks spawned inside the block too, which still hold it.
+        suppression.active = False
+        _event_suppressions.reset(token)
+
+
+@dataclass(eq=False)
+class _Suppression:
+    """One ``EventSuppressionContext`` block: the types it hides, while it is still open."""
+
+    events: frozenset[type]
+    active: bool = True
 
 
 class EventTranslationContext:

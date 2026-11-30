@@ -209,8 +209,6 @@ class TestSpendRequestsAreForwardedFromWorkers:
         worker = EventManager()
         worker.configure_worker_forwarding(
             request_client=_ChannelRequestSender(side),
-            orchestrator_request_topic="request",
-            worker_response_topic="response",
             websocket_event_loop=asyncio.get_running_loop(),
         )
         event = await worker.forward_to_orchestrator(BudgetAccessRequest(model="gpt-4o"), ResultContext())
@@ -221,7 +219,7 @@ class TestSpendRequestsAreForwardedFromWorkers:
         assert [budget.budget_name for budget in result.exception.refusal.budgets] == ["Studio monthly"]
 
         # The node raises it, as the docs say to, and the worker words the halt for that node.
-        failure = NodeManager(MagicMock(), engine=MagicMock())._execution_failure(result.exception, "Upscale")
+        failure = NodeManager(MagicMock(), engine=MagicMock()).execution_failure(result.exception, "Upscale")
         assert str(failure.result_details).startswith(BUDGET_HALT_PREFIX)
         assert "'Upscale'" in str(failure.result_details)
         assert '"Studio monthly"' in str(failure.result_details)

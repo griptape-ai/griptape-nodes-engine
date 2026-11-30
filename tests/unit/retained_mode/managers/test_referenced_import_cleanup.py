@@ -154,7 +154,6 @@ class TestExecuteWorkflowImportCleanup:
             Mock(spec=ControlFlow) if name in parents else None
         )
         workflow.context = Mock(spec=WorkflowContextStack)
-        workflow.context.task_local_flow_stack.side_effect = nullcontext
         workflow.context.flow.side_effect = lambda *_args, **_kwargs: nullcontext()
         workflow.handle_request.side_effect = self._handle_request
         return workflow
@@ -168,7 +167,7 @@ class TestExecuteWorkflowImportCleanup:
             self._remove_with_children(request.flow_name)
             return DeleteFlowResultSuccess(result_details="ok")
         if self._metadata_ok:
-            return SetFlowMetadataResultSuccess(result_details="ok")
+            return SetFlowMetadataResultSuccess(result_details="ok", altered_workflow_state=True)
         return SetFlowMetadataResultFailure(result_details="no")
 
     def _get_parent_flow(self, _workflow: object, name: str) -> str | None:
