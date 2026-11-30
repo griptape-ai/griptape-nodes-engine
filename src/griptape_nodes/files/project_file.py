@@ -261,8 +261,10 @@ class ProjectFileDestination(FileDestination):
         # same derived values the write used.
         macro_path = MacroPath(ParsedMacro(resolved.macro_template), variables)
 
-        situation_metadata = (
-            SituationMetadata(
+        situation_metadata = None
+        file_metadata = None
+        if situation_obj is not None:
+            situation_metadata = SituationMetadata(
                 name=situation,
                 macro=situation_obj.macro,
                 policy=SituationPolicy(
@@ -271,10 +273,7 @@ class ProjectFileDestination(FileDestination):
                 ),
                 variables={k: str(v) for k, v in macro_path.variables.items()},
             )
-            if situation_obj is not None
-            else None
-        )
-        file_metadata = SidecarContent(situation=situation_metadata) if situation_metadata is not None else None
+            file_metadata = SidecarContent(situation=situation_metadata)
 
         return cls(
             macro_path,

@@ -606,23 +606,27 @@ class ProjectTemplate(BaseModel):
         elif overlay.provenance is not None:
             try:
                 merged_provenance = ProvenanceSettings.model_validate(overlay.provenance)
-                validation_info.add_override(
-                    category=ProjectOverrideCategory.PROVENANCE,
-                    name="provenance",
-                    action=ProjectOverrideAction.MODIFIED
-                    if base.provenance is not None
-                    else ProjectOverrideAction.ADDED,
-                )
             except ValidationError as e:
                 for error in e.errors():
                     error_field_path = ".".join(str(loc) for loc in error["loc"])
-                    full_field_path = f"provenance.{error_field_path}" if error_field_path else "provenance"
+                    if error_field_path:
+                        full_field_path = f"provenance.{error_field_path}"
+                    else:
+                        full_field_path = "provenance"
                     validation_info.add_error(
                         field_path=full_field_path,
                         message=error["msg"],
                         line_number=overlay.line_info.get_line(full_field_path)
                         or overlay.line_info.get_line("provenance"),
                     )
+            else:
+                if base.provenance is not None:
+                    action = ProjectOverrideAction.MODIFIED
+                else:
+                    action = ProjectOverrideAction.ADDED
+                validation_info.add_override(
+                    category=ProjectOverrideCategory.PROVENANCE, name="provenance", action=action
+                )
 
         # Description: overlay value wins; explicit null clears; absent inherits base.
         if overlay.clears_description:

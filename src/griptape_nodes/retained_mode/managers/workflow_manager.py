@@ -473,14 +473,14 @@ class WorkflowManager(EngineScoped):
         workflow: WorkflowRuntime | None,
         creation_date: datetime | None = None,
     ) -> str:
-        """Render the exact workflow .py content a save of `workflow` would write, without touching disk or the registry.
+        """Render the workflow .py text for `serialized_flow_commands`, without writing or registering anything.
 
-        Used by provenance capture to embed a durable workflow snapshot in
-        records: the .py format is the engine's versioned, migration-supported
-        container, so the rendered text can be extracted and loaded years later.
-        No version stamps roll and nothing is registered. `workflow` supplies the
-        settings a save bakes into the file, such as variable substitution; None
-        bakes in the defaults.
+        `workflow` supplies the settings a save bakes into the file, such as variable
+        substitution; None bakes in the defaults. The header carries only the name, the
+        dates and the engine version, not a save's display name, description, image or
+        workflow shape, so the text is not byte-identical to a saved file. No version
+        stamps roll. The .py format is the engine's versioned, migration-supported
+        container, so the text loads in later engines.
 
         Raises:
             TypeError: If the engine version cannot be determined.

@@ -1220,13 +1220,7 @@ class TestNodeCreationFailureDescription:
 
 
 class TestFlowLookupDuringNodeConstruction:
-    """A node __init__ asking for its flow is an expected miss and must not log at ERROR.
-
-    Regression: serialization constructs an ephemeral 'REFERENCE NODE' instance per node;
-    node types whose __init__ issues GetFlowForNodeRequest (e.g. variable nodes populating
-    dropdowns) flooded the log with one ERROR per node per flow serialization once
-    an artifact capture hook began serializing on every artifact save.
-    """
+    """A node __init__ asking for its flow is an expected miss and must not log at ERROR."""
 
     def test_miss_inside_constructing_node_logs_debug_not_error(
         self, engine: Engine, caplog: pytest.LogCaptureFixture

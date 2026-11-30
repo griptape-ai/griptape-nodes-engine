@@ -141,7 +141,10 @@ def resolve_capture_policy(
         return requested
     if artifact_kind is None:
         return ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED
-    table = project_settings.per_artifact_type if project_settings is not None else ENGINE_DEFAULT_PER_ARTIFACT_TYPE
+    if project_settings is not None:
+        table = project_settings.per_artifact_type
+    else:
+        table = ENGINE_DEFAULT_PER_ARTIFACT_TYPE
     return table.get(artifact_kind, ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED)
 
 

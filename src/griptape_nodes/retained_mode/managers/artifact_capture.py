@@ -22,7 +22,9 @@ never captured. A `File` or `FileDestination` built on a `MacroPath` always send
 so a hook writes its own records with a plain-path `WriteFileRequest` that sets neither.
 
 The hook is called synchronously on the thread handling the write, and may issue engine requests.
-An exception from a hook method counts as that step failing; see `FileWriter` for each step.
+Writes can run on several threads at once (a node may save from its own threads), so hook methods
+can be called concurrently and any state a hook keeps must be thread-safe. An exception from a hook
+method counts as that step failing; see `FileWriter` for each step.
 """
 
 from __future__ import annotations
@@ -30,13 +32,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
+from griptape_nodes.common.project_templates.provenance_settings import (
+    ProvenanceCapturePolicy,
+    ProvenanceFailurePolicy,
+)
+
 if TYPE_CHECKING:
     from pathlib import Path
 
-    from griptape_nodes.common.project_templates.provenance_settings import (
-        ProvenanceCapturePolicy,
-        ProvenanceFailurePolicy,
-    )
     from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent, ProvenanceWriteDetails
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
@@ -46,11 +49,35 @@ class ProvenanceCapturePlan:
     """The policies resolved for one save before any bytes move.
 
     `capture_policy` is what the record holds; `failure_policy` decides whether a failed capture
-    fails the save. Neither is ever `inherit_project_policy`.
+    fails the save. Both are resolved: a plan that would record nothing is None instead, so
+    `capture_policy` is never `inherit_project_policy` or `no_provenance_recorded`, and
+    `failure_policy` is never `inherit_project_policy`.
+
+    Raises:
+        ValueError: If either policy is one a resolved plan never holds.
     """
 
     capture_policy: ProvenanceCapturePolicy
     failure_policy: ProvenanceFailurePolicy
+
+    def __post_init__(self) -> None:
+        unresolved_capture = {
+            ProvenanceCapturePolicy.INHERIT_PROJECT_POLICY,
+            ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED,
+        }
+        if self.capture_policy in unresolved_capture:
+            msg = (
+                f"Attempted to build a provenance capture plan. Failed because capture_policy is "
+                f"'{self.capture_policy}'; a plan holds a resolved policy, and a save that records nothing "
+                f"plans None."
+            )
+            raise ValueError(msg)
+        if self.failure_policy == ProvenanceFailurePolicy.INHERIT_PROJECT_POLICY:
+            msg = (
+                f"Attempted to build a provenance capture plan. Failed because failure_policy is "
+                f"'{self.failure_policy}'; resolve it against the project before planning."
+            )
+            raise ValueError(msg)
 
 
 @dataclass(frozen=True)

@@ -401,6 +401,27 @@ class TestAppend:
         assert hook.captures[0].facts.final_content_bytes == file_path.read_bytes()
 
 
+class TestCapturePlan:
+    @pytest.mark.parametrize(
+        "capture_policy",
+        [ProvenanceCapturePolicy.INHERIT_PROJECT_POLICY, ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED],
+    )
+    def test_rejects_a_capture_policy_a_resolved_plan_never_holds(
+        self, capture_policy: ProvenanceCapturePolicy
+    ) -> None:
+        with pytest.raises(ValueError, match="capture_policy"):
+            ProvenanceCapturePlan(
+                capture_policy=capture_policy, failure_policy=ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE
+            )
+
+    def test_rejects_an_inherited_failure_policy(self) -> None:
+        with pytest.raises(ValueError, match="failure_policy"):
+            ProvenanceCapturePlan(
+                capture_policy=ProvenanceCapturePolicy.FULL_WORKFLOW_SNAPSHOT,
+                failure_policy=ProvenanceFailurePolicy.INHERIT_PROJECT_POLICY,
+            )
+
+
 class TestHookExceptions:
     def test_plan_exception_fails_a_save_that_elected_fail_artifact_save(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook

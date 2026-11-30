@@ -488,11 +488,11 @@ class SerializedNodeCommands:
 
     This is useful for encapsulating a Node, either for saving a workflow, copy/paste, etc.
 
-    PERSISTENCE COUPLING: artifact provenance records (written by an artifact
-    capture hook, see retained_mode/managers/artifact_capture.py) persist this
-    shape and rehydrate it via the event converter. Renaming or reshaping these
-    fields -- or SerializeNodeToCommandsResultSuccess's outputs -- must keep
-    old records structurable.
+    PERSISTENCE COUPLING: artifact provenance records and copied nodes store this
+    shape in the commands layout (`serialization/commands.py`). A renamed or
+    reshaped field here, or in SerializeNodeToCommandsResultSuccess's outputs,
+    must still read saved data; `test_saved_layout_version_1_still_reads` in
+    tests/unit/serialization/test_commands_json.py holds a saved copy.
 
     Attributes:
         create_node_command (CreateNodeRequest): The command to create the node.

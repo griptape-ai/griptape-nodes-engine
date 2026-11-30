@@ -519,10 +519,7 @@ class FileWriter(EngineScoped):
         result = self._capture_written_file(capture, request, written, content)
         if result is None:
             return None
-        if not result.failed:
-            capture.details = result.details
-            return None
-        if capture.fails_save_on_error and not request.append:
+        if result.failed and capture.fails_save_on_error and not request.append:
             # FAIL and CREATE_NEW exclusively created this file, and an OVERWRITE under
             # fail_artifact_save captured before the write, so no prior content is lost here.
             with contextlib.suppress(OSError):
@@ -535,8 +532,11 @@ class FileWriter(EngineScoped):
             return WriteFileResultFailure(
                 failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg
             )
-        capture.warning = result.error_message
-        logger.warning("Provenance record failed for '%s' (save kept): %s", written.file_path, result.error_message)
+        if result.failed:
+            capture.warning = result.error_message
+            logger.warning("Provenance record failed for '%s' (save kept): %s", written.file_path, result.error_message)
+            return None
+        capture.details = result.details
         return None
 
     def _capture_written_file(

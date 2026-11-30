@@ -6229,13 +6229,9 @@ class NodeManager(EngineScoped):
         except KeyError:
             message = f"Node '{request.node_name}' not found or not assigned to any flow."
             if LibraryRegistry.is_constructing_node():
-                # A node __init__ asking for its own flow is an EXPECTED miss:
-                # the instance isn't placed in a flow yet (and may never be --
-                # serialization constructs ephemeral reference instances, one
-                # per node per flow serialization). The failure result is
-                # unchanged; only the log level drops, so real lookups gone
-                # wrong still surface as errors without flooding every
-                # serialization-heavy path (e.g. provenance capture on save).
+                # A node's __init__ asking for its own flow is an expected miss: serialization
+                # builds throwaway reference instances that are never placed in a flow. Log at
+                # DEBUG so that path doesn't flood the log; other misses still log as errors.
                 return GetFlowForNodeResultFailure(
                     result_details=ResultDetails(message=message, level=logging.DEBUG),
                 )
