@@ -1290,22 +1290,18 @@ class TestStaticFilesManagerCreateUploadUrl:
         manager.storage_driver = Mock()  # type: ignore[assignment]
         return manager
 
-    def test_upload_url_success_passes_file_metadata_to_storage_driver(
+    def test_upload_url_success_passes_resolved_path_to_storage_driver(
         self, mock_static_files_manager: StaticFilesManager
     ) -> None:
-        """on_handle_create_static_file_upload_url_request passes file_metadata to create_signed_upload_url."""
+        """on_handle_create_static_file_upload_url_request hands the resolved path to create_signed_upload_url."""
         from griptape_nodes.retained_mode.events.static_file_events import (
             CreateStaticFileUploadUrlRequest,
             CreateStaticFileUploadUrlResultSuccess,
         )
-        from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
         from griptape_nodes.retained_mode.managers.static_files_manager import ResolvedStaticFilePath
 
         resolved_path = Path("staticfiles/image.png")
-        mock_metadata = SidecarContent()
-        resolved = ResolvedStaticFilePath(
-            path=resolved_path, policy=ExistingFilePolicy.OVERWRITE, file_metadata=mock_metadata
-        )
+        resolved = ResolvedStaticFilePath(path=resolved_path, policy=ExistingFilePolicy.OVERWRITE)
 
         mock_static_files_manager.storage_driver.create_signed_upload_url.return_value = {
             "url": "https://example.com/upload",
@@ -1321,9 +1317,7 @@ class TestStaticFilesManagerCreateUploadUrl:
             )
 
         assert isinstance(result, CreateStaticFileUploadUrlResultSuccess)
-        mock_static_files_manager.storage_driver.create_signed_upload_url.assert_called_once_with(
-            resolved_path, file_metadata=mock_metadata
-        )
+        mock_static_files_manager.storage_driver.create_signed_upload_url.assert_called_once_with(resolved_path)
 
 
 class TestStaticFilesManagerBaseUrlTrailingSlash:

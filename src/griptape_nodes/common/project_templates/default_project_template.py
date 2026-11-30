@@ -264,11 +264,6 @@ DEFAULT_PROJECT_TEMPLATE_V1 = ProjectTemplate(
             path_macro="{workflow_dir?:/}.griptape-nodes-previews",
             description="Generated preview/thumbnail artifacts; mirrors source-file hierarchy.",
         ),
-        "griptape-nodes-metadata": DirectoryDefinition(
-            name="griptape-nodes-metadata",
-            path_macro="{workflow_dir?:/}.griptape-nodes-metadata",
-            description="Sidecar metadata for project files; mirrors source-file hierarchy. Deprecated: superseded by griptape-nodes-provenance.",
-        ),
         # Deliberately visible (no dot prefix): provenance records are canonical
         # work product users commit and ship, unlike the regenerable caches above.
         # Anchored at the workspace root, deliberately NOT the workflow folder: one store
@@ -401,16 +396,6 @@ DEFAULT_PROJECT_TEMPLATE_V1 = ProjectTemplate(
             name=BuiltInSituation.SAVE_STATIC_FILE,
             description="Save static file to workflow-relative staticfiles directory. Required for projects using StaticFilesManager.save_static_file.",
             macro="{workflow_dir?:/}{static_files_dir}/{file_name_base}.{file_extension}",
-            policy=SituationPolicy(
-                on_collision=SituationFilePolicy.OVERWRITE,
-                create_dirs=True,
-            ),
-            fallback=BuiltInSituation.SAVE_FILE,
-        ),
-        BuiltInSituation.SAVE_GRIPTAPE_NODES_METADATA: SituationTemplate(
-            name=BuiltInSituation.SAVE_GRIPTAPE_NODES_METADATA,
-            description="Save sidecar metadata file with preserved directory hierarchy",
-            macro="{griptape-nodes-metadata}/{source_relative_path?:/}{source_file_name}.json",
             policy=SituationPolicy(
                 on_collision=SituationFilePolicy.OVERWRITE,
                 create_dirs=True,

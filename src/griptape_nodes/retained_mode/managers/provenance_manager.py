@@ -1285,6 +1285,8 @@ class ProvenanceManager(EngineScoped):
                 content=record_yaml,
                 existing_file_policy=ExistingFilePolicy.FAIL,
                 skip_metadata_injection=True,
+                # The store's own file, not an artifact: records nothing (and cannot recurse).
+                provenance=ProvenanceContent.none(),
             )
         )
         if not isinstance(record_result, WriteFileResultSuccess):
@@ -1311,6 +1313,8 @@ class ProvenanceManager(EngineScoped):
                 content=dump_pointer_yaml(pointer),
                 existing_file_policy=ExistingFilePolicy.FAIL,
                 skip_metadata_injection=True,
+                # The store's own file, not an artifact: records nothing (and cannot recurse).
+                provenance=ProvenanceContent.none(),
             )
         )
         if not isinstance(pointer_result, WriteFileResultSuccess):

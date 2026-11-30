@@ -22,7 +22,8 @@ from griptape_nodes.retained_mode.events.destination_events import (
 )
 from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy
 from griptape_nodes.retained_mode.events.project_events import MacroPath
-from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent, SituationMetadata
+from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
+from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SituationMetadata
 from tests.simulated_worker import through_the_wire
 
 _MACRO = MacroPath(
@@ -30,7 +31,7 @@ _MACRO = MacroPath(
     {"file_name_base": "render", "file_extension": "png"},
 )
 _LOCKED_SEQUENCE_MACRO = MacroPath(ParsedMacro("{outputs}/render_v{_index:03}/render.####.exr"), {"_index": 3})
-_METADATA = SidecarContent(
+_METADATA = ProvenanceContent(
     situation=SituationMetadata(name="save_node_output", macro="{outputs}/x", variables={"a": "b"})
 )
 
@@ -41,7 +42,7 @@ _FILE_SPECS = [
         append=True,
         create_parents=False,
         coerce_extension_to_match_bytes=False,
-        file_metadata=None,
+        provenance=None,
         map_to_project=False,
     ),
     FileDestinationSpec(
@@ -50,7 +51,7 @@ _FILE_SPECS = [
         append=False,
         create_parents=True,
         coerce_extension_to_match_bytes=True,
-        file_metadata=_METADATA,
+        provenance=_METADATA,
         map_to_project=True,
     ),
 ]

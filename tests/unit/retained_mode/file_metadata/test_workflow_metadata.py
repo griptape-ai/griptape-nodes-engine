@@ -11,7 +11,6 @@ from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
     _collect_workflow_info,
     _parameter_values_of,
-    collect_sidecar_provenance,
     collect_workflow_metadata,
 )
 
@@ -178,80 +177,6 @@ def _make_workflow(
     engine.flow_manager.flow_state_in.return_value = (None, resolving_nodes or [], None)
     engine.workflow_registry.get.return_value.name = workflow_name
     return workflow
-
-
-class TestCollectSidecarProvenance:
-    def test_with_no_workflow_records_nothing(self) -> None:
-        engine = Mock()
-
-        assert collect_sidecar_provenance(engine, None) == {}
-
-    def test_reads_the_given_workflow(self) -> None:
-        engine = Mock()
-        workflow = _make_workflow(engine, workflow_name="given", flow_name="GivenFlow")
-
-        result = collect_sidecar_provenance(engine, workflow)
-
-        assert result["workflow"]["name"] == "given"
-        assert result["flow"]["name"] == "GivenFlow"
-        engine.workflow_registry.get.assert_called_with("wf-1")
-
-    def test_flow_block_uses_first_resolving_node_as_node_name(self) -> None:
-        engine = Mock()
-        workflow = _make_workflow(engine, resolving_nodes=["NodeA", "NodeB"])
-
-        result = collect_sidecar_provenance(engine, workflow)
-
-        assert result["flow"]["node_name"] == "NodeA"
-        assert "resolving_nodes" not in result["flow"]
-
-    def test_excluded_params_in_parameters_omitted_not_parameters(self) -> None:
-        priv, _ = _make_param("password", exclude_from_metadata=True, value=None)
-        pub, _ = _make_param("prompt", value=None)
-
-        param_values = {"password": "s3cr3t", "prompt": "hi"}
-        node = Mock()
-        # A Mock answers truthy to everything; these values are not parked keys.
-        node.local_objects.contains_a_parked_object.return_value = False
-        node.parameters = [priv, pub]
-        node._get_raw_parameter_value.side_effect = param_values.get
-
-        engine = Mock()
-        workflow = _make_workflow(engine, resolving_nodes=["MyNode"])
-        workflow.objects.get_as_type.return_value = node
-
-        result = collect_sidecar_provenance(engine, workflow)
-
-        assert result["parameters"] == {"prompt": "hi"}
-        assert result["parameters_omitted"] == ["password"]
-
-    def test_parameters_omitted_absent_when_no_excluded_params(self) -> None:
-        pub, _ = _make_param("prompt", value=None)
-
-        node = Mock()
-        # A Mock answers truthy to everything; these values are not parked keys.
-        node.local_objects.contains_a_parked_object.return_value = False
-        node.parameters = [pub]
-        node._get_raw_parameter_value.return_value = "hello"
-
-        engine = Mock()
-        workflow = _make_workflow(engine, resolving_nodes=["MyNode"])
-        workflow.objects.get_as_type.return_value = node
-
-        result = collect_sidecar_provenance(engine, workflow)
-
-        assert "parameters_omitted" not in result
-        assert "prompt" in result["parameters"]
-
-    def test_no_flow_block_when_no_flow_context(self) -> None:
-        engine = Mock()
-        workflow = _make_workflow(engine, has_flow=False)
-
-        result = collect_sidecar_provenance(engine, workflow)
-
-        assert "workflow" in result
-        assert "flow" not in result
-        assert "parameters" not in result
 
 
 class TestCollectWorkflowMetadata:

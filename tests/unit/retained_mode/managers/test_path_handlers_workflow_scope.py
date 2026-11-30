@@ -59,7 +59,7 @@ from griptape_nodes.retained_mode.events.static_file_events import (
     CreateStaticFileRequest,
     CreateStaticFileUploadUrlRequest,
 )
-from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
+from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 from griptape_nodes.retained_mode.managers.artifact_manager import ArtifactManager
 from griptape_nodes.retained_mode.managers.artifact_providers import ImageArtifactProvider
 from griptape_nodes.retained_mode.managers.event_manager import ResultContext
@@ -336,7 +336,7 @@ class TestFileHandlersResolveForTheDispatchedWorkflow:
         result = _send(
             nothing_open,
             WriteFileRequest(
-                file_path=str(written), content="hello", create_parents=True, file_metadata=SidecarContent()
+                file_path=str(written), content="hello", create_parents=True, provenance=ProvenanceContent()
             ),
             addressed,
         )

@@ -34,8 +34,12 @@ from griptape_nodes.retained_mode.events.project_events import (
     MacroPath,
     SetCurrentProjectRequest,
 )
-from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceRecord, load_record_yaml
-from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent, SituationMetadata
+from griptape_nodes.retained_mode.file_metadata.provenance_record import (
+    ProvenanceContent,
+    ProvenanceRecord,
+    load_record_yaml,
+)
+from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SituationMetadata
 from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import (
     ImageArtifactProvider,
 )
@@ -202,8 +206,8 @@ class TestImageSavePaths:
     async def test_the_record_captures_the_values_the_path_used(self, engine: Engine) -> None:
         """The provenance record's situation carries the `media.*` values the path resolved with."""
         template = "{outputs}/render_{media.width}.png"
-        metadata = SidecarContent(situation=SituationMetadata(name="custom", macro=template, variables={}))
-        result = await _write(engine, template, _png_bytes(12, 5), file_metadata=metadata)
+        metadata = ProvenanceContent(situation=SituationMetadata(name="custom", macro=template, variables={}))
+        result = await _write(engine, template, _png_bytes(12, 5), provenance=metadata)
 
         record = _record_of(result)
         assert record.situation is not None
@@ -218,19 +222,19 @@ class TestImageSavePaths:
     async def test_reused_metadata_does_not_carry_values_into_the_next_save(self, engine: Engine) -> None:
         """Each record describes its own write; the caller's reused metadata object stays untouched."""
         template = "{outputs}/render{media.width?:^_}.{file_extension}"
-        metadata = SidecarContent(
+        metadata = ProvenanceContent(
             situation=SituationMetadata(name="custom", macro=template, variables={"file_extension": "png"})
         )
         request = WriteFileRequest(
             file_path=MacroPath(ParsedMacro(template), {"file_extension": "png"}),
             content=_png_bytes(12, 5),
-            file_metadata=metadata,
+            provenance=metadata,
         )
         first = await engine.os_manager.writer.on_write_file_request(request, engine.current_workflow())
         request = WriteFileRequest(
             file_path=MacroPath(ParsedMacro(template), {"file_extension": "png"}),
             content=_png_bytes(7, 5),
-            file_metadata=metadata,
+            provenance=metadata,
         )
         second = await engine.os_manager.writer.on_write_file_request(request, engine.current_workflow())
 

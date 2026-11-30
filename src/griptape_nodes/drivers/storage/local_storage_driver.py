@@ -13,12 +13,11 @@ import httpx2
 from griptape_nodes.drivers.storage.base_storage_driver import BaseStorageDriver, CreateSignedUploadUrlResponse
 from griptape_nodes.files.path_utils import canonicalize_to_posix, strip_windows_long_path_prefix
 from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy, WriteFileRequest, WriteFileResultSuccess
+from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 from griptape_nodes.servers.static import STATIC_SERVER_HOST, STATIC_SERVER_PORT, STATIC_SERVER_URL
 from griptape_nodes.utils import resolve_workspace_path
 
 if TYPE_CHECKING:
-    from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
-    from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
     from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
     from griptape_nodes.retained_mode.managers.os_manager import OSManager
 
@@ -76,8 +75,6 @@ class LocalStorageDriver(BaseStorageDriver):
         self,
         path: Path,
         existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
-        *,
-        file_metadata: SidecarContent | None = None,  # noqa: ARG002
     ) -> CreateSignedUploadUrlResponse:
         # WriteFileRequest seems to work most reliably with an absolute path.
         absolute_path = resolve_workspace_path(path, self.workspace_directory)
@@ -91,6 +88,9 @@ class LocalStorageDriver(BaseStorageDriver):
             content=b"",  # Empty content for URL generation
             existing_file_policy=existing_file_policy,
             skip_metadata_injection=True,
+            # A placeholder claiming the path, not the artifact; the uploaded
+            # bytes arrive over HTTP outside this request. Records nothing.
+            provenance=ProvenanceContent.none(),
         )
         result = self._os_manager.engine.handle_request(write_request)
 
@@ -128,14 +128,13 @@ class LocalStorageDriver(BaseStorageDriver):
             "file_path": str(resolved_path),
         }
 
-    def save_file(  # noqa: PLR0913
+    def save_file(
         self,
         path: Path,
         file_content: bytes,
         existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
         *,
         skip_metadata_injection: bool = False,
-        file_metadata: SidecarContent | None = None,
         provenance: ProvenanceContent | None = None,
     ) -> str:
         """Save a file to local storage by writing directly to disk.
@@ -145,8 +144,7 @@ class LocalStorageDriver(BaseStorageDriver):
             file_content: The file content as bytes.
             existing_file_policy: How to handle existing files. Defaults to OVERWRITE.
             skip_metadata_injection: If True, skip automatic workflow metadata injection.
-            file_metadata: Optional caller-provided context for sidecar metadata generation.
-            provenance: Optional provenance election forwarded to the write; None preserves the legacy shim behavior.
+            provenance: Optional provenance content forwarded to the write; None inherits the project policy.
 
         Returns:
             The absolute file path where the file was saved.
@@ -163,7 +161,6 @@ class LocalStorageDriver(BaseStorageDriver):
                 content=file_content,
                 existing_file_policy=existing_file_policy,
                 skip_metadata_injection=skip_metadata_injection,
-                file_metadata=file_metadata,
                 provenance=provenance,
             )
         )

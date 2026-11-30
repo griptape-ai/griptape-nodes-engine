@@ -182,12 +182,14 @@ class _AlignedTarget(NamedTuple):
 class _ProvenanceState:
     """The provenance election resolved for one write, and what capture has produced so far.
 
-    ``content``/``plan`` are None when no record was elected (or the plan is inactive), so
-    every later check is a single None test. ``extension_coerced_from`` is the requested
-    suffix when the sniff-and-swap renamed the file, None otherwise.
+    ``content`` is the request's election, or an inherit-the-project-policy default when the
+    request carried none. ``plan`` is None when the plan is inactive (declined, unclaimed
+    format, table says none, legacy template), so every later check is a single None test.
+    ``extension_coerced_from`` is the requested suffix when the sniff-and-swap renamed the
+    file, None otherwise.
     """
 
-    content: ProvenanceContent | None
+    content: ProvenanceContent
     plan: ProvenanceCapturePlan | None
     fail_save_on_error: bool
     extension_coerced_from: str | None
@@ -394,28 +396,19 @@ class FileWriter(EngineScoped):
         The resulting state decides sequencing -- appends get a pre-flight here (they cannot be
         rolled back), atomic overwrites capture BEFORE the replace (a record failure under
         fail_artifact_save then leaves the prior file untouched), and the exclusive-create modes
-        capture after the write with unlink as the rollback. An inactive plan (no record elected,
-        or legacy template) leaves ``plan`` None so every later check is a single None test.
+        capture after the write with unlink as the rollback. An inactive plan (declined, unclaimed
+        format, table says none, or legacy template) leaves ``plan`` None so every later check is
+        a single None test.
         """
-        provenance_content = request.provenance
-        if provenance_content is None and request.file_metadata is not None:
-            # Deprecated shim: legacy callers that still supply file_metadata get a
-            # provenance record synthesized from it. WARN_AND_CONTINUE, never the
-            # project default -- a legacy caller must not start hard-failing saves.
-            logger.debug(
-                "WriteFileRequest.file_metadata is deprecated; synthesizing a provenance election "
-                "(warn_and_continue). Migrate the caller to WriteFileRequest.provenance."
-            )
-            provenance_content = ProvenanceContent(
-                failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE,
-                situation=request.file_metadata.situation,
-            )
+        # The PROJECT governs capture: a request with no election inherits the
+        # per-artifact-type table, so every artifact write is considered without
+        # the caller opting in. Internal writes decline with ProvenanceContent.none().
+        provenance_content = request.provenance if request.provenance is not None else ProvenanceContent()
 
         provenance_plan: ProvenanceCapturePlan | None = None
-        if provenance_content is not None:
-            plan = self.engine.provenance_manager.plan_capture(provenance_content, file_path)
-            if plan.active:
-                provenance_plan = plan
+        plan = self.engine.provenance_manager.plan_capture(provenance_content, file_path)
+        if plan.active:
+            provenance_plan = plan
         fail_save_on_provenance_error = (
             provenance_plan is not None and provenance_plan.failure_policy == ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE
         )
@@ -473,7 +466,7 @@ class FileWriter(EngineScoped):
                 final_content_bytes=pre_capture_bytes,
                 extension_coerced_from=state.extension_coerced_from,
             ),
-            state.content,  # type: ignore[arg-type]  # plan is active => content is set
+            state.content,
             state.plan,
         )
         if capture.failed:
@@ -516,7 +509,7 @@ class FileWriter(EngineScoped):
                 append=request.append,
                 extension_coerced_from=state.extension_coerced_from,
             ),
-            state.content,  # type: ignore[arg-type]  # plan is active => content is set
+            state.content,
             state.plan,
         )
         if capture.failed:

@@ -9,7 +9,6 @@ import pytest
 from PIL import Image
 
 from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
-from griptape_nodes.common.project_templates.provenance_settings import ProvenanceFailurePolicy
 from griptape_nodes.files.drivers.static_server_file_driver import StaticServerFileDriver
 from griptape_nodes.files.file import (
     File,
@@ -996,24 +995,23 @@ class TestFileBuildProvenance:
         f = File("workspace/output.txt", provenance=provenance)
         assert f._build_provenance() is provenance
 
-    def test_legacy_file_metadata_carries_situation_into_election(self) -> None:
+    def test_provided_situation_rides_the_content(self) -> None:
         from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
         from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import (
-            SidecarContent,
             SituationMetadata,
         )
 
-        metadata = SidecarContent(situation=SituationMetadata(name="save_node_output"))
-        f = File("workspace/output.txt", file_metadata=metadata)
+        metadata = ProvenanceContent(situation=SituationMetadata(name="save_node_output"))
+        f = File("workspace/output.txt", provenance=metadata)
         result = f._build_provenance()
 
         assert isinstance(result, ProvenanceContent)
         assert result.situation is metadata.situation
-        # Synthesized election: nobody elected provenance, so a record failure
-        # must not hard-fail a save that used to be best-effort sidecar.
-        assert result.failure_policy == ProvenanceFailurePolicy.WARN_AND_CONTINUE
+        # Policies are not overridden: the project decides capture and failure handling.
+        assert result.capture_policy is None
+        assert result.failure_policy is None
 
-    def test_returns_election_for_macro_path(self) -> None:
+    def test_macro_path_enriches_with_situation_context(self) -> None:
         from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 
         macro_path = MacroPath(
@@ -1027,8 +1025,9 @@ class TestFileBuildProvenance:
         assert result.situation is not None
         assert result.situation.macro == "{outputs}/image.png"
         assert result.situation.variables == {"outputs": "/workspace/outputs"}
-        # Synthesized election (see the legacy-metadata test): warn, never fail.
-        assert result.failure_policy == ProvenanceFailurePolicy.WARN_AND_CONTINUE
+        # Enrichment only: capture and failure policies inherit from the project either way.
+        assert result.capture_policy is None
+        assert result.failure_policy is None
 
     def test_macro_path_election_includes_all_variables(self) -> None:
         macro_path = MacroPath(

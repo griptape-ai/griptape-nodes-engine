@@ -81,11 +81,7 @@ from griptape_nodes.retained_mode.events.project_events import (
     GetSituationRequest,
     GetSituationResultSuccess,
 )
-from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import (
-    SidecarContent,
-    SituationMetadata,
-    SituationPolicy,
-)
+from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 from griptape_nodes.retained_mode.managers.artifact_providers import (
     AudioArtifactProvider,
     BaseArtifactPreviewGenerator,
@@ -131,12 +127,10 @@ class ResolvedPreviewPath(NamedTuple):
     Attributes:
         destination_dir: Directory where preview should be saved
         file_name: Preview filename with extension
-        file_metadata: Situation context to pass to WriteFileRequest for sidecar generation.
     """
 
     destination_dir: Path
     file_name: str
-    file_metadata: SidecarContent | None = None
 
 
 class PreviewMetadata(BaseModel):
@@ -690,7 +684,8 @@ class ArtifactManager(EngineScoped):
                 content=metadata_content,
                 create_parents=True,
                 existing_file_policy=ExistingFilePolicy.OVERWRITE,
-                file_metadata=None,
+                # Engine-generated preview metadata, not an artifact: records nothing.
+                provenance=ProvenanceContent.none(),
             )
             metadata_write_result = self.engine.handle_request(metadata_write_request)
 
@@ -1829,21 +1824,8 @@ class ArtifactManager(EngineScoped):
             msg = f"Failed to resolve preview path macro: {path_result.result_details}"
             raise RuntimeError(msg)  # noqa: TRY004
 
-        # Return destination directory and filename with situation context for sidecar
         full_preview_path = path_result.absolute_path
-        preview_file_metadata = SidecarContent(
-            situation=SituationMetadata(
-                name=BuiltInSituation.SAVE_GRIPTAPE_NODES_PREVIEW,
-                macro=situation.macro,
-                policy=SituationPolicy(
-                    on_collision=situation.policy.on_collision,
-                    create_dirs=situation.policy.create_dirs,
-                ),
-                variables={k: str(v) for k, v in variables.items()},
-            ),
-        )
         return ResolvedPreviewPath(
             destination_dir=full_preview_path.parent,
             file_name=full_preview_path.name,
-            file_metadata=preview_file_metadata,
         )

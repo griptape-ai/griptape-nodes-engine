@@ -16,6 +16,7 @@ from griptape_nodes.retained_mode.events.os_events import (
     WriteFileRequest,
     WriteFileResultSuccess,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 from griptape_nodes.retained_mode.managers.artifact_providers.base_artifact_preview_generator import (
     BaseArtifactPreviewGenerator,
 )
@@ -172,6 +173,8 @@ class PILRoundedPreviewGenerator(BaseArtifactPreviewGenerator):
             content=output_bytes,
             create_parents=True,
             existing_file_policy=ExistingFilePolicy.OVERWRITE,
+            # An engine-generated preview of an artifact, not the artifact: records nothing.
+            provenance=ProvenanceContent.none(),
         )
         write_result = await self.engine.ahandle_request(write_request)
 

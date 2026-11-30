@@ -84,6 +84,7 @@ from griptape_nodes.retained_mode.events.workflow_events import (
     ListAllWorkflowsRequest,
     ListAllWorkflowsResultSuccess,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 from griptape_nodes.retained_mode.managers.config_manager import USER_CONFIG_PATH
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, merge_env_file_values
 from griptape_nodes.retained_mode.managers.settings import (
@@ -321,6 +322,7 @@ class DiagnosticsManager(EngineScoped):
                 existing_file_policy=ExistingFilePolicy.CREATE_NEW,
                 skip_metadata_injection=True,
                 coerce_extension_to_match_bytes=False,
+                provenance=ProvenanceContent.none(),  # Engine-owned diagnostics output, not an artifact.
             ),
         )
         if not isinstance(result, WriteFileResultSuccess):

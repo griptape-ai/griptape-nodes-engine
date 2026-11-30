@@ -45,8 +45,8 @@ from griptape_nodes.retained_mode.events.project_events import (
     MacroPath,
     SetCurrentProjectRequest,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import (
-    SidecarContent,
     SituationMetadata,
     SituationPolicy,
 )
@@ -669,7 +669,7 @@ class TestMetadataInjection:
         assert file_path.read_bytes() == injected_bytes
 
 
-class TestSidecarMetadata:
+class TestProvenanceElections:
     """Test sidecar metadata file creation alongside file writes."""
 
     @pytest.fixture
@@ -708,8 +708,8 @@ class TestSidecarMetadata:
         engine.handle_request(SetCurrentProjectRequest(project_id=None))
         config_manager.set_config_value("workspace_directory", str(original_workspace))
 
-    def test_nothing_recorded_without_file_metadata_or_provenance(self, engine: Engine, temp_dir: Path) -> None:
-        """No sidecar and no provenance record when neither election field is provided."""
+    def test_nothing_recorded_for_unclaimed_format_without_content(self, engine: Engine, temp_dir: Path) -> None:
+        """An un-elected write of a format no artifact provider claims records nothing."""
         os_manager = engine.os_manager
         file_path = temp_dir / "output.txt"
 
@@ -721,13 +721,44 @@ class TestSidecarMetadata:
         assert not (temp_dir / ".griptape-nodes-metadata").exists()
         assert not (temp_dir / "griptape-nodes-provenance").exists()
 
+    def test_claimed_format_records_without_any_election(self, engine: Engine, temp_dir: Path) -> None:
+        """The PROJECT governs capture: a bare write of a claimed format gets a record.
+
+        No provenance on the request, no destination, no node author involvement --
+        the per-artifact-type table alone decides, so provenance coverage never
+        depends on how a save site spelled its write.
+        """
+        engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+        os_manager = engine.os_manager
+        file_path = temp_dir / "bare.png"
+
+        request = WriteFileRequest(file_path=str(file_path), content=_png_bytes())
+        result = os_manager.engine.handle_request(request)
+
+        assert isinstance(result, WriteFileResultSuccess)
+        assert result.provenance is not None
+        assert Path(result.provenance.record_path).is_file()
+
+    def test_provenance_none_is_the_deliberate_bypass(self, engine: Engine, temp_dir: Path) -> None:
+        """ProvenanceContent.none() records nothing, beating the table and its failure policy."""
+        engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+        os_manager = engine.os_manager
+        file_path = temp_dir / "declined.png"
+
+        request = WriteFileRequest(file_path=str(file_path), content=_png_bytes(), provenance=ProvenanceContent.none())
+        result = os_manager.engine.handle_request(request)
+
+        assert isinstance(result, WriteFileResultSuccess)
+        assert result.provenance is None
+        assert not (temp_dir / "griptape-nodes-provenance").exists()
+
     def test_coerce_updates_record_file_extension_variable(self, engine: Engine, temp_dir: Path) -> None:
         """When coercion fires, the record situation's file_extension is rewritten to match the on-disk name."""
         engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
         os_manager = engine.os_manager
         requested_path = temp_dir / "image.png"
 
-        file_metadata = SidecarContent(
+        provenance_content = ProvenanceContent(
             situation=SituationMetadata(
                 name="save_node_output",
                 macro="{outputs}/{file_name_base}.{file_extension}",
@@ -738,7 +769,7 @@ class TestSidecarMetadata:
         request = WriteFileRequest(
             file_path=str(requested_path),
             content=_jpeg_bytes(),
-            file_metadata=file_metadata,
+            provenance=provenance_content,
         )
         result = os_manager.engine.handle_request(request)
 
@@ -747,19 +778,19 @@ class TestSidecarMetadata:
         data = _yaml_load(Path(result.provenance.record_path).read_text())
         assert data["situation"]["variables"]["file_extension"] == "jpg"
         # The caller's metadata is left as it was, so a reused destination doesn't carry it over.
-        assert file_metadata.situation is not None
-        assert file_metadata.situation.variables == {"file_name_base": "image", "file_extension": "png"}
+        assert provenance_content.situation is not None
+        assert provenance_content.situation.variables == {"file_name_base": "image", "file_extension": "png"}
 
-    def test_legacy_file_metadata_shims_to_provenance_record(self, engine: Engine, temp_dir: Path) -> None:
-        """Deprecated file_metadata callers get a provenance record instead of a sidecar."""
+    def test_situation_content_enriches_the_provenance_record(self, engine: Engine, temp_dir: Path) -> None:
+        """Deprecated provenance_content callers get a provenance record instead of a sidecar."""
         engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
         os_manager = engine.os_manager
         file_path = temp_dir / "output.png"
-        file_metadata = SidecarContent(
+        provenance_content = ProvenanceContent(
             situation=SituationMetadata(name="save_node_output", macro="{outputs}/output.png"),
         )
 
-        request = WriteFileRequest(file_path=str(file_path), content=_png_bytes(), file_metadata=file_metadata)
+        request = WriteFileRequest(file_path=str(file_path), content=_png_bytes(), provenance=provenance_content)
         result = os_manager.engine.handle_request(request)
 
         assert isinstance(result, WriteFileResultSuccess)
@@ -775,7 +806,7 @@ class TestSidecarMetadata:
         engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
         os_manager = engine.os_manager
         file_path = temp_dir / "image.png"
-        file_metadata = SidecarContent(
+        provenance_content = ProvenanceContent(
             situation=SituationMetadata(
                 name="save_node_output",
                 macro="{outputs}/{node_name}.png",
@@ -783,7 +814,7 @@ class TestSidecarMetadata:
             ),
         )
 
-        request = WriteFileRequest(file_path=str(file_path), content=_png_bytes(), file_metadata=file_metadata)
+        request = WriteFileRequest(file_path=str(file_path), content=_png_bytes(), provenance=provenance_content)
         result = os_manager.engine.handle_request(request)
 
         assert isinstance(result, WriteFileResultSuccess)
@@ -803,7 +834,7 @@ class TestSidecarMetadata:
         os_manager = engine.os_manager
         file_path = temp_dir / "output.png"
         file_path.write_bytes(b"prior bytes")
-        file_metadata = SidecarContent(
+        provenance_content = ProvenanceContent(
             situation=SituationMetadata(name="save_node_output", macro="{outputs}/output.png"),
         )
 
@@ -811,7 +842,7 @@ class TestSidecarMetadata:
             file_path=str(file_path),
             content=_png_bytes(),
             existing_file_policy=ExistingFilePolicy.CREATE_NEW,
-            file_metadata=file_metadata,
+            provenance=provenance_content,
         )
         result = os_manager.engine.handle_request(request)
 
@@ -840,7 +871,7 @@ class TestSidecarMetadata:
         file_path = temp_dir / "photo.jpeg"
         # Bind file_extension in the sidecar's situation variables so the
         # sidecar update path has something to (potentially) overwrite.
-        file_metadata = SidecarContent(
+        provenance_content = ProvenanceContent(
             situation=SituationMetadata(
                 name="save_node_output",
                 macro="{outputs}/{file_name_base}.{file_extension}",
@@ -851,7 +882,7 @@ class TestSidecarMetadata:
         request = WriteFileRequest(
             file_path=str(file_path),
             content=_jpeg_bytes(),
-            file_metadata=file_metadata,
+            provenance=provenance_content,
         )
         result = os_manager.engine.handle_request(request)
 

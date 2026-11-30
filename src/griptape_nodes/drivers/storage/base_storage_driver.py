@@ -11,7 +11,6 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
-    from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
     from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 
 
@@ -54,15 +53,12 @@ class BaseStorageDriver(ABC):
         self,
         path: Path,
         existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
-        *,
-        file_metadata: SidecarContent | None = None,
     ) -> CreateSignedUploadUrlResponse:
         """Create a signed upload URL for the given path.
 
         Args:
             path: Workspace-relative path of the file (e.g., ``outputs/image.png``).
             existing_file_policy: How to handle existing files. Defaults to OVERWRITE for backward compatibility.
-            file_metadata: Optional caller-provided context for sidecar metadata generation.
 
         Returns:
             CreateSignedUploadUrlResponse: A dictionary containing the signed URL, headers, and operation type.
@@ -116,14 +112,13 @@ class BaseStorageDriver(ABC):
         ...
 
     @abstractmethod
-    def save_file(  # noqa: PLR0913
+    def save_file(
         self,
         path: Path,
         file_content: bytes,
         existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
         *,
         skip_metadata_injection: bool = False,
-        file_metadata: SidecarContent | None = None,
         provenance: ProvenanceContent | None = None,
     ) -> str:
         """Save a file to storage.
@@ -133,9 +128,8 @@ class BaseStorageDriver(ABC):
             file_content: The file content as bytes.
             existing_file_policy: How to handle existing files. Defaults to OVERWRITE.
             skip_metadata_injection: If True, skip automatic workflow metadata injection.
-            file_metadata: Optional caller-provided context for sidecar metadata generation.
-            provenance: Optional provenance election forwarded to the write; None preserves the legacy shim behavior.
-                           Passed through to WriteFileRequest; ignored by cloud storage drivers.
+            provenance: Optional provenance content forwarded to the write; None inherits the
+                project policy. Passed through to WriteFileRequest; ignored by cloud storage drivers.
 
         Returns:
             The absolute file path where the file was saved.

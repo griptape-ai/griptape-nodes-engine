@@ -74,6 +74,7 @@ from griptape_nodes.retained_mode.events.os_events import (
     WriteFileResultFailure,
     WriteFileResultSuccess,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
 from griptape_nodes.retained_mode.managers.settings import (
     DEFAULT_LIBRARIES_DIRECTORY,
@@ -2151,6 +2152,7 @@ class ConfigManager(EngineScoped):
                 existing_file_policy=ExistingFilePolicy.FAIL,  # Should not exist, fail if it does
                 create_parents=True,  # Create parent directories if missing
                 skip_metadata_injection=True,
+                provenance=ProvenanceContent.none(),  # Engine config, not an artifact.
             )
             create_result = self.engine.handle_request(create_request)
 
@@ -2244,6 +2246,7 @@ class ConfigManager(EngineScoped):
             encoding="utf-8",
             existing_file_policy=ExistingFilePolicy.OVERWRITE,
             create_parents=True,
+            provenance=ProvenanceContent.none(),  # Engine config, not an artifact.
         )
         write_result = self.engine.handle_request(write_request)
 

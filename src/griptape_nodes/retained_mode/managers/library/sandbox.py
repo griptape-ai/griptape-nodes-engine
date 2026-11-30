@@ -59,6 +59,7 @@ from griptape_nodes.retained_mode.events.library_events import (
 from griptape_nodes.retained_mode.events.os_events import (
     WriteFileRequest,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 from griptape_nodes.retained_mode.managers.fitness_problems.libraries import (
     DuplicateLibraryProblem,
     DuplicateNodeRegistrationProblem,
@@ -539,6 +540,7 @@ class LibrarySandbox(EngineScoped):
             file_path=str(json_path),
             content=library_schema.model_dump_json(indent=2),
             encoding="utf-8",
+            provenance=ProvenanceContent.none(),  # Generated library manifest, not an artifact.
         )
         write_result = self.engine.handle_request(write_request)
 

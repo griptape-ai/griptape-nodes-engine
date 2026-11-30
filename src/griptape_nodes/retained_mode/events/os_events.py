@@ -17,7 +17,6 @@ from griptape_nodes.retained_mode.file_metadata.provenance_record import (
     ProvenanceContent,
     ProvenanceWriteDetails,
 )
-from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
 
 
 class ExistingFilePolicy(StrEnum):
@@ -791,13 +790,13 @@ class WriteFileRequest(RequestPayload):
         create_parents: If True, create parent directories if missing (default: True)
         skip_metadata_injection: If True, skip automatic workflow metadata injection for supported file types
             (default: False). Use when the content already contains metadata to avoid double-injection.
-        file_metadata: Optional caller-provided situation and variable context to include in the sidecar
-            metadata file. Deprecated: superseded by `provenance`; kept one release as a shim.
-        provenance: Optional provenance election for this save. None means no capture at all (this is
-            what keeps internal writes -- previews, temp files, and provenance record/pointer/snapshot
-            writes themselves -- out of the provenance system). When set, the resolved capture policy
-            decides what is recorded and the resolved failure policy decides whether a record failure
-            fails the save.
+        provenance: Optional provenance election for this save. None inherits the project policy:
+            the per-artifact-type table decides what is recorded, so callers get provenance without
+            opting in. Pass content to enrich the record (producing node, situation) or
+            `ProvenanceContent.none()` to deliberately record nothing -- internal engine writes
+            (previews, the store's own record and pointer files, packaging output) do the latter.
+            The resolved capture policy decides what is recorded and the resolved failure policy
+            whether a record failure fails the save.
         coerce_extension_to_match_bytes: If True (default), when the sniffed format of the bytes disagrees
             with the destination suffix, the on-disk file is renamed to match the sniffed extension and a
             warning is logged. If False, a WriteFileResultFailure with EXTENSION_MISMATCH is returned and
@@ -816,7 +815,6 @@ class WriteFileRequest(RequestPayload):
     existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE
     create_parents: bool = True
     skip_metadata_injection: bool = False
-    file_metadata: SidecarContent | None = None
     provenance: ProvenanceContent | None = None
     coerce_extension_to_match_bytes: bool = True
 

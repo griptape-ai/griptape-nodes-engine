@@ -27,7 +27,7 @@ _SPEC = destination_events.FileDestinationSpec(
     append=False,
     create_parents=False,
     coerce_extension_to_match_bytes=False,
-    file_metadata=None,
+    provenance=None,
     map_to_project=True,
 )
 

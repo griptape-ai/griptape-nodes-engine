@@ -12,7 +12,6 @@ if TYPE_CHECKING:
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
-from griptape_nodes.common.project_templates.provenance_settings import ProvenanceFailurePolicy
 from griptape_nodes.files.path_utils import (
     is_url,
     parse_file_uri,
@@ -41,10 +40,7 @@ from griptape_nodes.retained_mode.events.project_events import (
     PathResolutionFailureReason,
 )
 from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
-from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import (
-    SidecarContent,
-    SituationMetadata,
-)
+from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SituationMetadata
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -298,7 +294,6 @@ class File:
         self,
         file_path: str | MacroPath,
         *,
-        file_metadata: SidecarContent | None = None,
         provenance: ProvenanceContent | None = None,
         workflow: WorkflowRuntime | None = None,
     ) -> None:
@@ -312,17 +307,14 @@ class File:
         Args:
             file_path: Path to the file. Can be a plain string or a MacroPath
                 (which contains macro variables).
-            file_metadata: Deprecated: superseded by ``provenance``. Retained one
-                release so legacy callers keep producing (warn-level) records via
-                the OSManager shim.
-            provenance: Optional provenance election for writes through this file.
-                When omitted, a MacroPath-backed file elects capture with a
-                minimal situation context (mirroring the old sidecar behavior);
-                a plain-string path elects nothing.
+            provenance: Optional provenance content for writes through this file.
+                The PROJECT decides whether a record is written either way; this
+                only enriches the record or declines deliberately
+                (``ProvenanceContent.none()``). When omitted, a MacroPath-backed
+                file still enriches with its macro as situation context.
             workflow: The workflow to resolve macros and send requests in. Defaults to the
                 workflow the calling code is bound to, or none (see the class docstring).
         """
-        self._file_metadata = file_metadata
         self._provenance = provenance
         self._workflow = workflow if workflow is not None else workflow_building_now()
         if isinstance(file_path, str):
@@ -833,26 +825,19 @@ class File:
         return Path(cast("WriteFileResultSuccess", result).final_file_path)
 
     def _build_provenance(self) -> ProvenanceContent | None:
-        """Build the provenance election for writes through this file.
+        """Build the provenance content for writes through this file.
 
-        Caller-provided provenance takes full precedence and resolves its
-        failure policy through the project default. The two SYNTHESIZED
-        elections below (legacy ``file_metadata`` carried forward, and the
-        MacroPath minimal context mirroring the old sidecar behavior) are
-        warn-and-continue: nobody elected provenance on these writes, so a
-        record failure must not start hard-failing saves that used to be
-        best-effort. A plain-string path elects nothing.
+        The project's policy decides whether a record is written either way;
+        this only shapes WHAT the record carries. Caller-provided content takes
+        full precedence. A MacroPath-backed file with no caller content still
+        enriches the record with its macro as situation context (the caller
+        genuinely knows it); a plain-string path has nothing to add and passes
+        None, which the write pipeline reads as inherit-the-project-policy.
         """
         if self._provenance is not None:
             return self._provenance
-        if self._file_metadata is not None:
-            return ProvenanceContent(
-                failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE,
-                situation=self._file_metadata.situation,
-            )
         if isinstance(self._file_path, MacroPath):
             return ProvenanceContent(
-                failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE,
                 situation=SituationMetadata(
                     macro=self._file_path.parsed_macro.template,
                     variables={k: str(v) for k, v in self._file_path.variables.items()},
@@ -878,7 +863,6 @@ class FileDestination:
         existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
         append: bool = False,
         create_parents: bool = True,
-        file_metadata: SidecarContent | None = None,
         provenance: ProvenanceContent | None = None,
         coerce_extension_to_match_bytes: bool = True,
         workflow: WorkflowRuntime | None = None,
@@ -893,9 +877,7 @@ class FileDestination:
             append: If True, append to an existing file. Defaults to False.
             create_parents: If True, create parent directories if missing.
                 Defaults to True.
-            file_metadata: Deprecated: superseded by ``provenance``. Retained one
-                release for legacy callers.
-            provenance: Optional provenance election for writes through this
+            provenance: Optional provenance content for writes through this
                 destination; see ``File`` for the defaulting behavior.
             coerce_extension_to_match_bytes: If True (default), the OSManager
                 rewrites the on-disk suffix to match the sniffed bytes when
@@ -904,7 +886,7 @@ class FileDestination:
             workflow: The workflow to write in. Defaults to the workflow the calling code is
                 bound to (see ``File``).
         """
-        self._file = File(file_path, file_metadata=file_metadata, provenance=provenance, workflow=workflow)
+        self._file = File(file_path, provenance=provenance, workflow=workflow)
         self._existing_file_policy = existing_file_policy
         self._append = append
         self._create_parents = create_parents
@@ -1035,7 +1017,6 @@ class FileDestination:
             append=self._append,
             create_parents=self._create_parents,
             coerce_extension_to_match_bytes=self._coerce_extension_to_match_bytes,
-            file_metadata=self._file._file_metadata,
             map_to_project=False,
             provenance=self._file._provenance,
         )

@@ -20,7 +20,6 @@ from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.events.project_events import MacroPath
 from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
-from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
 
 
 @dataclass
@@ -37,7 +36,6 @@ class FileDestinationSpec:
     append: bool
     create_parents: bool
     coerce_extension_to_match_bytes: bool
-    file_metadata: SidecarContent | None
     map_to_project: bool
     provenance: ProvenanceContent | None = None
 

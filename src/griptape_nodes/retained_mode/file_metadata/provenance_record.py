@@ -338,9 +338,12 @@ class ByHashPointer(BaseModel):
 class ProvenanceContent(BaseModel):
     """Caller-supplied provenance election riding a write/copy request.
 
-    None on the request means no capture at all; this is what keeps internal
-    writes (previews, temp files, and the record/pointer/snapshot writes
-    themselves) out of the provenance system with no recursion guard.
+    The PROJECT governs capture, not the caller: None on the request means
+    "inherit the project policy", exactly like an explicit INHERIT election, so
+    node authors get provenance without opting in. A request carries content
+    only to enrich the record (producing node, situation) or to decline
+    deliberately -- internal engine writes (previews, the store's own record
+    and pointer files, packaging output) pass `ProvenanceContent.none()`.
     """
 
     # None is the idiomatic request-side spelling of "inherit the project
@@ -351,6 +354,17 @@ class ProvenanceContent(BaseModel):
         default=None, description="None means the engine infers from flow state and flags the record as inferred"
     )
     situation: SituationMetadata | None = None
+
+    @classmethod
+    def none(cls) -> ProvenanceContent:
+        """The deliberate, reviewable bypass: this write records nothing.
+
+        An explicit election always wins, so this beats the project's
+        per-type table and its failure policy (with no record elected there
+        is nothing to fail). Grep for `ProvenanceContent.none()` to audit
+        every bypass in the codebase.
+        """
+        return cls(capture_policy=ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED)
 
 
 class ProvenanceWriteDetails(BaseModel):

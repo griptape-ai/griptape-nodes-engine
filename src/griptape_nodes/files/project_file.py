@@ -56,7 +56,6 @@ def file_destination_from_spec(spec: FileDestinationSpec, workflow: "WorkflowRun
         existing_file_policy=spec.existing_file_policy,
         append=spec.append,
         create_parents=spec.create_parents,
-        file_metadata=spec.file_metadata,
         provenance=spec.provenance,
         coerce_extension_to_match_bytes=spec.coerce_extension_to_match_bytes,
         workflow=workflow,

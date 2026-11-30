@@ -74,6 +74,7 @@ from griptape_nodes.retained_mode.events.secrets_events import (
     GetAllSecretValuesResultSuccess,
 )
 from griptape_nodes.retained_mode.events.workflow_events import PublishWorkflowProgressEvent
+from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 
 if TYPE_CHECKING:
@@ -290,7 +291,12 @@ class WorkflowPackager:
         }
         config_path = destination / "griptape_nodes_config.json"
         result = GriptapeNodes.handle_request(
-            WriteFileRequest(file_path=str(config_path), content=json.dumps(config, indent=4), encoding="utf-8")
+            WriteFileRequest(
+                file_path=str(config_path),
+                content=json.dumps(config, indent=4),
+                encoding="utf-8",
+                provenance=ProvenanceContent.none(),  # Packaging output, not an artifact.
+            )
         )
         if not isinstance(result, WriteFileResultSuccess):
             msg = f"Failed to write config to '{config_path}'."
@@ -351,7 +357,12 @@ class WorkflowPackager:
         if content:
             content += "\n"
         result = GriptapeNodes.handle_request(
-            WriteFileRequest(file_path=str(env_file_path), content=content, encoding="utf-8")
+            WriteFileRequest(
+                file_path=str(env_file_path),
+                content=content,
+                encoding="utf-8",
+                provenance=ProvenanceContent.none(),  # Packaging output, not an artifact.
+            )
         )
         if not isinstance(result, WriteFileResultSuccess):
             msg = f"Failed to write environment file to '{env_file_path}'."
@@ -391,7 +402,12 @@ class WorkflowPackager:
             return
         project_yaml = result.project_info.template.to_yaml()
         write_result = GriptapeNodes.handle_request(
-            WriteFileRequest(file_path=str(destination / "project.yml"), content=project_yaml, encoding="utf-8")
+            WriteFileRequest(
+                file_path=str(destination / "project.yml"),
+                content=project_yaml,
+                encoding="utf-8",
+                provenance=ProvenanceContent.none(),  # Packaging output, not an artifact.
+            )
         )
         if not isinstance(write_result, WriteFileResultSuccess):
             msg = f"Failed to write the project template (project.yml) to '{destination}'."
@@ -564,7 +580,12 @@ dependencies = [
                     content += f'{key} = "{value}"\n'
 
         result = GriptapeNodes.handle_request(
-            WriteFileRequest(file_path=str(destination / "pyproject.toml"), content=content, encoding="utf-8")
+            WriteFileRequest(
+                file_path=str(destination / "pyproject.toml"),
+                content=content,
+                encoding="utf-8",
+                provenance=ProvenanceContent.none(),  # Packaging output, not an artifact.
+            )
         )
         if not isinstance(result, WriteFileResultSuccess):
             msg = f"Failed to write pyproject.toml to '{destination}'."
@@ -1016,7 +1037,10 @@ dependencies = [
         )
         write_result = GriptapeNodes.handle_request(
             WriteFileRequest(
-                file_path=str(destination / DOWNLOAD_MODELS_SCRIPT_NAME), content=script_content, encoding="utf-8"
+                file_path=str(destination / DOWNLOAD_MODELS_SCRIPT_NAME),
+                content=script_content,
+                encoding="utf-8",
+                provenance=ProvenanceContent.none(),  # Packaging output, not an artifact.
             )
         )
         if not isinstance(write_result, WriteFileResultSuccess):

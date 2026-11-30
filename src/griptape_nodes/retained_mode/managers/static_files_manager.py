@@ -50,7 +50,6 @@ from griptape_nodes.retained_mode.events.static_file_events import (
 )
 from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
 from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import (
-    SidecarContent,
     SituationMetadata,
     SituationPolicy,
 )
@@ -87,12 +86,12 @@ class ResolvedStaticFilePath(NamedTuple):
     Attributes:
         path: Absolute path where the static file should be written.
         policy: How to handle an existing file at that path.
-        file_metadata: Situation context to pass to WriteFileRequest for sidecar generation.
+        situation: The resolving situation's context, used to enrich the save's provenance record.
     """
 
     path: Path
     policy: ExistingFilePolicy
-    file_metadata: SidecarContent | None = None
+    situation: SituationMetadata | None = None
 
 
 class StaticFilePathFailure(NamedTuple):
@@ -399,7 +398,7 @@ class StaticFilesManager(EngineScoped):
 
         driver = self.storage_driver
         try:
-            response = driver.create_signed_upload_url(resolved.path, file_metadata=resolved.file_metadata)
+            response = driver.create_signed_upload_url(resolved.path)
         except Exception as e:
             msg = f"Failed to create presigned URL for file {file_name}: {e}"
             return CreateStaticFileUploadUrlResultFailure(error=msg, result_details=msg)
@@ -816,13 +815,22 @@ class StaticFilesManager(EngineScoped):
         else:
             effective_policy = existing_file_policy
 
+        # The project policy decides whether a record is written; the situation only
+        # enriches it. A caller-supplied election (including ProvenanceContent.none())
+        # wins; one without situation context gains the resolving situation's.
+        if provenance is None:
+            effective_provenance = ProvenanceContent(situation=resolved.situation)
+        elif provenance.situation is None and resolved.situation is not None:
+            effective_provenance = provenance.model_copy(update={"situation": resolved.situation})
+        else:
+            effective_provenance = provenance
+
         return self._save_to_storage(
             resolved.path,
             data,
             effective_policy,
             skip_metadata_injection=skip_metadata_injection,
-            file_metadata=resolved.file_metadata,
-            provenance=provenance,
+            provenance=effective_provenance,
         )
 
     def save_workspace_static_file(
@@ -848,17 +856,17 @@ class StaticFilesManager(EngineScoped):
             data,
             existing_file_policy,
             skip_metadata_injection=skip_metadata_injection,
-            file_metadata=None,
+            # Engine-owned output (a diagnostics bundle), not an artifact: records nothing.
+            provenance=ProvenanceContent.none(),
         )
 
-    def _save_to_storage(  # noqa: PLR0913
+    def _save_to_storage(
         self,
         file_path: Path,
         data: bytes,
         existing_file_policy: ExistingFilePolicy,
         *,
         skip_metadata_injection: bool,
-        file_metadata: SidecarContent | None,
         provenance: ProvenanceContent | None = None,
     ) -> str:
         """Write `data` through the storage driver at `file_path` and return a download URL for what it wrote.
@@ -874,7 +882,6 @@ class StaticFilesManager(EngineScoped):
                 data,
                 existing_file_policy,
                 skip_metadata_injection=skip_metadata_injection,
-                file_metadata=file_metadata,
                 provenance=provenance,
             )
         except FileExistsError:
@@ -949,18 +956,16 @@ class StaticFilesManager(EngineScoped):
 
         policy = self._map_situation_policy(situation.policy.on_collision)
         variables = {"file_name_base": parts.stem, "file_extension": parts.extension}
-        metadata = SidecarContent(
-            situation=SituationMetadata(
-                name=situation_name,
-                macro=situation.macro,
-                policy=SituationPolicy(
-                    on_collision=situation.policy.on_collision,
-                    create_dirs=situation.policy.create_dirs,
-                ),
-                variables={k: str(v) for k, v in variables.items()},
+        situation_metadata = SituationMetadata(
+            name=situation_name,
+            macro=situation.macro,
+            policy=SituationPolicy(
+                on_collision=situation.policy.on_collision,
+                create_dirs=situation.policy.create_dirs,
             ),
+            variables={k: str(v) for k, v in variables.items()},
         )
-        return ResolvedStaticFilePath(path=workspace_relative_path, policy=policy, file_metadata=metadata)
+        return ResolvedStaticFilePath(path=workspace_relative_path, policy=policy, situation=situation_metadata)
 
     @staticmethod
     def _map_situation_policy(situation_policy: SituationFilePolicy) -> ExistingFilePolicy:

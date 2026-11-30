@@ -16,7 +16,6 @@ from griptape_nodes.utils.http_utils import request_with_retry, retry_on_transie
 
 if TYPE_CHECKING:
     from griptape_nodes.retained_mode.file_metadata.provenance_record import ProvenanceContent
-    from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
     from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 
 logger = logging.getLogger("griptape_nodes")
@@ -70,8 +69,6 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
         self,
         path: Path,
         existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
-        *,
-        file_metadata: SidecarContent | None = None,  # noqa: ARG002
     ) -> CreateSignedUploadUrlResponse:
         normalized_path = path
 
@@ -173,14 +170,13 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
 
         return response_data["url"]
 
-    def save_file(  # noqa: PLR0913
+    def save_file(
         self,
         path: Path,
         file_content: bytes,
         existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
         *,
         skip_metadata_injection: bool = False,  # noqa: ARG002
-        file_metadata: SidecarContent | None = None,  # noqa: ARG002
         provenance: ProvenanceContent | None = None,  # noqa: ARG002
     ) -> str:
         """Save a file to cloud storage via HTTP upload.
@@ -190,7 +186,6 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
             file_content: The file content as bytes.
             existing_file_policy: How to handle existing files. Defaults to OVERWRITE.
             skip_metadata_injection: Unused; cloud storage does not perform metadata injection.
-            file_metadata: Ignored by cloud storage driver (sidecar metadata is local-only).
             provenance: Ignored by cloud storage driver (provenance capture is local-only for now).
 
         Returns:

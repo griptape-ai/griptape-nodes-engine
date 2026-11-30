@@ -131,8 +131,7 @@ def _collect_workflow_info(engine: Engine, workflow_name: str) -> dict[str, Any]
 def _collect_raw_provenance_in(engine: Engine, workflow: WorkflowRuntime) -> dict[str, Any]:
     """Collect structured provenance for `workflow` without any output formatting.
 
-    collect_workflow_metadata() flattens the result into PNG text-chunk strings, and
-    collect_sidecar_provenance() formats it as JSON.
+    collect_workflow_metadata() flattens the result into PNG text-chunk strings.
 
     Returns:
         Dict with 'workflow' and optional 'flow', 'parameters', and 'parameters_omitted' keys.
@@ -172,45 +171,6 @@ def _add_flow_provenance(
         result["parameters"] = collection.values
     if collection.omitted:
         result["parameters_omitted"] = collection.omitted
-
-
-def collect_sidecar_provenance(engine: Engine, workflow: WorkflowRuntime | None) -> dict[str, Any]:
-    """Collect structured provenance data for the sidecar JSON file of a file written for `workflow`.
-
-    Collects the raw provenance and reshapes the flow block for the
-    sidecar's JSON schema. Private parameters are already excluded by
-    _parameter_values_of(); this function passes 'parameters_omitted' through
-    unchanged. Unlike collect_workflow_metadata(), values stay typed (not stringified).
-
-    Args:
-        engine: The engine whose flow manager and workflow registry supply the metadata.
-        workflow: The workflow the file was written for, or None, which records no provenance.
-
-    Returns:
-        Dict with optional 'workflow', 'flow', 'parameters', and 'parameters_omitted' keys.
-    """
-    if workflow is None:
-        return {}
-    raw = _collect_raw_provenance_in(engine, workflow)
-    result: dict[str, Any] = {}
-
-    if "workflow" in raw:
-        result["workflow"] = raw["workflow"]
-
-    if "flow" in raw:
-        resolving_nodes = raw["flow"]["resolving_nodes"]
-        flow_info: dict[str, Any] = {"name": raw["flow"]["name"]}
-        if resolving_nodes:
-            flow_info["node_name"] = resolving_nodes[0]
-        result["flow"] = flow_info
-
-    if "parameters" in raw:
-        result["parameters"] = raw["parameters"]
-
-    if "parameters_omitted" in raw:
-        result["parameters_omitted"] = raw["parameters_omitted"]
-
-    return result
 
 
 def _flatten_workflow_info(wf: dict[str, Any], metadata: dict[str, str]) -> None:
