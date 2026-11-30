@@ -1,0 +1,31 @@
+schema_version: 1
+cases:
+  - id: oriented_asymmetric_bounds
+    operation: generate_rounded_preview
+    source: exif_rotated
+    variant: png8
+    parameters: {max_width: 80, max_height: 64, corner_radius_percent: 10}
+    outputs:
+      - format: png
+        expect:
+          dimensions: {width: 32, height: 64}
+          pixels:
+            checks:
+              - {kind: sample, position: {x: 0, y: 0}, colour: [0, 0, 1, 0], max_absolute_error: 1.e-6}
+              - {kind: sample, position: {x: 3, y: 0}, colour: [0, 0, 1, 1], max_absolute_error: 1.e-6}
+              - {kind: sample, position: {x: 8, y: 32}, colour: [0, 0, 1, 1], max_absolute_error: 1.e-6}
+              - {kind: sample, position: {x: 24, y: 32}, colour: [1, 0, 0, 1], max_absolute_error: 1.e-6}
+  - id: cropped_exr_display_window
+    operation: generate_rounded_preview
+    source: window_offset_resized
+    variant: exr_half
+    parameters: {max_width: 64, max_height: 64, corner_radius_percent: 10}
+    outputs:
+      - format: png
+        expect:
+          dimensions: {width: 64, height: 64}
+          pixels:
+            checks:
+              - {kind: sample, position: {x: 0, y: 0}, colour: [0, 0, 0, 0], max_absolute_error: 1.e-6}
+              - {kind: sample, position: {x: 24, y: 35}, colour: [1, 0, 0, 1], max_absolute_error: 0.003922}
+              - {kind: sample, position: {x: 8, y: 8}, colour: [0, 0, 0, 1], max_absolute_error: 0.003922}

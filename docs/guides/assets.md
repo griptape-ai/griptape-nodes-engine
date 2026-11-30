@@ -55,7 +55,7 @@ OpenImageIO copies them into a private subdirectory of the project's `temp` dire
 decoding and encoding; Pillow decodes and encodes in memory. Source and preview scratch files are removed after rendering, and the preview bytes
 are saved through the engine's normal file-write operation.
 
-Standard thumbnails check the stored source dimensions before decoding pixels.
+Standard thumbnails and OpenImageIO rounded previews check the stored source dimensions before decoding pixels.
 `max_thumbnail_source_pixels` defaults to `178956970`, matching the previous Pillow refusal
 threshold. The setting can lower the limit for either backend. Pillow also enforces its own
 pixel ceiling, so raising this setting above that ceiling requires OpenImageIO. Install
@@ -70,7 +70,7 @@ Set `preserve_source_metadata_in_thumbnails` to `true` to keep source text, incl
 notes and source workflow fields. Retained text uses compression for long values within the
 PNG text-size limit, and Unicode is preserved. Current workflow metadata replaces matching
 keys; source-only fields remain, so a preview can contain both source and current provenance.
-This setting applies only to PNG source text in PNG thumbnails and is independent of
+This setting applies only to PNG source text in standard PNG thumbnails and is independent of
 `auto_inject_workflow_metadata`. If OpenImageIO can decode the image but its source text is
 damaged, the thumbnail still renders. The engine logs a warning when source text preservation
 is enabled. Ordinary PNG saves retain their existing metadata policy.
@@ -101,7 +101,7 @@ GIF, BMP, WebP, TIFF and TGA.
 The OpenImageIO provider reads source metadata from the first image header. Preview metadata
 reports a cropped EXR's display window dimensions and accounts for image orientation. It reports
 OpenImageIO's colour-space tag, or `Unknown` when the tag is absent. Project directory routing
-and Rounded Image Preview Generation keep their existing format support.
+keeps its existing format support.
 
 For formats added by OpenImageIO, such as EXR, automatic previews and metadata use a specialised
 provider when one is registered. An explicit request for the `Image` provider still uses OpenImageIO.
@@ -114,6 +114,18 @@ placement and proportions. Overscan is excluded, and missing pixels appear black
 according to the source channels. Scene-linear sources such as EXR and HDR are converted to
 sRGB using the built-in colour configuration. Unsupported colour spaces, such as camera-log
 DPX, retain their pixel values and produce a warning. Original files are unchanged.
+
+### Rounded Image Preview Generation
+
+The built-in `Image` provider uses OpenImageIO for rounded previews when it is installed.
+Rounded previews can read the same source formats as OpenImageIO standard thumbnails, including
+OpenEXR, Radiance HDR and DPX when the corresponding readers are installed. Without OpenImageIO,
+rounded previews still use Pillow.
+
+OpenImageIO preserves source transparency in PNG and WebP rounded previews and retains 16-bit
+precision from 16-bit sources when writing PNG. JPEG previews composite onto white. The preview
+generator name, settings and cache behaviour stay the same. Cached previews keep their existing
+appearance until they are regenerated.
 
 ## How the editor previews and downloads files
 

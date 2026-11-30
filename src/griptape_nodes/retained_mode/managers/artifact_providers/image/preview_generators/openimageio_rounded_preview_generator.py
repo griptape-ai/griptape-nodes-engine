@@ -1,0 +1,136 @@
+"""Rounded image previews rendered with OpenImageIO."""
+
+from __future__ import annotations
+
+from functools import partial
+from math import ceil, sqrt
+from typing import TYPE_CHECKING, Any
+
+import OpenImageIO as oiio
+
+from griptape_nodes.retained_mode.managers.artifact_providers.image._backends import openimageio
+from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators._image_preview_generator import (
+    BaseImagePreviewGenerator,
+)
+from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators._openimageio_preview import (
+    RGB_CHANNEL_NAMES,
+    RGBA_CHANNEL_NAMES,
+    OpenImageIOPreview,
+)
+from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.rounded_preview_parameters import (
+    PILRoundedParameters,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from griptape_nodes.retained_mode.engine import Engine
+    from griptape_nodes.retained_mode.managers.artifact_providers.base_generator_parameters import (
+        BaseGeneratorParameters,
+    )
+
+
+class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGenerator):
+    """Apply a corner mask to source transparency or composite it onto white for JPEG."""
+
+    def __init__(  # noqa: PLR0913
+        self,
+        source_file_location: str,
+        preview_format: str,
+        destination_preview_directory: str,
+        destination_preview_file_name: str,
+        params: dict[str, Any],
+        *,
+        engine: Engine | None = None,
+    ) -> None:
+        super().__init__(
+            source_file_location,
+            preview_format,
+            destination_preview_directory,
+            destination_preview_file_name,
+            params,
+            engine=engine,
+        )
+
+        self.params = PILRoundedParameters.model_validate(params)
+
+    def _build_preview_encoder(self, *, max_source_pixels: int) -> Callable[[bytes, Path], bytes]:
+        return partial(
+            self._encode_openimageio_preview,
+            max_source_pixels=max_source_pixels,
+            preserve_text=False,
+            render=self._render_rounded_preview,
+        )
+
+    def _render_rounded_preview(self, image: oiio.ImageBuf, destination: Path) -> None:
+        source_space = self._source_colour_space(image)
+        output_format = self._output_pixel_format(image)
+        image = self._prepare_geometry(image, self.params.max_width, self.params.max_height)
+        image = self._to_rgba(image)
+        image = self._convert_to_srgb(image, source_space=source_space)
+        self._apply_corner_mask(image)
+        if self.preview_format in {"jpg", "jpeg"}:
+            image = self._composite_onto_white(image)
+        self._write_preview(image, destination, output_format)
+
+    def _to_rgba(self, image: oiio.ImageBuf) -> oiio.ImageBuf:
+        spec = image.spec()
+        colour_channels = [channel for channel in range(spec.nchannels) if channel != spec.alpha_channel]
+        if len(colour_channels) < len(RGB_CHANNEL_NAMES):
+            colour_channels = colour_channels[:1] * len(RGB_CHANNEL_NAMES)
+        alpha: int | float = 1.0
+        if spec.alpha_channel >= 0:
+            alpha = spec.alpha_channel
+        channel_order = (*colour_channels[: len(RGB_CHANNEL_NAMES)], alpha)
+        rgba = self._checked(oiio.ImageBufAlgo.channels(image, channel_order, RGBA_CHANNEL_NAMES), "prepare RGBA for")
+        rgba.specmod().attribute("oiio:UnassociatedAlpha", 1)
+        return rgba
+
+    def _apply_corner_mask(self, image: oiio.ImageBuf) -> None:
+        spec = image.spec()
+        radius = int(min(spec.width, spec.height) * self.params.corner_radius_percent / 100)
+        if radius == 0:
+            return
+
+        # Each quarter circle intersects a scanline at one point. Clear only the
+        # alpha outside the arc, leaving the source alpha untouched inside it.
+        centre = radius - 0.5
+        alpha = spec.alpha_channel
+        for row in range(radius):
+            distance = centre - row
+            inset = ceil(centre - sqrt(centre**2 - distance**2))
+            if inset <= 0:
+                continue
+            for y in (row, spec.height - 1 - row):
+                for x in (0, spec.width - inset):
+                    roi = oiio.ROI(spec.x + x, spec.x + x + inset, spec.y + y, spec.y + y + 1, 0, 1, alpha, alpha + 1)
+                    if not oiio.ImageBufAlgo.zero(image, roi):
+                        msg = f"Attempted to round the corners of '{self.source_file_location}'. Failed due to {image.geterror()}."
+                        raise OSError(msg)
+
+    def _composite_onto_white(self, image: oiio.ImageBuf) -> oiio.ImageBuf:
+        working = self._checked(image.copy(oiio.FLOAT), "prepare alpha precision for")
+        associated = self._checked(oiio.ImageBufAlgo.premult(working), "premultiply")
+        white = oiio.ImageBuf(associated.spec())
+        if not oiio.ImageBufAlgo.fill(white, (1.0, 1.0, 1.0, 1.0)):
+            msg = f"Attempted to create a white background for '{self.source_file_location}'. Failed due to {white.geterror()}."
+            raise OSError(msg)
+        blended = self._checked(oiio.ImageBufAlgo.over(associated, white), "composite onto white for")
+        return self._checked(oiio.ImageBufAlgo.channels(blended, (0, 1, 2), RGB_CHANNEL_NAMES), "prepare JPEG for")
+
+    @classmethod
+    def get_friendly_name(cls) -> str:
+        return "Rounded Image Preview Generation"
+
+    @classmethod
+    def get_supported_source_formats(cls) -> set[str]:
+        return openimageio.get_supported_source_formats()
+
+    @classmethod
+    def get_supported_preview_formats(cls) -> set[str]:
+        return {"png", "webp", "jpg"}
+
+    @classmethod
+    def get_parameters(cls) -> type[BaseGeneratorParameters]:
+        return PILRoundedParameters

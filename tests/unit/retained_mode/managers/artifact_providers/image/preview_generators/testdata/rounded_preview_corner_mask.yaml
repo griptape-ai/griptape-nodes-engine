@@ -1,0 +1,46 @@
+schema_version: 1
+cases:
+  - id: corners_and_edges
+    operation: generate_rounded_preview
+    source: small_square
+    variant: png8
+    parameters: {max_width: 64, max_height: 64, corner_radius_percent: 10}
+    outputs:
+      - format: png
+        expect:
+          dimensions: {width: 64, height: 64}
+          channels: &rgba [R, G, B, A]
+          pixels:
+            checks:
+              - &top_left {kind: sample, position: {x: 0, y: 0}, colour: [1, 0, 0, 0], max_absolute_error: 1.e-6}
+              - {<<: *top_left, position: {x: 63, y: 0}}
+              - {<<: *top_left, position: {x: 0, y: 63}}
+              - {<<: *top_left, position: {x: 63, y: 63}}
+              - &edge {kind: sample, position: {x: 32, y: 0}, colour: [1, 0, 0, 1], max_absolute_error: 1.e-6}
+              - {<<: *edge, position: {x: 32, y: 32}}
+      - format: webp
+        expect:
+          channels: *rgba
+          pixels:
+            checks:
+              # Transparent RGB can be affected by lossy chroma coding. Check the alpha contract separately.
+              - {<<: *top_left, colour: [1, 0, 0, 0], max_absolute_error: 0.02}
+              - {<<: *edge, position: {x: 32, y: 32}, max_absolute_error: 0.02}
+  - id: explicit_zero
+    operation: generate_rounded_preview
+    source: small_square
+    variant: png8
+    parameters: {max_width: 64, max_height: 64, corner_radius_percent: 0}
+    outputs: &unmasked
+      - format: png
+        expect:
+          channels: *rgba
+          pixels:
+            checks:
+              - {kind: all_pixels, colour: [1, 0, 0, 1], max_absolute_error: 1.e-6}
+  - id: radius_truncates_to_zero
+    operation: generate_rounded_preview
+    source: small_square
+    variant: png8
+    parameters: {max_width: 64, max_height: 64, corner_radius_percent: 1}
+    outputs: *unmasked
