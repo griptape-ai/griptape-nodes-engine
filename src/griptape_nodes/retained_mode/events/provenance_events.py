@@ -4,7 +4,7 @@ The request family is the ONLY interface to provenance for anything outside
 the engine (editor, node libraries, external tooling); the ProvenanceManager's
 public methods are the engine-internal capture protocol for OSManager.
 
-Path inputs are named `macro_path` and typed `str | MacroPath` like the rest
+Path inputs are named `file_path` and typed `str | MacroPath` like the rest
 of the OS request surface: pass a MacroPath for macro form, or a string for a
 workspace-relative/absolute path (macro-shaped strings are upgraded the same
 way File() upgrades them at its boundary).
@@ -42,7 +42,7 @@ class ProvenanceMatchOrigin(StrEnum):
 class ProvenanceQueryFailureReason(StrEnum):
     """Classification of provenance query failure reasons."""
 
-    # The macro_path input could not be resolved to a location at all.
+    # The file_path input could not be resolved to a location at all.
     PATH_UNRESOLVABLE = "path_unresolvable"
     # The location resolved, but no readable records exist for it (including
     # the by-hash fallback for moved/renamed files).
@@ -61,7 +61,7 @@ class GetProvenanceForArtifactRequest(RequestPayload):
     Use when: answering "what made this file, from what, with what settings".
 
     Args:
-        macro_path: The artifact's location: a MacroPath, or a string
+        file_path: The artifact's location: a MacroPath, or a string
             (workspace-relative, absolute, or macro-shaped).
         record_id: A specific record to fetch; None fetches the latest.
 
@@ -72,7 +72,7 @@ class GetProvenanceForArtifactRequest(RequestPayload):
     Results: GetProvenanceForArtifactResultSuccess | GetProvenanceForArtifactResultFailure
     """
 
-    macro_path: str | MacroPath
+    file_path: str | MacroPath
     record_id: str | None = None
 
 
@@ -114,13 +114,13 @@ class ListProvenanceRecordsForArtifactRequest(RequestPayload):
     of the same path — each save is its own immutable record).
 
     Args:
-        macro_path: The artifact's location: a MacroPath, or a string
+        file_path: The artifact's location: a MacroPath, or a string
             (workspace-relative, absolute, or macro-shaped).
 
     Results: ListProvenanceRecordsForArtifactResultSuccess | ListProvenanceRecordsForArtifactResultFailure
     """
 
-    macro_path: str | MacroPath
+    file_path: str | MacroPath
 
 
 @dataclass
@@ -239,14 +239,14 @@ class GetProvenancePayloadRequest(RequestPayload):
     the explicit opt-in to the weight (payloads embed entire workflow .py files).
 
     Args:
-        macro_path: The artifact's location: a MacroPath, or a string
+        file_path: The artifact's location: a MacroPath, or a string
             (workspace-relative, absolute, or macro-shaped).
         record_id: A specific record; None fetches the latest.
 
     Results: GetProvenancePayloadResultSuccess | GetProvenancePayloadResultFailure
     """
 
-    macro_path: str | MacroPath
+    file_path: str | MacroPath
     record_id: str | None = None
 
 

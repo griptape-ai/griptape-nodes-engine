@@ -336,11 +336,11 @@ class ProvenanceManager(EngineScoped):
     @handles(GetProvenanceForArtifactRequest)
     def on_get_provenance_for_artifact_request(self, request: GetProvenanceForArtifactRequest) -> ResultPayload:
         """Get the latest (or a specific) record for an artifact, by any path spelling."""
-        artifact_path = self._resolve_artifact_path(request.macro_path)
+        artifact_path = self._resolve_artifact_path(request.file_path)
         if artifact_path is None:
             return GetProvenanceForArtifactResultFailure(
                 failure_reason=ProvenanceQueryFailureReason.PATH_UNRESOLVABLE,
-                result_details=f"Attempted to look up provenance for '{request.macro_path}'. Failed because the location could not be resolved.",
+                result_details=f"Attempted to look up provenance for '{request.file_path}'. Failed because the location could not be resolved.",
             )
 
         resolved = self._records_for_artifact(artifact_path)
@@ -348,7 +348,7 @@ class ProvenanceManager(EngineScoped):
         if not records:
             return GetProvenanceForArtifactResultFailure(
                 failure_reason=ProvenanceQueryFailureReason.NO_PROVENANCE_RECORDS,
-                result_details=f"Attempted to look up provenance for '{request.macro_path}'. Failed because no provenance records exist for it.",
+                result_details=f"Attempted to look up provenance for '{request.file_path}'. Failed because no provenance records exist for it.",
             )
 
         if request.record_id is not None:
@@ -358,7 +358,7 @@ class ProvenanceManager(EngineScoped):
                     failure_reason=ProvenanceQueryFailureReason.RECORD_NOT_FOUND,
                     result_details=(
                         f"Attempted to look up provenance record '{request.record_id}' for "
-                        f"'{request.macro_path}'. Failed because that record does not exist."
+                        f"'{request.file_path}'. Failed because that record does not exist."
                     ),
                 )
             record = matches[0]
@@ -375,23 +375,23 @@ class ProvenanceManager(EngineScoped):
             record_path=record_path,
             matched_by=resolved.matched_by,
             is_stale=self._compute_is_stale(record, artifact_path),
-            result_details=f"Found provenance record '{record.record_id}' for '{request.macro_path}'.",
+            result_details=f"Found provenance record '{record.record_id}' for '{request.file_path}'.",
         )
 
     @handles(GetProvenancePayloadRequest)
     def on_get_provenance_payload_request(self, request: GetProvenancePayloadRequest) -> ResultPayload:
         """Fetch one record's full payload: the explicit opt-in to the weight."""
-        artifact_path = self._resolve_artifact_path(request.macro_path)
+        artifact_path = self._resolve_artifact_path(request.file_path)
         if artifact_path is None:
             return GetProvenancePayloadResultFailure(
                 failure_reason=ProvenanceQueryFailureReason.PATH_UNRESOLVABLE,
-                result_details=f"Attempted to fetch a provenance payload for '{request.macro_path}'. Failed because the location could not be resolved.",
+                result_details=f"Attempted to fetch a provenance payload for '{request.file_path}'. Failed because the location could not be resolved.",
             )
         records = self._records_for_artifact(artifact_path).records
         if not records:
             return GetProvenancePayloadResultFailure(
                 failure_reason=ProvenanceQueryFailureReason.NO_PROVENANCE_RECORDS,
-                result_details=f"Attempted to fetch a provenance payload for '{request.macro_path}'. Failed because no provenance records exist for it.",
+                result_details=f"Attempted to fetch a provenance payload for '{request.file_path}'. Failed because no provenance records exist for it.",
             )
         if request.record_id is not None:
             matches = [record for record in records if record.record_id == request.record_id]
@@ -400,7 +400,7 @@ class ProvenanceManager(EngineScoped):
                     failure_reason=ProvenanceQueryFailureReason.RECORD_NOT_FOUND,
                     result_details=(
                         f"Attempted to fetch provenance payload '{request.record_id}' for "
-                        f"'{request.macro_path}'. Failed because that record does not exist."
+                        f"'{request.file_path}'. Failed because that record does not exist."
                     ),
                 )
             record = matches[0]
@@ -417,17 +417,17 @@ class ProvenanceManager(EngineScoped):
         self, request: ListProvenanceRecordsForArtifactRequest
     ) -> ResultPayload:
         """List one artifact's save history, newest first."""
-        artifact_path = self._resolve_artifact_path(request.macro_path)
+        artifact_path = self._resolve_artifact_path(request.file_path)
         if artifact_path is None:
             return ListProvenanceRecordsForArtifactResultFailure(
                 failure_reason=ProvenanceQueryFailureReason.PATH_UNRESOLVABLE,
-                result_details=f"Attempted to list provenance for '{request.macro_path}'. Failed because the location could not be resolved.",
+                result_details=f"Attempted to list provenance for '{request.file_path}'. Failed because the location could not be resolved.",
             )
         resolved = self._records_for_artifact(artifact_path)
         return ListProvenanceRecordsForArtifactResultSuccess(
             records=[ProvenanceRecordHeader.from_record(record) for record in resolved.records],
             matched_by=resolved.matched_by,
-            result_details=f"Found {len(resolved.records)} provenance record(s) for '{request.macro_path}'.",
+            result_details=f"Found {len(resolved.records)} provenance record(s) for '{request.file_path}'.",
         )
 
     @handles(ListProvenanceRecordsForHashRequest)
@@ -524,13 +524,7 @@ class ProvenanceManager(EngineScoped):
     def _artifact_kind(self, artifact_path: Path) -> str | None:
         """The claiming artifact provider's friendly name, lowercased, or None if unclaimed."""
         extension = artifact_path.suffix.lstrip(".").lower()
-        if not extension:
-            return None
-        registry = self.engine.artifact_manager._registry
-        provider_classes = registry.get_provider_classes_by_format(extension)
-        if not provider_classes:
-            return None
-        return provider_classes[0].get_friendly_name().lower()
+        return self.engine.artifact_manager.artifact_kind_for_format(extension)
 
     def _is_engine_scratch_path(self, artifact_path: Path) -> bool:
         """Whether a save landed in the OS temp root OUTSIDE the workspace.

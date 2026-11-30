@@ -401,6 +401,20 @@ class ArtifactManager(EngineScoped):
         metadata = await to_thread(provider.get_artifact_metadata, source_path)
         return metadata.model_dump() if metadata else None
 
+    def artifact_kind_for_format(self, fmt: str) -> str | None:
+        """The claiming provider's friendly name, lowercased, or None when no provider claims ``fmt``.
+
+        The provenance capture policy's per-artifact-type table keys on this value,
+        so provenance asks this question for every write without reaching into the
+        provider registry. Follows ``_provider_for_format``'s claiming rule.
+        """
+        if not fmt:
+            return None
+        provider_classes = self._registry.get_provider_classes_by_format(fmt)
+        if not provider_classes:
+            return None
+        return provider_classes[0].get_friendly_name().lower()
+
     def _provider_for_format(self, fmt: str) -> BaseArtifactProvider | None:
         """Resolve the registered provider that handles ``fmt`` (empty → None).
 

@@ -690,7 +690,7 @@ class TestFaithfulPayload:
 
         # THE WIRE DIET: query results carry the header with the payload
         # summarized -- sizes and hashes, never the embedded workflow itself.
-        get_result = engine.handle_request(GetProvenanceForArtifactRequest(macro_path=str(temp_dir / "hero.txt")))
+        get_result = engine.handle_request(GetProvenanceForArtifactRequest(file_path=str(temp_dir / "hero.txt")))
         assert isinstance(get_result, GetProvenanceForArtifactResultSuccess)
         wire_payload = get_result.record.payload
         assert wire_payload.has_serialized_node
@@ -701,7 +701,7 @@ class TestFaithfulPayload:
 
         # The full payload is an explicit opt-in via its own request.
         payload_result = engine.handle_request(
-            GetProvenancePayloadRequest(macro_path=str(temp_dir / "hero.txt"), record_id=record.record_id)
+            GetProvenancePayloadRequest(file_path=str(temp_dir / "hero.txt"), record_id=record.record_id)
         )
         assert isinstance(payload_result, GetProvenancePayloadResultSuccess)
         assert payload_result.payload.serialized_workflow is not None
@@ -755,7 +755,7 @@ class TestQueryRequests:
 
         macro_spelling = MacroPath(ParsedMacro("{workspace_dir}/hero.txt"), {})
         for spelling in (str(file_path), "hero.txt", macro_spelling):
-            result = engine.handle_request(GetProvenanceForArtifactRequest(macro_path=spelling))
+            result = engine.handle_request(GetProvenanceForArtifactRequest(file_path=spelling))
             assert isinstance(result, GetProvenanceForArtifactResultSuccess), spelling
             assert result.record.record_id == latest.provenance.record_id
             assert result.matched_by == ProvenanceMatchOrigin.PATH
@@ -769,14 +769,14 @@ class TestQueryRequests:
         assert first.provenance is not None
 
         result = engine.handle_request(
-            GetProvenanceForArtifactRequest(macro_path=str(file_path), record_id=first.provenance.record_id)
+            GetProvenanceForArtifactRequest(file_path=str(file_path), record_id=first.provenance.record_id)
         )
         assert isinstance(result, GetProvenanceForArtifactResultSuccess)
         # The live file was overwritten by take two: iteration one is stale.
         assert result.is_stale is True
 
         missing = engine.handle_request(
-            GetProvenanceForArtifactRequest(macro_path=str(file_path), record_id="20200101T000000000000Z-00000000")
+            GetProvenanceForArtifactRequest(file_path=str(file_path), record_id="20200101T000000000000Z-00000000")
         )
         assert isinstance(missing, GetProvenanceForArtifactResultFailure)
         assert missing.failure_reason == ProvenanceQueryFailureReason.RECORD_NOT_FOUND
@@ -788,7 +788,7 @@ class TestQueryRequests:
         renamed = temp_dir / "renamed_by_hand.txt"
         file_path.rename(renamed)
 
-        result = engine.handle_request(GetProvenanceForArtifactRequest(macro_path=str(renamed)))
+        result = engine.handle_request(GetProvenanceForArtifactRequest(file_path=str(renamed)))
         assert isinstance(result, GetProvenanceForArtifactResultSuccess)
         assert result.record.record_id == written.provenance.record_id
         assert result.matched_by == ProvenanceMatchOrigin.HASH
@@ -796,7 +796,7 @@ class TestQueryRequests:
     def test_no_records_failure(self, engine: Engine, temp_dir: Path) -> None:
         bare = temp_dir / "no_history.txt"
         bare.write_text("nothing")
-        result = engine.handle_request(GetProvenanceForArtifactRequest(macro_path=str(bare)))
+        result = engine.handle_request(GetProvenanceForArtifactRequest(file_path=str(bare)))
         assert isinstance(result, GetProvenanceForArtifactResultFailure)
         assert result.failure_reason == ProvenanceQueryFailureReason.NO_PROVENANCE_RECORDS
 
@@ -807,7 +807,7 @@ class TestQueryRequests:
         assert first.provenance is not None
         assert second.provenance is not None
 
-        result = engine.handle_request(ListProvenanceRecordsForArtifactRequest(macro_path=str(file_path)))
+        result = engine.handle_request(ListProvenanceRecordsForArtifactRequest(file_path=str(file_path)))
         assert isinstance(result, ListProvenanceRecordsForArtifactResultSuccess)
         assert [r.record_id for r in result.records] == [
             second.provenance.record_id,
@@ -1053,13 +1053,13 @@ class TestRollbackBestEffort:
 
 class TestQueryFailureBranches:
     def test_payload_request_with_unresolvable_path_fails(self, engine: Engine) -> None:
-        result = engine.handle_request(GetProvenancePayloadRequest(macro_path=""))
+        result = engine.handle_request(GetProvenancePayloadRequest(file_path=""))
         assert isinstance(result, GetProvenancePayloadResultFailure)
         assert result.failure_reason == ProvenanceQueryFailureReason.PATH_UNRESOLVABLE
 
     def test_payload_request_without_records_fails(self, engine: Engine, temp_dir: Path) -> None:
         (temp_dir / "plain.txt").write_text("no history")
-        result = engine.handle_request(GetProvenancePayloadRequest(macro_path=str(temp_dir / "plain.txt")))
+        result = engine.handle_request(GetProvenancePayloadRequest(file_path=str(temp_dir / "plain.txt")))
         assert isinstance(result, GetProvenancePayloadResultFailure)
         assert result.failure_reason == ProvenanceQueryFailureReason.NO_PROVENANCE_RECORDS
 
@@ -1070,7 +1070,7 @@ class TestQueryFailureBranches:
         )
         assert isinstance(write_result, WriteFileResultSuccess)
         result = engine.handle_request(
-            GetProvenancePayloadRequest(macro_path=str(file_path), record_id="20200101T000000000000Z-deadbeef")
+            GetProvenancePayloadRequest(file_path=str(file_path), record_id="20200101T000000000000Z-deadbeef")
         )
         assert isinstance(result, GetProvenancePayloadResultFailure)
         assert result.failure_reason == ProvenanceQueryFailureReason.RECORD_NOT_FOUND
@@ -1104,22 +1104,22 @@ class TestPathSpellingResolution:
 
     def test_unresolvable_macro_string_fails_the_lookup(self, engine: Engine) -> None:
         result = engine.handle_request(
-            ListProvenanceRecordsForArtifactRequest(macro_path="{no_such_macro_anywhere}/x.png")
+            ListProvenanceRecordsForArtifactRequest(file_path="{no_such_macro_anywhere}/x.png")
         )
         assert isinstance(result, ListProvenanceRecordsForArtifactResultFailure)
         assert result.failure_reason == ProvenanceQueryFailureReason.PATH_UNRESOLVABLE
 
     def test_empty_path_fails_the_lookup(self, engine: Engine) -> None:
-        result = engine.handle_request(ListProvenanceRecordsForArtifactRequest(macro_path=""))
+        result = engine.handle_request(ListProvenanceRecordsForArtifactRequest(file_path=""))
         assert isinstance(result, ListProvenanceRecordsForArtifactResultFailure)
         assert result.failure_reason == ProvenanceQueryFailureReason.PATH_UNRESOLVABLE
-        get_result = engine.handle_request(GetProvenanceForArtifactRequest(macro_path=""))
+        get_result = engine.handle_request(GetProvenanceForArtifactRequest(file_path=""))
         assert isinstance(get_result, GetProvenanceForArtifactResultFailure)
         assert get_result.failure_reason == ProvenanceQueryFailureReason.PATH_UNRESOLVABLE
 
     def test_macro_syntax_error_degrades_to_a_plain_relative_path(self, engine: Engine) -> None:
         # "{unclosed" is not a macro; it is treated as a workspace-relative path.
-        result = engine.handle_request(ListProvenanceRecordsForArtifactRequest(macro_path="{unclosed/x.png"))
+        result = engine.handle_request(ListProvenanceRecordsForArtifactRequest(file_path="{unclosed/x.png"))
         assert isinstance(result, ListProvenanceRecordsForArtifactResultSuccess)
         assert result.records == []
 
@@ -1129,7 +1129,7 @@ class TestPathSpellingResolution:
             WriteFileRequest(file_path=str(file_path), content="pixels", provenance=_sample_provenance())
         )
         assert isinstance(write_result, WriteFileResultSuccess)
-        result = engine.handle_request(ListProvenanceRecordsForArtifactRequest(macro_path="rel.txt"))
+        result = engine.handle_request(ListProvenanceRecordsForArtifactRequest(file_path="rel.txt"))
         assert isinstance(result, ListProvenanceRecordsForArtifactResultSuccess)
         assert len(result.records) == 1
 
@@ -1138,7 +1138,7 @@ class TestLookupDegradation:
     def test_missing_artifact_with_no_records_lists_empty(self, engine: Engine, temp_dir: Path) -> None:
         # No record dir AND unreadable live bytes: the hash fallback degrades to empty.
         result = engine.handle_request(
-            ListProvenanceRecordsForArtifactRequest(macro_path=str(temp_dir / "never_existed.png"))
+            ListProvenanceRecordsForArtifactRequest(file_path=str(temp_dir / "never_existed.png"))
         )
         assert isinstance(result, ListProvenanceRecordsForArtifactResultSuccess)
         assert result.records == []
@@ -1175,7 +1175,7 @@ class TestLookupDegradation:
         )
         assert isinstance(second, WriteFileResultSuccess)
 
-        result = engine.handle_request(GetProvenanceForArtifactRequest(macro_path=str(moved_copy)))
+        result = engine.handle_request(GetProvenanceForArtifactRequest(file_path=str(moved_copy)))
         assert isinstance(result, GetProvenanceForArtifactResultSuccess)
         assert result.matched_by == ProvenanceMatchOrigin.HASH
         assert result.record.record_id == first.provenance.record_id
@@ -1194,7 +1194,7 @@ class TestLookupDegradation:
         assert isinstance(write_result, WriteFileResultSuccess)
         file_path.unlink()
 
-        result = engine.handle_request(GetProvenanceForArtifactRequest(macro_path=str(file_path)))
+        result = engine.handle_request(GetProvenanceForArtifactRequest(file_path=str(file_path)))
         assert isinstance(result, GetProvenanceForArtifactResultSuccess)
         assert result.is_stale is None
 
@@ -1216,7 +1216,7 @@ class TestLookupDegradation:
         )
         assert isinstance(write_result, WriteFileResultSuccess)
         assert write_result.provenance is not None
-        result = engine.handle_request(GetProvenancePayloadRequest(macro_path=str(file_path)))
+        result = engine.handle_request(GetProvenancePayloadRequest(file_path=str(file_path)))
         assert isinstance(result, GetProvenancePayloadResultSuccess)
         assert result.record_id == write_result.provenance.record_id
 
