@@ -8,14 +8,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import anyio
 import pytest
 import send2trash
+from pytest_mock import MockerFixture
 
 from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.common.sequences import MissingItemPolicy, NoTokenBehavior, SequenceScanOptions
 from griptape_nodes.files.drivers.griptape_cloud_file_driver import GriptapeCloudFileDriver
+from griptape_nodes.files.drivers.local_file_driver import LocalFileDriver
 from griptape_nodes.files.file_driver import FileDriverRegistry
 from griptape_nodes.files.path_utils import normalize_path_for_platform, resolve_path_safely
 from griptape_nodes.retained_mode.engine import Engine
-from griptape_nodes.retained_mode.events.base_events import ResultDetails
+from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultDetails, ResultPayload
 from griptape_nodes.retained_mode.events.os_events import (
     CreateFileRequest,
     CreateFileResultFailure,
@@ -68,6 +70,15 @@ from griptape_nodes.retained_mode.events.project_events import MacroPath
 from griptape_nodes.retained_mode.managers.os_manager import OSManager, WindowsSpecialFolderError
 from griptape_nodes.retained_mode.managers.resource_types.os_resource import Platform
 from tests.workflow_context import unsaved_workflow_open
+
+try:
+    from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators import (
+        openimageio_thumbnail_generator,
+    )
+except ModuleNotFoundError as error:
+    if error.name != "OpenImageIO":
+        raise
+    openimageio_thumbnail_generator = None
 
 # Windows MAX_PATH constant for tests
 WINDOWS_MAX_PATH = 260
@@ -2772,3 +2783,35 @@ class TestCloudFileDriverCredential:
             await os_manager._read_via_driver(location, ReadFileRequest(file_path=location))
 
         assert sent == ["the renewed session token"]
+
+
+@pytest.mark.asyncio
+async def test_resolver_oserror_uses_normal_driver_not_found_result(
+    engine: Engine, tmp_path: Path, mocker: MockerFixture
+) -> None:
+    """A resolver OSError follows LocalFileDriver's ordinary FILE_NOT_FOUND contract."""
+    if openimageio_thumbnail_generator is None:
+        pytest.skip("OpenImageIO renderer tests require the optional dependency")
+    source = tmp_path / "unreachable.png"
+    mocker.patch.object(LocalFileDriver, "_resolve_path", side_effect=OSError("network host unavailable"))
+    requests: list[ReadFileRequest] = []
+    results: list[ReadFileResultFailure] = []
+    dispatch = engine.ahandle_request
+
+    async def record(request: RequestPayload) -> ResultPayload:
+        result = await dispatch(request)
+        if isinstance(request, ReadFileRequest):
+            requests.append(request)
+            assert isinstance(result, ReadFileResultFailure)
+            results.append(result)
+        return result
+
+    mocker.patch.object(engine, "ahandle_request", side_effect=record)
+    generator = openimageio_thumbnail_generator.OpenImageIOThumbnailGenerator(
+        str(source), "png", str(tmp_path), "preview.png", {}, engine=engine
+    )
+    with pytest.raises(OSError, match="File not found"):
+        await generator.attempt_generate_preview()
+
+    assert len(requests) == 1
+    assert results[0].failure_reason is FileIOFailureReason.FILE_NOT_FOUND
