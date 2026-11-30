@@ -18,7 +18,12 @@ from griptape_nodes.common.project_templates import (
     ProjectValidationStatus,
     load_partial_project_template,
 )
-from griptape_nodes.files.media_variables import MediaInfo, reserved_variables_in, unknown_media_variables
+from griptape_nodes.files.media_variables import (
+    MEDIA_VARIABLE_NAMES,
+    MediaInfo,
+    reserved_variables_in,
+    unknown_media_variables,
+)
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.artifact_events import RegisterArtifactProviderRequest
 from griptape_nodes.retained_mode.events.os_events import (
@@ -29,6 +34,8 @@ from griptape_nodes.retained_mode.events.os_events import (
     WriteFileResultSuccess,
 )
 from griptape_nodes.retained_mode.events.project_events import (
+    ListMediaVariablesRequest,
+    ListMediaVariablesResultSuccess,
     LoadProjectTemplateRequest,
     LoadProjectTemplateResultSuccess,
     MacroPath,
@@ -307,3 +314,19 @@ situations:
         self._merge("{outputs}/{media.width}x{media.height}{media.fps?:^_}.png", validation)
 
         assert validation.status == ProjectValidationStatus.GOOD
+
+
+class TestListMediaVariables:
+    def test_lists_every_name_a_save_fills_in(self, engine: Engine) -> None:
+        result = engine.handle_request(ListMediaVariablesRequest())
+
+        assert isinstance(result, ListMediaVariablesResultSuccess)
+        names = [variable.name for variable in result.variables]
+        assert set(names) == MEDIA_VARIABLE_NAMES
+        assert len(names) == len(MEDIA_VARIABLE_NAMES)
+
+    def test_every_variable_has_a_description(self, engine: Engine) -> None:
+        result = engine.handle_request(ListMediaVariablesRequest())
+
+        assert isinstance(result, ListMediaVariablesResultSuccess)
+        assert all(variable.description for variable in result.variables)

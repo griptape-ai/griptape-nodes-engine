@@ -275,6 +275,7 @@ Things to know:
 
 - The values come from the file's contents, not its name. If a node saves a PNG under a `.jpg` name, the PNG's size is used.
 - The project page shows a warning for a `media.` name that isn't in the table. The project still loads, and the misspelled variable has no value.
+- `ListMediaVariablesRequest` returns every `media.` name this engine version fills in, each with a short description, for tools that offer the names in a situation's file path template.
 - Nodes can't supply their own `media.` values. The prefix is reserved for what the engine reads from the file.
 - In a file sequence, each frame is read as it's saved, so `media.` variables work in the frame's file name. They have no value in the sequence's folder name, because the folder is chosen before any frame exists.
 - Audio files aren't read yet, so `media.` variables have no value for them.

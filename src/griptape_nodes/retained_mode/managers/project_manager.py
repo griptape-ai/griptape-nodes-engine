@@ -49,6 +49,7 @@ from griptape_nodes.common.project_templates.situation import BuiltInSituation
 from griptape_nodes.common.workflow_context_handoff import WorkflowContextSnapshot
 from griptape_nodes.files.derivation import DERIVATION_RULES, apply_derivation_rules
 from griptape_nodes.files.file import File, FileWriteError
+from griptape_nodes.files.media_variables import MEDIA_VARIABLE_DESCRIPTIONS
 from griptape_nodes.files.path_utils import (
     canonicalize_for_identity,
     canonicalize_for_identity_preserving_symlinks,
@@ -102,12 +103,15 @@ from griptape_nodes.retained_mode.events.project_events import (
     ImportProjectRequest,
     ImportProjectResultFailure,
     ImportProjectResultSuccess,
+    ListMediaVariablesRequest,
+    ListMediaVariablesResultSuccess,
     ListProjectTemplatesRequest,
     ListProjectTemplatesResultSuccess,
     LoadProjectTemplateRequest,
     LoadProjectTemplateResultFailure,
     LoadProjectTemplateResultSuccess,
     MacroPath,
+    MediaVariableInfo,
     PathResolutionFailureReason,
     PreviewImportProjectRequest,
     PreviewImportProjectResultFailure,
@@ -1533,6 +1537,18 @@ class ProjectManager(EngineScoped):
             successfully_loaded=successfully_loaded,
             failed_to_load=failed_to_load,
             result_details=f"Successfully listed project templates. Loaded: {len(successfully_loaded)}, Failed: {len(failed_to_load)}",
+        )
+
+    @handles(ListMediaVariablesRequest)
+    def on_list_media_variables_request(self, _request: ListMediaVariablesRequest) -> ListMediaVariablesResultSuccess:
+        """List the `media.*` save-path variables, built from `MediaInfo` so it matches what saves fill in."""
+        variables = [
+            MediaVariableInfo(name=name, description=description)
+            for name, description in MEDIA_VARIABLE_DESCRIPTIONS.items()
+        ]
+        return ListMediaVariablesResultSuccess(
+            variables=variables,
+            result_details=f"Successfully listed media variables. Count: {len(variables)}",
         )
 
     @handles(RefreshProjectTemplatesRequest)
