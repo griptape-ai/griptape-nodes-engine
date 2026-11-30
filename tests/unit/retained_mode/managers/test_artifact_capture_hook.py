@@ -412,6 +412,15 @@ class TestHookExceptions:
         assert "plan exploded" in str(result.result_details)
         assert not (tmp_path / "hero.txt").exists()
 
+    def test_plan_exception_keeps_a_save_that_elected_warn_and_continue(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        hook.raise_in_plan = True
+        result = _write(engine, tmp_path / "hero.txt", provenance=_election(ProvenanceFailurePolicy.WARN_AND_CONTINUE))
+        assert isinstance(result, WriteFileResultSuccess)
+        assert result.provenance is None
+        assert (tmp_path / "hero.txt").read_text() == "new content"
+
     def test_capture_exception_counts_as_a_failed_capture(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:

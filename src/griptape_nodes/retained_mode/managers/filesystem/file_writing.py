@@ -393,9 +393,10 @@ class FileWriter(EngineScoped):
 
         None when there is nothing to capture: no hook is installed, the request elected nothing, or
         the hook's plan records nothing. The write then goes ahead exactly as it would with no hook.
-        Returns a failure when the save must stop first: the hook raised while planning (its failure
-        policy is unknown, so the save fails closed), or an append under fail_artifact_save failed
-        its pre-flight (appends cannot be rolled back).
+        Returns a failure when the save must stop first: the hook raised while planning a save whose
+        election does not say warn_and_continue (the resolved failure policy is unknown, so the save
+        fails closed), or an append under fail_artifact_save failed its pre-flight (appends cannot be
+        rolled back).
         """
         file_path = aligned.file_path
         hook = self._event_manager.artifact_capture_hook
@@ -404,19 +405,9 @@ class FileWriter(EngineScoped):
         provenance = self._provenance_election(request)
         if provenance is None:
             return None
-        try:
-            plan = hook.plan_capture(provenance, file_path, workflow)
-        except Exception as e:
-            logger.exception("The artifact capture hook raised while planning provenance for '%s'", file_path)
-            msg = (
-                f"Attempted to write to file '{file_path}'. The save was stopped before changing the file "
-                f"because its provenance record could not be planned: {e}"
-            )
-            return WriteFileResultFailure(
-                failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg
-            )
-        if plan is None:
-            return None
+        plan = self._run_plan(hook, provenance, file_path, workflow)
+        if plan is None or isinstance(plan, WriteFileResultFailure):
+            return plan
 
         # Rewrite the situation block for THIS write without touching the caller's object: a
         # destination can hand the same ProvenanceContent to several writes, and each record must
@@ -451,6 +442,29 @@ class FileWriter(EngineScoped):
                     failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg
                 )
         return capture
+
+    def _run_plan(
+        self,
+        hook: ArtifactCaptureHook,
+        provenance: ProvenanceContent,
+        file_path: Path,
+        workflow: "WorkflowRuntime | None",
+    ) -> ProvenanceCapturePlan | WriteFileResultFailure | None:
+        """Run the hook's plan. An exception fails the save unless the election says warn_and_continue."""
+        try:
+            return hook.plan_capture(provenance, file_path, workflow)
+        except Exception as e:
+            logger.exception("The artifact capture hook raised while planning provenance for '%s'", file_path)
+            if provenance.failure_policy == ProvenanceFailurePolicy.WARN_AND_CONTINUE:
+                # The election itself says a record failure never fails this save.
+                return None
+            msg = (
+                f"Attempted to write to file '{file_path}'. The save was stopped before changing the file "
+                f"because its provenance record could not be planned: {e}"
+            )
+            return WriteFileResultFailure(
+                failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg
+            )
 
     def _capture_before_write(
         self, capture: _ProvenanceCapture | None, request: WriteFileRequest, file_path: Path, content: str | bytes
@@ -1429,23 +1443,15 @@ class FileWriter(EngineScoped):
             failure_reason and error_message set (failure). Never returns the
             continue signal — overwrites have no fallback candidates.
         """
-        if isinstance(content, bytes):
-            data = content
-        else:
-            # Text mode translates every "\n" to os.linesep ("\r\n" on Windows);
-            # this path writes raw bytes, so translate here or every text save
-            # on Windows lands with bare LF.
-            if os.linesep != "\n":
-                content = content.replace("\n", os.linesep)
-            try:
-                data = content.encode(encoding)
-            except UnicodeEncodeError as e:
-                msg = f"Attempted to write to file '{file_path_display}'. Failed because the text could not be encoded as {encoding}: {e}"
-                return FileWriteAttemptResult(
-                    bytes_written=None,
-                    failure_reason=FileIOFailureReason.ENCODING_ERROR,
-                    error_message=msg,
-                )
+        try:
+            data = self._on_disk_bytes(content, encoding)
+        except UnicodeEncodeError as e:
+            msg = f"Attempted to write to file '{file_path_display}'. Failed because the text could not be encoded as {encoding}: {e}"
+            return FileWriteAttemptResult(
+                bytes_written=None,
+                failure_reason=FileIOFailureReason.ENCODING_ERROR,
+                error_message=msg,
+            )
 
         try:
             atomic_write_bytes(normalized_path, data)
@@ -1721,21 +1727,32 @@ class FileWriter(EngineScoped):
 
     @staticmethod
     def _content_bytes_for_provenance(content: str | bytes, encoding: str) -> bytes | None:
-        """The exact bytes the write pipeline puts on disk, for record hashing.
+        """The exact bytes the write puts on disk, for record hashing.
 
-        Mirrors the text-mode newline translation the write helpers apply so a record's content
-        hash matches the on-disk bytes on every platform. Returns None when the text cannot be
-        encoded -- the write itself fails with ENCODING_ERROR, so no record should exist for it.
+        None when the text cannot be encoded: the write itself fails with ENCODING_ERROR, so no
+        record should exist for it.
+        """
+        try:
+            return FileWriter._on_disk_bytes(content, encoding)
+        except UnicodeEncodeError:
+            return None
+
+    @staticmethod
+    def _on_disk_bytes(content: str | bytes, encoding: str) -> bytes:
+        r"""The bytes a write of `content` puts on disk.
+
+        Text mode translates every "\n" to os.linesep ("\r\n" on Windows); the atomic write
+        writes raw bytes, so it translates here or every text save on Windows lands with bare LF.
+
+        Raises:
+            UnicodeEncodeError: The text cannot be encoded as `encoding`.
         """
         if isinstance(content, bytes):
             return content
         text = content
         if os.linesep != "\n":
             text = text.replace("\n", os.linesep)
-        try:
-            return text.encode(encoding)
-        except UnicodeEncodeError:
-            return None
+        return text.encode(encoding)
 
     @staticmethod
     def _collision_walk_start_index(request: WriteFileRequest, padded_index_var: ParsedVariable) -> int:

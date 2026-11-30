@@ -2,10 +2,10 @@
 
 These live at the project-template layer (not retained_mode) because they are
 project-scoped defaults that must travel with projects and published packages
-via the template overlay/merge machinery. The provenance record models that
-consume them live in `retained_mode/file_metadata/provenance_record.py`.
-
-Design: docs/development/designs/artifact_provenance.md (§6).
+via the template overlay/merge machinery. The engine records no provenance
+itself: an artifact capture hook (`retained_mode/managers/artifact_capture.py`)
+resolves these policies for each save, and the election a save carries is
+`retained_mode/file_metadata/provenance.py`'s `ProvenanceContent`.
 """
 
 from __future__ import annotations

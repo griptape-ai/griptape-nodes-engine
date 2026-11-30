@@ -16,7 +16,7 @@ The system defaults define seven directories:
 | `griptape-nodes-thumbnails` | `.griptape-nodes-thumbnails`                | Workflow thumbnail images shown in the UI.                                                                            |
 | `griptape-nodes-provenance` | `{workspace_dir}/griptape-nodes-provenance` | Provenance records: where each saved file came from. See [Provenance settings](customization.md#provenance-settings). |
 
-All default paths are relative and resolve against the project base directory.
+All default paths except `griptape-nodes-provenance` are relative and resolve against the project base directory. `griptape-nodes-provenance` sits under the workspace, so one store holds the history of files from every workflow and project in it.
 
 ## Using directory names in macros
 

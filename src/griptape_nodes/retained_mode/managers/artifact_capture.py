@@ -16,9 +16,13 @@ the prior file, or removes a file the write just created. The order of calls for
    the write otherwise.
 4. `rollback_capture`, when a capture made before the write is followed by a write that fails.
 
-The hook is called synchronously on the thread handling the write. It may issue engine requests;
-its own record writes go through `WriteFileRequest` with `provenance=None`, which never reaches the
-hook. An exception from a hook method counts as that step failing; see `FileWriter` for each step.
+Which writes reach the hook: one whose request carries `provenance`, and one that carries only
+`file_metadata` (a sidecar request), which is offered with warn_and_continue. A write with neither is
+never captured. A `File` or `FileDestination` built on a `MacroPath` always sends `file_metadata`,
+so a hook writes its own records with a plain-path `WriteFileRequest` that sets neither.
+
+The hook is called synchronously on the thread handling the write, and may issue engine requests.
+An exception from a hook method counts as that step failing; see `FileWriter` for each step.
 """
 
 from __future__ import annotations
