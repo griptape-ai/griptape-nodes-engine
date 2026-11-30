@@ -5,12 +5,14 @@ import copy
 import dataclasses
 import json
 import logging
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
 from uuid import uuid4
 
+from griptape_nodes.common import failure_trees
 from griptape_nodes.common.parameter_hydration import hydrate_parameter_values
 from griptape_nodes.common.strict_mode import (
     STRICT_MODE,
@@ -36,6 +38,7 @@ from griptape_nodes.exe_types.base_iterative_nodes import (
     BaseIterativeEndNode,
     BaseIterativeStartNode,
 )
+from griptape_nodes.exe_types.connections import Direction, value_on_connection
 from griptape_nodes.exe_types.core_types import (
     BaseNodeElement,
     InvalidParameterValueError,
@@ -137,7 +140,6 @@ from griptape_nodes.retained_mode.events.library_events import (
     GetLibraryMetadataRequest,
     GetLibraryMetadataResultSuccess,
 )
-from griptape_nodes.retained_mode.events.node_error_details import build_node_error_details
 from griptape_nodes.retained_mode.events.node_events import (
     AddNodesToNodeGroupRequest,
     AddNodesToNodeGroupResultFailure,
@@ -478,6 +480,10 @@ class NodeManager(EngineScoped):
         # in its finally. Used by on_cancel_execute_node_request to locate the
         # task to cancel.
         self._worker_inflight_aprocesses: dict[str, tuple[asyncio.Task, BaseNode]] = {}
+
+        # Held while a list's `over_limit` is worked out and written, so two threads refreshing the same
+        # list can't finish in the opposite order to the one they read in.
+        self._over_limit_lock = threading.Lock()
 
         event_manager.register_request_handlers(self)
 
@@ -2176,6 +2182,17 @@ class NodeManager(EngineScoped):
                 details = f"Attempted to add Parameter to Container Parameter '{request.parent_container_name}' in node '{node_name}'. Failed because parameter wasn't a container."
                 result = AddParameterToNodeResultFailure(result_details=details)
                 return result
+            if isinstance(parameter, ParameterList) and parameter.driven_by is not None:
+                details = f"Attempted to add an item to list '{request.parent_container_name}' in node '{node_name}'. Failed because the list follows the items of '{parameter.driven_by}', so add the item there."
+                return AddParameterToNodeResultFailure(result_details=details)
+            # A list already holding `max_items` items has no use for another item.
+            if isinstance(parameter, ParameterList):
+                full_reason = node._list_rows.full_reason(parameter)
+                if full_reason is not None:
+                    details = (
+                        f"Attempted to add an item to list '{node_name}.{parameter.name}'. Failed because {full_reason}"
+                    )
+                    return AddParameterToNodeResultFailure(result_details=details)
             try:
                 new_param = parameter.add_child_parameter()
             except Exception as e:
@@ -2277,7 +2294,9 @@ class NodeManager(EngineScoped):
                 if request.parent_container_name and request.initial_setup:
                     parameter_parent = node.get_parameter_by_name(request.parent_container_name)
                     if parameter_parent is not None:
-                        parameter_parent.add_child(new_param)
+                        # A saved row arrives with its driven rows saved beside it, so none are made for it.
+                        with node_loading(node_name):
+                            parameter_parent.add_child(new_param)
                 elif parent_group is not None:
                     parent_group.add_child(new_param)
                 else:
@@ -2430,6 +2449,12 @@ class NodeManager(EngineScoped):
             result = RemoveParameterFromNodeResultFailure(result_details=details)
             return result
 
+        if isinstance(element, Parameter) and element.parent_container_name is not None:
+            container = node.get_parameter_by_name(element.parent_container_name)
+            if isinstance(container, ParameterList) and container.driven_by is not None:
+                details = f"Attempted to remove item '{request.parameter_name}' from list '{container.name}' in node '{node_name}'. Failed because the list follows the items of '{container.driven_by}', so remove the item there."
+                return RemoveParameterFromNodeResultFailure(result_details=details)
+
         # Get all the connections to/from this Parameter.
         if isinstance(element, Parameter):
             list_node_connections_request = ListConnectionsForNodeRequest(node_name=node_name)
@@ -2474,11 +2499,17 @@ class NodeManager(EngineScoped):
 
         # Delete the Element itself.
         if element is not None:
+            output_snapshot = dict(node.parameter_output_values)
             with sanctioned_parameter_mutation():
                 node.remove_parameter_element(element)
             if isinstance(element, Parameter) and element.parent_container_name is not None:
                 # The list lost an item, so what reads it has to run again.
                 workflow.flows.connections.unresolve_future_nodes(node)
+                self.refresh_over_limit(workflow, node, element)
+                # The node may rebuild its outputs from the shorter list. Send them on, so a node they
+                # feed holds them, and counts them, before it runs.
+                self._propagate_changed_outputs(workflow, node, output_snapshot)
+                self.refresh_over_limits_fed_by(workflow, node)
         else:
             details = f"Attempted to remove Element '{request.parameter_name}' from Node '{node_name}'. Failed because element didn't exist."
 
@@ -3105,13 +3136,20 @@ class NodeManager(EngineScoped):
             details = f"Couldn't set '{node_name}.{request.parameter_name}'.\n\n{err}"
             return SetParameterValueResultFailure(result_details=details)
         except Exception as err:
-            details = f"Attempted to set parameter value for '{node_name}.{request.parameter_name}'. Failed because Exception: {err}"
+            self.refresh_over_limit(workflow, node, parameter)
+            details = (
+                f"Attempted to set parameter value for '{node_name}.{parameter.connection_label}'. Failed because {err}"
+            )
             return SetParameterValueResultFailure(result_details=details)
+        self.refresh_over_limit(workflow, node, parameter)
+        # A saved workflow connects first and sets values after, so a list fed by this node is only
+        # right once this value is in.
+        self.refresh_over_limits_fed_by(workflow, node)
         if not request.initial_setup and modified:
             try:
                 workflow.flows.connections.unresolve_future_nodes(node)
             except Exception as err:
-                details = f"Attempted to set parameter value for '{node_name}.{request.parameter_name}'. Failed because Exception: {err}"
+                details = f"Attempted to set parameter value for '{node_name}.{parameter.connection_label}'. Failed because {err}"
                 return SetParameterValueResultFailure(result_details=details)
         if request.initial_setup is False and not request.is_output and modified:
             # Mark node as unresolved, broadcast an event
@@ -3147,34 +3185,7 @@ class NodeManager(EngineScoped):
         # When after_value_set modifies output parameters, those
         # changes must reach downstream nodes.
         if output_snapshot is not None and modified:
-            for output_param_name, new_value in node.parameter_output_values.items():
-                old_value = output_snapshot.get(output_param_name)
-                if old_value is new_value or old_value == new_value:
-                    continue
-                output_param = node.get_parameter_by_name(output_param_name)
-                if output_param is None:
-                    continue
-                if ParameterMode.OUTPUT not in output_param.allowed_modes:
-                    continue
-                is_control = (
-                    ParameterType.attempt_get_builtin(output_param.output_type) == ParameterTypeBuiltin.CONTROL_TYPE
-                )
-                if is_control:
-                    continue
-                conn_targets = self.engine.flow_manager.get_connected_output_parameters_in(workflow, node, output_param)
-                for target_node, target_parameter in conn_targets:
-                    if target_node.lock:
-                        continue
-                    workflow.handle_request(
-                        SetParameterValueRequest(
-                            parameter_name=target_parameter.name,
-                            node_name=target_node.name,
-                            value=new_value,
-                            data_type=output_param.output_type,
-                            incoming_connection_source_node_name=node.name,
-                            incoming_connection_source_parameter_name=output_param.name,
-                        )
-                    )
+            self._propagate_changed_outputs(workflow, node, output_snapshot)
 
         # Cool.
         details = f"Successfully set value on Node '{node_name}' Parameter '{request.parameter_name}'."
@@ -3185,6 +3196,97 @@ class NodeManager(EngineScoped):
             altered_workflow_state=modified,
         )
         return result
+
+    def refresh_over_limit(self, workflow: WorkflowRuntime, node: BaseNode, parameter: Parameter) -> None:
+        """Set `over_limit` on the list `parameter` belongs to, from what its connections offer now.
+
+        The list is over its limit when the values its sources offer, delivered together with its rows,
+        add up to more than `max_items`. That is the case right after a source's new value is refused,
+        and stops being the case once the source shrinks, the connection goes, or rows are removed.
+        Recomputed from the current state on every call. Runs on the event loop (requests), on worker
+        threads (node code setting values) and on run threads (a node finishing), so the read and the
+        write happen under one lock: whichever call writes last also read last.
+        """
+        parameter_list = node._list_rows.list_of(parameter)
+        if parameter_list is None or parameter_list.max_items is None:
+            return
+        with self._over_limit_lock:
+            self._refresh_over_limit_locked(workflow, node, parameter_list)
+
+    def _refresh_over_limit_locked(
+        self, workflow: WorkflowRuntime, node: BaseNode, parameter_list: ParameterList
+    ) -> None:
+        max_items = parameter_list.max_items
+        if max_items is None:
+            return
+        offered = {}
+        if not node.lock:
+            offered = self._values_offered_to_list(workflow, node, parameter_list)
+        item_count = node._list_rows.offered_item_count(parameter_list, offered)
+        if item_count <= max_items:
+            parameter_list.over_limit = None
+            return
+        parameter_list.over_limit = {"item_count": item_count, "max_items": max_items}
+
+    def refresh_over_limits_fed_by(self, workflow: WorkflowRuntime, source_node: BaseNode) -> None:
+        """Refresh `over_limit` on every list `source_node` is connected to, after its values changed."""
+        for connection in workflow.flows.connections.get_all_outgoing_connections(source_node):
+            self.refresh_over_limit(workflow, connection.target_node, connection.target_parameter)
+
+    def refresh_over_limits_of(self, workflow: WorkflowRuntime, node: BaseNode) -> None:
+        """Refresh `over_limit` on every list of `node` that has `max_items`."""
+        for parameter_list in node.root_ui_element.find_elements_by_type(ParameterList):
+            self.refresh_over_limit(workflow, node, parameter_list)
+
+    @staticmethod
+    def _values_offered_to_list(
+        workflow: WorkflowRuntime, node: BaseNode, parameter_list: ParameterList
+    ) -> dict[str, Any]:
+        """The value each source connected to the list, or to one of its rows, offers now, by target name."""
+        connections = workflow.flows.connections
+        offered = {}
+        for target in [parameter_list, *parameter_list.get_child_parameters()]:
+            upstream = connections.get_connected_node(node, target, direction=Direction.UPSTREAM)
+            if upstream is None:
+                continue
+            source_node, source_parameter = upstream
+            source_value = value_on_connection(source_node, source_parameter)
+            if source_value.found:
+                offered[target.name] = source_value.value
+        return offered
+
+    def _propagate_changed_outputs(
+        self, workflow: WorkflowRuntime, node: BaseNode, output_snapshot: dict[str, Any]
+    ) -> None:
+        """Send every output that changed since `output_snapshot` to the parameters connected to it."""
+        for output_param_name, new_value in node.parameter_output_values.items():
+            old_value = output_snapshot.get(output_param_name)
+            if old_value is new_value or old_value == new_value:
+                continue
+            output_param = node.get_parameter_by_name(output_param_name)
+            if output_param is None:
+                continue
+            if ParameterMode.OUTPUT not in output_param.allowed_modes:
+                continue
+            is_control = (
+                ParameterType.attempt_get_builtin(output_param.output_type) == ParameterTypeBuiltin.CONTROL_TYPE
+            )
+            if is_control:
+                continue
+            conn_targets = self.engine.flow_manager.get_connected_output_parameters_in(workflow, node, output_param)
+            for target_node, target_parameter in conn_targets:
+                if target_node.lock:
+                    continue
+                workflow.handle_request(
+                    SetParameterValueRequest(
+                        parameter_name=target_parameter.name,
+                        node_name=target_node.name,
+                        value=new_value,
+                        data_type=output_param.output_type,
+                        incoming_connection_source_node_name=node.name,
+                        incoming_connection_source_parameter_name=output_param.name,
+                    )
+                )
 
     def _discard_stale_output_value(self, node: BaseNode, parameter_name: str, output_snapshot: dict[str, Any]) -> None:
         """Discard the output value that the set we just applied has invalidated.
@@ -3746,11 +3848,15 @@ class NodeManager(EngineScoped):
                 request.workflow_working_directory,
             )
         except ContextManager.OrchestratorWorkflowError as err:
+            # The workflow could not be adopted here, so the node never ran. It is reported as this node's own failure.
+            adoption_failure_tree = failure_trees.failure_tree_from_exception(request.node_name, err)
             return ExecuteNodeResultFailure(
                 result_details=str(err),
                 exception=err,
-                error=build_node_error_details(request.node_name, err),
-            )
+                error=failure_trees.render_error_details(
+                    adoption_failure_tree, text=str(err), node_name=request.node_name
+                ),
+            ).attach_failure_tree(adoption_failure_tree)
         with self.engine.run_in_worker_workflow(workflow):
             return await self._run_worker_copy_in_workflow(workflow, request)
 
@@ -4086,13 +4192,10 @@ class NodeManager(EngineScoped):
             orch_worker_requests.pop(request.node_name, None)
         result_type_name = execute_raw.get("result_type", "")
         result_data = execute_raw.get("result", {})
-        # Route through cattrs structure (not ``**result_data`` spread)
-        # so the registered exception hook rebuilds ``self.exception``
-        # into a ``ForwardedException`` carrying the worker-side type
-        # name and traceback. A bare spread would leave ``exception``
-        # as the raw {type, message, traceback} dict, breaking the
-        # worker-frame surfacing in
-        # ``NodeExecutor._format_node_failure_message``.
+        # Route through cattrs structure (not ``**result_data`` spread) so the registered exception hook
+        # rebuilds ``self.exception`` into a ``ForwardedException`` carrying the worker-side type name and
+        # traceback. A bare spread would leave ``exception`` as the raw {type, message, traceback} dict,
+        # breaking the worker-frame surfacing in ``format_node_failure_message``.
         if result_type_name == ExecuteNodeResultSuccess.__name__:
             return cast("ExecuteNodeResultSuccess", converters.engine.structure(result_data, ExecuteNodeResultSuccess))
         return cast("ExecuteNodeResultFailure", converters.engine.structure(result_data, ExecuteNodeResultFailure))
@@ -4243,14 +4346,17 @@ class NodeManager(EngineScoped):
                 # run here. Letting it escape would report a node that declined as an engine crash.
                 validation_exceptions = [e]
             if validation_exceptions:
+                declined_failure_tree = failure_trees.failure_leaf_from_validation(node_name, validation_exceptions)
                 return ExecuteNodeResultFailure(
                     result_details=(
                         f"Attempted to execute node '{node_name}'. It declined to run: "
                         f"{'; '.join(str(exception) for exception in validation_exceptions)}"
                     ),
                     validation_exceptions=validation_exceptions,
-                    error=build_node_error_details(node_name, validation_exceptions),
-                )
+                    error=failure_trees.render_error_details(
+                        declined_failure_tree, text=str(validation_exceptions), node_name=node_name
+                    ),
+                ).attach_failure_tree(declined_failure_tree)
 
             try:
                 with aprocess_scope(request.variables, node):
@@ -4321,18 +4427,35 @@ class NodeManager(EngineScoped):
         return sendable
 
     def execution_failure(self, exc: Exception, node_name: str) -> ExecuteNodeResultFailure:
-        """Report a node whose `aprocess` raised, as a budget halt when Griptape Cloud refused its call."""
+        """Report a node whose `aprocess` raised, as a budget halt when Griptape Cloud refused its call.
+
+        A halt found under Workflow nodes is reported in the halt's own wording, so the run stops exactly
+        as a halt at the top level does. The failure stays the Workflow node's, so a Workflow node above
+        adds itself to the path instead of starting a new one.
+        """
+        failure_tree = failure_trees.failure_tree_from_exception(node_name, exc)
+        nested_halt_wording = failure_trees.budget_halt_behind_workflow_node(failure_tree)
+        # A budget halt behind Workflow nodes is worded as the halt, while the failure stays the Workflow node's own.
+        if nested_halt_wording is not None:
+            return ExecuteNodeResultFailure(
+                result_details=nested_halt_wording,
+                exception=exc,
+                error=failure_trees.render_error_details(failure_tree, text=str(exc), node_name=node_name),
+            ).attach_failure_tree(failure_tree)
         budget_halt = self._budget_halt_for(exc, node_name)
         if budget_halt is not None:
             # The engine words the halt, so it carries no node-built details.
-            return ExecuteNodeResultFailure(result_details=str(budget_halt), exception=budget_halt)
+            return ExecuteNodeResultFailure(
+                result_details=str(budget_halt),
+                exception=budget_halt,
+            ).attach_failure_tree(failure_trees.failure_tree_from_exception(node_name, exc, budget_halt=budget_halt))
         # The raised exception itself, so its traceback crosses the worker boundary. The details are
         # built here, where the real exception and anything it attached still exist.
         return ExecuteNodeResultFailure(
             result_details=f"Attempted to execute node '{node_name}'. Failed with error: {exc}",
             exception=exc,
-            error=build_node_error_details(node_name, exc),
-        )
+            error=failure_trees.render_error_details(failure_tree, text=str(exc), node_name=node_name),
+        ).attach_failure_tree(failure_tree)
 
     def _budget_halt_for(self, exc: Exception, node_name: str) -> BudgetExceededError | None:
         """Return the halt for a node whose call Griptape Cloud refused over budget, or None.
@@ -5978,6 +6101,8 @@ class NodeManager(EngineScoped):
         altered = node.lock != request.lock
         node.lock = request.lock
         self._unresolve_unlocked_node_left_unexecuted(workflow, node)
+        # A locked node does not run, so its lists are never over their limit while it is locked.
+        self.refresh_over_limits_of(workflow, node)
         return SetLockNodeStateResultSuccess(
             node_name=node_name,
             locked=node.lock,
@@ -6001,6 +6126,7 @@ class NodeManager(EngineScoped):
             altered = altered or node.lock != request.lock
             node.lock = request.lock
             self._unresolve_unlocked_node_left_unexecuted(workflow, node)
+            self.refresh_over_limits_of(workflow, node)
             updated.append(name)
 
         if not updated:
@@ -6728,7 +6854,7 @@ class NodeManager(EngineScoped):
         )
 
     @handles(ReorderParameterListItemRequest)
-    def on_reorder_parameter_list_item_request(  # noqa: PLR0911
+    def on_reorder_parameter_list_item_request(  # noqa: C901, PLR0911
         self, request: ReorderParameterListItemRequest, workflow: WorkflowRuntime
     ) -> ResultPayload:
         """Handle reordering an item within a ParameterList.
@@ -6771,6 +6897,10 @@ class NodeManager(EngineScoped):
             details = f"Attempted to reorder item in ParameterList '{request.parameter_list_name}' on Node '{node_name}'. Failed because '{request.parameter_list_name}' is not a ParameterList."
             return ReorderParameterListItemResultFailure(result_details=details)
 
+        if parameter_list.driven_by is not None:
+            details = f"Attempted to reorder item in ParameterList '{request.parameter_list_name}' on Node '{node_name}'. Failed because the list follows the order of '{parameter_list.driven_by}', so reorder the items there."
+            return ReorderParameterListItemResultFailure(result_details=details)
+
         # Get child parameters
         children = parameter_list.get_child_parameters()
         list_length = len(children)
@@ -6796,12 +6926,6 @@ class NodeManager(EngineScoped):
         # Mark the node and what follows it as unresolved since the list's order changed
         node.state = NodeResolutionState.UNRESOLVED
         workflow.flows.connections.unresolve_future_nodes(node)
-
-        # Manually add the reordered children structure to _changes so the event includes it
-        parameter_list._changes["children"] = [child.to_dict() for child in parameter_list._children]
-
-        # Emit update event for the parameter list with the reordered children
-        parameter_list._emit_alter_element_event_if_possible()
 
         return ReorderParameterListItemResultSuccess(
             result_details=f"Successfully reordered item in ParameterList '{request.parameter_list_name}' on Node '{node_name}' from index {request.from_index} to {request.to_index}."
