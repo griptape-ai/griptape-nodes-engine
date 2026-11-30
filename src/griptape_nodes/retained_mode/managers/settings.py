@@ -827,7 +827,7 @@ class Settings(BaseModel):
         category=SYSTEM_REQUIREMENTS,
         default=178956970,
         gt=0,
-        description="Maximum stored source pixels allowed when creating a standard thumbnail. Pillow also enforces its own pixel ceiling; raising this setting beyond that ceiling requires the OpenImageIO backend. Raising the limit can require substantial memory; channel count, bit depth and processing copies also affect memory use.",
+        description="Maximum stored source pixels allowed for standard thumbnails and OpenImageIO rounded previews. Pillow also enforces its own pixel ceiling; raising this setting beyond that ceiling requires the OpenImageIO backend. Raising the limit can require substantial memory; channel count, bit depth and processing copies also affect memory use.",
     )
     minimum_disk_space_gb_libraries: float = Field(
         category=SYSTEM_REQUIREMENTS,

@@ -1,0 +1,19 @@
+schema_version: 1
+cases:
+  - id: colormatte_white
+    operation: generate_rounded_preview
+    source: alpha_regions
+    variant: png8
+    parameters: {corner_radius_percent: 10}
+    outputs:
+      - format: jpg
+        expect:
+          channels: [R, G, B]
+          pixels:
+            checks:
+              # The six-pixel radius puts the corner near a chroma transition. Allow JPEG ringing there.
+              - {kind: sample, position: {x: 0, y: 0}, colour: [1, 1, 1], max_absolute_error: 0.12}
+              # Interior samples sit away from the JPEG block boundaries between colours.
+              - {kind: sample, position: {x: 16, y: 32}, colour: [1, 0, 0], max_absolute_error: 0.02}
+              - {kind: sample, position: {x: 64, y: 32}, colour: [1, 0.4980392156862745, 0.4980392156862745], max_absolute_error: 0.02}
+              - {kind: sample, position: {x: 112, y: 32}, colour: [1, 1, 1], max_absolute_error: 0.02}

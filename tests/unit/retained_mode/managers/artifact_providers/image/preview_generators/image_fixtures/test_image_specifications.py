@@ -10,6 +10,7 @@ from ruamel.yaml.constructor import DuplicateKeyError
 from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.image_specifications import (
     Specification,
     expand_cases,
+    load_rounded_specifications,
     load_specifications,
     load_thumbnail_specifications,
 )
@@ -119,6 +120,30 @@ def test_loader_rejects_duplicate_yaml_keys(tmp_path: Path) -> None:
     path.write_text("schema_version: 1\nschema_version: 1\nimages: []\n", encoding="utf-8")
     with pytest.raises(DuplicateKeyError):
         load_specifications(path)
+
+
+@pytest.mark.parametrize(
+    ("source", "variant", "radius", "match"),
+    [
+        ("unknown", "png8", 2, "Unknown rounded preview source"),
+        ("red", "unknown", 2, "Unknown rounded preview variant"),
+        ("red", "png8", 11, "corner_radius_percent"),
+    ],
+)
+def test_rounded_contract_rejects_invalid_references_and_radius(
+    tmp_path: Path, source: str, variant: str, radius: int, match: str
+) -> None:
+    """Reject unknown source IDs, unknown variants and out-of-range radii."""
+    path = tmp_path / "rounded.yaml"
+    path.write_text(
+        f"schema_version: 1\ncases:\n  - id: example\n    operation: generate_rounded_preview\n"
+        f"    source: {source}\n    variant: {variant}\n    parameters: {{corner_radius_percent: {radius}}}\n"
+        "    outputs: [{format: png, expect: {dimensions: {width: 8, height: 4}}}]\n",
+        encoding="utf-8",
+    )
+    thumbnails = Specification.model_validate(specification_data())
+    with pytest.raises(ValueError, match=match):
+        load_rounded_specifications([path], thumbnails)
 
 
 def test_loader_validates_yaml(tmp_path: Path) -> None:
