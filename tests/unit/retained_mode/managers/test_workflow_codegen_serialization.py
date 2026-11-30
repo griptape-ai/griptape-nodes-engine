@@ -34,6 +34,7 @@ from griptape_nodes.retained_mode.managers.workflow.codegen import (
 )
 from griptape_nodes.serialization.values import encode_value, value_key
 from griptape_nodes.utils.ast_utils import rewrite_string_comments
+from tests.workflow_context import unsaved_workflow_open
 
 if TYPE_CHECKING:
     from griptape_nodes.retained_mode.engine import Engine
@@ -646,12 +647,25 @@ class TestRenderWorkflowFileContent:
         registered_before = set(engine.workflow_registry.list_workflows())
 
         content = engine.workflow_manager.render_workflow_file_content(
-            serialized_flow_commands=flow_commands, file_name="snapshot"
+            serialized_flow_commands=flow_commands, file_name="snapshot", workflow=None
         )
 
         ast.parse(content)
         assert "parent_flow" in content
         assert set(engine.workflow_registry.list_workflows()) == registered_before
+
+    def test_bakes_in_the_workflows_variable_substitution_setting(self, engine: Engine) -> None:
+        flow_commands = _empty_flow_commands(
+            flow_initialization_command=CreateFlowRequest(parent_flow_name=None, flow_name="parent_flow")
+        )
+        with unsaved_workflow_open(engine):
+            workflow = engine.current_workflow()
+            workflow.variables.substitution_enabled = False
+            content = engine.workflow_manager.render_workflow_file_content(
+                serialized_flow_commands=flow_commands, file_name="snapshot", workflow=workflow
+            )
+
+        assert "SetVariableSubstitutionEnabledRequest" in content
 
 
 class TestImportRecorder:
