@@ -394,9 +394,8 @@ class FileWriter(EngineScoped):
         None when there is nothing to capture: no hook is installed, the request elected nothing, or
         the hook's plan records nothing. The write then goes ahead exactly as it would with no hook.
         Returns a failure when the save must stop first: the hook raised while planning a save whose
-        election does not say warn_and_continue (the resolved failure policy is unknown, so the save
-        fails closed), or an append under fail_artifact_save failed its pre-flight (appends cannot be
-        rolled back).
+        election says fail_artifact_save, or an append under fail_artifact_save failed its pre-flight
+        (appends cannot be rolled back).
         """
         file_path = aligned.file_path
         hook = self._event_manager.artifact_capture_hook
@@ -450,13 +449,17 @@ class FileWriter(EngineScoped):
         file_path: Path,
         workflow: "WorkflowRuntime | None",
     ) -> ProvenanceCapturePlan | WriteFileResultFailure | None:
-        """Run the hook's plan. An exception fails the save unless the election says warn_and_continue."""
+        """Run the hook's plan. An exception fails the save only when the election says fail_artifact_save.
+
+        Any other election saves without a record. A plan that raised never resolved the project's
+        policy, and most saves inherit it, including workflow saves that no policy records; failing
+        those would let a broken hook stop every save.
+        """
         try:
             return hook.plan_capture(provenance, file_path, workflow)
         except Exception as e:
             logger.exception("The artifact capture hook raised while planning provenance for '%s'", file_path)
-            if provenance.failure_policy == ProvenanceFailurePolicy.WARN_AND_CONTINUE:
-                # The election itself says a record failure never fails this save.
+            if provenance.failure_policy != ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE:
                 return None
             msg = (
                 f"Attempted to write to file '{file_path}'. The save was stopped before changing the file "

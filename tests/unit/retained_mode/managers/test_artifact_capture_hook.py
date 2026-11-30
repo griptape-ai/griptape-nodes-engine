@@ -402,21 +402,29 @@ class TestAppend:
 
 
 class TestHookExceptions:
-    def test_plan_exception_fails_the_save_before_writing(
+    def test_plan_exception_fails_a_save_that_elected_fail_artifact_save(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
         hook.raise_in_plan = True
-        result = _write(engine, tmp_path / "hero.txt", provenance=_election())
+        result = _write(engine, tmp_path / "hero.txt", provenance=_election(ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE))
         assert isinstance(result, WriteFileResultFailure)
         assert result.failure_reason == FileIOFailureReason.PROVENANCE_WRITE_FAILED
         assert "plan exploded" in str(result.result_details)
         assert not (tmp_path / "hero.txt").exists()
 
-    def test_plan_exception_keeps_a_save_that_elected_warn_and_continue(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    @pytest.mark.parametrize(
+        "failure_policy",
+        [None, ProvenanceFailurePolicy.INHERIT_PROJECT_POLICY, ProvenanceFailurePolicy.WARN_AND_CONTINUE],
+    )
+    def test_plan_exception_keeps_a_save_that_did_not_elect_fail_artifact_save(
+        self,
+        engine: Engine,
+        tmp_path: Path,
+        hook: _RecordingHook,
+        failure_policy: ProvenanceFailurePolicy | None,
     ) -> None:
         hook.raise_in_plan = True
-        result = _write(engine, tmp_path / "hero.txt", provenance=_election(ProvenanceFailurePolicy.WARN_AND_CONTINUE))
+        result = _write(engine, tmp_path / "hero.txt", provenance=_election(failure_policy))
         assert isinstance(result, WriteFileResultSuccess)
         assert result.provenance is None
         assert (tmp_path / "hero.txt").read_text() == "new content"
