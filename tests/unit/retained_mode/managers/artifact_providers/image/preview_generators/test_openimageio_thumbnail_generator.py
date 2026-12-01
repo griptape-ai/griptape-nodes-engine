@@ -55,30 +55,49 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_gene
 class TestThumbnailGeneratorSourceFormats:
     """Discover readable formats from the installed OpenImageIO plugins."""
 
-    def test_source_formats_follow_available_input_plugins(self, mocker: MockerFixture) -> None:
+    def test_source_formats_follow_reader_availability_per_extension(self, mocker: MockerFixture) -> None:
+        """Keep readable aliases and omit writer-only or unavailable extensions."""
         openimageio._discover_source_formats.cache_clear()
         mocker.patch.object(
             oiio,
             "get_string_attribute",
-            return_value="png:png;openexr:exr,sxr;jpegxl:jxl;null:null,nul;term:term;iff:iff,z;zfile:zfile;future:future",
+            return_value=(
+                "png:png;openexr:exr,sxr;"
+                "jpeg2000:jp2,jph;psd:psd;"
+                "jpegxl:jxl;null:null,nul;term:term;iff:iff,z;zfile:zfile;future:future"
+            ),
         )
-        create_input = mocker.patch.object(oiio.ImageInput, "create", side_effect=[object(), object(), None])
-        mocker.patch.object(oiio, "geterror", return_value="No input plugin for jpegxl")
+        readers = {"png", "openexr", "exr", "sxr", "jpeg2000", "jp2", "psd"}
+        create_input = mocker.patch.object(
+            oiio.ImageInput, "create", side_effect=lambda name: object() if name in readers else None
+        )
+        create_output = mocker.patch.object(
+            oiio.ImageOutput, "create", side_effect=lambda name: object() if name == "jph" else None
+        )
+        geterror = mocker.patch.object(oiio, "geterror", return_value="No reader for this extension")
+        expected_failed_probes = 2
 
         try:
+            expected_formats = {"png", "exr", "sxr", "jp2", "psd"}
             formats = ThumbnailGenerator.get_supported_source_formats()
-            assert formats == {"png", "exr", "sxr"}
             provider_formats = OpenImageIOArtifactProvider.get_supported_formats()
-            assert provider_formats == formats
+            assert formats == expected_formats
+            assert provider_formats == expected_formats
             formats.clear()
             provider_formats.clear()
-            assert ThumbnailGenerator.get_supported_source_formats() == {"png", "exr", "sxr"}
-            assert OpenImageIOArtifactProvider.get_supported_formats() == {"png", "exr", "sxr"}
+            assert ThumbnailGenerator.get_supported_source_formats() == expected_formats
+            assert OpenImageIOArtifactProvider.get_supported_formats() == expected_formats
             assert create_input.call_args_list == [
                 mocker.call("png"),
-                mocker.call("openexr"),
-                mocker.call("jpegxl"),
+                mocker.call("exr"),
+                mocker.call("sxr"),
+                mocker.call("jp2"),
+                mocker.call("jph"),
+                mocker.call("psd"),
+                mocker.call("jxl"),
             ]
+            assert geterror.call_count == expected_failed_probes
+            create_output.assert_not_called()
         finally:
             openimageio._discover_source_formats.cache_clear()
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, ClassVar
 
-from griptape_nodes.retained_mode.managers.artifact_providers.image._backends import openimageio
+from griptape_nodes.retained_mode.managers.artifact_providers.image._backends import openimageio, pillow
 from griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider import (
     BaseImageArtifactProvider,
 )
@@ -28,10 +28,16 @@ class OpenImageIOArtifactProvider(BaseImageArtifactProvider):
     """Use OpenImageIO for standard thumbnails and source metadata."""
 
     standard_thumbnail_backend: ClassVar[str] = "OpenImageIO"
+    artifact_metadata_provider_key: ClassVar[str | None] = "openimageio"
 
     @classmethod
     def get_supported_formats(cls) -> set[str]:
         return openimageio.get_supported_source_formats()
+
+    @classmethod
+    def is_fallback_for_format(cls, file_format: str) -> bool:
+        """Preserve precedence for formats previously handled by the built-in Image provider."""
+        return file_format not in pillow.get_supported_source_formats()
 
     @classmethod
     def get_artifact_metadata(cls, source_path: str) -> ImageArtifactMetadata | None:

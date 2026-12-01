@@ -67,10 +67,13 @@ def _discover_source_formats() -> frozenset[str]:
         format_name, _, format_extensions = plugin.partition(":")
         if format_name not in SUPPORTED_SOURCE_PLUGINS:
             continue
-        if oiio.ImageInput.create(format_name) is None:
-            oiio.geterror()
-            continue
-        extensions.update(format_extensions.split(","))
+        for extension in format_extensions.split(","):
+            if not extension:
+                continue
+            if oiio.ImageInput.create(extension) is None:
+                oiio.geterror()
+                continue
+            extensions.add(extension)
     return frozenset(extensions)
 
 

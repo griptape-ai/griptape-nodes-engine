@@ -91,16 +91,21 @@ in the original file.
 ### Standard thumbnail source formats
 
 With OpenImageIO installed, `GeneratePreviewRequest` and `GeneratePreviewFromDefaultsRequest`
-can generate standard thumbnails from formats such as OpenEXR, Radiance HDR and DPX when the
-corresponding readers are installed. The built-in `Image` provider and direct calls to
-`OpenImageIOThumbnailGenerator` use the same list of supported source extensions. Pillow standard
-thumbnails continue to support PNG, JPEG, GIF, BMP, WebP, TIFF and TGA.
+can generate standard thumbnails from formats such as OpenEXR, Radiance HDR, DPX and PFM
+when readers for those extensions are installed. The built-in `Image` provider and direct calls to
+`OpenImageIOThumbnailGenerator` use the same list, checked for an installed reader for each source
+extension. Pillow standard thumbnails continue to support PNG, JPEG, GIF, BMP, WebP, TIFF and TGA.
 
 The OpenImageIO provider reads source metadata from the first image header. Preview metadata
 reports a cropped EXR's display window dimensions and accounts for image orientation. It reports
 OpenImageIO's colour-space tag, or `Unknown` when the tag is absent. Project directory routing
-and Rounded Image Preview Generation keep their existing format support. Follow-up work is
-tracked in [#6180](https://github.com/griptape-ai/griptape-nodes-engine/issues/6180).
+and Rounded Image Preview Generation keep their existing format support.
+
+For formats added by OpenImageIO, such as EXR, automatic previews and metadata use a specialised
+provider when one is registered. An explicit request for the `Image` provider still uses OpenImageIO.
+Cached previews regenerate on the next request that allows regeneration if the source metadata
+backend has changed. Follow-up work is tracked in
+[#6180](https://github.com/griptape-ai/griptape-nodes-engine/issues/6180).
 
 For OpenImageIO standard thumbnails, EXR output shows the display window, preserving cropped-render
 placement and proportions. Overscan is excluded, and missing pixels appear black or transparent
@@ -121,6 +126,10 @@ the editor asks for a URL, the engine resolves it against wherever the
 file actually lives, and the browser uses that URL to fetch or download
 the file. You don't manage these URLs yourself; they're generated on
 demand and are not meant to be long-lived or shared outside your session.
+
+For engine API clients that decode files themselves, `ReadFileRequest(return_raw_bytes=True)`
+returns the original bytes with MIME metadata and no text encoding. It skips text decoding and
+thumbnail conversion. Omitting `return_raw_bytes` keeps the existing read behaviour.
 
 You may also see a `staticfiles` folder in your workspace (the exact name
 is set by the `static_files_directory` setting). It belongs to an older

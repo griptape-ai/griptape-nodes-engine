@@ -105,7 +105,7 @@ class ProviderRegistry(EngineScoped):
         return self._friendly_name_to_provider_class.get(friendly_name.lower())
 
     def get_provider_classes_by_format(self, file_format: str) -> list[type[BaseArtifactProvider]]:
-        """Get all provider classes that support a given file format.
+        """Get providers in registration order, with fallback providers last.
 
         Args:
             file_format: The file format to search for
@@ -113,7 +113,8 @@ class ProviderRegistry(EngineScoped):
         Returns:
             List of provider classes that support the format (empty list if none found)
         """
-        return self._file_format_to_provider_class.get(file_format, [])
+        providers = self._file_format_to_provider_class.get(file_format, [])
+        return sorted(providers, key=lambda provider: provider.is_fallback_for_format(file_format))
 
     def get_or_create_provider_instance(self, provider_class: type[BaseArtifactProvider]) -> BaseArtifactProvider:
         """Get or create singleton instance of provider class (lazy instantiation).
