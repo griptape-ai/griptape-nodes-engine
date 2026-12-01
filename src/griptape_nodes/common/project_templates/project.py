@@ -246,9 +246,9 @@ class ProjectTemplate(BaseModel):
         if file_extension_directories_overlay:
             output["file_extension_directories"] = file_extension_directories_overlay
 
-        # Provenance settings: per-block atomic like SituationPolicy. Emit the full
-        # block when it diverges from base; an explicit null tombstones an inherited
-        # block on round-trip.
+        # Provenance settings are written as one block: the whole block when it
+        # differs from the parent's, or `null` when this project removed it, so the
+        # saved overlay loads back to the same settings.
         if self_dump.get("provenance") != base_dump.get("provenance"):
             output["provenance"] = self_dump.get("provenance")
 
@@ -590,11 +590,12 @@ class ProjectTemplate(BaseModel):
                 action=action,
             )
 
-        # Provenance settings: per-block atomic (like SituationPolicy). An overlay
-        # block replaces the base wholesale after validation; an explicit null
-        # tombstones an inherited block; an omitted key inherits the base. A block
-        # that fails validation is reported and the base is kept (fault-tolerant,
-        # matching situations/directories).
+        # Provenance settings merge as one block, like a situation's policy:
+        # - no `provenance` key: keep the parent's block
+        # - `provenance: null`: drop the parent's block, so nothing is recorded
+        # - a block: it replaces the parent's whole block, no field-by-field merge
+        # A block that fails validation is reported and the parent's block is kept,
+        # as for situations and directories.
         merged_provenance = base.provenance
         if overlay.clears_provenance:
             merged_provenance = None

@@ -84,12 +84,12 @@ class ProvenanceSettings(BaseModel):
         description="Failure policy applied when a save requests inherit_project_policy",
     )
     per_artifact_type: dict[str, ProvenanceCapturePolicy] = Field(
-        # The engine default table, not an empty dict: a project block that only
-        # sets failure policy must not silently kill capture. Specifying the
-        # table replaces this wholesale.
+        # Defaults to the engine's table, not an empty one, so a block that sets
+        # only the failure policy still records. A block that sets this table
+        # replaces all of it: types it leaves out record nothing.
         default_factory=lambda: dict(ENGINE_DEFAULT_PER_ARTIFACT_TYPE),
         description=(
-            "THE capture policy: keyed by the claiming provider's friendly name, "
+            "Capture policy per artifact type, keyed by the claiming provider's friendly name, "
             "lowercased (e.g. 'image', 'video', 'audio'). A type not in the table "
             "records nothing; formats no provider claims never record via inherit. "
             "Governs INHERIT resolution only: an explicit per-save election always wins."

@@ -112,8 +112,9 @@ class ProjectOverlayData(NamedTuple):
     clears_parent_project_id: bool = False
     clears_workspace_dir: bool = False
     clears_libraries_dir: bool = False
-    # Raw provenance-settings block (validated during merge). Absent = inherit base;
-    # explicit null = tombstone (clears_provenance).
+    # The provenance block as written, validated during merge. None with
+    # clears_provenance False: the key was absent, so the parent's block applies.
+    # clears_provenance True: the key was `null`, which removes the parent's block.
     provenance: dict[str, Any] | None = None
     clears_provenance: bool = False
 
@@ -437,10 +438,10 @@ def load_partial_project_template(  # noqa: C901, PLR0912, PLR0915
         )
         project_id = None
 
-    # Optional field: provenance. Same absent-vs-null semantics as description:
-    # absent = inherit base, explicit null = tombstone the inherited block. The
-    # block stays a raw dict here; pydantic validation happens during merge so a
-    # bad block becomes a merge validation error, not a load crash.
+    # Optional field: provenance. An absent key keeps the parent's block, and
+    # `null` removes it, as for description. The block stays a plain dict here and
+    # is validated during merge, so a bad block is reported as a validation error
+    # instead of failing the load.
     clears_provenance = FIELD_PROVENANCE in data and data.get(FIELD_PROVENANCE) is None
     provenance_raw = data.get(FIELD_PROVENANCE)
     provenance: dict[str, Any] | None = None
