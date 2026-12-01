@@ -1,5 +1,6 @@
 """Writing files: the `WriteFile` and `WriteTempFile` handlers and the locking, staging, and vetting behind them."""
 
+import asyncio
 import contextlib
 import errno
 import logging
@@ -205,7 +206,7 @@ class _ProvenanceCapture:
     # replace, so a record failure leaves the prior file untouched.
     captures_before_write: bool
     details: ProvenanceWriteDetails | None = None
-    # The record failure a kept save reports, under warn_and_continue or for an append.
+    # The record failure a kept save reports, under warn_and_continue.
     warning: str | None = None
 
 
@@ -272,19 +273,24 @@ class FileWriter(EngineScoped):
         if isinstance(capture, WriteFileResultFailure):
             return capture
 
-        if request.existing_file_policy is ExistingFilePolicy.CREATE_NEW:
-            written = await self._write_create_new(
-                _CreateNewWrite(
-                    request=request,
-                    workflow=workflow,
-                    file_path=file_path,
-                    path_display=path_display,
-                    content=content,
-                    swapped_ext=swapped_ext,
+        try:
+            if request.existing_file_policy is ExistingFilePolicy.CREATE_NEW:
+                written = await self._write_create_new(
+                    _CreateNewWrite(
+                        request=request,
+                        workflow=workflow,
+                        file_path=file_path,
+                        path_display=path_display,
+                        content=content,
+                        swapped_ext=swapped_ext,
+                    )
                 )
-            )
-        else:
-            written = await self._write_in_place(request, file_path, content)
+            else:
+                written = await self._write_in_place(request, file_path, content)
+        except asyncio.CancelledError:
+            # A cancelled write is a write that never happened, as far as its record is concerned.
+            await self._rollback_capture(capture)
+            raise
         if isinstance(written, WriteFileResultFailure):
             # A record captured before the write must not describe a save that never happened.
             await self._rollback_capture(capture)
@@ -503,7 +509,14 @@ class FileWriter(EngineScoped):
         """
         if capture is None or capture.captures_before_write:
             return None
-        result = await self._capture_written_file(capture, request, written, content)
+        try:
+            result = await self._capture_written_file(capture, request, written, content)
+        except asyncio.CancelledError:
+            # The record may never be written; a save whose project requires one doesn't keep the file.
+            if capture.fails_save_on_error:
+                with contextlib.suppress(OSError):
+                    written.file_path.unlink(missing_ok=True)
+            raise
         if result is None:
             return None
         if result.failed and capture.fails_save_on_error:

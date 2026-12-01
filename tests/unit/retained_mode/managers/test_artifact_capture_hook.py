@@ -73,6 +73,7 @@ class _RecordingHook:
     capture_error: str | None = None
     raise_in_plan: bool = False
     raise_in_capture: bool = False
+    cancel_in_capture: bool = False
     raise_in_rollback: bool = False
     plans: list[ProvenanceContent] = field(default_factory=list)
     captures: list[_Capture] = field(default_factory=list)
@@ -106,6 +107,8 @@ class _RecordingHook:
         if self.raise_in_capture:
             msg = "capture exploded"
             raise RuntimeError(msg)
+        if self.cancel_in_capture:
+            raise asyncio.CancelledError
         if self.capture_error is not None:
             return ProvenanceCaptureResult(error_message=self.capture_error)
         record_path = self.store / f"{facts.final_file_path.name}.{len(self.captures)}.yaml"
@@ -372,6 +375,62 @@ class TestFailurePolicies:
         _write(engine, tmp_path / "hero.txt", provenance=_election())
         assert len(hook.captures) == 1
         assert hook.captures[0].content_on_disk == b"new content"
+
+
+class TestCancellation:
+    """A save cancelled around its capture keeps the store's rule: no record without its save."""
+
+    def test_a_cancelled_capture_after_the_write_removes_the_new_file(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        hook.cancel_in_capture = True
+        file_path = tmp_path / "hero.txt"
+        request = WriteFileRequest(
+            file_path=str(file_path),
+            content="new content",
+            existing_file_policy=ExistingFilePolicy.FAIL,
+            provenance=_election(),
+        )
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(engine.ahandle_request(request))
+        assert not file_path.exists()
+
+    def test_a_cancelled_capture_under_warn_and_continue_keeps_the_file(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        hook.cancel_in_capture = True
+        hook.failure_policy = ProvenanceFailurePolicy.WARN_AND_CONTINUE
+        file_path = tmp_path / "hero.txt"
+        request = WriteFileRequest(file_path=str(file_path), content="new content", provenance=_election())
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(engine.ahandle_request(request))
+        assert file_path.read_text() == "new content"
+
+    def test_a_cancelled_overwrite_rolls_back_the_record_captured_before_it(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        file_path = tmp_path / "hero.txt"
+        file_path.write_text("prior content")
+        writer_type = type(engine.os_manager.writer)
+        real_write_in_place = writer_type._write_in_place
+
+        async def cancel_the_artifact_write(
+            writer: object, request: WriteFileRequest, path: Path, content: str | bytes
+        ) -> object:
+            if path == file_path:
+                raise asyncio.CancelledError
+            return await real_write_in_place(writer, request, path, content)  # type: ignore[arg-type]
+
+        request = WriteFileRequest(file_path=str(file_path), content="new content", provenance=_election())
+        with (
+            patch.object(writer_type, "_write_in_place", cancel_the_artifact_write),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            asyncio.run(engine.ahandle_request(request))
+        assert len(hook.captures) == 1
+        assert len(hook.rollbacks) == 1
+        assert not Path(hook.rollbacks[0].record_path).exists()
+        assert file_path.read_text() == "prior content"
 
 
 class TestAppend:

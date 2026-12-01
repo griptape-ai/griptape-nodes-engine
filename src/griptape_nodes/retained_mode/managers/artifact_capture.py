@@ -12,15 +12,18 @@ the prior file, or removes a file the write just created. The order of calls for
 1. `plan_capture`, before any bytes move. None records nothing and never fails the save.
 2. `capture_artifact_save`, before the replace for an overwrite under `fail_artifact_save`, and after
    the write otherwise.
-3. `rollback_capture`, when a capture made before the write is followed by a write that fails.
+3. `rollback_capture`, when a capture made before the write is followed by a write that fails or
+   is cancelled.
 
-Appends are never captured: their bytes cannot be taken back, and the media files that get records
-are never appended to.
+A post-write capture that is cancelled under `fail_artifact_save` removes the file the write
+created. A capture cancelled partway must clean up any record files it wrote before re-raising.
 
 Which writes reach the hook: one whose request carries `provenance`, and one that carries only
 `file_metadata` (a sidecar request), which is offered with both of the project's policies. A write
-with neither is never captured. A `File` or `FileDestination` built on a `MacroPath` always sends `file_metadata`,
-so a hook writes its own records with a plain-path `WriteFileRequest` that sets neither.
+with neither is never captured, and neither is an append: appended bytes cannot be taken back, and
+the media files that get records are never appended to. A `File` or `FileDestination` built on a
+`MacroPath` always sends `file_metadata`, so a hook writes its own records with a plain-path
+`WriteFileRequest` that sets neither.
 
 The hook is installed on one engine's `EventManager`, so it sees only that engine's writes. A library
 worker answers its file writes in its own engine, so saves from nodes running in a worker never reach

@@ -313,9 +313,8 @@ class File:
                 (which contains macro variables).
             file_metadata: Optional caller-provided context to include in the sidecar
                 metadata file alongside auto-collected workflow metadata.
-            provenance: Optional provenance election for writes through this file, handed to the
-                artifact capture hook (see ``WriteFileRequest.provenance``). When omitted, a write
-                that carries sidecar metadata is offered to the hook with the project's policies.
+            provenance: Optional provenance election for writes through this file (see
+                ``WriteFileRequest.provenance``).
             workflow: The workflow to resolve macros and send requests in. Defaults to the
                 workflow the calling code is bound to, or none (see the class docstring).
         """

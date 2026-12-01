@@ -795,11 +795,10 @@ class WriteFileRequest(RequestPayload):
             (default: False). Use when the content already contains metadata to avoid double-injection.
         file_metadata: Optional caller-provided situation and variable context to include in the sidecar
             metadata file.
-        provenance: Optional provenance election for this save, handed to the artifact capture hook
-            (`EventManager.set_artifact_capture_hook`). With no hook installed it is ignored. When it is
-            None but `file_metadata` is set, the hook is offered the save with the project's policies;
-            with both None the save is never captured. When the hook records the save, its failure policy
-            decides whether a failed record fails the save (`PROVENANCE_WRITE_FAILED`).
+        provenance: Optional provenance election for this save: the capture and failure policies and
+            the producing node, handed to the artifact capture hook. With no hook installed it is
+            ignored. See `retained_mode/managers/artifact_capture.py` for which writes reach the hook
+            and how a failed record can fail the save (`PROVENANCE_WRITE_FAILED`).
         coerce_extension_to_match_bytes: If True (default), when the sniffed format of the bytes disagrees
             with the destination suffix, the on-disk file is renamed to match the sniffed extension and a
             warning is logged. If False, a WriteFileResultFailure with EXTENSION_MISMATCH is returned and

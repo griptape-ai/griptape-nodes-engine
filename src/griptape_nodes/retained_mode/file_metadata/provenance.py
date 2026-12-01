@@ -48,9 +48,7 @@ class ProducingNodeIdentity(BaseModel):
 class ProvenanceContent(BaseModel):
     """Caller-supplied provenance election riding a write request.
 
-    A request with neither this nor `file_metadata` is never captured, which keeps a capture
-    hook's own record writes out of capture with no recursion guard. See
-    `retained_mode/managers/artifact_capture.py`.
+    See `retained_mode/managers/artifact_capture.py` for which writes reach the capture hook.
     """
 
     # None is the idiomatic request-side spelling of "inherit the project
