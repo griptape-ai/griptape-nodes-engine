@@ -268,7 +268,7 @@ class FileWriter(EngineScoped):
 
         content = await self._inject_workflow_metadata(request, file_path, workflow)
 
-        capture = self._prepare_capture(request, aligned, content, workflow)
+        capture = await self._prepare_capture(request, aligned, content, workflow)
         if isinstance(capture, WriteFileResultFailure):
             return capture
 
@@ -287,10 +287,10 @@ class FileWriter(EngineScoped):
             written = await self._write_in_place(request, file_path, content)
         if isinstance(written, WriteFileResultFailure):
             # A record captured before the write must not describe a save that never happened.
-            self._rollback_capture(capture)
+            await self._rollback_capture(capture)
             return written
 
-        return self._finish_write(request, written, content, aligned, capture=capture, workflow=workflow)
+        return await self._finish_write(request, written, content, aligned, capture=capture, workflow=workflow)
 
     @handles(WriteTempFileRequest)
     def on_write_temp_file_request(
@@ -322,7 +322,7 @@ class FileWriter(EngineScoped):
             result_details=f"Temp file written at {outcome.staged_path}",
         )
 
-    def _finish_write(  # noqa: PLR0913
+    async def _finish_write(  # noqa: PLR0913
         self,
         request: WriteFileRequest,
         written: _WrittenFile,
@@ -333,13 +333,13 @@ class FileWriter(EngineScoped):
         workflow: "WorkflowRuntime | None",
     ) -> ResultPayload:
         """Capture provenance for a landed write, write its sidecar, and build the result."""
-        post_write_capture_failure = self._capture_after_write(capture, request, written, content)
+        post_write_capture_failure = await self._capture_after_write(capture, request, written, content)
         if post_write_capture_failure is not None:
             return post_write_capture_failure
         self._write_sidecar(request, written.file_path, aligned.swapped_ext, workflow)
         return self._success_result(written, aligned.path_display, capture)
 
-    def _prepare_capture(
+    async def _prepare_capture(
         self,
         request: WriteFileRequest,
         aligned: _AlignedTarget,
@@ -351,10 +351,10 @@ class FileWriter(EngineScoped):
         None when there is nothing to capture. Returns a failure when the save must stop before any
         bytes move: see `_plan_capture` and `_capture_before_write`.
         """
-        capture = self._plan_capture(request, aligned, workflow)
+        capture = await self._plan_capture(request, aligned, workflow)
         if isinstance(capture, WriteFileResultFailure):
             return capture
-        pre_write_capture_failure = self._capture_before_write(capture, request, aligned.file_path, content)
+        pre_write_capture_failure = await self._capture_before_write(capture, request, aligned.file_path, content)
         if pre_write_capture_failure is not None:
             return pre_write_capture_failure
         return capture
@@ -386,25 +386,25 @@ class FileWriter(EngineScoped):
             result_details=result_details,
         )
 
-    def _plan_capture(
+    async def _plan_capture(
         self, request: WriteFileRequest, aligned: _AlignedTarget, workflow: "WorkflowRuntime | None"
     ) -> _ProvenanceCapture | WriteFileResultFailure | None:
         """Ask the capture hook to plan this write's provenance, before any bytes move.
 
-        None when there is nothing to capture: no hook is installed, the request elected nothing, or
-        the hook's plan records nothing. The write then goes ahead exactly as it would with no hook.
+        None when there is nothing to capture: no hook is installed, the write appends (appended bytes
+        cannot be taken back, so appends are never captured), the request elected nothing, or the
+        hook's plan records nothing. The write then goes ahead exactly as it would with no hook.
         Returns a failure when the save must stop first: the hook raised while planning a save whose
-        election says fail_artifact_save, or an append under fail_artifact_save failed its pre-flight
-        (appends cannot be rolled back).
+        election says fail_artifact_save.
         """
         file_path = aligned.file_path
         hook = self._event_manager.artifact_capture_hook
-        if hook is None:
+        if hook is None or request.append:
             return None
         provenance = self._provenance_election(request)
         if provenance is None:
             return None
-        plan = self._run_plan(hook, provenance, file_path, workflow)
+        plan = await self._run_plan(hook, provenance, file_path, workflow)
         if plan is None or isinstance(plan, WriteFileResultFailure):
             return plan
 
@@ -417,7 +417,7 @@ class FileWriter(EngineScoped):
             provenance = provenance.model_copy(update={"situation": situation})
 
         fails_save_on_error = plan.failure_policy == ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE
-        is_atomic_overwrite = request.existing_file_policy is ExistingFilePolicy.OVERWRITE and not request.append
+        is_atomic_overwrite = request.existing_file_policy is ExistingFilePolicy.OVERWRITE
         capture = _ProvenanceCapture(
             hook=hook,
             provenance=provenance,
@@ -427,22 +427,9 @@ class FileWriter(EngineScoped):
             fails_save_on_error=fails_save_on_error,
             captures_before_write=fails_save_on_error and is_atomic_overwrite,
         )
-
-        if request.append and fails_save_on_error:
-            preflight_error = self._preflight_capture(capture, file_path)
-            if preflight_error is not None:
-                msg = (
-                    f"Attempted to write to file '{file_path}'. The save was stopped before changing the file "
-                    f"because this project requires provenance and the record could not be prepared: "
-                    f"{preflight_error} Set the provenance failure policy to 'warn_and_continue' to save "
-                    f"without records."
-                )
-                return WriteFileResultFailure(
-                    failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg
-                )
         return capture
 
-    def _run_plan(
+    async def _run_plan(
         self,
         hook: ArtifactCaptureHook,
         provenance: ProvenanceContent,
@@ -456,7 +443,7 @@ class FileWriter(EngineScoped):
         those would let a broken hook stop every save.
         """
         try:
-            return hook.plan_capture(provenance, file_path, workflow)
+            return await hook.plan_capture(provenance, file_path, workflow)
         except Exception as e:
             logger.exception("The artifact capture hook raised while planning provenance for '%s'", file_path)
             if provenance.failure_policy != ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE:
@@ -469,12 +456,12 @@ class FileWriter(EngineScoped):
                 failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg
             )
 
-    def _capture_before_write(
+    async def _capture_before_write(
         self, capture: _ProvenanceCapture | None, request: WriteFileRequest, file_path: Path, content: str | bytes
     ) -> WriteFileResultFailure | None:
         """Capture the record BEFORE an atomic overwrite replaces the prior file.
 
-        Only for the OVERWRITE policy without append, and only when a record failure must fail the
+        Only for the OVERWRITE policy, and only when a record failure must fail the
         save: the final path is already fixed (overwrites never collision-walk), so a record failure
         here returns with the prior file untouched. If the replace itself then fails, the record is
         rolled back so no record describes a save that never happened.
@@ -484,7 +471,7 @@ class FileWriter(EngineScoped):
         content_bytes = self._content_bytes_for_provenance(content, request.encoding)
         if content_bytes is None:
             return None
-        result = self._run_capture(
+        result = await self._run_capture(
             capture,
             ArtifactWriteFacts(
                 final_file_path=file_path,
@@ -505,21 +492,21 @@ class FileWriter(EngineScoped):
         capture.details = result.details
         return None
 
-    def _capture_after_write(
+    async def _capture_after_write(
         self, capture: _ProvenanceCapture | None, request: WriteFileRequest, written: _WrittenFile, content: str | bytes
     ) -> WriteFileResultFailure | None:
         """Capture the record for every write that did not capture before it, now the final path is known.
 
         A failed capture under fail_artifact_save removes the file this write exclusively created
-        and fails the save. A failed capture on an append (pre-flighted; cannot be rolled back) or
-        under warn_and_continue keeps the save and reports the failure in the result.
+        and fails the save. A failed capture under warn_and_continue keeps the save and reports the
+        failure in the result.
         """
         if capture is None or capture.captures_before_write:
             return None
-        result = self._capture_written_file(capture, request, written, content)
+        result = await self._capture_written_file(capture, request, written, content)
         if result is None:
             return None
-        if result.failed and capture.fails_save_on_error and not request.append:
+        if result.failed and capture.fails_save_on_error:
             # FAIL and CREATE_NEW exclusively created this file, and an OVERWRITE under
             # fail_artifact_save captured before the write, so no prior content is lost here.
             with contextlib.suppress(OSError):
@@ -539,39 +526,28 @@ class FileWriter(EngineScoped):
         capture.details = result.details
         return None
 
-    def _capture_written_file(
+    async def _capture_written_file(
         self, capture: _ProvenanceCapture, request: WriteFileRequest, written: _WrittenFile, content: str | bytes
     ) -> ProvenanceCaptureResult | None:
         """Run the hook's capture over the bytes now on disk. None when text content has no bytes to hash."""
-        if request.append:
-            # The record hash covers the whole resulting file, not this save's appended chunk.
-            try:
-                content_bytes = written.file_path.read_bytes()
-            except OSError as e:
-                return ProvenanceCaptureResult(
-                    error_message=f"Attempted to read '{written.file_path.name}' back to record it. Failed due to: {e}"
-                )
-        else:
-            encoded = self._content_bytes_for_provenance(content, request.encoding)
-            if encoded is None:
-                return None
-            content_bytes = encoded
-        return self._run_capture(
+        content_bytes = self._content_bytes_for_provenance(content, request.encoding)
+        if content_bytes is None:
+            return None
+        return await self._run_capture(
             capture,
             ArtifactWriteFacts(
                 final_file_path=written.file_path,
                 final_content_bytes=content_bytes,
-                append=request.append,
                 extension_coerced_from=capture.extension_coerced_from,
             ),
         )
 
-    def _rollback_capture(self, capture: _ProvenanceCapture | None) -> None:
+    async def _rollback_capture(self, capture: _ProvenanceCapture | None) -> None:
         """Ask the hook to remove a record captured before a write that then failed."""
         if capture is None or capture.details is None:
             return
         try:
-            capture.hook.rollback_capture(capture.details, capture.workflow)
+            await capture.hook.rollback_capture(capture.details, capture.workflow)
         except Exception:
             # The write's own failure is what the caller needs; a failed rollback leaves a record of
             # a save that never happened, which the log names.
@@ -579,18 +555,10 @@ class FileWriter(EngineScoped):
                 "The artifact capture hook could not roll back provenance record '%s'", capture.details.record_path
             )
 
-    def _preflight_capture(self, capture: _ProvenanceCapture, file_path: Path) -> str | None:
-        """Run the hook's pre-flight, counting an exception as a failed pre-flight."""
-        try:
-            return capture.hook.preflight_capture(file_path, capture.workflow)
-        except Exception as e:
-            logger.exception("The artifact capture hook raised during the provenance pre-flight for '%s'", file_path)
-            return f"Attempted to prepare the provenance record for '{file_path.name}'. Failed due to: {e}"
-
-    def _run_capture(self, capture: _ProvenanceCapture, facts: ArtifactWriteFacts) -> ProvenanceCaptureResult:
+    async def _run_capture(self, capture: _ProvenanceCapture, facts: ArtifactWriteFacts) -> ProvenanceCaptureResult:
         """Run the hook's capture, counting an exception as a failed capture so the failure policy applies."""
         try:
-            return capture.hook.capture_artifact_save(facts, capture.provenance, capture.plan, capture.workflow)
+            return await capture.hook.capture_artifact_save(facts, capture.provenance, capture.plan, capture.workflow)
         except Exception as e:
             logger.exception(
                 "The artifact capture hook raised while recording provenance for '%s'", facts.final_file_path
@@ -1717,13 +1685,19 @@ class FileWriter(EngineScoped):
 
         A request that carries `file_metadata` but no `provenance` (a caller that only asked for a
         sidecar) is offered with both policies inherited from the project, so the project's
-        failure policy covers every save that gets a record, whichever API wrote it.
+        failure policy covers every save that gets a record, whichever API wrote it. An election
+        with no situation takes the sidecar's, so the record and sidecar describe the same write.
         """
-        if request.provenance is not None:
-            return request.provenance
-        if request.file_metadata is not None:
+        provenance = request.provenance
+        if provenance is None:
+            if request.file_metadata is None:
+                return None
             return ProvenanceContent(situation=request.file_metadata.situation)
-        return None
+        if provenance.situation is None and request.file_metadata is not None:
+            # A destination built without its situation (a connected settings node's MacroPath)
+            # still sends one in its sidecar metadata; the record describes the same write.
+            return provenance.model_copy(update={"situation": request.file_metadata.situation})
+        return provenance
 
     @staticmethod
     def _content_bytes_for_provenance(content: str | bytes, encoding: str) -> bytes | None:

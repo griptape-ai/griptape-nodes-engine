@@ -105,7 +105,7 @@ class TestBuildFileFromConnectedSettings:
 
         provenance = param.build_file().to_spec().provenance
 
-        assert provenance == ProvenanceContent(producing_node=_IDENTITY, situation=situation)
+        assert provenance == ProvenanceContent(producing_node=_IDENTITY)
 
     def test_a_failed_read_raises(self) -> None:
         param = _make_param(

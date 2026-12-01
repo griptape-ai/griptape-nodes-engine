@@ -354,18 +354,3 @@ ISOLATED_EXECUTION_IN_WORKER = register_beta_feature(
         remove_by=date(2027, 4, 1),
     )
 )
-
-ARTIFACT_PROVENANCE = register_beta_feature(
-    BetaFeature(
-        id="artifact_provenance",
-        name="Artifact provenance",
-        description=(
-            "Keeps a record of where each image, video and audio file a node saves came from: the node and "
-            "settings that made it, the files it was made from, and the workflow. Records are kept only by a "
-            "Griptape Nodes license that includes artifact provenance; without one, turning this on changes nothing. "
-            "Files saved by nodes running in a library worker, and image sequence frames, are not recorded yet."
-        ),
-        owner="@mcaloud",
-        remove_by=date(2027, 5, 28),
-    )
-)

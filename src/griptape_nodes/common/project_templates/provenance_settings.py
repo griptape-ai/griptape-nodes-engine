@@ -22,10 +22,8 @@ class ProvenanceCapturePolicy(StrEnum):
     meaningful states and is expected to grow more.
     """
 
-    # Defer to the project template's ProvenanceSettings block (or, when the
-    # template has none, the engine defaults). The starting value on every
-    # request; resolution always terminates because a project context always
-    # exists.
+    # Defer to the project template's ProvenanceSettings block, or the engine
+    # defaults when it has none. Requests usually spell this `None`.
     INHERIT_PROJECT_POLICY = "inherit_project_policy"
     # Write no record for this save. Distinct from omitting the election
     # entirely: the caller is deliberately opting this save out, which also
@@ -52,7 +50,7 @@ class ProvenanceFailurePolicy(StrEnum):
     # Provenance is load-bearing: if the record cannot be written, the artifact
     # save fails (rolled back where the write mode permits — atomic overwrites
     # leave the prior file untouched, exclusive creates are unlinked; appends
-    # are pre-flighted instead because they cannot be rolled back).
+    # are never captured).
     FAIL_ARTIFACT_SAVE = "fail_artifact_save"
     # Provenance is best-effort: the save stands, the record failure is logged
     # and surfaced on the write result's details.
@@ -65,9 +63,7 @@ class ProvenanceFailurePolicy(StrEnum):
 # default table covers the shipped artifact providers at full capture -- the
 # deliberate provenance-by-default, load-bearing-unless-loosened posture.
 # Formats no provider claims can never appear in a kind-keyed table, so they
-# record nothing via INHERIT by design (field testing showed an
-# everything-records posture fills the store with workflow-file and
-# scratch-output noise).
+# record nothing on inherit.
 ENGINE_DEFAULT_FAILURE_POLICY = ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE
 ENGINE_DEFAULT_PER_ARTIFACT_TYPE: dict[str, ProvenanceCapturePolicy] = {
     "image": ProvenanceCapturePolicy.FULL_WORKFLOW_SNAPSHOT,

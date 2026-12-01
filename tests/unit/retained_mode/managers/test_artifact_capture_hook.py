@@ -5,6 +5,7 @@ without it. With a hook, its plan and capture results sequence around the write 
 policy decides whether a failed capture fails the save.
 """
 
+import asyncio
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -61,8 +62,8 @@ class _Capture:
 class _RecordingHook:
     """A capture hook that writes a real record file beside the store, through the engine.
 
-    `failure_policy` is what its plan resolves to. Set `plan_none`, `capture_error`,
-    `preflight_error` or one of the `raise_in_*` flags to drive the failure paths.
+    `failure_policy` is what its plan resolves to. Set `plan_none`, `capture_error` or one of the
+    `raise_in_*` flags to drive the failure paths.
     """
 
     engine: Engine
@@ -70,17 +71,15 @@ class _RecordingHook:
     failure_policy: ProvenanceFailurePolicy = ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE
     plan_none: bool = False
     capture_error: str | None = None
-    preflight_error: str | None = None
     raise_in_plan: bool = False
     raise_in_capture: bool = False
     raise_in_rollback: bool = False
     plans: list[ProvenanceContent] = field(default_factory=list)
-    preflights: list[Path] = field(default_factory=list)
     captures: list[_Capture] = field(default_factory=list)
     rollbacks: list[ProvenanceWriteDetails] = field(default_factory=list)
     workflows: list[WorkflowRuntime | None] = field(default_factory=list)
 
-    def plan_capture(
+    async def plan_capture(
         self, provenance: ProvenanceContent, artifact_path: Path, workflow: WorkflowRuntime | None
     ) -> ProvenanceCapturePlan | None:
         self.plans.append(provenance)
@@ -95,11 +94,7 @@ class _RecordingHook:
             capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, failure_policy=self.failure_policy
         )
 
-    def preflight_capture(self, artifact_path: Path, workflow: WorkflowRuntime | None) -> str | None:  # noqa: ARG002
-        self.preflights.append(artifact_path)
-        return self.preflight_error
-
-    def capture_artifact_save(
+    async def capture_artifact_save(
         self,
         facts: ArtifactWriteFacts,
         provenance: ProvenanceContent,
@@ -115,7 +110,7 @@ class _RecordingHook:
             return ProvenanceCaptureResult(error_message=self.capture_error)
         record_path = self.store / f"{facts.final_file_path.name}.{len(self.captures)}.yaml"
         # The hook's own write carries no election, so it never reaches the hook again.
-        result = self.engine.handle_request(
+        result = await self.engine.ahandle_request(
             WriteFileRequest(file_path=str(record_path), content="record", existing_file_policy=ExistingFilePolicy.FAIL)
         )
         assert isinstance(result, WriteFileResultSuccess), result.result_details
@@ -129,12 +124,12 @@ class _RecordingHook:
             )
         )
 
-    def rollback_capture(self, details: ProvenanceWriteDetails, workflow: WorkflowRuntime | None) -> None:  # noqa: ARG002
+    async def rollback_capture(self, details: ProvenanceWriteDetails, workflow: WorkflowRuntime | None) -> None:  # noqa: ARG002
         self.rollbacks.append(details)
         if self.raise_in_rollback:
             msg = "rollback exploded"
             raise RuntimeError(msg)
-        Path(details.record_path).unlink()
+        await asyncio.to_thread(Path(details.record_path).unlink)
 
 
 @pytest.fixture(autouse=True)
@@ -238,6 +233,17 @@ class TestElection:
         assert hook.plans[0].failure_policy is None
         assert hook.plans[0].capture_policy is None
         assert hook.plans[0].situation == situation
+
+    def test_an_election_without_a_situation_takes_the_sidecars(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        situation = SituationMetadata(name="save_node_output", macro="{outputs}/a.txt")
+        result = _write(
+            engine, tmp_path / "a.txt", provenance=_election(), file_metadata=SidecarContent(situation=situation)
+        )
+        assert isinstance(result, WriteFileResultSuccess)
+        assert hook.plans[0].situation == situation
+        assert hook.plans[0].producing_node == _election().producing_node
 
     def test_plan_none_saves_as_without_a_hook(self, engine: Engine, tmp_path: Path, hook: _RecordingHook) -> None:
         hook.plan_none = True
@@ -369,37 +375,17 @@ class TestFailurePolicies:
 
 
 class TestAppend:
-    def test_preflight_failure_stops_the_append_before_any_bytes(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    @pytest.mark.parametrize("failure_policy", list(ProvenanceFailurePolicy))
+    def test_an_append_never_reaches_the_hook(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook, failure_policy: ProvenanceFailurePolicy
     ) -> None:
         file_path = tmp_path / "log.txt"
         file_path.write_text("line one\n")
-        hook.preflight_error = "record folder is read-only."
-        result = _write(engine, file_path, "line two\n", append=True, provenance=_election())
-        assert isinstance(result, WriteFileResultFailure)
-        assert result.failure_reason == FileIOFailureReason.PROVENANCE_WRITE_FAILED
-        assert file_path.read_text() == "line one\n"
-        assert hook.captures == []
-
-    def test_preflight_runs_only_when_failure_fails_the_save(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
-    ) -> None:
-        hook.failure_policy = ProvenanceFailurePolicy.WARN_AND_CONTINUE
-        _write(engine, tmp_path / "log.txt", "line\n", append=True, provenance=_election())
-        assert hook.preflights == []
-
-    def test_capture_hashes_the_whole_file_and_a_failure_keeps_the_append(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
-    ) -> None:
-        file_path = tmp_path / "log.txt"
-        file_path.write_text("line one\n")
-        hook.capture_error = "disk full"
-        result = _write(engine, file_path, "line two\n", append=True, provenance=_election())
+        result = _write(engine, file_path, "line two\n", append=True, provenance=_election(failure_policy))
         assert isinstance(result, WriteFileResultSuccess)
+        assert result.provenance is None
         assert file_path.read_text() == "line one\nline two\n"
-        assert hook.preflights == [file_path]
-        assert hook.captures[0].facts.append is True
-        assert hook.captures[0].facts.final_content_bytes == file_path.read_bytes()
+        assert hook.plans == []
 
 
 class TestCapturePlan:

@@ -10,11 +10,12 @@ the write: a failed capture under `fail_artifact_save` stops the save before an 
 the prior file, or removes a file the write just created. The order of calls for one write:
 
 1. `plan_capture`, before any bytes move. None records nothing and never fails the save.
-2. `preflight_capture`, only for an append under `fail_artifact_save`: appends cannot be rolled back,
-   so capture is proven possible before any bytes are appended.
-3. `capture_artifact_save`, before the replace for an overwrite under `fail_artifact_save`, and after
+2. `capture_artifact_save`, before the replace for an overwrite under `fail_artifact_save`, and after
    the write otherwise.
-4. `rollback_capture`, when a capture made before the write is followed by a write that fails.
+3. `rollback_capture`, when a capture made before the write is followed by a write that fails.
+
+Appends are never captured: their bytes cannot be taken back, and the media files that get records
+are never appended to.
 
 Which writes reach the hook: one whose request carries `provenance`, and one that carries only
 `file_metadata` (a sidecar request), which is offered with both of the project's policies. A write
@@ -25,9 +26,11 @@ The hook is installed on one engine's `EventManager`, so it sees only that engin
 worker answers its file writes in its own engine, so saves from nodes running in a worker never reach
 a hook installed in the parent.
 
-The hook is called synchronously on the thread handling the write, and may issue engine requests.
-Writes can run on several threads at once (a node may save from its own threads), so hook methods
-can be called concurrently and any state a hook keeps must be thread-safe. An exception from a hook
+Hook methods are coroutines, awaited on the engine's event loop by the write handler. Send engine
+requests with `workflow.ahandle_request`, and move blocking work (hashing a large file, rendering a
+workflow) off the loop, or the engine serves nothing else while a record is built. Writes can run
+on several loops and threads at once (a node may save from its own threads), so hook methods can be
+called concurrently and any state a hook keeps must be thread-safe. An exception from a hook
 method counts as that step failing; see `FileWriter` for each step.
 """
 
@@ -89,14 +92,12 @@ class ArtifactWriteFacts:
     """What the write pipeline knows about the artifact being captured.
 
     `final_file_path` is the path after the collision walk and extension coercion.
-    `final_content_bytes` is exactly what lands on disk; for an append it is the whole resulting
-    file, not the appended chunk, so a record's hash always covers the file's content.
+    `final_content_bytes` is exactly what lands on disk.
     `extension_coerced_from` is the requested suffix when the bytes forced a rename, else None.
     """
 
     final_file_path: Path
     final_content_bytes: bytes
-    append: bool = False
     extension_coerced_from: str | None = None
 
 
@@ -123,23 +124,16 @@ class ArtifactCaptureHook(Protocol):
     """Captures provenance for file writes. Installed with `EventManager.set_artifact_capture_hook`.
 
     `workflow` is the workflow the write resolves its paths in, or None for a write made outside
-    any workflow. Send requests through `workflow.handle_request` so they resolve the same way.
+    any workflow. Send requests through `workflow.ahandle_request` so they resolve the same way.
     """
 
-    def plan_capture(
+    async def plan_capture(
         self, provenance: ProvenanceContent, artifact_path: Path, workflow: WorkflowRuntime | None
     ) -> ProvenanceCapturePlan | None:
         """Resolve the policies for a save to `artifact_path`, or None to record nothing for it."""
         ...
 
-    def preflight_capture(self, artifact_path: Path, workflow: WorkflowRuntime | None) -> str | None:
-        """Prove capture can succeed before an append that cannot be rolled back.
-
-        Returns an artist-readable message that stops the save, or None when capture can go ahead.
-        """
-        ...
-
-    def capture_artifact_save(
+    async def capture_artifact_save(
         self,
         facts: ArtifactWriteFacts,
         provenance: ProvenanceContent,
@@ -149,6 +143,6 @@ class ArtifactCaptureHook(Protocol):
         """Record the save described by `facts`. Report a failure in the result rather than raising."""
         ...
 
-    def rollback_capture(self, details: ProvenanceWriteDetails, workflow: WorkflowRuntime | None) -> None:
+    async def rollback_capture(self, details: ProvenanceWriteDetails, workflow: WorkflowRuntime | None) -> None:
         """Remove a record captured before a write that then failed. Best effort."""
         ...

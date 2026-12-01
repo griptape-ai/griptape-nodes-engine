@@ -150,10 +150,7 @@ class ProjectFileParameter(ProjectOutputParameter):
         """
         provenance = spec.provenance
         if provenance is None:
-            situation = None
-            if spec.file_metadata is not None:
-                situation = spec.file_metadata.situation
-            provenance = ProvenanceContent(situation=situation)
+            provenance = ProvenanceContent()
         elected = provenance.model_copy(update={"producing_node": self._producing_node_identity()})
         return file_destination_from_spec(dataclasses.replace(spec, provenance=elected), workflow)
 
