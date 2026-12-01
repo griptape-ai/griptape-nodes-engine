@@ -15,7 +15,7 @@ the prior file, or removes a file the write just created. The order of calls for
 3. `rollback_capture`, when a capture made before the write is followed by a write that fails or
    is cancelled before its bytes land.
 
-A save cancelled during its write waits for the write to finish, then keeps the rule that no record
+A save cancelled during its write (once or repeatedly) waits for the write to finish, then keeps the rule that no record
 outlives its save and no save under `fail_artifact_save` keeps a file without its record: an
 overwrite that landed keeps the record captured for it, and a new file that landed is removed
 before its capture runs (kept without a record under `warn_and_continue`). A post-write capture
@@ -38,7 +38,9 @@ requests with `workflow.ahandle_request`, and move blocking work (hashing a larg
 workflow) off the loop, or the engine serves nothing else while a record is built. Writes can run
 on several loops and threads at once (a node may save from its own threads), so hook methods can be
 called concurrently and any state a hook keeps must be thread-safe. An exception from a hook
-method counts as that step failing; see `FileWriter` for each step.
+method counts as that step failing; see `FileWriter` for each step. An exception from `plan_capture`
+fails the save only when the request's own election says `fail_artifact_save`; otherwise the save
+goes ahead without a record and its result carries a warning.
 """
 
 from __future__ import annotations

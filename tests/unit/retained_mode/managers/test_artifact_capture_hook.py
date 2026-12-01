@@ -433,15 +433,16 @@ class TestCancellation:
         assert not Path(hook.rollbacks[0].record_path).exists()
         assert file_path.read_text() == "prior content"
 
+    @pytest.mark.parametrize("cancels", [1, 2])
     def test_an_overwrite_cancelled_while_its_bytes_land_keeps_its_record(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook, cancels: int
     ) -> None:
         file_path = tmp_path / "hero.txt"
         file_path.write_text("prior content")
         request = WriteFileRequest(file_path=str(file_path), content="new content", provenance=_election())
 
         with pytest.raises(asyncio.CancelledError):
-            _cancel_while_writing(engine, request, file_path, "_attempt_atomic_file_write")
+            _cancel_while_writing(engine, request, file_path, "_attempt_atomic_file_write", cancels=cancels)
 
         assert file_path.read_text() == "new content"
         assert len(hook.captures) == 1
@@ -449,9 +450,10 @@ class TestCancellation:
         assert hook.captures[0].facts.final_file_path == file_path
         assert any(hook.store.iterdir())
 
+    @pytest.mark.parametrize("cancels", [1, 2])
     @pytest.mark.parametrize("policy", [ExistingFilePolicy.CREATE_NEW, ExistingFilePolicy.FAIL])
     def test_a_new_file_cancelled_while_its_bytes_land_is_removed(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook, policy: ExistingFilePolicy
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook, policy: ExistingFilePolicy, cancels: int
     ) -> None:
         file_path = tmp_path / "hero.txt"
         request = WriteFileRequest(
@@ -459,7 +461,7 @@ class TestCancellation:
         )
 
         with pytest.raises(asyncio.CancelledError):
-            _cancel_while_writing(engine, request, file_path, "_attempt_file_write")
+            _cancel_while_writing(engine, request, file_path, "_attempt_file_write", cancels=cancels)
 
         assert not file_path.exists()
         assert hook.captures == []
@@ -483,11 +485,14 @@ class TestCancellation:
         assert hook.captures == []
 
 
-def _cancel_while_writing(engine: Engine, request: WriteFileRequest, file_path: Path, attempt_name: str) -> None:
-    """Cancel the save while the write thread for `file_path` runs, then let that thread finish.
+def _cancel_while_writing(
+    engine: Engine, request: WriteFileRequest, file_path: Path, attempt_name: str, *, cancels: int = 1
+) -> None:
+    """Cancel the save `cancels` times while the write thread for `file_path` runs, then let it finish.
 
     `attempt_name` is the writer method that runs on the write thread for this request's policy.
-    Writes to any other path (the hook's own records) run unhindered.
+    Writes to any other path (the hook's own records) run unhindered. Repeat cancels arrive a few
+    loop turns apart, while the save is already handling the first.
     """
     writer_type = type(engine.os_manager.writer)
     real_attempt = getattr(writer_type, attempt_name)
@@ -503,7 +508,10 @@ def _cancel_while_writing(engine: Engine, request: WriteFileRequest, file_path: 
     async def save_then_cancel() -> None:
         task = asyncio.ensure_future(engine.ahandle_request(request))
         assert await asyncio.to_thread(started.wait, 5)
-        task.cancel()
+        for _ in range(cancels):
+            task.cancel()
+            for _ in range(5):
+                await asyncio.sleep(0)
         release.set()
         await task
 
@@ -573,6 +581,9 @@ class TestHookExceptions:
         assert isinstance(result, WriteFileResultSuccess)
         assert result.provenance is None
         assert (tmp_path / "hero.txt").read_text() == "new content"
+        assert isinstance(result.result_details, ResultDetails)
+        detail = result.result_details.result_details[0]
+        assert "Provenance record failed: the record could not be planned: plan exploded" in detail.message
 
     def test_capture_exception_counts_as_a_failed_capture(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
