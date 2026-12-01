@@ -20,7 +20,6 @@ from griptape_nodes.retained_mode.events.artifact_events import (
     RegisterArtifactProviderResultSuccess,
 )
 from griptape_nodes.retained_mode.events.project_events import MacroPath
-from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import ImageArtifactProvider
 
 try:
     from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
@@ -71,9 +70,9 @@ async def test_preview_reads_pfm_with_no_registered_mime_type(
 async def test_automatic_exr_preview_prefers_specialised_provider(
     engine: Engine, tmp_path: Path, mocker: MockerFixture
 ) -> None:
-    """Use the specialised provider for automatic EXR requests even if Image registered first."""
+    """Prefer a specialised OpenImageIO subclass even if Image registered first."""
 
-    class ExrProvider(ImageArtifactProvider):
+    class ExrProvider(OpenImageIOArtifactProvider):
         @classmethod
         def get_friendly_name(cls) -> str:
             return "EXR"

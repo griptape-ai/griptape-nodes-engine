@@ -36,7 +36,9 @@ class OpenImageIOArtifactProvider(BaseImageArtifactProvider):
 
     @classmethod
     def is_fallback_for_format(cls, file_format: str) -> bool:
-        """Preserve precedence for formats previously handled by the built-in Image provider."""
+        """Defer to other providers for formats outside the built-in Pillow list."""
+        if cls is not OpenImageIOArtifactProvider:
+            return False
         return file_format not in pillow.get_supported_source_formats()
 
     @classmethod
