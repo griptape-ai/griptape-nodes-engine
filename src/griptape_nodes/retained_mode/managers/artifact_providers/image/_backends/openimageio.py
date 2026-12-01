@@ -28,30 +28,51 @@ AXIS_SWAPPING_ORIENTATIONS = (
 )
 
 
-SUPPORTED_SOURCE_PLUGINS = frozenset(
-    {
-        "bmp",
-        "cineon",
-        "dds",
-        "dpx",
-        "fits",
-        "gif",
-        "hdr",
-        "ico",
-        "jpeg",
-        "jpeg2000",
-        "jpegxl",
-        "openexr",
-        "png",
-        "pnm",
-        "psd",
-        "rla",
-        "sgi",
-        "softimage",
-        "targa",
-        "tiff",
-        "webp",
-    }
+# List extensions explicitly because readers also register aliases used by non-image files.
+_ALLOWED_SOURCE_EXTENSIONS = (
+    "bmp",
+    "dib",  # BMP
+    "cin",  # Cineon
+    "dds",
+    "dpx",
+    "fits",
+    "gif",
+    "hdr",
+    "rgbe",  # Radiance HDR
+    "ico",
+    "jfi",
+    "jfif",
+    "jif",
+    "jpe",
+    "jpeg",
+    "jpg",  # JPEG
+    "j2c",
+    "j2k",
+    "jp2",
+    "jph",  # JPEG 2000
+    "jxl",
+    "exr",
+    "mxr",
+    "sxr",  # OpenEXR
+    "png",
+    "pbm",
+    "pfm",
+    "pgm",
+    "pnm",
+    "ppm",  # Netpbm
+    "pdd",
+    "psb",
+    "psd",  # Photoshop
+    "rla",
+    "rgba",
+    "sgi",
+    "pic",
+    "tga",
+    "tpic",  # Targa  # spellchecker:disable-line
+    "tif",
+    "tiff",
+    "tx",  # TIFF
+    "webp",
 )
 
 
@@ -63,17 +84,11 @@ def get_supported_source_formats() -> set[str]:
 @cache
 def _discover_source_formats() -> frozenset[str]:
     extensions: set[str] = set()
-    for plugin in oiio.get_string_attribute("extension_list").split(";"):
-        format_name, _, format_extensions = plugin.partition(":")
-        if format_name not in SUPPORTED_SOURCE_PLUGINS:
+    for extension in _ALLOWED_SOURCE_EXTENSIONS:
+        if oiio.ImageInput.create(extension) is None:
+            oiio.geterror()
             continue
-        for extension in format_extensions.split(","):
-            if not extension:
-                continue
-            if oiio.ImageInput.create(extension) is None:
-                oiio.geterror()
-                continue
-            extensions.add(extension)
+        extensions.add(extension)
     return frozenset(extensions)
 
 

@@ -93,8 +93,9 @@ in the original file.
 With OpenImageIO installed, `GeneratePreviewRequest` and `GeneratePreviewFromDefaultsRequest`
 can generate standard thumbnails from formats such as OpenEXR, Radiance HDR, DPX and PFM
 when readers for those extensions are installed. The built-in `Image` provider and direct calls to
-`OpenImageIOThumbnailGenerator` use the same list, checked for an installed reader for each source
-extension. Pillow standard thumbnails continue to support PNG, JPEG, GIF, BMP, WebP, TIFF and TGA.
+`OpenImageIOThumbnailGenerator` share an explicit list of source extensions. An extension is only
+advertised when its reader is installed. Pillow standard thumbnails continue to support PNG, JPEG,
+GIF, BMP, WebP, TIFF and TGA.
 
 The OpenImageIO provider reads source metadata from the first image header. Preview metadata
 reports a cropped EXR's display window dimensions and accounts for image orientation. It reports
