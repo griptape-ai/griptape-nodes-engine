@@ -504,8 +504,8 @@ class FileWriter(EngineScoped):
         """Capture the record for every write that did not capture before it, now the final path is known.
 
         A failed capture under fail_artifact_save removes the file this write exclusively created
-        and fails the save. A failed capture under warn_and_continue keeps the save and reports the
-        failure in the result.
+        and fails the save; a cancelled one removes it too, then re-raises. A failed capture under
+        warn_and_continue keeps the save and reports the failure in the result.
         """
         if capture is None or capture.captures_before_write:
             return None
@@ -556,7 +556,7 @@ class FileWriter(EngineScoped):
         )
 
     async def _rollback_capture(self, capture: _ProvenanceCapture | None) -> None:
-        """Ask the hook to remove a record captured before a write that then failed."""
+        """Ask the hook to remove a record captured before a write that then failed or was cancelled."""
         if capture is None or capture.details is None:
             return
         try:
