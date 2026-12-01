@@ -2002,14 +2002,15 @@ class WorkerManager(EngineScoped):
         self, library_name: str, session_id: str, worker_key: str, worker_engine_id: str, owning_engine_id: str
     ) -> worker_events.StartWorkerForEngineResultFailure | None:
         """The failure a start of `worker_key`'s worker for that session returns, or None if this engine will start it."""
-        # The ID shares the table with this engine's own workers. An earlier one served for the same engine is replaced.
+        # The ID shares the table with this engine's own workers. Only the same engine's start for the same
+        # worker key may replace an earlier one, since the earlier process is stopped by its key.
         served = self._served_worker(worker_engine_id)
-        served_for_another = (
-            served is not None and cast("_ServedFor", served.serves).owning_engine_id != owning_engine_id
+        served_elsewhere = served is not None and (
+            cast("_ServedFor", served.serves).owning_engine_id != owning_engine_id or served.worker_key != worker_key
         )
         if (
             self._own_worker(worker_engine_id) is not None
-            or served_for_another
+            or served_elsewhere
             or worker_engine_id in self._starts_asked_of_hosts
             or worker_engine_id == self.engine.get_engine_id()
         ):

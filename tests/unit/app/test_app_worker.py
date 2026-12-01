@@ -2560,6 +2560,29 @@ class TestServingAnotherEnginesSession:
         spawn.assert_awaited_once()
 
     @pytest.mark.asyncio
+    async def test_a_start_reusing_a_served_id_for_another_library_is_refused(
+        self, worker_manager: WorkerManager
+    ) -> None:
+        """The earlier process is stopped by its worker key, so another key's reuse would orphan it."""
+        _host_engine(worker_manager)
+        _register_session(worker_manager)
+        await _host(worker_manager)
+
+        with patch.object(worker_manager, "_start_worker_process", new=AsyncMock()) as spawn:
+            result = await _sent_by(
+                _ARTIST,
+                worker_manager.handle_start_worker_for_engine_request,
+                _start_for_artist(library_name="Another Library"),
+            )
+
+        assert isinstance(result, worker_events.StartWorkerForEngineResultFailure)
+        assert "already in use" in str(result.result_details)
+        spawn.assert_not_awaited()
+        served = worker_manager._served_worker("w1")
+        assert served is not None
+        assert served.worker_key == f"{_ARTIST_SESSION}/{_LIBRARY}"
+
+    @pytest.mark.asyncio
     async def test_a_start_naming_a_pending_remote_start_s_id_is_refused(self, worker_manager: WorkerManager) -> None:
         """An ID this engine already asked another engine to start under must not be reused for a session it hosts."""
         links = _host_engine(worker_manager)
