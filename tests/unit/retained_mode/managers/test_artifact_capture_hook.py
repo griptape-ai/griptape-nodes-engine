@@ -407,7 +407,7 @@ class TestCancellation:
             asyncio.run(engine.ahandle_request(request))
         assert file_path.read_text() == "new content"
 
-    def test_a_cancelled_overwrite_rolls_back_the_record_captured_before_it(
+    def test_an_overwrite_whose_write_task_ends_cancelled_rolls_back_the_record_captured_before_it(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
         file_path = tmp_path / "hero.txt"
@@ -415,6 +415,8 @@ class TestCancellation:
         writer_type = type(engine.os_manager.writer)
         real_write_in_place = writer_type._write_in_place
 
+        # Stands in for event-loop shutdown, the only thing that cancels the write task itself: the
+        # write's outcome is then unknown, and the record captured before it is rolled back.
         async def cancel_the_artifact_write(
             writer: object, request: WriteFileRequest, path: Path, content: str | bytes
         ) -> object:

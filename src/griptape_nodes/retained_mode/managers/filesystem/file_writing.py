@@ -383,11 +383,14 @@ class FileWriter(EngineScoped):
 
         The write's thread runs to completion even after a cancel (see `utils.async_utils.to_thread`),
         so the bytes have usually landed by the time the cancel is seen. Once the write finishes:
-        a write that failed, or that raised CancelledError itself before writing, rolls back a record
-        captured before it; a landed overwrite keeps the record captured for it; a landed file whose
-        record was still to come is removed under fail_artifact_save and kept without a record under
-        warn_and_continue. Runs under `_run_to_completion`, so a repeated cancel of the save cannot
-        reach the write task or interrupt this settle; only shutting the event loop down can.
+        a write that failed rolls back a record captured before it; a landed overwrite keeps the
+        record captured for it; a landed file whose record was still to come is removed under
+        fail_artifact_save and kept without a record under warn_and_continue.
+
+        Runs under `_run_to_completion`, so a repeated cancel of the save cannot reach the write task
+        or interrupt this settle. Only shutting the event loop down can, and then the write's outcome
+        is unknown: a record captured before it is rolled back, so a save cut off by shutdown can keep
+        its bytes without a record, as a save in a process killed mid-write can.
         """
         try:
             written = await task
