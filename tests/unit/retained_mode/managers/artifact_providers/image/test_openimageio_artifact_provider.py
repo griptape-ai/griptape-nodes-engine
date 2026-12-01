@@ -61,4 +61,5 @@ def test_openimageio_metadata_uses_header_only(tmp_path: Path, mocker: MockerFix
     assert metadata == ImageArtifactMetadata(
         width=8, height=4, format="PNG", channels=1, color_space="Unknown", file_size=0
     )
-    assert reader.mock_calls == [mocker.call.spec(), mocker.call.format_name(), mocker.call.close()]
+    expected_calls = [mocker.call.spec(), mocker.call.format_name(), mocker.call.close()]
+    assert reader.mock_calls == expected_calls

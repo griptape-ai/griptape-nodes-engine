@@ -13,6 +13,7 @@ from griptape_nodes.retained_mode.events.artifact_events import (
     GeneratePreviewRequest,
     GeneratePreviewResultSuccess,
     GetPreviewForArtifactRequest,
+    GetPreviewForArtifactResultFailure,
     GetPreviewForArtifactResultSuccess,
     PreviewGenerationPolicy,
     RegisterArtifactProviderRequest,
@@ -121,6 +122,18 @@ async def test_cached_image_preview_refreshes_legacy_pillow_metadata(engine: Eng
     old_metadata.pop("artifact_metadata_provider_key", None)
     old_metadata["artifact_metadata"]["color_space"] = "RGB"
     sidecar.write_text(json.dumps(old_metadata), encoding="utf-8")
+
+    cached_only = await engine.ahandle_request(
+        GetPreviewForArtifactRequest(
+            macro_path=macro_path,
+            artifact_provider_name="Image",
+            preview_generation_policy=PreviewGenerationPolicy.DO_NOT_GENERATE,
+        )
+    )
+    assert isinstance(cached_only, GetPreviewForArtifactResultFailure), cached_only
+    assert "The source metadata provider has changed" in str(cached_only.result_details)
+    retained_metadata = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert retained_metadata == old_metadata
 
     cached_preview = await engine.ahandle_request(
         GetPreviewForArtifactRequest(

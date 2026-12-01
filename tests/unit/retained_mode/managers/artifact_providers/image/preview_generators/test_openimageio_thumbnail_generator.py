@@ -62,7 +62,7 @@ class TestThumbnailGeneratorSourceFormats:
             oiio,
             "get_string_attribute",
             return_value=(
-                "png:png;openexr:exr,sxr;"
+                "png:png,;openexr:exr,sxr;"
                 "jpeg2000:jp2,jph;psd:psd;"
                 "jpegxl:jxl;null:null,nul;term:term;iff:iff,z;zfile:zfile;future:future"
             ),
@@ -87,7 +87,7 @@ class TestThumbnailGeneratorSourceFormats:
             provider_formats.clear()
             assert ThumbnailGenerator.get_supported_source_formats() == expected_formats
             assert OpenImageIOArtifactProvider.get_supported_formats() == expected_formats
-            assert create_input.call_args_list == [
+            expected_calls = [
                 mocker.call("png"),
                 mocker.call("exr"),
                 mocker.call("sxr"),
@@ -96,6 +96,7 @@ class TestThumbnailGeneratorSourceFormats:
                 mocker.call("psd"),
                 mocker.call("jxl"),
             ]
+            assert create_input.call_args_list == expected_calls
             assert geterror.call_count == expected_failed_probes
             create_output.assert_not_called()
         finally:

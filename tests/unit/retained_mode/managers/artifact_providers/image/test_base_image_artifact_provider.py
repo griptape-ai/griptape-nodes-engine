@@ -103,6 +103,28 @@ class TestBaseImageArtifactProviderPrepareContentForWrite:
 
         assert result == b""
 
+    def test_keeps_original_bytes_when_image_format_is_unknown(
+        self, image_provider: ImageArtifactProvider, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Skip metadata injection when Pillow returns an image with no format."""
+        original_bytes = b"image bytes"
+        with (
+            Image.new("RGB", (1, 1)) as image,
+            patch(IMAGE_OPEN_PATH, return_value=image),
+            patch(DRIVER_REGISTRY_PATH) as get_driver,
+        ):
+            result = image_provider.prepare_content_for_write(original_bytes, "image.png", {"gtn_saved_at": "x"})
+
+        assert result == original_bytes
+        get_driver.assert_not_called()
+        assert "Could not detect image format from data" in caplog.text
+
+
+@pytest.mark.parametrize(("extension", "supported"), [(".PNG", True), (".txt", False)])
+def test_supports_file_extension_normalises_input(extension: str, *, supported: bool) -> None:
+    """Accept case-insensitive image extensions with an optional leading dot."""
+    assert ImageArtifactProvider.supports_file_extension(extension) is supported
+
 
 def _pil_bytes(fmt: str, mode: str = "RGB") -> bytes:
     buf = BytesIO()
