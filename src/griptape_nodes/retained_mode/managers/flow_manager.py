@@ -2099,15 +2099,27 @@ class FlowManager(EngineScoped):
             if advanced_library is None:
                 continue
             try:
-                library_exceptions = advanced_library.validate_flow_before_run(flow, expanded_nodes)
+                hook_result = cast("object", advanced_library.validate_flow_before_run(flow, expanded_nodes))
             except Exception as err:
                 # A raise is a documented way to reject a flow, not necessarily a bug, so this
                 # logs a short warning rather than a full ERROR traceback.
                 logger.warning("Library '%s' validate_flow_before_run raised: %s", library_name, err)
                 all_exceptions.append(err)
                 continue
-            if library_exceptions:
-                all_exceptions.extend(library_exceptions)
+            if hook_result:
+                # A bare exception instead of a list is an easy mistake to make; coerce it so
+                # extend() doesn't raise an unattributed TypeError over it.
+                rejections: list[Exception] = (
+                    cast("list[Exception]", [hook_result])
+                    if isinstance(hook_result, BaseException)
+                    else cast("list[Exception]", hook_result)
+                )
+                logger.warning(
+                    "Library '%s' validate_flow_before_run rejected the flow with %d exception(s)",
+                    library_name,
+                    len(rejections),
+                )
+                all_exceptions.extend(rejections)
         return all_exceptions
 
     @staticmethod

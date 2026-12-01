@@ -873,8 +873,9 @@ rm /tmp/gtn_flow_validation_should_fail      # the next flow start succeeds
 ```
 
 Run any workflow. With the flag file present, `StartFlowRequest` fails before any node
-runs and `result_details` names the library and the reason. Remove the file and the same
-flow runs normally. Resolving a single node (`ResolveNodeRequest`) is blocked the same way.
-Starting a subflow or a loop iteration is unaffected either way — those are automatic
-continuations of a run already validated at its entry point, not fresh entry points of
-their own.
+runs, and `result_details` carries the example's own message — which names the library,
+since the exception you return or raise passes through unchanged. Remove the file and the
+same flow runs normally. Resolving a single node (`ResolveNodeRequest`) is blocked the
+same way. Starting a subflow or a loop iteration is unaffected either way — those are
+automatic continuations of a run already validated at its entry point, not fresh entry
+points of their own.

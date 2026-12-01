@@ -508,6 +508,27 @@ class TestValidateFlowDependenciesLibraryHooks:
         assert result.exceptions == [failure]
 
     @pytest.mark.asyncio
+    async def test_library_hook_returning_a_bare_exception_is_coerced_to_a_list(
+        self, engine: Engine, flow_name: str
+    ) -> None:
+        """A hook returning one exception instead of a list is an easy typo; it shouldn't crash extend()."""
+        failure = RuntimeError("flow violates a cross-library rule")
+        advanced_library = AdvancedNodeLibrary()
+        with (
+            patch.object(advanced_library, "validate_flow_before_run", return_value=failure),
+            patch.object(LibraryRegistry, "list_libraries", return_value=["Failing Library"]),
+            patch.object(LibraryRegistry, "get_library") as mock_get_library,
+        ):
+            mock_get_library.return_value.get_advanced_library.return_value = advanced_library
+            result = await engine.flow_manager.on_validate_flow_dependencies_request(
+                ValidateFlowDependenciesRequest(flow_name=flow_name), _a_workflow(engine)
+            )
+
+        assert isinstance(result, ValidateFlowDependenciesResultSuccess)
+        assert result.validation_succeeded is False
+        assert result.exceptions == [failure]
+
+    @pytest.mark.asyncio
     async def test_library_hook_raising_blocks_the_flow(self, engine: Engine, flow_name: str) -> None:
         failure = RuntimeError("the hook itself blew up")
         advanced_library = AdvancedNodeLibrary()
