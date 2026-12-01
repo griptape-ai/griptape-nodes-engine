@@ -2,8 +2,8 @@
 
 The engine records no provenance itself. An application installs one `ArtifactCaptureHook` with
 `EventManager.set_artifact_capture_hook`, and `FileWriter.on_write_file_request` calls it around each
-write whose request carries a `ProvenanceContent` election. With no hook installed the election is
-ignored and the write behaves as if it had none.
+write whose request carries a `ProvenanceContent` election or sidecar `file_metadata`. With no hook
+installed the write behaves as if it carried no election.
 
 Capture is interleaved with the write rather than run after it, because the hook's answer can change
 the write: a failed capture under `fail_artifact_save` stops the save before an overwrite replaces
@@ -17,9 +17,13 @@ the prior file, or removes a file the write just created. The order of calls for
 4. `rollback_capture`, when a capture made before the write is followed by a write that fails.
 
 Which writes reach the hook: one whose request carries `provenance`, and one that carries only
-`file_metadata` (a sidecar request), which is offered with warn_and_continue. A write with neither is
-never captured. A `File` or `FileDestination` built on a `MacroPath` always sends `file_metadata`,
+`file_metadata` (a sidecar request), which is offered with both of the project's policies. A write
+with neither is never captured. A `File` or `FileDestination` built on a `MacroPath` always sends `file_metadata`,
 so a hook writes its own records with a plain-path `WriteFileRequest` that sets neither.
+
+The hook is installed on one engine's `EventManager`, so it sees only that engine's writes. A library
+worker answers its file writes in its own engine, so saves from nodes running in a worker never reach
+a hook installed in the parent.
 
 The hook is called synchronously on the thread handling the write, and may issue engine requests.
 Writes can run on several threads at once (a node may save from its own threads), so hook methods

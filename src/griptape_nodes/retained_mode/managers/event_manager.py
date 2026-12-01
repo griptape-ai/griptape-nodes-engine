@@ -1153,7 +1153,8 @@ class EventManager(EngineScoped):
         """Install what captures provenance around file writes, replacing any hook before it. None removes it.
 
         The engine records no provenance itself: `FileWriter` calls the hook around each write whose
-        request carries a `provenance` election, and ignores the election when no hook is installed.
+        request carries a `provenance` election or sidecar `file_metadata`, and captures nothing when no
+        hook is installed.
         This is how the app adds capture without the engine depending on it. See
         `retained_mode/managers/artifact_capture.py` for the protocol.
         """

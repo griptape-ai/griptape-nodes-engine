@@ -315,7 +315,7 @@ class File:
                 metadata file alongside auto-collected workflow metadata.
             provenance: Optional provenance election for writes through this file, handed to the
                 artifact capture hook (see ``WriteFileRequest.provenance``). When omitted, a write
-                that carries sidecar metadata is offered to the hook with warn_and_continue.
+                that carries sidecar metadata is offered to the hook with the project's policies.
             workflow: The workflow to resolve macros and send requests in. Defaults to the
                 workflow the calling code is bound to, or none (see the class docstring).
         """
