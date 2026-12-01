@@ -8,7 +8,7 @@ import os
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import portalocker
 
@@ -70,6 +70,8 @@ from griptape_nodes.utils.async_utils import to_thread
 from griptape_nodes.utils.file_utils import atomic_write_bytes
 
 if TYPE_CHECKING:
+    from collections.abc import Coroutine
+
     from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointDenial
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
@@ -273,27 +275,21 @@ class FileWriter(EngineScoped):
         if isinstance(capture, WriteFileResultFailure):
             return capture
 
-        try:
-            if request.existing_file_policy is ExistingFilePolicy.CREATE_NEW:
-                written = await self._write_create_new(
-                    _CreateNewWrite(
-                        request=request,
-                        workflow=workflow,
-                        file_path=file_path,
-                        path_display=path_display,
-                        content=content,
-                        swapped_ext=swapped_ext,
-                    )
+        if request.existing_file_policy is ExistingFilePolicy.CREATE_NEW:
+            write = self._write_create_new(
+                _CreateNewWrite(
+                    request=request,
+                    workflow=workflow,
+                    file_path=file_path,
+                    path_display=path_display,
+                    content=content,
+                    swapped_ext=swapped_ext,
                 )
-            else:
-                written = await self._write_in_place(request, file_path, content)
-        except asyncio.CancelledError:
-            # A cancelled write is a write that never happened, as far as its record is concerned.
-            await self._rollback_capture(capture)
-            raise
+            )
+        else:
+            write = self._write_in_place(request, file_path, content)
+        written = await self._run_write(write, capture)
         if isinstance(written, WriteFileResultFailure):
-            # A record captured before the write must not describe a save that never happened.
-            await self._rollback_capture(capture)
             return written
 
         return await self._finish_write(request, written, content, aligned, capture=capture, workflow=workflow)
@@ -327,6 +323,52 @@ class FileWriter(EngineScoped):
             bytes_written=outcome.bytes_written,
             result_details=f"Temp file written at {outcome.staged_path}",
         )
+
+    async def _run_write(
+        self,
+        write: "Coroutine[Any, Any, _WrittenFile | WriteFileResultFailure]",
+        capture: _ProvenanceCapture | None,
+    ) -> "_WrittenFile | WriteFileResultFailure":
+        """Run the write, keeping the capture consistent with what it actually left on disk.
+
+        A failed write rolls back a record captured before it. A cancelled save waits for its write
+        to finish before re-raising, then settles the capture against the outcome; see
+        `_settle_cancelled_write`. With no capture the write runs as it would without a hook.
+        """
+        if capture is None:
+            return await write
+        task = asyncio.ensure_future(write)
+        try:
+            written = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await self._settle_cancelled_write(capture, task)
+            raise
+        if isinstance(written, WriteFileResultFailure):
+            await self._rollback_capture(capture)
+        return written
+
+    async def _settle_cancelled_write(
+        self, capture: _ProvenanceCapture, task: "asyncio.Future[_WrittenFile | WriteFileResultFailure]"
+    ) -> None:
+        """Keep the store's rule for a save cancelled during its write: no record without its save.
+
+        The write's thread runs to completion even after a cancel (see `utils.async_utils.to_thread`),
+        so the bytes have usually landed by the time the cancel is seen. Once the write finishes:
+        a write that failed or was itself cancelled rolls back a record captured before it; a landed
+        overwrite keeps the record captured for it; a landed file whose record was still to come is
+        removed under fail_artifact_save and kept without a record under warn_and_continue.
+        """
+        try:
+            written = await task
+        except asyncio.CancelledError:
+            written = None
+        if written is None or isinstance(written, WriteFileResultFailure):
+            await self._rollback_capture(capture)
+        elif not capture.captures_before_write and capture.fails_save_on_error:
+            # Only FAIL and CREATE_NEW capture after the write under fail_artifact_save, and both
+            # created this file exclusively, so removing it loses no prior content.
+            with contextlib.suppress(OSError):
+                written.file_path.unlink(missing_ok=True)
 
     async def _finish_write(  # noqa: PLR0913
         self,
@@ -556,7 +598,7 @@ class FileWriter(EngineScoped):
         )
 
     async def _rollback_capture(self, capture: _ProvenanceCapture | None) -> None:
-        """Ask the hook to remove a record captured before a write that then failed or was cancelled."""
+        """Ask the hook to remove a record captured before a write that then failed or never landed."""
         if capture is None or capture.details is None:
             return
         try:

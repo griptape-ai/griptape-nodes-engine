@@ -13,10 +13,14 @@ the prior file, or removes a file the write just created. The order of calls for
 2. `capture_artifact_save`, before the replace for an overwrite under `fail_artifact_save`, and after
    the write otherwise.
 3. `rollback_capture`, when a capture made before the write is followed by a write that fails or
-   is cancelled.
+   is cancelled before its bytes land.
 
-A post-write capture that is cancelled under `fail_artifact_save` removes the file the write
-created. A capture cancelled partway must clean up any record files it wrote before re-raising.
+A save cancelled during its write waits for the write to finish, then keeps the rule that no record
+outlives its save and no save under `fail_artifact_save` keeps a file without its record: an
+overwrite that landed keeps the record captured for it, and a new file that landed is removed
+before its capture runs (kept without a record under `warn_and_continue`). A post-write capture
+that is cancelled under `fail_artifact_save` removes the file the write created too. A capture
+cancelled partway must clean up any record files it wrote before re-raising.
 
 Which writes reach the hook: one whose request carries `provenance`, and one that carries only
 `file_metadata` (a sidecar request), which is offered with both of the project's policies. A write

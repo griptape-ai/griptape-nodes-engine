@@ -6,6 +6,7 @@ policy decides whether a failed capture fails the save.
 """
 
 import asyncio
+import threading
 from collections.abc import Generator
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -431,6 +432,83 @@ class TestCancellation:
         assert len(hook.rollbacks) == 1
         assert not Path(hook.rollbacks[0].record_path).exists()
         assert file_path.read_text() == "prior content"
+
+    def test_an_overwrite_cancelled_while_its_bytes_land_keeps_its_record(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        file_path = tmp_path / "hero.txt"
+        file_path.write_text("prior content")
+        request = WriteFileRequest(file_path=str(file_path), content="new content", provenance=_election())
+
+        with pytest.raises(asyncio.CancelledError):
+            _cancel_while_writing(engine, request, file_path, "_attempt_atomic_file_write")
+
+        assert file_path.read_text() == "new content"
+        assert len(hook.captures) == 1
+        assert hook.rollbacks == []
+        assert hook.captures[0].facts.final_file_path == file_path
+        assert any(hook.store.iterdir())
+
+    @pytest.mark.parametrize("policy", [ExistingFilePolicy.CREATE_NEW, ExistingFilePolicy.FAIL])
+    def test_a_new_file_cancelled_while_its_bytes_land_is_removed(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook, policy: ExistingFilePolicy
+    ) -> None:
+        file_path = tmp_path / "hero.txt"
+        request = WriteFileRequest(
+            file_path=str(file_path), content="new content", existing_file_policy=policy, provenance=_election()
+        )
+
+        with pytest.raises(asyncio.CancelledError):
+            _cancel_while_writing(engine, request, file_path, "_attempt_file_write")
+
+        assert not file_path.exists()
+        assert hook.captures == []
+
+    def test_a_new_file_cancelled_while_its_bytes_land_is_kept_under_warn_and_continue(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        hook.failure_policy = ProvenanceFailurePolicy.WARN_AND_CONTINUE
+        file_path = tmp_path / "hero.txt"
+        request = WriteFileRequest(
+            file_path=str(file_path),
+            content="new content",
+            existing_file_policy=ExistingFilePolicy.CREATE_NEW,
+            provenance=_election(),
+        )
+
+        with pytest.raises(asyncio.CancelledError):
+            _cancel_while_writing(engine, request, file_path, "_attempt_file_write")
+
+        assert file_path.read_text() == "new content"
+        assert hook.captures == []
+
+
+def _cancel_while_writing(engine: Engine, request: WriteFileRequest, file_path: Path, attempt_name: str) -> None:
+    """Cancel the save while the write thread for `file_path` runs, then let that thread finish.
+
+    `attempt_name` is the writer method that runs on the write thread for this request's policy.
+    Writes to any other path (the hook's own records) run unhindered.
+    """
+    writer_type = type(engine.os_manager.writer)
+    real_attempt = getattr(writer_type, attempt_name)
+    started = threading.Event()
+    release = threading.Event()
+
+    def held_attempt(writer: object, **kwargs: object) -> object:
+        if kwargs["file_path_display"] == file_path:
+            started.set()
+            release.wait(timeout=5)
+        return real_attempt(writer, **kwargs)
+
+    async def save_then_cancel() -> None:
+        task = asyncio.ensure_future(engine.ahandle_request(request))
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        release.set()
+        await task
+
+    with patch.object(writer_type, attempt_name, held_attempt):
+        asyncio.run(save_then_cancel())
 
 
 class TestAppend:
