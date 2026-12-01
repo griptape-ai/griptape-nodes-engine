@@ -366,6 +366,14 @@ def load_specifications(path: Path) -> Specification:
     return Specification.model_validate(data)
 
 
+def load_thumbnail_specifications() -> Specification:
+    """Load all thumbnail fixture files in filename order."""
+    directory = Path(__file__).parent.parent / "testdata"
+    paths = sorted(directory.glob("thumbnail_*.yaml"))
+    images = [image for path in paths for image in load_specifications(path).images]
+    return Specification(schema_version=1, images=images)
+
+
 def expand_cases(specification: Specification) -> list[ExpandedCase]:
     """Expand cases."""
     return [
