@@ -63,13 +63,13 @@ def test_repository_specification_expands_in_filename_order() -> None:
     """Pin the expanded thumbnail case count and check filename order."""
     specification = load_thumbnail_specifications()
     cases = expand_cases(specification)
-    expected_case_count = 303
+    expected_case_count = 304
     assert len(cases) == expected_case_count
     assert cases == expand_cases(specification)
     assert cases[0].id == "alpha_edge_black/png8/resize/png"
     assert cases[73].id == "small_square/png8/square-bounds/webp"
     assert cases[150].id == "orientation/orientation_6/orientation_6/png"
-    assert cases[225].id == "one_bit/png1/square-bounds/jpg"
+    assert cases[226].id == "one_bit/png1/square-bounds/jpg"
     assert cases[-1].id == "alpha/png8/no-upscaling/webp"
 
 

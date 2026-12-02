@@ -284,6 +284,30 @@ images:
                     position: {x: 8, y: 8}
                     colour: [0, 0, 0, 0]
                     max_absolute_error: 0.003921668627450981
+  - id: window_adjacent_outside_display
+    source:
+      dimensions: {width: 8, height: 32}
+      data_origin: {x: 32, y: 0}
+      display_window: {x: 0, y: 0, width: 32, height: 32}
+      channels: [R, G, B, A]
+      alpha_association: straight
+      metadata: {"oiio:ColorSpace": sRGB}
+      pixels: {pattern: solid, colour: [1, 0, 0, 1]}
+    variants:
+      - {id: exr_half, format: exr, sample_type: float16}
+    cases:
+      - id: no_bleed_from_adjacent_data
+        operation: generate_thumbnail
+        inputs: [exr_half]
+        parameters: {max_width: 16, max_height: 16}
+        outputs:
+          - format: png
+            expect:
+              dimensions: {width: 16, height: 16}
+              channels: [R, G, B, A]
+              pixels:
+                checks:
+                  - {kind: all_pixels, colour: [0, 0, 0, 0], max_absolute_error: 1.e-6}
   - id: window_partial_overlap
     source:
       dimensions: {width: 16, height: 8}
