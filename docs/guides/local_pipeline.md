@@ -40,7 +40,7 @@ Some models, such as FLUX.1 dev, are gated: you accept their terms on Hugging Fa
 
 Image and video models are large, and the most common failure is running out of graphics card memory. The [Estimate Pipeline Memory](../libraries/diffusers/nodes/PipelineMemoryEstimateNode.md) node tells you how much a run needs before you start it.
 
-If a model doesn't fit, Build Pipeline has settings that trade speed or quality for memory: quantization, fp8 casting and CPU offload. Its `Automatic` strategy picks them for your card. [Memory settings](../libraries/diffusers/guides/how-pipelines-work.md#memory-settings) explains each one and gives starting points by hardware.
+If a model doesn't fit, Build Pipeline has settings that trade speed or quality for memory: quantization, fp8 casting and CPU offload. Its `Automatic` strategy picks them for your card. [Memory settings](../libraries/diffusers/guides/how-pipelines-work.md#memory-settings) explains each one and gives starting points by hardware. It also explains why using the Advanced Media Library in the same session can run you out of memory.
 
 ## Cut the network after setup
 
@@ -52,4 +52,4 @@ For a machine with no internet access at all, [Offline and Proxy Installs](../of
 
 A workflow is only as local as its nodes. Nodes that call a hosted provider, such as OpenAI or Griptape Cloud, send their inputs to that provider wherever the editor runs. Use Diffusion Library nodes for images and video, and Agent nodes set to Ollama or LM Studio for text.
 
-Build Pipeline loads models from Hugging Face repos in the Diffusers format, where each part of the model is its own folder. A single checkpoint file, such as a `.safetensors` file from a model site, doesn't load as a whole model. You can load it as one part of a model with Load Component. See [Models that are not on Hugging Face](../libraries/diffusers/guides/hugging-face-and-diffusers.md#models-that-are-not-on-hugging-face).
+Build Pipeline loads models only from Hugging Face repos in the Diffusers format, so a single `.safetensors` checkpoint from a model site won't load as a whole model. [Hugging Face and Diffusers](../libraries/diffusers/guides/hugging-face-and-diffusers.md#how-the-two-fit-together) explains the format and what to do instead.
