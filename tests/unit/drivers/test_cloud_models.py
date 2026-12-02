@@ -4,7 +4,7 @@ from pydantic_ai.settings import ModelSettings
 from griptape_nodes.drivers.cloud_models import (
     _PRESET_KEY_KINDS,
     CUSTOM_ENDPOINT_PROVIDER_ID,
-    DEFAULT_MODEL,
+    DEFAULT_CHAT_MODEL,
     DEPRECATED_MODEL_CATALOG_ARGS,
     DEPRECATED_MODELS,
     ENGINE_MODEL_CATALOG,
@@ -54,7 +54,7 @@ class TestModelChoices:
         assert set(MODEL_CHOICES) >= O_SERIES_MODELS
 
     def test_default_model_is_a_live_choice(self) -> None:
-        assert DEFAULT_MODEL in MODEL_CHOICES
+        assert DEFAULT_CHAT_MODEL in MODEL_CHOICES
 
     def test_claude_haiku_5_5_accepts_images(self) -> None:
         assert "claude-haiku-5-5" in VISION_MODEL_CHOICES
