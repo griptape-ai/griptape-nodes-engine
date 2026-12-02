@@ -65,6 +65,11 @@ class ProvenanceWriteDetails(BaseModel):
     """Capture outcome returned on write results, so callers never re-query for a record just created."""
 
     record_id: str
-    record_path: str = Field(description="Resolved canonical record path")
+    record_path: str = Field(
+        description=(
+            "Where the hook stored the record, in a form its own rollback_capture can act on "
+            "directly. A filesystem store gives the absolute on-disk path, never a macro path."
+        )
+    )
     content_hash: str
     capture_policy: ProvenanceCapturePolicy = Field(description="The RESOLVED policy; never inherit_project_policy")
