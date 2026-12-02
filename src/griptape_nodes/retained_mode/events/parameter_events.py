@@ -785,6 +785,58 @@ class ReorderParameterListItemResultFailure(ResultPayloadFailure):
 
 @dataclass
 @PayloadRegistry.register
+class MoveElementToPositionRequest(RequestPayload):
+    """Move a parameter or group to a new position among the elements beside it on a node.
+
+    Use when: User drags a parameter or group to a new place on a node, such as reordering the
+    parameters added to Start Flow. The element keeps its connections and value, and a saved
+    workflow keeps the new order. It stays in the group it is in; the position counts the elements
+    in that group, or at the top level of the node when it is in none. Elements the editor doesn't
+    show, such as `exec_in` and `exec_out`, count too, and the result lists them. Items in a
+    ParameterList move with ReorderParameterListItemRequest.
+
+    Args:
+        element_name: Name of the parameter or group to move
+        position: Index (0-based) the element should end up at among the elements beside it
+        node_name: Name of the node containing the element (None for current context)
+        initial_setup: Set when a saved workflow restores the order. An element the node lacks is
+            skipped, and a position past the end means the last place
+
+    Results: MoveElementToPositionResultSuccess (with the new order) | MoveElementToPositionResultFailure (node or element not found, element not in a group or at the top level, position out of range)
+    """
+
+    element_name: str
+    position: int
+    node_name: str | None = None
+    initial_setup: bool = False
+
+
+@dataclass
+@PayloadRegistry.register
+class MoveElementToPositionResultSuccess(WorkflowAlteredReportedMixin, ResultPayloadSuccess):
+    """Element moved successfully.
+
+    `altered_workflow_state` is False when the element was already at the position.
+
+    Args:
+        element_names: Names of the elements beside the moved one, itself included, in their new order
+    """
+
+    element_names: list[str]
+
+
+@dataclass
+@PayloadRegistry.register
+class MoveElementToPositionResultFailure(ResultPayloadFailure):
+    """Element move failed.
+
+    Common causes: node not found, node locked, element not found, element is inside a
+    ParameterList or another parameter rather than a group or the top level, position out of range.
+    """
+
+
+@dataclass
+@PayloadRegistry.register
 class MigrateParameterRequest(RequestPayload):
     """Request to migrate a parameter from one node to another with optional conversions.
 

@@ -249,6 +249,9 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     MigrateParameterRequest,
     MigrateParameterResultFailure,
     MigrateParameterResultSuccess,
+    MoveElementToPositionRequest,
+    MoveElementToPositionResultFailure,
+    MoveElementToPositionResultSuccess,
     ParameterAndMode,
     RemoveParameterFromNodeRequest,
     RemoveParameterFromNodeResultFailure,
@@ -5027,12 +5030,40 @@ class NodeManager(EngineScoped):
                     alter_group_request = AlterParameterGroupDetailsRequest(**diff)
                     element_modification_commands.append(alter_group_request)
 
+        # Replay builds the node's own elements and then appends the rest, so an order a client set
+        # is lost unless the commands restore it once every element exists.
+        if isinstance(node, ErrorProxyNode):
+            element_modification_commands.extend(
+                node.get_recorded_initialization_requests(MoveElementToPositionRequest)
+            )
+        elif node.element_order_customized:
+            element_modification_commands.extend(NodeManager._element_order_commands(node, omitted_parameter_names))
+
         element_modification_commands = [
             NodeManager._with_encodable_default(command, node_name) for command in element_modification_commands
         ]
         return _NodeStructureCommands(
             commands=element_modification_commands, omitted_parameter_names=omitted_parameter_names
         )
+
+    @staticmethod
+    def _element_order_commands(
+        node: BaseNode, omitted_parameter_names: set[str]
+    ) -> list[MoveElementToPositionRequest]:
+        """Moves that put the top level and each group of ``node`` back in its current order.
+
+        They run with ``initial_setup``, so one naming an element the replayed node lacks is skipped
+        rather than failing the load. They name no node, so they apply to the node being replayed.
+        """
+        order_commands = []
+        containers = [node.root_ui_element, *node.root_ui_element.find_elements_by_type(ParameterGroup)]
+        for container in containers:
+            kept_names = [child.name for child in container.children if child.name not in omitted_parameter_names]
+            for position, element_name in enumerate(kept_names):
+                order_commands.append(
+                    MoveElementToPositionRequest(element_name=element_name, position=position, initial_setup=True)
+                )
+        return order_commands
 
     def check_response(self, response: object, class_to_check: type, attribute_to_retrieve: Any) -> Any:
         """Helper function for remake_duplicates to check whether response is of a particular type before getting an attribute.
@@ -5188,6 +5219,7 @@ class NodeManager(EngineScoped):
                         AddParameterToNodeRequest,
                         AddParameterGroupToNodeRequest,
                         AlterParameterGroupDetailsRequest,
+                        MoveElementToPositionRequest,
                     ),
                 ):
                     element_command.node_name = node_name
@@ -6939,6 +6971,95 @@ class NodeManager(EngineScoped):
 
         return ReorderParameterListItemResultSuccess(
             result_details=f"Successfully reordered item in ParameterList '{request.parameter_list_name}' on Node '{node_name}' from index {request.from_index} to {request.to_index}."
+        )
+
+    @handles(MoveElementToPositionRequest)
+    def on_move_element_to_position_request(  # noqa: C901, PLR0911, PLR0912
+        self, request: MoveElementToPositionRequest, workflow: WorkflowRuntime
+    ) -> ResultPayload:
+        """Move a parameter or group to a new position among the elements beside it."""
+        node_name = request.node_name
+        if node_name is None:
+            if not workflow.context.has_current_node():
+                details = f"Attempted to move '{request.element_name}' in the Current Context. Failed because the Current Context was empty."
+                return MoveElementToPositionResultFailure(result_details=details)
+            node = workflow.context.get_current_node()
+            node_name = node.name
+        else:
+            try:
+                node = self.get_node_by_name_in(workflow, node_name)
+            except ValueError as err:
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node could not be found. Error: {err}"
+                return MoveElementToPositionResultFailure(result_details=details)
+
+        if node.lock:
+            details = (
+                f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node is locked."
+            )
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        if isinstance(node, ErrorProxyNode):
+            if not request.initial_setup:
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node's library '{node.original_library_name}' did not load."
+                return MoveElementToPositionResultFailure(result_details=details)
+            # Keep the move so a save writes it again for when the library loads.
+            node.record_initialization_request(request)
+            details = f"Move of '{request.element_name}' recorded for Node '{node_name}', whose library '{node.original_library_name}' did not load."
+            return MoveElementToPositionResultSuccess(
+                element_names=[],
+                altered_workflow_state=False,
+                result_details=ResultDetails(message=details, level=logging.DEBUG),
+            )
+
+        element = node.root_ui_element.find_element_by_name(request.element_name)
+        if element is None or element is node.root_ui_element:
+            if request.initial_setup:
+                # A saved order can name an element this version of the node no longer has.
+                details = f"Skipped moving '{request.element_name}' on Node '{node_name}' because the Node has no element with that name."
+                return MoveElementToPositionResultSuccess(
+                    element_names=[],
+                    altered_workflow_state=False,
+                    result_details=ResultDetails(message=details, level=logging.DEBUG),
+                )
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node has no parameter or group with that name."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        container = element._parent
+        if isinstance(container, ParameterList):
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is an item in the list '{container.name}', so reorder it within the list."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        # Only the top level and groups hold elements in an order the saved workflow can restore.
+        if container is None or (container is not node.root_ui_element and not isinstance(container, ParameterGroup)):
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is part of another parameter, so it can't be moved on its own."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        sibling_count = len(container.children)
+        position = request.position
+        if request.initial_setup and position >= sibling_count:
+            # Elements the saved order named and this node lacks were skipped, so the last place stands in.
+            position = sibling_count - 1
+        if position < 0 or position >= sibling_count:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {request.position}. Failed because the position is out of range (there are {sibling_count} elements beside it, counting itself)."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        if container.children.index(element) == position:
+            details = (
+                f"'{request.element_name}' on Node '{node_name}' is already at position {position}. No move needed."
+            )
+            return MoveElementToPositionResultSuccess(
+                element_names=[sibling.name for sibling in container.children],
+                altered_workflow_state=False,
+                result_details=ResultDetails(message=details, level=logging.DEBUG),
+            )
+
+        container.move_child_to_position(element, position)
+        node.element_order_customized = True
+
+        return MoveElementToPositionResultSuccess(
+            element_names=[sibling.name for sibling in container.children],
+            altered_workflow_state=True,
+            result_details=f"Successfully moved '{request.element_name}' on Node '{node_name}' to position {position}.",
         )
 
     @handles(UnresolveNodeRequest)

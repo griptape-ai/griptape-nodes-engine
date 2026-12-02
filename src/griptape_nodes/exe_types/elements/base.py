@@ -191,6 +191,19 @@ class BaseNodeElement:
         if self._node_context is not None:
             self._node_context._emit_parameter_lifecycle_event(child)
 
+    def move_child_to_position(self, child: BaseNodeElement, position: int) -> None:
+        """Move `child`, already one of this element's children, to `position` among them.
+
+        The child stays attached, so its connections and value are untouched and no add or remove
+        events go out.
+        """
+        self._children.remove(child)
+        self._children.insert(position, child)
+        # A node's root element is not shown in the editor, so only a group reports its new order.
+        if self._parent is not None:
+            self._changes["children"] = [element.to_dict() for element in self._children]
+            self._emit_alter_element_event_if_possible()
+
     def _on_node_attached(self) -> None:
         """Hook run when this element joins a node. Subclasses and mixins override it."""
 

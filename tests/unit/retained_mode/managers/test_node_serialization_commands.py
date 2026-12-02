@@ -64,6 +64,8 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     AddParameterToNodeResultFailure,
     AddParameterToNodeResultSuccess,
     AlterParameterDetailsRequest,
+    MoveElementToPositionRequest,
+    MoveElementToPositionResultSuccess,
     RemoveParameterFromNodeRequest,
     RemoveParameterFromNodeResultFailure,
     RemoveParameterFromNodeResultSuccess,
@@ -714,6 +716,72 @@ class TestElementModificationCommands:
         altered = new_node.get_parameter_by_name("prompt_1")
         assert altered is not None
         assert altered.tooltip == "Retitled"
+
+    def _add_user_parameters(self, engine: Engine, node_name: str, *parameter_names: str) -> None:
+        for parameter_name in parameter_names:
+            add_result = engine.handle_request(
+                AddParameterToNodeRequest(
+                    node_name=node_name,
+                    parameter_name=parameter_name,
+                    type="str",
+                    default_value="",
+                    tooltip=parameter_name,
+                    is_user_defined=True,
+                )
+            )
+            assert isinstance(add_result, AddParameterToNodeResultSuccess), add_result
+
+    def test_a_moved_parameter_keeps_its_place_ahead_of_the_nodes_own_across_a_round_trip(
+        self, engine: Engine, library_name: str
+    ) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        self._add_user_parameters(engine, node_name, "first", "second")
+        node = engine.object_manager.get_object_by_name(node_name)
+        assert isinstance(node, BaseNode)
+        text_position = [element.name for element in node.root_ui_element.children].index("text")
+        move_result = engine.handle_request(
+            MoveElementToPositionRequest(node_name=node_name, element_name="second", position=text_position)
+        )
+        assert isinstance(move_result, MoveElementToPositionResultSuccess), move_result
+
+        copy = _round_trip(engine, node_name)
+
+        assert [element.name for element in copy.root_ui_element.children] == move_result.element_names
+
+    def test_a_moved_parameter_built_from_metadata_keeps_its_place_across_a_round_trip(
+        self, engine: Engine, library_name: str
+    ) -> None:
+        node_name = _create_metadata_driven_node(engine, library_name, "M1", "d1", "d2")
+        self._add_user_parameters(engine, node_name, "u")
+        move_result = engine.handle_request(
+            MoveElementToPositionRequest(node_name=node_name, element_name="d1", position=0)
+        )
+        assert isinstance(move_result, MoveElementToPositionResultSuccess), move_result
+
+        copy = _round_trip(engine, node_name)
+
+        assert [element.name for element in copy.root_ui_element.children] == move_result.element_names
+
+    def test_saved_moves_name_no_node_so_they_follow_a_renamed_copy(self, engine: Engine, library_name: str) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        self._add_user_parameters(engine, node_name, "first")
+        engine.handle_request(MoveElementToPositionRequest(node_name=node_name, element_name="first", position=0))
+
+        serialize_result, _ = _serialize(engine, node_name)
+
+        commands = serialize_result.serialized_node_commands.element_modification_commands
+        moves = [command for command in commands if isinstance(command, MoveElementToPositionRequest)]
+        assert moves
+        assert {move.node_name for move in moves} == {None}
+
+    def test_a_node_never_reordered_saves_no_moves(self, engine: Engine, library_name: str) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        self._add_user_parameters(engine, node_name, "first")
+
+        serialize_result, _ = _serialize(engine, node_name)
+
+        commands = serialize_result.serialized_node_commands.element_modification_commands
+        assert not [command for command in commands if isinstance(command, MoveElementToPositionRequest)]
 
 
 class TestLockState:

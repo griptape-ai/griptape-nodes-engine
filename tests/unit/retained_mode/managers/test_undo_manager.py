@@ -38,7 +38,11 @@ from griptape_nodes.retained_mode.events.node_events import (
     SetNodeMetadataRequest,
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
-from griptape_nodes.retained_mode.events.parameter_events import AlterParameterDetailsRequest, SetParameterValueRequest
+from griptape_nodes.retained_mode.events.parameter_events import (
+    AlterParameterDetailsRequest,
+    MoveElementToPositionRequest,
+    SetParameterValueRequest,
+)
 from griptape_nodes.retained_mode.events.undo_events import (
     RedoRequest,
     RedoResultFailure,
@@ -324,6 +328,31 @@ class TestUndoAndRedo:
 
         assert redone.label == "Set Parameter Value"
         assert _value(workflow, "a") == "first"
+
+    def test_a_move_undoes_as_its_own_step(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+        _add(engine, workflow, "a")
+        node = _node(workflow, "a")
+        assert node is not None
+        original_order = [element.name for element in node.root_ui_element.children]
+        moved = _ok(
+            engine, workflow, MoveElementToPositionRequest(node_name="a", element_name="volume", position=0), "move"
+        )
+        _set(engine, workflow, "a", "first", group="type")
+
+        _undo(engine, workflow)
+        node = _node(workflow, "a")
+        assert node is not None
+        assert [element.name for element in node.root_ui_element.children] == moved.element_names
+
+        _undo(engine, workflow)
+        node = _node(workflow, "a")
+        assert node is not None
+        assert [element.name for element in node.root_ui_element.children] == original_order
+
+        _redo(engine, workflow)
+        node = _node(workflow, "a")
+        assert node is not None
+        assert [element.name for element in node.root_ui_element.children] == moved.element_names
 
     def test_requests_in_one_group_undo_as_one_step(self, engine: Engine, workflow: WorkflowRuntime) -> None:
         _add(engine, workflow, "a")
