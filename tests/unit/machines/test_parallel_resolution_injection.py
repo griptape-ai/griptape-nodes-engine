@@ -41,10 +41,6 @@ class TestInjectedNodeStartsImmediately:
         # No release of the running node: the whole point is that the injected node
         # does not have to wait for it.
         await wait_for_node_state(dag_builder, "injected", NodeState.PROCESSING)
-
-        assert dag_builder.node_to_reference["injected"].node_state is NodeState.PROCESSING, (
-            "injected node should have been dispatched while the other node is still running"
-        )
         expected_running = 2  # the pre-seeded node plus the injected one
         assert machine.context.running_tasks_count == expected_running
 

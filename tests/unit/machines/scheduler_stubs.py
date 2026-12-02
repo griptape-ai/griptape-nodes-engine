@@ -8,9 +8,10 @@ happens to a live DAG when something changes underneath the parked driver.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock
+
+import pytest
 
 from griptape_nodes.common.directed_graph import DirectedGraph
 from griptape_nodes.exe_types.connections import Connections
@@ -113,12 +114,15 @@ async def let_the_run_finish(driver: asyncio.Task, release: asyncio.Event, hold:
 
 
 async def wait_for_node_state(dag_builder: DagBuilder, name: str, state: NodeState, timeout_s: float = 1.0) -> None:
-    """Give the driver up to `timeout_s` to bring `name` to `state`, then return either way for the caller to assert.
+    """Wait up to `timeout_s` for the driver to bring `name` to `state`, failing the test if it does not.
 
     Bounded by time, not by event-loop turns: dispatch runs `validate_before_node_run` in a
     thread before the node becomes PROCESSING, so how many turns that takes depends on the OS.
     """
-    with contextlib.suppress(TimeoutError):
+    dag_node = dag_builder.node_to_reference[name]
+    try:
         async with asyncio.timeout(timeout_s):
-            while dag_builder.node_to_reference[name].node_state is not state:  # noqa: ASYNC110 -- the state is the machine's, not an event this test owns
+            while dag_node.node_state is not state:  # noqa: ASYNC110 -- the state is the machine's, not an event this test owns
                 await asyncio.sleep(0)
+    except TimeoutError:
+        pytest.fail(f"{name} is {dag_node.node_state.name}, expected {state.name} within {timeout_s}s")

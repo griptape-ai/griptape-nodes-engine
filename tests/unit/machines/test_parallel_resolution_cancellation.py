@@ -77,10 +77,6 @@ class TestStaleCancellationDoesNotLeakIntoTheNextRun:
         machine.inject_node(node)
 
         await wait_for_node_state(dag_builder, "previously_cancelled", NodeState.PROCESSING)
-
-        assert dag_builder.node_to_reference["previously_cancelled"].node_state is NodeState.PROCESSING, (
-            "node should have been dispatched"
-        )
         assert not flag.is_set(), "a stale cancellation flag must not survive into the run that dispatches the node"
 
         await let_the_run_finish(driver, release, held_node_execution)
@@ -100,9 +96,6 @@ class TestStaleCancellationDoesNotLeakIntoTheNextRun:
         machine.inject_node(node)
 
         await wait_for_node_state(dag_builder, "running_then_cancelled", NodeState.PROCESSING)
-        assert dag_builder.node_to_reference["running_then_cancelled"].node_state is NodeState.PROCESSING, (
-            "node should have been dispatched"
-        )
         assert not flag.is_set()
 
         await machine.cancel_all_nodes()
