@@ -839,11 +839,15 @@ class ExecuteNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
             `outputs_set_by_run`. A value with no plain-data form stays in the worker.
         outputs_set_by_run: Names in `parameter_output_values` whose value the run also gave the
             parameter itself, so the engine's copy takes it from there rather than receiving it twice.
+        execution_succeeded: This run's success/failure for a node whose control-flow routing depends
+            on it (see `BaseNode.execution_result_for_sync`), carried back because it lives in a plain
+            attribute rather than a parameter. `None` for a node with nothing to carry.
     """
 
     parameter_output_values: dict[str, Value] = field(default_factory=dict)
     parameter_values_set_by_run: dict[str, Value] = field(default_factory=dict)
     outputs_set_by_run: list[str] = field(default_factory=list)
+    execution_succeeded: bool | None = None
 
 
 @dataclass

@@ -413,6 +413,11 @@ class NodeExecutor(EngineScoped):
                     **{name: result.parameter_output_values[name] for name in result.outputs_set_by_run},
                 }
             )
+            # So control-flow routing that depends on this run's success/failure (a plain attribute,
+            # not a parameter) sees the worker's result rather than the pre-run placeholder this
+            # node's own copy was left with. A no-op on the local/in-process path, same reasoning
+            # as the parameter_output_values write above.
+            node.apply_synced_execution_result(execution_succeeded=result.execution_succeeded)
         finally:
             current_executing_node_name.reset(token)
             # A connection torn down while this node was running left its input value in place so the
