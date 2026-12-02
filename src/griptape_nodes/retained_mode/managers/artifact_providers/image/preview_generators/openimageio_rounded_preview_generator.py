@@ -14,6 +14,7 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_gene
     BaseImagePreviewGenerator,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators._openimageio_preview import (
+    FLOAT_PIXEL_FORMATS,
     RGB_CHANNEL_NAMES,
     RGBA_CHANNEL_NAMES,
     OpenImageIOPreview,
@@ -67,13 +68,22 @@ class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGen
     def _render_rounded_preview(self, image: oiio.ImageBuf, destination: Path) -> None:
         source_space = self._source_colour_space(image)
         output_format = self._output_pixel_format(image)
+        is_jpeg = self.preview_format in {"jpg", "jpeg"}
+        # Zero invalid samples before filtering spreads them or colour conversion changes infinity.
+        if (
+            is_jpeg
+            and image.spec().format in FLOAT_PIXEL_FORMATS
+            and not oiio.ImageBufAlgo.fixNonFinite(image, image, oiio.NONFINITE_BLACK)
+        ):
+            msg = f"Attempted to remove invalid samples for JPEG preview of '{self.source_file_location}'. Failed due to {image.geterror()}."
+            raise OSError(msg)
         image = self._prepare_geometry(image, self.params.max_width, self.params.max_height)
         rgba = self._to_rgba(image)
         image = self._convert_to_srgb(rgba, source_space=source_space)
         # The shared converter returns the input buffer when it skips colour conversion.
         keep_source_profile = self.preview_format == "png" and image is rgba
         self._apply_corner_mask(image)
-        if self.preview_format in {"jpg", "jpeg"}:
+        if is_jpeg:
             image = self._composite_onto_white(image)
         self._filter_output_metadata(image, keep_source_profile=keep_source_profile)
         self._write_preview(image, destination, output_format)
