@@ -23,15 +23,14 @@ fileseq's filesystem-touching helpers (`findSequencesOnDisk`,
 
 from __future__ import annotations
 
-import logging
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Protocol, runtime_checkable
 
 from fileseq.constants import PAD_STYLE_HASH1
-from fileseq.filesequence import FileSequence
 
+from griptape_nodes.common.sequences.literal_hyphen_file_sequence import LiteralHyphenFileSequence
 from griptape_nodes.common.sequences.models import (
     InvalidSubsetBoundsError,
     InvalidTemplateError,
@@ -50,8 +49,6 @@ from griptape_nodes.retained_mode.events.os_events import (
 if TYPE_CHECKING:
     from griptape_nodes.retained_mode.engine import Engine
 
-logger = logging.getLogger("griptape_nodes")
-
 # Mandatory pad style: each `#` = 1 zero, matching Nuke. fileseq's default
 # (HASH4) treats each `#` as 4 zeros, which would silently break templates.
 PAD_STYLE = PAD_STYLE_HASH1
@@ -61,8 +58,9 @@ class ScanOutcome(NamedTuple):
     """The full result of a sequence scan, including diagnostics for empty results.
 
     `directory_had_matching_files` and `discovered_first/last` let callers
-    distinguish "wrong path / template" from "right path, padding mismatch /
-    subset clipped out everything" without inspecting log strings.
+    distinguish "wrong path / template" from "right path, but the padding,
+    basename or extension doesn't match (e.g. only `shot.0001.proxy.exr` for
+    `shot.####.exr`) / subset clipped out everything" without inspecting log strings.
     """
 
     sequences: list[Sequence]
@@ -87,7 +85,7 @@ class DirectoryListingError(Exception):
 
 @dataclass(frozen=True)
 class _PresentNumbers:
-    """Map of item numbers to their (caller-shaped) paths, plus the dropped count.
+    """Map of item numbers to their (caller-shaped) paths.
 
     `by_number[N]` is a string in the *caller's* path shape — macro-form when
     the caller supplied a macro, plain absolute otherwise. The mapping back
@@ -96,7 +94,6 @@ class _PresentNumbers:
     """
 
     by_number: dict[int, str]
-    dropped_negatives: int
 
 
 class _ActiveRange(NamedTuple):
@@ -143,7 +140,7 @@ class PathMapping:
 
 def scan_sequences(  # noqa: PLR0913
     mapping: PathMapping,
-    pattern: str | FileSequence,
+    pattern: str | LiteralHyphenFileSequence,
     *,
     engine: Engine,
     policy: MissingItemPolicy = MissingItemPolicy.SPLIT,
@@ -164,7 +161,7 @@ def scan_sequences(  # noqa: PLR0913
             `mapping.resolved_directory` and emits paths in the shape of
             `mapping.original_directory` (so macros stay macros).
         pattern: Either a fileseq pattern string (e.g. "render.####.exr") or
-            a pre-constructed `FileSequence` whose basename + padding +
+            a pre-constructed `LiteralHyphenFileSequence` whose basename + padding +
             extension act as the filter. Sequence tokens are interpreted in
             HASH1 mode regardless of pattern syntax.
         engine: The engine used to dispatch the inner `ListDirectoryRequest`.
@@ -204,8 +201,8 @@ def scan_sequences(  # noqa: PLR0913
         MissingItemError: If `policy` is ABORT and a gap is found inside the
             active range.
 
-    Negative numbers on disk are filtered out before policy is applied;
-    `Sequence.dropped_negative_number_count` records how many were skipped.
+    A hyphen is always part of the file name, so negative numbers can't occur
+    and `Sequence.dropped_negative_number_count` is always 0.
     """
     _validate_subset_bounds(start, end)
     target = _coerce_target_pattern(pattern, no_token_behavior=no_token_behavior)
@@ -222,10 +219,12 @@ def scan_sequences(  # noqa: PLR0913
 
     present = _collect_present_numbers(mapping, target, relevant)
     if not present.by_number:
-        # Directory had files matching the basename/extension shape, but
-        # fileseq grouped them at a different padding than the target's
-        # zfill. Surface the diagnostic flag so the caller can say "the
-        # padding is wrong" instead of a generic "no matches".
+        # Directory had files passing the prefix/extension prefilter, but none
+        # of them matched the target's padding, basename and extension once
+        # fileseq grouped them (for example `render.001.png` for `render.####.png`,
+        # or only `shot.0001.proxy.exr` for `shot.####.exr`). Surface the
+        # diagnostic flag so the caller can say "nothing matches the template's
+        # shape" instead of a generic "no matches".
         return ScanOutcome(
             sequences=[],
             directory_had_matching_files=directory_had_matching_files,
@@ -257,7 +256,6 @@ def scan_sequences(  # noqa: PLR0913
             last=active.last,
             discovered_first=discovered_first,
             discovered_last=discovered_last,
-            dropped_negative_number_count=present.dropped_negatives,
         )
     )
     return ScanOutcome(
@@ -283,9 +281,9 @@ def _validate_subset_bounds(start: int | None, end: int | None) -> None:
 
 @runtime_checkable
 class TargetPattern(Protocol):
-    """The slice of `fileseq.FileSequence`'s API that the scanner actually uses.
+    """The slice of `LiteralHyphenFileSequence`'s API that the scanner actually uses.
 
-    A real `FileSequence` already satisfies this protocol; `_LiteralTarget`
+    A real `LiteralHyphenFileSequence` already satisfies this protocol; `_LiteralTarget`
     implements it for token-less inputs where fileseq's parse misreads digits
     in the filename as a sequence (e.g. `render.0002.png` parses with zfill=4
     even though the user typed it as a literal name).
@@ -325,7 +323,7 @@ class _LiteralTarget:
 
 
 def _coerce_target_pattern(
-    pattern: str | FileSequence,
+    pattern: str | LiteralHyphenFileSequence,
     *,
     no_token_behavior: NoTokenBehavior = NoTokenBehavior.SINGLE_FILE,
 ) -> TargetPattern:
@@ -340,16 +338,16 @@ def _coerce_target_pattern(
     Token-less inputs are dispatched on `no_token_behavior`:
     - `SINGLE_FILE` returns a `_LiteralTarget`. The whole filename is treated
       as one literal name; sibling files in the directory are ignored.
-    - `EXPLORE_SEQUENCE` falls through to `FileSequence(pattern)`, letting
+    - `EXPLORE_SEQUENCE` falls through to `LiteralHyphenFileSequence.from_pattern(pattern)`, letting
       fileseq read digits in the filename as an implicit sequence (so
       `render.0002.png` is one frame of an inferred `render.####.png`).
     - `REJECT` raises `InvalidTemplateError` so the caller learns to add an
       explicit token.
 
-    A pre-constructed `FileSequence` short-circuits all of this and is
+    A pre-constructed `LiteralHyphenFileSequence` short-circuits all of this and is
     returned as-is.
     """
-    if isinstance(pattern, FileSequence):
+    if isinstance(pattern, LiteralHyphenFileSequence):
         return pattern
     token_count = count_sequence_tokens(pattern)
     if token_count > 1:
@@ -372,8 +370,8 @@ def _coerce_target_pattern(
                 )
                 raise InvalidTemplateError(msg)
             case NoTokenBehavior.EXPLORE_SEQUENCE:
-                pass  # fall through to FileSequence parse below
-    return FileSequence(pattern, pad_style=PAD_STYLE)
+                pass  # fall through to the template parse below
+    return LiteralHyphenFileSequence.from_pattern(pattern, pad_style=PAD_STYLE)
 
 
 # Recognized sequence-token forms, in fileseq's HASH1 idiom:
@@ -418,7 +416,7 @@ def _collect_present_numbers(
 ) -> _PresentNumbers:
     """Run fileseq inference on `relevant_filenames` and collect number->caller-path entries.
 
-    Drops negatives, filters to sequences whose padding matches `target`, and
+    Filters to sequences whose padding matches `target`, and
     rebuilds each entry's path through `mapping.to_caller_path` so the macro
     head (when supplied) survives end-to-end.
 
@@ -429,13 +427,19 @@ def _collect_present_numbers(
     if target.zfill() == 0:
         return _collect_literal_single_file(mapping, target, relevant_filenames)
 
-    inferred = FileSequence.findSequencesInList(relevant_filenames, pad_style=PAD_STYLE)
-    matching = [s for s in inferred if s.zfill() == target.zfill()]
+    inferred = LiteralHyphenFileSequence.find_sequences_in_list(relevant_filenames, pad_style=PAD_STYLE)
+    # Match basename and extension too: the prefix filter lets `shot_0001.png` through for
+    # `shot####.png` (fileseq groups it under basename `shot_`), and `shot.0001.proxy.exr`
+    # for `shot.####.exr` (extension `.proxy.exr`).
+    matching = [
+        s
+        for s in inferred
+        if s.basename() == target.basename() and s.zfill() == target.zfill() and s.extension() == target.extension()
+    ]
     if not matching:
-        return _PresentNumbers(by_number={}, dropped_negatives=0)
+        return _PresentNumbers(by_number={})
 
     present: dict[int, str] = {}
-    dropped = 0
     for seq in matching:
         frame_set = seq.frameSet()
         if frame_set is None:
@@ -446,18 +450,9 @@ def _collect_present_numbers(
             # narrow the type for pyright.
             if not isinstance(number, int):
                 continue
-            if number < 0:
-                dropped += 1
-                continue
             present[number] = mapping.to_caller_path(seq.frame(number))
 
-    if dropped:
-        logger.warning(
-            "scan_sequences: dropped %d negative number(s) from %r",
-            dropped,
-            f"{target.basename()}{target.padding()}{target.extension()}",
-        )
-    return _PresentNumbers(by_number=present, dropped_negatives=dropped)
+    return _PresentNumbers(by_number=present)
 
 
 def _collect_literal_single_file(
@@ -469,7 +464,7 @@ def _collect_literal_single_file(
 
     When `target` has no sequence token (zfill = 0), the only "match" is the
     literal `basename + extension`. For `_LiteralTarget` that's the full
-    filename the user typed; for a real `FileSequence` it's the basename and
+    filename the user typed; for a real `LiteralHyphenFileSequence` it's the basename and
     empty extension fileseq inferred. If that filename appears in the listing,
     return it as item #1 so downstream code emits a 1-item Sequence; otherwise
     return an empty mapping and let `_scan_sequences` route to its normal
@@ -477,10 +472,9 @@ def _collect_literal_single_file(
     """
     literal_name = f"{target.basename()}{target.extension()}"
     if literal_name not in relevant_filenames:
-        return _PresentNumbers(by_number={}, dropped_negatives=0)
+        return _PresentNumbers(by_number={})
     return _PresentNumbers(
         by_number={1: mapping.to_caller_path(literal_name)},
-        dropped_negatives=0,
     )
 
 
@@ -538,7 +532,7 @@ def scan_sequences_from_filenames(
 
     _validate_subset_bounds(options.start_number, options.end_number)
 
-    all_detected = FileSequence.findSequencesInList(filenames, pad_style=PAD_STYLE)
+    all_detected = LiteralHyphenFileSequence.find_sequences_in_list(filenames, pad_style=PAD_STYLE)
 
     result_sequences: list[Sequence] = []
     consumed_filenames: set[str] = set()
@@ -572,7 +566,6 @@ def scan_sequences_from_filenames(
                 last=active.last,
                 discovered_first=discovered_first,
                 discovered_last=discovered_last,
-                dropped_negative_number_count=collected.dropped_negatives,
             )
         )
         # A single matching file is not a sequence — leave it as a flat entry.
@@ -586,30 +579,25 @@ def scan_sequences_from_filenames(
 
 
 def _collect_present_numbers_from_fseq(
-    fseq: FileSequence,
+    fseq: LiteralHyphenFileSequence,
     directory: str,
 ) -> _PresentNumbers:
-    """Build a present-numbers map from a ``FileSequence``'s frame set.
+    """Build a present-numbers map from a ``LiteralHyphenFileSequence``'s frame set.
 
     Returns a ``_PresentNumbers`` where ``by_number`` maps frame number to the
-    full path string (using ``directory`` as the prefix) and
-    ``dropped_negatives`` is the count of negative frame numbers skipped.
+    full path string (using ``directory`` as the prefix).
     """
     by_number: dict[int, str] = {}
-    dropped_negatives = 0
     frame_set = fseq.frameSet()
     if frame_set is None:
-        return _PresentNumbers(by_number=by_number, dropped_negatives=dropped_negatives)
+        return _PresentNumbers(by_number=by_number)
     for n in frame_set:
         if not isinstance(n, int):
-            continue
-        if n < 0:
-            dropped_negatives += 1
             continue
         bare = fseq.frame(n)
         full = str(Path(directory) / bare) if directory else bare
         by_number[n] = full
-    return _PresentNumbers(by_number=by_number, dropped_negatives=dropped_negatives)
+    return _PresentNumbers(by_number=by_number)
 
 
 def _list_directory_filenames(directory: str, *, engine: Engine) -> list[str]:

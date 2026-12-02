@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any
@@ -92,7 +93,7 @@ class ParameterContainer(Parameter, ABC):
         return True
 
     @abstractmethod
-    def add_child_parameter(self) -> Parameter:
+    def add_child_parameter(self, name: str | None = None, *, auto_increment: bool = False) -> Parameter:
         pass
 
 
@@ -131,6 +132,9 @@ class ParameterList(ParameterContainer):
         child_prefix: str | None = None,
         grid: bool | None = None,
         grid_columns: int | None = None,
+        driven_by: str | None = None,
+        label_from_driver_value: bool = False,
+        driven_row_name: Callable[[Parameter], str] | None = None,
     ):
         if traits:
             self._original_traits = traits
@@ -138,12 +142,16 @@ class ParameterList(ParameterContainer):
             self._original_traits = set()
 
         self._max_items = max_items
+        self._over_limit: dict[str, int] | None = None
         self._item_converters = list(item_converters or [])
         # Store the UI convenience parameters
         self._collapsed = collapsed
         self._child_prefix = child_prefix
         self._grid = grid
         self._grid_columns = grid_columns
+        self._driven_by = driven_by
+        self._label_from_driver_value = label_from_driver_value
+        self._driven_row_name = driven_row_name
 
         # Remember: we're a Parameter, too, just like everybody else.
         super().__init__(
@@ -176,6 +184,38 @@ class ParameterList(ParameterContainer):
         return self._max_items
 
     @property
+    def driven_by(self) -> str | None:
+        """The name of the list on the same node whose rows this list's rows follow, one for one."""
+        return self._driven_by
+
+    @property
+    def label_from_driver_value(self) -> bool:
+        """Whether a row is labelled with its driver row's value instead of its own number."""
+        return self._label_from_driver_value
+
+    @property
+    def driven_row_name(self) -> Callable[[Parameter], str] | None:
+        """Names the row that follows a driver row, or None for `<list>_for_<driver row name>`.
+
+        A list that was already saved with its own row names uses this to keep them. The name has to be
+        unique in the node and the same every time it is asked for the same driver row.
+        """
+        return self._driven_row_name
+
+    @property
+    def over_limit(self) -> dict[str, int] | None:
+        """`{"item_count": ..., "max_items": ...}` while what is connected adds up to more than `max_items`, else None.
+
+        Set by the engine. The editor shows a "Too many items" message under the list from it. Not saved.
+        """
+        return self._over_limit
+
+    @over_limit.setter
+    @BaseNodeElement.emits_update_on_write
+    def over_limit(self, value: dict[str, int] | None) -> None:
+        self._over_limit = value
+
+    @property
     def row_input_types(self) -> list[str]:
         """What a row, or a drop on the list's header, accepts: each item type, a list of it, and a bare `list`."""
         return self.input_types_for_child(self._own_input_types())
@@ -188,16 +228,20 @@ class ParameterList(ParameterContainer):
         return list(dict.fromkeys([*input_types, *(f"list[{item_type}]" for item_type in input_types), "list"]))
 
     @property
-    def _rows_add_list_items(self) -> bool:
-        """Whether a list handed to a row adds its items.
+    def opens_nested_lists(self) -> bool:
+        """Whether a list in a row, or in a connected list, holds its items rather than being one item.
 
-        False when the list's items may themselves be lists (`any`, `all` or `list`), where it is one item.
+        The one rule for both what the list stores and what `max_items` counts. True when the list names
+        a concrete item type, alone or next to `list` (`["ImageArtifact", "list"]`); its value then matches
+        what `get_parameter_list_value` returns. False when its items may themselves be lists (`any`,
+        `all`, or `list` alone). Sent to the editor with the list, so the count it shows uses this rule.
         """
-        whole_item_bases = {ParameterTypeBuiltin.ANY.value, ParameterTypeBuiltin.ALL.value, "list"}
-        item_types = self._own_input_types()
-        return all(
-            ParameterType._extract_base_type(item_type.lower()) not in whole_item_bases for item_type in item_types
-        )
+        base_types = {ParameterType._extract_base_type(item_type.lower()) for item_type in self._own_input_types()}
+        if base_types & {ParameterTypeBuiltin.ANY.value, ParameterTypeBuiltin.ALL.value}:
+            return False
+        if not base_types:
+            return True
+        return bool(base_types - {"list"})
 
     @property
     def collapsed(self) -> bool | None:
@@ -262,6 +306,10 @@ class ParameterList(ParameterContainer):
         if self._child_prefix is not None:
             convenience_options["child_prefix"] = self._child_prefix
 
+        if self._driven_by is not None:
+            # The node keeps these rows in step with the driver's, so the editor offers no add, remove or reorder.
+            convenience_options["driven_by"] = self._driven_by
+
         if self._grid:
             convenience_options["display"] = "grid"
             if self._grid_columns is not None:
@@ -289,7 +337,7 @@ class ParameterList(ParameterContainer):
 
         # Set the base ui_options (excluding convenience parameters)
         base_ui_options = {
-            k: v for k, v in value.items() if k not in ["display", "columns", "collapsed", "child_prefix"]
+            k: v for k, v in value.items() if k not in ["display", "columns", "collapsed", "child_prefix", "driven_by"]
         }
         self._ui_options = base_ui_options
 
@@ -298,6 +346,8 @@ class ParameterList(ParameterContainer):
         data = super().to_dict()
         data["ui_options"] = self.ui_options
         data["row_input_types"] = self.row_input_types
+        data["opens_nested_lists"] = self.opens_nested_lists
+        data["over_limit"] = self.over_limit
         return data
 
     def save_dict(self) -> dict[str, Any]:
@@ -306,6 +356,8 @@ class ParameterList(ParameterContainer):
         Replaying `list[Thing]` through the setters would make the list a `list[list[Thing]]`.
         """
         data = super().save_dict()
+        # The engine works it out again from the connections, so a workflow is the same file either way.
+        data.pop("over_limit", None)
         data["type"] = super()._custom_getter_for_property_type()
         data["output_type"] = super()._custom_getter_for_property_output_type()
         return data
@@ -330,7 +382,7 @@ class ParameterList(ParameterContainer):
 
     def row_value_is_items(self, value: Any) -> bool:
         """Return whether a row's `value` contributes its items rather than one item."""
-        return isinstance(value, list) and self._rows_add_list_items
+        return isinstance(value, list) and self.opens_nested_lists
 
     def _custom_setter_for_property_output_type(self, value: str | None) -> None:
         # If we are setting a type, we need to propagate this to our children as well.
@@ -387,15 +439,23 @@ class ParameterList(ParameterContainer):
             converted.append(item)
         return converted
 
-    def add_child_parameter(self) -> Parameter:
-        # Generate a name. This needs to be UNIQUE because children need
-        # to be tracked as individuals and not as indices in the list.
-        # Ex: a Connection is made to Parameter List[1]. List[0] gets deleted.
-        # The OLD List[1] is now List[0], but we need to maintain the Connection
-        # to the original entry.
-        #
-        # (No, we're not renaming it List[0] everywhere for you)
-        name = f"{self.name}_ParameterListUniqueParamID_{uuid.uuid4().hex!s}"
+    def add_child_parameter(self, name: str | None = None, *, auto_increment: bool = False) -> Parameter:
+        """Add a row at the end of the list.
+
+        Args:
+            name: The exact name for the row. Must be unique within the node. When omitted, a
+                unique name of the form `<list>_ParameterListUniqueParamID_<hex>` is generated.
+            auto_increment: Treat `name` as a prefix and number the row `<prefix>_1`, `<prefix>_2`,
+                and so on, using one more than the highest number currently in the node. Deleting
+                the highest row frees its number for the next row, the same before and after a save
+                and reload. A trailing `_<number>` on `name` is dropped first, so `item_a` and
+                `item_a_3` both give `item_a_<n>`. Ignored when `name` is omitted.
+
+        Raises:
+            ValueError: If `auto_increment` is False and `name` is already used by another
+                parameter in the node.
+        """
+        name = self._resolve_child_name(name, auto_increment=auto_increment)
 
         param = Parameter(
             name=name,
@@ -495,14 +555,10 @@ class ParameterList(ParameterContainer):
 
         When a ParameterList gains a child parameter, the parent node needs to be
         marked as unresolved to trigger re-evaluation of the node's state and outputs.
-        """
-        # Validate max_items before adding child
-        if self._max_items is not None:
-            current_count = len(self._children)
-            if current_count >= self._max_items:
-                msg = f"Cannot add more items to {self.name}. Maximum {self._max_items} items allowed."
-                raise ValueError(msg)
 
+        `max_items` is not checked here: it counts items with values, which a row can't see. Adding an
+        item is refused by `ListRows.full_reason`, and a value that doesn't fit by the checks on setting it.
+        """
         if isinstance(child, Parameter):
             # Saved rows also need the container's item converters.
             missing = [converter for converter in self._item_converters if converter not in child._converters]
@@ -511,6 +567,9 @@ class ParameterList(ParameterContainer):
                 # Engine 0.105.0 and 0.106.0 saved rows with the list variants, which would otherwise repeat.
                 child._input_types = _without_list_variants(child._input_types)
         super().add_child(child)
+
+        if self._node_context is not None:
+            self._node_context._list_rows.sync_driven_lists(self)
 
         # Mark the parent node as unresolved since the parameter structure changed
         if self._node_context is not None:
@@ -522,10 +581,13 @@ class ParameterList(ParameterContainer):
             )
 
     def move_child(self, from_index: int, to_index: int) -> None:
-        """Move the row at `from_index` to `to_index`, then tell the node its list changed."""
+        """Move the row at `from_index` to `to_index`, then tell the editor and the node its list changed."""
         row = self.get_child_parameters()[from_index]
         self._children.remove(row)
         self._children.insert(to_index, row)
+        # The editor learns the new order only from an update event that carries the children.
+        self._changes["children"] = [child.to_dict() for child in self._children]
+        self._emit_alter_element_event_if_possible()
         if self._node_context is not None:
             self._node_context._list_rows.rows_changed(self)
 
@@ -547,6 +609,44 @@ class ParameterList(ParameterContainer):
             self._node_context.make_node_unresolved(
                 current_states_to_trigger_change_event={NodeResolutionState.RESOLVED, NodeResolutionState.RESOLVING}
             )
+
+    def _resolve_child_name(self, name: str | None, *, auto_increment: bool) -> str:
+        if name is not None and not auto_increment and self._name_in_use(name):
+            msg = (
+                f"Attempted to add a row named '{name}' to list '{self.name}'. "
+                "Failed because a parameter with that name already exists."
+            )
+            raise ValueError(msg)
+
+        if name is None:
+            # Generate a name. This needs to be UNIQUE because children need
+            # to be tracked as individuals and not as indices in the list.
+            # Ex: a Connection is made to Parameter List[1]. List[0] gets deleted.
+            # The OLD List[1] is now List[0], but we need to maintain the Connection
+            # to the original entry.
+            #
+            # (No, we're not renaming it List[0] everywhere for you)
+            return f"{self.name}_ParameterListUniqueParamID_{uuid.uuid4().hex!s}"
+
+        if not auto_increment:
+            return name
+
+        base = re.sub(r"_\d+$", "", name)
+        used = re.compile(rf"{re.escape(base)}_(\d+)$")
+        highest = 0
+        for element in self._name_scope().find_elements_by_type(BaseNodeElement, find_recursively=True):
+            match = used.match(element.name)
+            if match is not None:
+                highest = max(highest, int(match.group(1)))
+        return f"{base}_{highest + 1}"
+
+    def _name_in_use(self, name: str) -> bool:
+        return self._name_scope().find_element_by_name(name) is not None
+
+    def _name_scope(self) -> BaseNodeElement:
+        if self._node_context is None:
+            return self
+        return self._node_context.root_ui_element
 
 
 def _without_list_variants(input_types: list[str]) -> list[str]:
