@@ -785,6 +785,52 @@ class ReorderParameterListItemResultFailure(ResultPayloadFailure):
 
 @dataclass
 @PayloadRegistry.register
+class MoveElementOnNodeRequest(RequestPayload):
+    """Move one of a node's top-level parameters or groups to a new position.
+
+    Use when: User drags a parameter to a new row in the UI, or moves it up, down, to the top, or to
+    the bottom. Connections and values stay as they were. Items inside a ParameterList move with
+    ReorderParameterListItemRequest instead.
+
+    Args:
+        element_name: Name of the top-level parameter or group to move
+        to_index: Destination index among the node's top-level elements (0-based)
+        node_name: Name of the node containing the element (None for current context)
+        initial_setup: True when replaying a saved order as the node loads
+
+    Results: MoveElementOnNodeResultSuccess (with the new order) | MoveElementOnNodeResultFailure (node or element not found, element not top-level, index out of range)
+    """
+
+    element_name: str
+    to_index: int
+    node_name: str | None = None
+    initial_setup: bool = False
+
+
+@dataclass
+@PayloadRegistry.register
+class MoveElementOnNodeResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess):
+    """Element moved successfully.
+
+    Args:
+        element_order: Names of the node's top-level elements in their new order
+    """
+
+    element_order: list[str]
+
+
+@dataclass
+@PayloadRegistry.register
+class MoveElementOnNodeResultFailure(ResultPayloadFailure):
+    """Element move failed.
+
+    Common causes: node not found, node locked, element not found, element is inside a group or list,
+    index out of range.
+    """
+
+
+@dataclass
+@PayloadRegistry.register
 class MigrateParameterRequest(RequestPayload):
     """Request to migrate a parameter from one node to another with optional conversions.
 

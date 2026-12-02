@@ -60,10 +60,15 @@ from griptape_nodes.retained_mode.events.node_events import (
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.events.parameter_events import (
+    AddParameterGroupToNodeRequest,
+    AddParameterGroupToNodeResultSuccess,
     AddParameterToNodeRequest,
     AddParameterToNodeResultFailure,
     AddParameterToNodeResultSuccess,
     AlterParameterDetailsRequest,
+    MoveElementOnNodeRequest,
+    MoveElementOnNodeResultFailure,
+    MoveElementOnNodeResultSuccess,
     RemoveParameterFromNodeRequest,
     RemoveParameterFromNodeResultFailure,
     RemoveParameterFromNodeResultSuccess,
@@ -714,6 +719,176 @@ class TestElementModificationCommands:
         altered = new_node.get_parameter_by_name("prompt_1")
         assert altered is not None
         assert altered.tooltip == "Retitled"
+
+
+class TestMoveElementOnNode:
+    """A top-level parameter moves in place, keeps its wiring and value, and stays moved after a reload."""
+
+    @staticmethod
+    def _add_parameter(engine: Engine, node_name: str, parameter_name: str) -> None:
+        result = engine.handle_request(
+            AddParameterToNodeRequest(
+                node_name=node_name,
+                parameter_name=parameter_name,
+                type="str",
+                input_types=["str"],
+                default_value="",
+                tooltip=parameter_name,
+                is_user_defined=True,
+            )
+        )
+        assert isinstance(result, AddParameterToNodeResultSuccess), result
+
+    @staticmethod
+    def _order(node: BaseNode) -> list[str]:
+        return [child.name for child in node.root_ui_element.children]
+
+    def test_moved_parameter_keeps_its_connection_and_value(self, engine: Engine, library_name: str) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        source = _create_text_node(engine, library_name, "Source")
+        self._add_parameter(engine, node_name, "first")
+        self._add_parameter(engine, node_name, "second")
+        connected = engine.handle_request(
+            CreateConnectionRequest(
+                source_node_name=source,
+                source_parameter_name="text",
+                target_node_name=node_name,
+                target_parameter_name="second",
+            )
+        )
+        assert isinstance(connected, CreateConnectionResultSuccess), connected
+        set_result = engine.handle_request(
+            SetParameterValueRequest(parameter_name="first", node_name=node_name, value="kept")
+        )
+        assert isinstance(set_result, SetParameterValueResultSuccess), set_result
+
+        node = engine.node_manager.get_node_by_name(node_name)
+        expected = self._order(node)
+        expected.remove("second")
+        expected.insert(expected.index("text"), "second")
+
+        moved = engine.handle_request(
+            MoveElementOnNodeRequest(element_name="second", to_index=expected.index("second"), node_name=node_name)
+        )
+
+        assert isinstance(moved, MoveElementOnNodeResultSuccess), moved
+        assert moved.element_order == expected
+        assert self._order(node) == expected
+        assert node.get_parameter_value("first") == "kept"
+        connections = engine.handle_request(ListConnectionsForNodeRequest(node_name=node_name))
+        assert isinstance(connections, ListConnectionsForNodeResultSuccess)
+        assert [connection.target_parameter_name for connection in connections.incoming_connections] == ["second"]
+
+    @pytest.mark.parametrize(
+        ("element_name", "offset_from_end"),
+        [("missing", -1), ("text", 0)],
+    )
+    def test_an_unknown_element_or_out_of_range_position_fails(
+        self, engine: Engine, library_name: str, element_name: str, offset_from_end: int
+    ) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        node = engine.node_manager.get_node_by_name(node_name)
+        to_index = len(self._order(node)) + offset_from_end
+
+        moved = engine.handle_request(
+            MoveElementOnNodeRequest(element_name=element_name, to_index=to_index, node_name=node_name)
+        )
+
+        assert isinstance(moved, MoveElementOnNodeResultFailure)
+
+    def test_a_negative_position_fails(self, engine: Engine, library_name: str) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+
+        moved = engine.handle_request(MoveElementOnNodeRequest(element_name="text", to_index=-1, node_name=node_name))
+
+        assert isinstance(moved, MoveElementOnNodeResultFailure)
+
+    def test_moved_order_survives_a_round_trip(self, engine: Engine, library_name: str) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        self._add_parameter(engine, node_name, "first")
+        self._add_parameter(engine, node_name, "second")
+        engine.handle_request(MoveElementOnNodeRequest(element_name="second", to_index=0, node_name=node_name))
+        engine.handle_request(MoveElementOnNodeRequest(element_name="first", to_index=1, node_name=node_name))
+        saved_order = self._order(engine.node_manager.get_node_by_name(node_name))
+
+        new_node = _round_trip(engine, node_name)
+
+        assert saved_order[:2] == ["second", "first"]
+        assert self._order(new_node) == saved_order
+
+    def test_moved_group_order_survives_a_round_trip(self, engine: Engine, library_name: str) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        grouped = engine.handle_request(AddParameterGroupToNodeRequest(group_name="grp", node_name=node_name))
+        assert isinstance(grouped, AddParameterGroupToNodeResultSuccess), grouped
+        self._add_parameter(engine, node_name, "first")
+        node = engine.node_manager.get_node_by_name(node_name)
+        last = len(self._order(node)) - 1
+        engine.handle_request(MoveElementOnNodeRequest(element_name="grp", to_index=last, node_name=node_name))
+        saved_order = self._order(node)
+
+        new_node = _round_trip(engine, node_name)
+
+        assert saved_order[-2:] == ["first", "grp"]
+        assert self._order(new_node) == saved_order
+
+    def test_order_survives_when_the_reference_lacks_a_metadata_parameter(
+        self, engine: Engine, library_name: str
+    ) -> None:
+        node_name = _create_metadata_driven_node(engine, library_name, "N1", "dyn_a", "dyn_b")
+        self._add_parameter(engine, node_name, "first")
+        engine.handle_request(MoveElementOnNodeRequest(element_name="dyn_b", to_index=0, node_name=node_name))
+        engine.handle_request(MoveElementOnNodeRequest(element_name="first", to_index=1, node_name=node_name))
+        saved_order = self._order(engine.node_manager.get_node_by_name(node_name))
+
+        new_node = _round_trip(engine, node_name)
+
+        assert saved_order[:2] == ["dyn_b", "first"]
+        assert self._order(new_node) == saved_order
+
+    def test_saved_moves_name_no_node(self, engine: Engine, library_name: str) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        self._add_parameter(engine, node_name, "first")
+        engine.handle_request(MoveElementOnNodeRequest(element_name="first", to_index=0, node_name=node_name))
+
+        serialize_result, _ = _serialize(engine, node_name)
+
+        moves = [
+            command
+            for command in serialize_result.serialized_node_commands.element_modification_commands
+            if isinstance(command, MoveElementOnNodeRequest)
+        ]
+        assert [(move.element_name, move.to_index, move.node_name) for move in moves] == [("first", 0, None)]
+
+    def test_an_element_inside_a_group_fails(self, engine: Engine, library_name: str) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        engine.handle_request(AddParameterGroupToNodeRequest(group_name="grp", node_name=node_name))
+        added = engine.handle_request(
+            AddParameterToNodeRequest(
+                node_name=node_name, parameter_name="inner", type="str", tooltip="inner", parent_element_name="grp"
+            )
+        )
+        assert isinstance(added, AddParameterToNodeResultSuccess), added
+
+        moved = engine.handle_request(MoveElementOnNodeRequest(element_name="inner", to_index=0, node_name=node_name))
+
+        assert isinstance(moved, MoveElementOnNodeResultFailure)
+
+    def test_a_locked_node_fails(self, engine: Engine, library_name: str) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        engine.handle_request(SetLockNodeStateRequest(node_name=node_name, lock=True))
+
+        moved = engine.handle_request(MoveElementOnNodeRequest(element_name="text", to_index=0, node_name=node_name))
+
+        assert isinstance(moved, MoveElementOnNodeResultFailure)
+
+    def test_unmoved_node_saves_no_moves(self, engine: Engine, library_name: str) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        self._add_parameter(engine, node_name, "first")
+
+        serialize_result, _ = _serialize(engine, node_name)
+
+        commands = serialize_result.serialized_node_commands.element_modification_commands
+        assert not any(isinstance(command, MoveElementOnNodeRequest) for command in commands)
 
 
 class TestLockState:

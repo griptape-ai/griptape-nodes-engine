@@ -25,6 +25,7 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     AddParameterToNodeRequest,
     AlterParameterDetailsRequest,
     AlterParameterGroupDetailsRequest,
+    MoveElementOnNodeRequest,
 )
 from griptape_nodes.serialization.values import JsonValue, encode_value
 
@@ -46,6 +47,7 @@ ALLOWED_ELEMENT_MODIFICATION_COMMAND_TYPES: frozenset[type] = frozenset(
         AlterParameterDetailsRequest,
         AddParameterGroupToNodeRequest,
         AlterParameterGroupDetailsRequest,
+        MoveElementOnNodeRequest,
     }
 )
 

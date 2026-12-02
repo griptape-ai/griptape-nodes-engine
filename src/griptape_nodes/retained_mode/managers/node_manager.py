@@ -249,6 +249,9 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     MigrateParameterRequest,
     MigrateParameterResultFailure,
     MigrateParameterResultSuccess,
+    MoveElementOnNodeRequest,
+    MoveElementOnNodeResultFailure,
+    MoveElementOnNodeResultSuccess,
     ParameterAndMode,
     RemoveParameterFromNodeRequest,
     RemoveParameterFromNodeResultFailure,
@@ -5019,6 +5022,13 @@ class NodeManager(EngineScoped):
                     alter_group_request = AlterParameterGroupDetailsRequest(**diff)
                     element_modification_commands.append(alter_group_request)
 
+        if isinstance(node, ErrorProxyNode):
+            element_modification_commands.extend(node.get_recorded_initialization_requests(MoveElementOnNodeRequest))
+        elif reference_node is not None:
+            element_modification_commands.extend(
+                NodeManager._element_order_commands(node, reference_node, omitted_parameter_names)
+            )
+
         element_modification_commands = [
             NodeManager._with_encodable_default(command, node_name) for command in element_modification_commands
         ]
@@ -5180,6 +5190,7 @@ class NodeManager(EngineScoped):
                         AddParameterToNodeRequest,
                         AddParameterGroupToNodeRequest,
                         AlterParameterGroupDetailsRequest,
+                        MoveElementOnNodeRequest,
                     ),
                 ):
                     element_command.node_name = node_name
@@ -5711,6 +5722,63 @@ class NodeManager(EngineScoped):
         else:
             return vars(parameter)
         return diff
+
+    @staticmethod
+    def _element_order_commands(
+        node: BaseNode, reference_node: BaseNode, omitted_parameter_names: set[str]
+    ) -> list[MoveElementOnNodeRequest]:
+        """The moves that restore ``node``'s top-level element order after its add commands replay.
+
+        Replaying creates the node with its class's elements, then appends the added groups and
+        then the added parameters. Returns no moves when that already gives the saved order. When
+        some element's replay position can't be known, returns a move for every element.
+
+        The moves carry no node name: a saved workflow replays them inside the node's context, and
+        its node may load under another name.
+        """
+        saved_order = [
+            child.name for child in node.root_ui_element.children if child.name not in omitted_parameter_names
+        ]
+        class_order = [child.name for child in reference_node.root_ui_element.children]
+        # A class element the node no longer has would still come back on replay, so the indices
+        # below would not line up. Leave such a node in replay order.
+        if not set(class_order).issubset(saved_order):
+            return []
+
+        added_groups = []
+        added_parameters = []
+        # Elements the reference lacks but replay doesn't append, such as parameters ``__init__``
+        # derives from metadata the reference isn't given. Where they land is unknown.
+        unplaced = []
+        for name in saved_order:
+            if name in class_order:
+                continue
+            element = node.root_ui_element.find_element_by_name(name)
+            if isinstance(element, ParameterGroup) and element.user_defined:
+                added_groups.append(name)
+            elif isinstance(element, Parameter) and (
+                element.user_defined or name in node.parameters_added_after_construction
+            ):
+                added_parameters.append(name)
+            else:
+                unplaced.append(name)
+
+        if unplaced:
+            # Placing every element in turn gives the saved order whatever order replay produced.
+            return [
+                MoveElementOnNodeRequest(element_name=name, to_index=index, initial_setup=True)
+                for index, name in enumerate(saved_order)
+            ]
+
+        replay_order = [*class_order, *added_groups, *added_parameters]
+        moves = []
+        for index, name in enumerate(saved_order):
+            if replay_order[index] == name:
+                continue
+            replay_order.remove(name)
+            replay_order.insert(index, name)
+            moves.append(MoveElementOnNodeRequest(element_name=name, to_index=index, initial_setup=True))
+        return moves
 
     @staticmethod
     def _manage_alter_group_details(group: ParameterGroup, base_node_obj: BaseNode) -> dict:
@@ -6931,6 +6999,69 @@ class NodeManager(EngineScoped):
 
         return ReorderParameterListItemResultSuccess(
             result_details=f"Successfully reordered item in ParameterList '{request.parameter_list_name}' on Node '{node_name}' from index {request.from_index} to {request.to_index}."
+        )
+
+    @handles(MoveElementOnNodeRequest)
+    def on_move_element_on_node_request(  # noqa: PLR0911
+        self, request: MoveElementOnNodeRequest, workflow: WorkflowRuntime
+    ) -> ResultPayload:
+        """Move a top-level parameter or group to a new position on its node, keeping connections and values."""
+        node_name = request.node_name
+        if node_name is None:
+            if not workflow.context.has_current_node():
+                details = f"Attempted to move '{request.element_name}' in the Current Context. Failed because the Current Context was empty."
+                return MoveElementOnNodeResultFailure(result_details=details)
+            node = workflow.context.get_current_node()
+            node_name = node.name
+        else:
+            try:
+                node = self.get_node_by_name_in(workflow, node_name)
+            except ValueError as err:
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node could not be found. Error: {err}"
+                return MoveElementOnNodeResultFailure(result_details=details)
+
+        if node.lock:
+            details = (
+                f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node is locked."
+            )
+            return MoveElementOnNodeResultFailure(result_details=details)
+
+        # A placeholder lacks the original node's elements, so a saved move is kept for when its library loads.
+        if isinstance(node, ErrorProxyNode):
+            if not request.initial_setup:
+                details = f"Attempted to move '{request.element_name}' on placeholder node '{node_name}'. Failed because a placeholder preserves your workflow structure but doesn't allow modifications."
+                return MoveElementOnNodeResultFailure(result_details=details)
+            # Recorded without its node name, which a saved workflow would otherwise pin.
+            node.record_initialization_request(dataclasses.replace(request, node_name=None))
+            details = f"Move of '{request.element_name}' recorded for ErrorProxyNode '{node_name}'. Original node '{node.original_node_type}' had loading errors - preserving the order for when dependency '{node.original_library_name}' is resolved."
+            return MoveElementOnNodeResultSuccess(
+                element_order=[child.name for child in node.root_ui_element.children],
+                result_details=ResultDetails(message=details, level=logging.DEBUG),
+            )
+
+        element = node.root_ui_element.find_element_by_name(request.element_name)
+        if element is None:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node has no parameter or group with that name."
+            return MoveElementOnNodeResultFailure(result_details=details)
+
+        top_level = node.root_ui_element.children
+        if element not in top_level:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is inside a group or list, and only top-level parameters and groups can be moved."
+            return MoveElementOnNodeResultFailure(result_details=details)
+
+        if request.to_index < 0 or request.to_index >= len(top_level):
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {request.to_index}. Failed because the position is out of range (the node has {len(top_level)} top-level elements)."
+            return MoveElementOnNodeResultFailure(result_details=details)
+
+        # Moved in place rather than through BaseNode.reorder_elements, which removes and re-adds
+        # every element and so sends the editor a remove and an add event for each.
+        top_level.remove(element)
+        top_level.insert(request.to_index, element)
+        element_order = [child.name for child in top_level]
+
+        return MoveElementOnNodeResultSuccess(
+            element_order=element_order,
+            result_details=f"Successfully moved '{request.element_name}' on Node '{node_name}' to position {request.to_index}.",
         )
 
     @handles(UnresolveNodeRequest)
