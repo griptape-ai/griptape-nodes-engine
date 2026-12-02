@@ -1,5 +1,4 @@
-- The chat sidebar's Griptape Cloud provider starts on `claude-haiku-5-5` instead of
-  `claude-sonnet-5`, including a sidebar left on `claude-sonnet-5`. Any other model you picked
-  stays picked, and from now on a model you pick, even the current default, is kept when the
-  default changes. Switching back to the default also no longer reverts to your earlier pick
-  on restart.
+- The Griptape Cloud chat provider's default model is `claude-haiku-5-5` instead of `claude-sonnet-5`:
+  the `default_model` `ListAgentModelsRequest` reports for it, and the model a run uses when none is
+  chosen. A chosen model, even one equal to the current default, is now stored and kept when the
+  default changes, and switching back to the default no longer reverts on restart.
