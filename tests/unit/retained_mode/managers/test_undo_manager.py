@@ -39,6 +39,7 @@ from griptape_nodes.retained_mode.events.node_events import (
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.events.parameter_events import (
+    AddParameterToNodeRequest,
     AlterParameterDetailsRequest,
     MoveElementToPositionRequest,
     SetParameterValueRequest,
@@ -331,28 +332,37 @@ class TestUndoAndRedo:
 
     def test_a_move_undoes_as_its_own_step(self, engine: Engine, workflow: WorkflowRuntime) -> None:
         _add(engine, workflow, "a")
-        node = _node(workflow, "a")
-        assert node is not None
-        original_order = [element.name for element in node.root_ui_element.children]
-        moved = _ok(
-            engine, workflow, MoveElementToPositionRequest(node_name="a", element_name="volume", position=0), "move"
-        )
+        for parameter_name in ("p1", "p2", "p3"):
+            _ok(
+                engine,
+                workflow,
+                AddParameterToNodeRequest(
+                    node_name="a",
+                    parameter_name=parameter_name,
+                    type="str",
+                    default_value="",
+                    tooltip=parameter_name,
+                    is_user_defined=True,
+                ),
+            )
+        _ok(engine, workflow, MoveElementToPositionRequest(node_name="a", element_name="p3", position=0), "move")
         _set(engine, workflow, "a", "first", group="type")
 
-        _undo(engine, workflow)
-        node = _node(workflow, "a")
-        assert node is not None
-        assert [element.name for element in node.root_ui_element.children] == moved.element_names
+        def added_order() -> list[str]:
+            node = _node(workflow, "a")
+            assert node is not None
+            return [element.name for element in node.root_ui_element.children if element.name.startswith("p")]
+
+        assert added_order() == ["p3", "p1", "p2"]
 
         _undo(engine, workflow)
-        node = _node(workflow, "a")
-        assert node is not None
-        assert [element.name for element in node.root_ui_element.children] == original_order
+        assert added_order() == ["p3", "p1", "p2"]
+
+        _undo(engine, workflow)
+        assert added_order() == ["p1", "p2", "p3"]
 
         _redo(engine, workflow)
-        node = _node(workflow, "a")
-        assert node is not None
-        assert [element.name for element in node.root_ui_element.children] == moved.element_names
+        assert added_order() == ["p3", "p1", "p2"]
 
     def test_requests_in_one_group_undo_as_one_step(self, engine: Engine, workflow: WorkflowRuntime) -> None:
         _add(engine, workflow, "a")
