@@ -120,6 +120,14 @@ class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGen
 
     def _composite_onto_white(self, image: oiio.ImageBuf) -> oiio.ImageBuf:
         working = self._checked(image.copy(oiio.FLOAT), "prepare alpha precision for")
+        # Lanczos can ring past the opacity range. Leave HDR colour intact until compositing.
+        alpha = working.spec().alpha_channel
+        alpha_roi = working.roi
+        alpha_roi.chbegin = alpha
+        alpha_roi.chend = alpha + 1
+        if not oiio.ImageBufAlgo.clamp(working, working, 0.0, 1.0, roi=alpha_roi):
+            msg = f"Attempted to limit opacity for JPEG preview of '{self.source_file_location}'. Failed due to {working.geterror()}."
+            raise OSError(msg)
         associated = self._checked(oiio.ImageBufAlgo.premult(working), "premultiply")
         white = oiio.ImageBuf(associated.spec())
         if not oiio.ImageBufAlgo.fill(white, (1.0, 1.0, 1.0, 1.0)):
