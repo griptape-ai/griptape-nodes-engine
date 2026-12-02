@@ -127,7 +127,8 @@ OpenEXR, Radiance HDR and DPX when the corresponding readers are installed. With
 rounded previews still use Pillow.
 
 OpenImageIO preserves source transparency in PNG and WebP rounded previews and retains 16-bit
-precision from 16-bit sources when writing PNG. JPEG previews composite onto white. The preview
+precision from 16-bit sources when writing PNG. An OpenEXR file containing only an alpha channel
+renders as black with the file's transparency. JPEG previews composite onto white. The preview
 generator name, settings and cache behaviour stay the same. Cached previews keep their existing
 appearance until they are regenerated.
 

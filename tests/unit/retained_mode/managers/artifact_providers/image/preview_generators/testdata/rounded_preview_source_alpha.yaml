@@ -11,6 +11,20 @@ images:
         colours: [[1, 0, 0, 1], [1, 0, 0, 0.5019607843137255], [1, 0, 0, 0]]
     variants:
       - {id: png8, format: png, sample_type: uint8}
+  - id: alpha_only_matte
+    source:
+      dimensions: {width: 64, height: 32}
+      channels: [A]
+      pixels: {pattern: solid, colour: [0.25]}
+    variants:
+      - id: exr_half
+        format: exr
+        sample_type: float16
+        expect:
+          channels: [A]
+          pixels:
+            checks:
+              - {kind: sample, position: {x: 32, y: 16}, colour: [0.25], max_absolute_error: 1.e-6}
 cases:
   - id: interior_alpha
     operation: generate_rounded_preview
@@ -67,3 +81,18 @@ cases:
               # The input stores 0.5 white associated with 0.5 alpha.
               - &associated_interior {kind: sample, position: {x: 3, y: 8}, colour: [1, 1, 1, 0.5019607843137255], max_absolute_error: 1.e-6}
               - {<<: *associated_interior, position: {x: 0, y: 0}, colour: [1, 1, 1, 0]}
+  - id: alpha_only_exr_uses_black_rgb
+    operation: generate_rounded_preview
+    source: alpha_only_matte
+    variant: exr_half
+    parameters: {corner_radius_percent: 10}
+    outputs:
+      - format: png
+        expect:
+          dimensions: {width: 64, height: 32}
+          channels: *rgba
+          pixels:
+            checks:
+              # The interior matte quantises from 0.25 to 64/255.
+              - {kind: sample, position: {x: 32, y: 16}, colour: [0, 0, 0, 0.25098039215686274], max_absolute_error: 1.e-6}
+              - {kind: sample, position: {x: 0, y: 0}, colour: [0, 0, 0, 0], max_absolute_error: 1.e-6}

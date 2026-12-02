@@ -80,8 +80,13 @@ class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGen
 
     def _to_rgba(self, image: oiio.ImageBuf) -> oiio.ImageBuf:
         spec = image.spec()
-        colour_channels = [channel for channel in range(spec.nchannels) if channel != spec.alpha_channel]
-        if len(colour_channels) < len(RGB_CHANNEL_NAMES):
+        colour_channels: list[int | float] = [
+            channel for channel in range(spec.nchannels) if channel != spec.alpha_channel
+        ]
+        if not colour_channels:
+            # OpenImageIO uses float channel entries as constant samples.
+            colour_channels = [0.0] * len(RGB_CHANNEL_NAMES)
+        elif len(colour_channels) < len(RGB_CHANNEL_NAMES):
             colour_channels = colour_channels[:1] * len(RGB_CHANNEL_NAMES)
         alpha: int | float = 1.0
         if spec.alpha_channel >= 0:
