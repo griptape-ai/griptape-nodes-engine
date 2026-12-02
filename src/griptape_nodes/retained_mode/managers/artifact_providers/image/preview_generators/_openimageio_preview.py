@@ -97,23 +97,25 @@ class OpenImageIOPreview:
             msg = f"Attempted to load image '{self.source_file_location}'. Failed due to {reason}."
             raise OSError(msg)
 
-        self._normalize_alpha_channel(image)
+        self._normalize_decoded_alpha(image)
         return image
 
-    def _normalize_alpha_channel(self, image: oiio.ImageBuf) -> None:
+    def _normalize_decoded_alpha(self, image: oiio.ImageBuf) -> None:
+        """Correct reader-specific alpha metadata before filtering and export."""
         spec = image.specmod()
-        if -1 <= spec.alpha_channel < spec.nchannels:
-            return
+        source_format = image.nativespec().get_string_attribute("oiio:SourceFileFormat")
+        if not -1 <= spec.alpha_channel < spec.nchannels:
+            spec.alpha_channel = -1
+            if source_format == "gif" and spec.channelnames.count("A") == 1:
+                # The palette reader can report an out-of-range alpha index for straight RGBA.
+                spec.alpha_channel = spec.channelnames.index("A")
+                spec.attribute("oiio:UnassociatedAlpha", 1)
 
-        spec.alpha_channel = -1
-        if image.nativespec().get_string_attribute("oiio:SourceFileFormat") != "gif":
+        if spec.alpha_channel < 0 or spec.get_int_attribute("oiio:UnassociatedAlpha", -1) != -1:
             return
-        if spec.channelnames.count("A") != 1:
-            return
-
-        # The GIF reader can report an out-of-range alpha index. It supplies straight RGBA from the palette.
-        spec.alpha_channel = spec.channelnames.index("A")
-        spec.attribute("oiio:UnassociatedAlpha", 1)
+        if source_format == "bmp":
+            # The BMP reader copies straight samples without tagging their association.
+            spec.attribute("oiio:UnassociatedAlpha", 1)
 
     def _output_pixel_format(self, image: oiio.ImageBuf) -> oiio.BASETYPE:
         if self.preview_format == "png" and image.nativespec().format == oiio.UINT16:

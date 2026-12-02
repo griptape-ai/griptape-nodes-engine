@@ -115,6 +115,10 @@ according to the source channels. Scene-linear sources such as EXR and HDR are c
 sRGB using the built-in colour configuration. Unsupported colour spaces, such as camera-log
 DPX, retain their pixel values and produce a warning. Original files are unchanged.
 
+OpenImageIO standard thumbnails and rounded previews keep the source colours of transparent BMP
+images. PNG and WebP keep the transparency. Standard JPEG thumbnails drop it, and rounded JPEG
+previews composite onto white.
+
 ### Rounded Image Preview Generation
 
 The built-in `Image` provider uses OpenImageIO for rounded previews when it is installed.
