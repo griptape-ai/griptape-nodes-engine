@@ -7,7 +7,7 @@ import pytest
 
 from griptape_nodes.common import macro_parser, sequences
 from griptape_nodes.files import file as file_mod
-from griptape_nodes.files import file_sequence
+from griptape_nodes.files import file_sequence, workflow_requests
 from griptape_nodes.retained_mode.events import os_events, project_events
 
 HANDLE_REQUEST_PATH = "griptape_nodes.retained_mode.griptape_nodes.GriptapeNodes.handle_request"
@@ -97,6 +97,19 @@ class TestFileSequenceEntry:
         assert isinstance(f._file_path, str)
         assert "0005" in f._file_path
 
+    def test_entry_formats_number_after_hyphen_delimiter(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        resolved = tmp_path / "PF0044-####.exr"
+        macro_path = project_events.MacroPath(macro_parser.ParsedMacro("{outputs}/frames/PF0044-####.exr"), {})
+        seq = file_sequence.FileSequence(macro_path)
+        handle_request = mock.create_autospec(
+            workflow_requests.handle_request_in, return_value=self._path_success(resolved)
+        )
+        monkeypatch.setattr(workflow_requests, "handle_request_in", handle_request)
+        f = seq.entry(1)
+        assert f._file_path == str(tmp_path / "PF0044-0001.exr")
+
     def test_entry_resolves_macro_with_stored_variables(self, tmp_path: pathlib.Path) -> None:
         locked_index = 7
         resolved = tmp_path / "frame_####.exr"
@@ -142,6 +155,9 @@ class TestStripSequenceToken:
 
     def test_dot_separator_stripped(self) -> None:
         assert file_sequence.strip_sequence_token("render.####") == "render"
+
+    def test_hyphen_delimiter_stripped(self) -> None:
+        assert file_sequence.strip_sequence_token("PF0044-####") == "PF0044"
 
     def test_multiple_tokens_raise(self) -> None:
         with pytest.raises(file_sequence.FileSequenceError):
@@ -193,6 +209,38 @@ class TestFileSequenceDestination:
             entry_dest = dest.entry(42)
         assert isinstance(entry_dest._file._file_path, str)
         assert "0042" in entry_dest._file._file_path
+
+    def test_entry_destination_keeps_text_after_token(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        resolved = tmp_path / "render_####_beauty.exr"
+        path_success = project_events.GetPathForMacroResultSuccess(
+            result_details="OK",
+            resolved_path=resolved,
+            absolute_path=resolved,
+        )
+        macro_path = project_events.MacroPath(macro_parser.ParsedMacro("{outputs}/frames/render_####_beauty.exr"), {})
+        dest = file_sequence.FileSequenceDestination(macro_path)
+        handle_request = mock.create_autospec(workflow_requests.handle_request_in, return_value=path_success)
+        monkeypatch.setattr(workflow_requests, "handle_request_in", handle_request)
+        entry_dest = dest.entry(1)
+        assert entry_dest._file._file_path == str(tmp_path / "render_0001_beauty.exr")
+
+    def test_entry_destination_formats_number_after_hyphen_delimiter(
+        self, tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        resolved = tmp_path / "PF0044-####.exr"
+        path_success = project_events.GetPathForMacroResultSuccess(
+            result_details="OK",
+            resolved_path=resolved,
+            absolute_path=resolved,
+        )
+        macro_path = project_events.MacroPath(macro_parser.ParsedMacro("{outputs}/frames/PF0044-####.exr"), {})
+        dest = file_sequence.FileSequenceDestination(macro_path)
+        handle_request = mock.create_autospec(workflow_requests.handle_request_in, return_value=path_success)
+        monkeypatch.setattr(workflow_requests, "handle_request_in", handle_request)
+        entry_dest = dest.entry(1)
+        assert entry_dest._file._file_path == str(tmp_path / "PF0044-0001.exr")
 
     def test_entry_resolves_macro_only_once_across_multiple_calls(self, tmp_path: pathlib.Path) -> None:
         resolved = tmp_path / "frame_####.exr"

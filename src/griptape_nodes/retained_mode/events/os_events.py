@@ -461,8 +461,10 @@ class ScanSequencesResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
     - `directory_had_matching_files=False` → wrong path / wrong pattern /
       empty directory: nothing on disk matched the basename + extension.
     - `directory_had_matching_files=True`, `has_entries=False` → right path,
-      but either the padding didn't line up with the pattern's token, or
-      the active range (`start_number`/`end_number`) clipped everything out.
+      but either the padding, basename or extension didn't match the
+      pattern (e.g. a directory holding only `shot.0001.proxy.exr` for
+      `shot.####.exr`), or the active range (`start_number`/`end_number`)
+      clipped everything out.
       `discovered_first`/`discovered_last` give the on-disk range so callers
       can show "asked for 90..100 but disk has 1..7."
 
