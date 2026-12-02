@@ -88,9 +88,8 @@ in the original file.
 
 ### Generator-level format support
 
-With the OpenImageIO backend, node library authors using `ThumbnailGenerator` directly can use
-source extensions from an
-explicit image-plugin allowlist, filtered for installed OpenImageIO input plugins. This includes
+Node library authors using `OpenImageIOThumbnailGenerator` directly can use source extensions
+from an explicit image-plugin allowlist, filtered for installed OpenImageIO input plugins. This includes
 formats such as OpenEXR, Radiance HDR and DPX when their readers are installed.
 
 The built-in Image provider and engine preview requests still accept PNG, JPEG, GIF, BMP,
