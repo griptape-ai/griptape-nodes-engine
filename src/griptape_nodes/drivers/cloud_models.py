@@ -40,6 +40,7 @@ _CLAUDE_ARGS = {"stream": True, "structured_output_strategy": "tool", "max_token
 _DEEPSEEK_R1_ARGS = {"stream": False, "structured_output_strategy": "tool", "top_p": None}
 _DEEPSEEK_V3_ARGS = {"stream": True, "structured_output_strategy": "tool"}
 _LLAMA_ARGS = {"stream": True, "structured_output_strategy": "tool"}
+_ERGO_ARGS = {"stream": True, "structured_output_strategy": "tool", "max_tokens": 64000}
 _GEMINI_ARGS = {"stream": True}
 _OPENAI_ARGS = {"stream": True}
 
@@ -409,6 +410,17 @@ MODEL_CHOICES_ARGS = [
     },
     # Other
     {
+        "name": "ergo-1-0",
+        "icon": "logos/aws.svg",
+        "args": _ERGO_ARGS,
+        "vision": False,
+        "key": "gtc_ergo_1_0",
+        "provider": "amazon",
+        "display_name": "Amazon Ergo 1.0",
+        "family": "Ergo",
+        "key_support": KeySupport.REQUIRES_GRIPTAPE_KEY,
+    },
+    {
         "name": "deepseek-v3",
         "icon": "logos/deepseek.svg",
         "args": _DEEPSEEK_V3_ARGS,
@@ -505,9 +517,9 @@ one case. A ``None`` in a preset means "don't send this field" — today only
 filtered out too. (The o-series also rejects ``top_p``, but its preset simply
 never sets it; see :data:`O_SERIES_MODELS`.)
 
-Resolves to the Claude models today, since they are the only entries whose
-presets carry a ``ModelSettings`` key. Every other catalog model has no preset
-setting to apply and keeps the provider default.
+Resolves to the Claude models and ``ergo-1-0`` today, since they are the only
+entries whose presets carry a ``ModelSettings`` key. Every other catalog model
+has no preset setting to apply and keeps the provider default.
 """
 
 
@@ -738,6 +750,7 @@ _VENDOR_PROVIDER_DISPLAY_NAMES: dict[str, str] = {
     "openai": "OpenAI",
     "deepseek": "DeepSeek",
     "meta": "Meta",
+    "amazon": "Amazon",
 }
 
 # The catalog provider a `custom` connection's models resolve under. `custom` stays
