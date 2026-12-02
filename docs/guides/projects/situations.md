@@ -247,15 +247,15 @@ Anything you set here applies only to the node it is connected to. To change whe
 
 A situation's macro can include facts about the image or video being saved. Add a `media.` variable and the engine reads the value from the file as it saves. Nodes need no changes, and it works in every situation.
 
-| Variable              | What it holds                                 | Filled in for |
-| --------------------- | --------------------------------------------- | ------------- |
-| `{media.width}`       | Width in pixels                               | Images, video |
-| `{media.height}`      | Height in pixels                              | Images, video |
-| `{media.fps}`         | Frames per second, such as `24` or `23.976`   | Video         |
-| `{media.duration}`    | Length in seconds                             | Video         |
-| `{media.codec}`       | Codec name, such as `h264`                    | Video         |
-| `{media.channels}`    | Number of color channels, such as `3` for RGB | Images        |
-| `{media.color_space}` | Color space, such as `RGB` or `RGBA`          | Images        |
+| Variable              | What it holds                                                                                                                                                                                                         | Filled in for |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `{media.width}`       | Width in pixels                                                                                                                                                                                                       | Images, video |
+| `{media.height}`      | Height in pixels                                                                                                                                                                                                      | Images, video |
+| `{media.fps}`         | Frames per second, such as `24` or `23.976`                                                                                                                                                                           | Video         |
+| `{media.duration}`    | Length in seconds                                                                                                                                                                                                     | Video         |
+| `{media.codec}`       | Codec name, such as `h264`                                                                                                                                                                                            | Video         |
+| `{media.channels}`    | Number of color channels, such as `3` for RGB                                                                                                                                                                         | Images        |
+| `{media.color_space}` | Pillow image mode (`RGB` or `RGBA`, for example) or the OpenImageIO reader's color-space label (`srgb_rec709_scene` for some JPEGs, `lin_rec709_scene` for some EXRs, or `Unknown` when the reader supplies no label) | Images        |
 
 For example, this macro saves a 1920x1080 image as `render_1920x1080.png`:
 
@@ -274,9 +274,7 @@ It saves `render_1920x1080.png`, `render_1920x1080_24fps.mp4`, and `render.txt`.
 Things to know:
 
 - The values come from the file's contents, not its name. If a node saves a PNG under a `.jpg` name, the PNG's size is used.
-- With OpenImageIO, `{media.color_space}` uses the reader's colour-space tag, such as
-    `srgb_rec709_scene`, or `Unknown` when the tag is absent. Pillow reports image modes such as
-    `RGB` and `RGBA`. The engine must recognise the file format before filling in these variables.
+- The engine must recognise the file format before filling in these variables.
 - The project page shows a warning for a `media.` name that isn't in the table. The project still loads, and the misspelled variable has no value.
 - `ListMediaVariablesRequest` returns every `media.` name this engine version fills in, each with a short description, for tools that offer the names in a situation's file path template.
 - Nodes can't supply their own `media.` values. The prefix is reserved for what the engine reads from the file.
