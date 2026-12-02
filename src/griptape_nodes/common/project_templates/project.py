@@ -592,7 +592,7 @@ class ProjectTemplate(BaseModel):
 
         # Provenance settings merge as one block, like a situation's policy:
         # - no `provenance` key: keep the parent's block
-        # - `provenance: null`: drop the parent's block, so nothing is recorded
+        # - `provenance: null`: drop the parent's block, so the engine defaults apply
         # - a block: it replaces the parent's whole block, no field-by-field merge
         # A block that fails validation is reported and the parent's block is kept,
         # as for situations and directories.
