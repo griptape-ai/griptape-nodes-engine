@@ -467,6 +467,8 @@ MODEL_CHOICES_ARGS = [
 ]
 
 MODEL_CHOICES: list[str] = [str(model["name"]) for model in MODEL_CHOICES_ARGS]
+# The Griptape Cloud chat model a new chat sidebar provider starts on.
+DEFAULT_CHAT_MODEL = "claude-haiku-5-5"
 VISION_MODEL_CHOICES: list[str] = [str(model["name"]) for model in MODEL_CHOICES_ARGS if model.get("vision")]
 
 
@@ -674,7 +676,7 @@ PROVIDER_CATALOG = ModelCatalogSidebarProperty(
             key_support=KeySupport.REQUIRES_GRIPTAPE_KEY,
             default_base_url=None,
             has_model_list=True,
-            default_model=MODEL_CHOICES[0] if MODEL_CHOICES else "gpt-4o",
+            default_model=DEFAULT_CHAT_MODEL,
         ),
         ProviderID.OLLAMA: SidebarModelProvider(
             display_name="Ollama (local)",

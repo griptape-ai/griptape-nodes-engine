@@ -72,6 +72,7 @@ from griptape_nodes.drivers.cloud_credentials import (
     resolve_cloud_host,
 )
 from griptape_nodes.drivers.cloud_models import (
+    DEFAULT_CHAT_MODEL,
     DEPRECATED_MODELS,
     IMAGE_DEPRECATED_MODELS,
     IMAGE_MODEL_CHOICES,
@@ -719,7 +720,7 @@ class AgentManager(EngineScoped):
         for p in self._providers:
             if p.name == _PROTECTED_PROVIDER_NAME:
                 return p
-        default_model = MODEL_CHOICES[0] if MODEL_CHOICES else "gpt-4o"
+        default_model = DEFAULT_CHAT_MODEL
         return ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=default_model)
 
     def _update_provider_denial_message(self, existing: ProviderConfig, pd: UpdateProviderPayload) -> str | None:
@@ -1674,7 +1675,7 @@ class AgentManager(EngineScoped):
             return CreateAgentProviderResultFailure(
                 result_details=f"Attempted to create provider. Failed because a provider named '{name}' already exists."
             )
-        model = pd.model or (MODEL_CHOICES[0] if MODEL_CHOICES else "gpt-4o")
+        model = pd.model or DEFAULT_CHAT_MODEL
         denial_message = self.engine.access_manager.chat_model_denial(
             action=CheckpointAction.OFFER_MODEL, connection_id=pd.type, model_name=model
         )
@@ -1773,7 +1774,7 @@ class AgentManager(EngineScoped):
         The griptape_cloud provider is always synthesized — it never needs to appear
         in the config file. Its model override lives in agent.griptape_cloud_model.
         """
-        default_model = MODEL_CHOICES[0] if MODEL_CHOICES else "gpt-4o"
+        default_model = DEFAULT_CHAT_MODEL
         gc_model = str(config_manager.get_config_value("agent.griptape_cloud_model") or default_model)
         gc_provider = ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=gc_model)
 
@@ -1809,7 +1810,7 @@ class AgentManager(EngineScoped):
         type_id = str(legacy.get("id", _PROTECTED_PROVIDER_NAME))
         if type_id == _PROTECTED_PROVIDER_NAME:
             return []
-        default_model = MODEL_CHOICES[0] if MODEL_CHOICES else "gpt-4o"
+        default_model = DEFAULT_CHAT_MODEL
         # agent.model was a sibling key some users set intuitively; fall back to it
         # before the catalog default so the migration preserves their intent.
         model = str(legacy.get("model") or config_manager.get_config_value("agent.model") or default_model)
@@ -1826,16 +1827,18 @@ class AgentManager(EngineScoped):
         """Write chat provider state to config.
 
         The griptape_cloud entry is never written to agent.providers — it is
-        always synthesized on load. Its model override (when changed from default)
-        is stored separately under agent.griptape_cloud_model.
+        always synthesized on load. Its model is stored separately under
+        agent.griptape_cloud_model once it differs from the model that key
+        resolves to, so a choice survives a later change of DEFAULT_CHAT_MODEL
+        and a user who never chose keeps following it.
         """
         user_providers = [p for p in self._providers if p.name != _PROTECTED_PROVIDER_NAME]
         config_manager.set_config_value("agent.providers", [p.model_dump(exclude_none=True) for p in user_providers])
         config_manager.set_config_value("agent.active_provider", self._active_provider_name)
 
         gc = next((p for p in self._providers if p.name == _PROTECTED_PROVIDER_NAME), None)
-        default_model = MODEL_CHOICES[0] if MODEL_CHOICES else "gpt-4o"
-        if gc and gc.model != default_model:
+        stored_model = config_manager.get_config_value("agent.griptape_cloud_model") or DEFAULT_CHAT_MODEL
+        if gc and gc.model != stored_model:
             config_manager.set_config_value("agent.griptape_cloud_model", gc.model)
 
     async def _acquire_mcp_toolsets(self, server_names: list[str]) -> _MCPAttachment:
