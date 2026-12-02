@@ -789,8 +789,9 @@ class MoveElementToPositionRequest(RequestPayload):
     """Move a parameter or group to a new position among the elements beside it on a node.
 
     Use when: User drags a parameter or group to a new place on a node, such as reordering the
-    parameters added to Start Flow. The element keeps its connections and value, and a saved
-    workflow keeps the new order. It stays in the group it is in; the position counts the elements
+    parameters added to Start Flow. The element keeps its connections and value. A saved
+    workflow rebuilds the user-added elements in their current order, as if they had been added in
+    that order, so an added element moved ahead of the node's own elements saves after them. It stays in the group it is in; the position counts the elements
     in that group, or at the top level of the node when it is in none. Elements the editor doesn't
     show, such as `exec_in` and `exec_out`, count too, and the result lists them. Items in a
     ParameterList move with ReorderParameterListItemRequest.
@@ -799,8 +800,6 @@ class MoveElementToPositionRequest(RequestPayload):
         element_name: Name of the parameter or group to move
         position: Index (0-based) the element should end up at among the elements beside it
         node_name: Name of the node containing the element (None for current context)
-        initial_setup: Set when a saved workflow restores the order. An element the node lacks is
-            skipped, and a position past the end means the last place
 
     Results: MoveElementToPositionResultSuccess (with the new order) | MoveElementToPositionResultFailure (node or element not found, element not in a group or at the top level, position out of range)
     """
@@ -808,7 +807,6 @@ class MoveElementToPositionRequest(RequestPayload):
     element_name: str
     position: int
     node_name: str | None = None
-    initial_setup: bool = False
 
 
 @dataclass

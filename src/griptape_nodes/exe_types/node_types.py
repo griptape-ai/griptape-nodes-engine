@@ -397,8 +397,6 @@ class BaseNode(ABC):
     # True when the node reads RESOLVED only because a run passed through it while it was locked,
     # not because it executed. Unlocking such a node unresolves it so the next run executes it.
     resolved_while_locked: bool = False
-    # True once MoveElementToPositionRequest has reordered the node's elements, so a save records the order.
-    element_order_customized: bool = False
     # What each `{...}` template on this node rendered to when it last started running, or None if it
     # has not run in this session. See `validate_before_workflow_run`.
     _templates_at_last_run: dict[str, Any] | None = None

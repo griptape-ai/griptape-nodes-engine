@@ -731,57 +731,41 @@ class TestElementModificationCommands:
             )
             assert isinstance(add_result, AddParameterToNodeResultSuccess), add_result
 
-    def test_a_moved_parameter_keeps_its_place_ahead_of_the_nodes_own_across_a_round_trip(
+    def test_moved_user_parameters_are_saved_as_if_added_in_the_new_order(
         self, engine: Engine, library_name: str
     ) -> None:
         node_name = _create_text_node(engine, library_name, "N1")
-        self._add_user_parameters(engine, node_name, "first", "second")
-        node = engine.object_manager.get_object_by_name(node_name)
-        assert isinstance(node, BaseNode)
-        text_position = [element.name for element in node.root_ui_element.children].index("text")
+        self._add_user_parameters(engine, node_name, "first", "second", "third")
         move_result = engine.handle_request(
-            MoveElementToPositionRequest(node_name=node_name, element_name="second", position=text_position)
+            MoveElementToPositionRequest(node_name=node_name, element_name="third", position=0)
         )
         assert isinstance(move_result, MoveElementToPositionResultSuccess), move_result
-
-        copy = _round_trip(engine, node_name)
-
-        assert [element.name for element in copy.root_ui_element.children] == move_result.element_names
-
-    def test_a_moved_parameter_built_from_metadata_keeps_its_place_across_a_round_trip(
-        self, engine: Engine, library_name: str
-    ) -> None:
-        node_name = _create_metadata_driven_node(engine, library_name, "M1", "d1", "d2")
-        self._add_user_parameters(engine, node_name, "u")
-        move_result = engine.handle_request(
-            MoveElementToPositionRequest(node_name=node_name, element_name="d1", position=0)
-        )
-        assert isinstance(move_result, MoveElementToPositionResultSuccess), move_result
-
-        copy = _round_trip(engine, node_name)
-
-        assert [element.name for element in copy.root_ui_element.children] == move_result.element_names
-
-    def test_saved_moves_name_no_node_so_they_follow_a_renamed_copy(self, engine: Engine, library_name: str) -> None:
-        node_name = _create_text_node(engine, library_name, "N1")
-        self._add_user_parameters(engine, node_name, "first")
-        engine.handle_request(MoveElementToPositionRequest(node_name=node_name, element_name="first", position=0))
-
-        serialize_result, _ = _serialize(engine, node_name)
-
-        commands = serialize_result.serialized_node_commands.element_modification_commands
-        moves = [command for command in commands if isinstance(command, MoveElementToPositionRequest)]
-        assert moves
-        assert {move.node_name for move in moves} == {None}
-
-    def test_a_node_never_reordered_saves_no_moves(self, engine: Engine, library_name: str) -> None:
-        node_name = _create_text_node(engine, library_name, "N1")
-        self._add_user_parameters(engine, node_name, "first")
 
         serialize_result, _ = _serialize(engine, node_name)
 
         commands = serialize_result.serialized_node_commands.element_modification_commands
         assert not [command for command in commands if isinstance(command, MoveElementToPositionRequest)]
+        added = [command.parameter_name for command in commands if isinstance(command, AddParameterToNodeRequest)]
+        assert added == ["third", "first", "second"]
+
+    def test_moved_user_parameters_keep_their_order_across_a_round_trip(
+        self, engine: Engine, library_name: str
+    ) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        self._add_user_parameters(engine, node_name, "first", "second", "third")
+        engine.handle_request(MoveElementToPositionRequest(node_name=node_name, element_name="third", position=0))
+        node = engine.object_manager.get_object_by_name(node_name)
+        assert isinstance(node, BaseNode)
+        original = [
+            element.name for element in node.root_ui_element.children if element.name in {"first", "second", "third"}
+        ]
+
+        copy = _round_trip(engine, node_name)
+
+        copied = [
+            element.name for element in copy.root_ui_element.children if element.name in {"first", "second", "third"}
+        ]
+        assert copied == original == ["third", "first", "second"]
 
 
 class TestLockState:

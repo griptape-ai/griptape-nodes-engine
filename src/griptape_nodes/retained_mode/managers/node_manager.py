@@ -4929,22 +4929,24 @@ class NodeManager(EngineScoped):
         # Parameters left out of the commands below, so their values must be left out too.
         omitted_parameter_names: set[str] = set()
 
-        # Serialize only user-defined ParameterGroups (like parameters)
+        # Groups and parameters replay in the order they are added, so walking the tree in order
+        # gives the copy the same order as an artist who built these elements in that sequence.
+        # A group comes before the elements inside it, so each has its parent when it is added.
         all_groups = node.root_ui_element.find_elements_by_type(ParameterGroup)
-        for group in all_groups:
-            if group.user_defined:
-                add_group_request = AddParameterGroupToNodeRequest(
-                    node_name=node_name,
-                    group_name=group.name,
-                    parent_element_name=group.parent_group_name,
-                    ui_options=group.ui_options or {},
-                    is_user_defined=True,
-                    initial_setup=True,
-                )
-                element_modification_commands.append(add_group_request)
-
-        # Then serialize parameters
-        for parameter in node.parameters:
+        for element in NodeManager._groups_and_parameters_in_order(node.root_ui_element):
+            if isinstance(element, ParameterGroup):
+                if element.user_defined:
+                    add_group_request = AddParameterGroupToNodeRequest(
+                        node_name=node_name,
+                        group_name=element.name,
+                        parent_element_name=element.parent_group_name,
+                        ui_options=element.ui_options or {},
+                        is_user_defined=True,
+                        initial_setup=True,
+                    )
+                    element_modification_commands.append(add_group_request)
+                continue
+            parameter = element
             # Create the parameter, or alter it on the existing node
             if parameter.user_defined:
                 # Always serialize user-defined parameters regardless of node type
@@ -5030,15 +5032,6 @@ class NodeManager(EngineScoped):
                     alter_group_request = AlterParameterGroupDetailsRequest(**diff)
                     element_modification_commands.append(alter_group_request)
 
-        # Replay builds the node's own elements and then appends the rest, so an order a client set
-        # is lost unless the commands restore it once every element exists.
-        if isinstance(node, ErrorProxyNode):
-            element_modification_commands.extend(
-                node.get_recorded_initialization_requests(MoveElementToPositionRequest)
-            )
-        elif node.element_order_customized:
-            element_modification_commands.extend(NodeManager._element_order_commands(node, omitted_parameter_names))
-
         element_modification_commands = [
             NodeManager._with_encodable_default(command, node_name) for command in element_modification_commands
         ]
@@ -5047,23 +5040,14 @@ class NodeManager(EngineScoped):
         )
 
     @staticmethod
-    def _element_order_commands(
-        node: BaseNode, omitted_parameter_names: set[str]
-    ) -> list[MoveElementToPositionRequest]:
-        """Moves that put the top level and each group of ``node`` back in its current order.
-
-        They run with ``initial_setup``, so one naming an element the replayed node lacks is skipped
-        rather than failing the load. They name no node, so they apply to the node being replayed.
-        """
-        order_commands = []
-        containers = [node.root_ui_element, *node.root_ui_element.find_elements_by_type(ParameterGroup)]
-        for container in containers:
-            kept_names = [child.name for child in container.children if child.name not in omitted_parameter_names]
-            for position, element_name in enumerate(kept_names):
-                order_commands.append(
-                    MoveElementToPositionRequest(element_name=element_name, position=position, initial_setup=True)
-                )
-        return order_commands
+    def _groups_and_parameters_in_order(container: BaseNodeElement) -> list[ParameterGroup | Parameter]:
+        """Every group and parameter under ``container``, each group ahead of what it holds."""
+        found: list[ParameterGroup | Parameter] = []
+        for child in container.children:
+            if isinstance(child, (ParameterGroup, Parameter)):
+                found.append(child)
+            found.extend(NodeManager._groups_and_parameters_in_order(child))
+        return found
 
     def check_response(self, response: object, class_to_check: type, attribute_to_retrieve: Any) -> Any:
         """Helper function for remake_duplicates to check whether response is of a particular type before getting an attribute.
@@ -5219,7 +5203,6 @@ class NodeManager(EngineScoped):
                         AddParameterToNodeRequest,
                         AddParameterGroupToNodeRequest,
                         AlterParameterGroupDetailsRequest,
-                        MoveElementToPositionRequest,
                     ),
                 ):
                     element_command.node_name = node_name
@@ -6974,7 +6957,7 @@ class NodeManager(EngineScoped):
         )
 
     @handles(MoveElementToPositionRequest)
-    def on_move_element_to_position_request(  # noqa: C901, PLR0911, PLR0912
+    def on_move_element_to_position_request(  # noqa: C901, PLR0911
         self, request: MoveElementToPositionRequest, workflow: WorkflowRuntime
     ) -> ResultPayload:
         """Move a parameter or group to a new position among the elements beside it."""
@@ -6999,28 +6982,11 @@ class NodeManager(EngineScoped):
             return MoveElementToPositionResultFailure(result_details=details)
 
         if isinstance(node, ErrorProxyNode):
-            if not request.initial_setup:
-                details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node's library '{node.original_library_name}' did not load."
-                return MoveElementToPositionResultFailure(result_details=details)
-            # Keep the move so a save writes it again for when the library loads.
-            node.record_initialization_request(request)
-            details = f"Move of '{request.element_name}' recorded for Node '{node_name}', whose library '{node.original_library_name}' did not load."
-            return MoveElementToPositionResultSuccess(
-                element_names=[],
-                altered_workflow_state=False,
-                result_details=ResultDetails(message=details, level=logging.DEBUG),
-            )
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node's library '{node.original_library_name}' did not load."
+            return MoveElementToPositionResultFailure(result_details=details)
 
         element = node.root_ui_element.find_element_by_name(request.element_name)
         if element is None or element is node.root_ui_element:
-            if request.initial_setup:
-                # A saved order can name an element this version of the node no longer has.
-                details = f"Skipped moving '{request.element_name}' on Node '{node_name}' because the Node has no element with that name."
-                return MoveElementToPositionResultSuccess(
-                    element_names=[],
-                    altered_workflow_state=False,
-                    result_details=ResultDetails(message=details, level=logging.DEBUG),
-                )
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node has no parameter or group with that name."
             return MoveElementToPositionResultFailure(result_details=details)
 
@@ -7029,16 +6995,13 @@ class NodeManager(EngineScoped):
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is an item in the list '{container.name}', so reorder it within the list."
             return MoveElementToPositionResultFailure(result_details=details)
 
-        # Only the top level and groups hold elements in an order the saved workflow can restore.
+        # Only the top level and groups hold elements in an order a saved workflow rebuilds.
         if container is None or (container is not node.root_ui_element and not isinstance(container, ParameterGroup)):
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is part of another parameter, so it can't be moved on its own."
             return MoveElementToPositionResultFailure(result_details=details)
 
         sibling_count = len(container.children)
         position = request.position
-        if request.initial_setup and position >= sibling_count:
-            # Elements the saved order named and this node lacks were skipped, so the last place stands in.
-            position = sibling_count - 1
         if position < 0 or position >= sibling_count:
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {request.position}. Failed because the position is out of range (there are {sibling_count} elements beside it, counting itself)."
             return MoveElementToPositionResultFailure(result_details=details)
@@ -7054,7 +7017,6 @@ class NodeManager(EngineScoped):
             )
 
         container.move_child_to_position(element, position)
-        node.element_order_customized = True
 
         return MoveElementToPositionResultSuccess(
             element_names=[sibling.name for sibling in container.children],

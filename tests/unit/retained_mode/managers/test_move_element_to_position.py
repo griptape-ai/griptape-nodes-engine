@@ -68,13 +68,9 @@ def _add[NodeT: BaseNode](engine: Engine, node: NodeT, flow_name: str) -> NodeT:
     return node
 
 
-def _move(
-    engine: Engine, element_name: str, position: int, node_name: str = "Node", *, initial_setup: bool = False
-) -> ResultPayload:
+def _move(engine: Engine, element_name: str, position: int, node_name: str = "Node") -> ResultPayload:
     return engine.handle_request(
-        MoveElementToPositionRequest(
-            node_name=node_name, element_name=element_name, position=position, initial_setup=initial_setup
-        )
+        MoveElementToPositionRequest(node_name=node_name, element_name=element_name, position=position)
     )
 
 
@@ -251,30 +247,9 @@ class TestRefusedMoves:
         assert [row.name for row in items.get_child_parameters()] == rows
 
 
-class TestRestoringASavedOrder:
-    """A saved workflow restores its order with initial_setup moves, which must never fail the load."""
-
-    def test_an_element_the_node_lacks_is_skipped(self, engine: Engine, flow_name: str) -> None:
-        node = _add(engine, _Node(name="Node"), flow_name)
-
-        result = _move(engine, "gone", 0, initial_setup=True)
-
-        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
-        assert result.altered_workflow_state is False
-        assert _top_level_names(node) == ["a", "b", "c", "settings", "items"]
-
-    def test_a_position_past_the_end_means_the_last_place(self, engine: Engine, flow_name: str) -> None:
-        node = _add(engine, _Node(name="Node"), flow_name)
-
-        result = _move(engine, "a", 9, initial_setup=True)
-
-        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
-        assert _top_level_names(node) == ["b", "c", "settings", "items", "a"]
-
-    def test_a_node_whose_library_did_not_load_keeps_the_move_for_the_next_save(
-        self, engine: Engine, flow_name: str
-    ) -> None:
-        proxy = _add(
+class TestNodeWhoseLibraryDidNotLoad:
+    def test_the_move_is_refused(self, engine: Engine, flow_name: str) -> None:
+        _add(
             engine,
             ErrorProxyNode(
                 name="Node", original_node_type="Missing", original_library_name="Missing Library", failure_reason=""
@@ -282,10 +257,7 @@ class TestRestoringASavedOrder:
             flow_name,
         )
 
-        result = _move(engine, "a", 0, initial_setup=True)
+        result = _move(engine, "a", 0)
 
-        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
-        recorded = proxy.get_recorded_initialization_requests(MoveElementToPositionRequest)
-        assert [request.element_name for request in recorded if isinstance(request, MoveElementToPositionRequest)] == [
-            "a"
-        ]
+        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert "Missing Library" in str(result.result_details)
