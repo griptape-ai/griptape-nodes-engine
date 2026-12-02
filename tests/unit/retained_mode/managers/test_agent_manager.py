@@ -169,10 +169,8 @@ class TestPersistGriptapeCloudModel:
     @pytest.fixture
     def stored(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         values: dict[str, Any] = {}
-        monkeypatch.setattr(agent_manager_module.config_manager, "get_config_value", lambda key: values.get(key))
-        monkeypatch.setattr(
-            agent_manager_module.config_manager, "set_config_value", lambda key, value: values.__setitem__(key, value)
-        )
+        monkeypatch.setattr(agent_manager_module.config_manager, "get_config_value", values.get)
+        monkeypatch.setattr(agent_manager_module.config_manager, "set_config_value", values.__setitem__)
         return values
 
     def _manager(self, model: str) -> AgentManager:
