@@ -140,7 +140,7 @@ class ArtifactCaptureHook(Protocol):
         self, provenance: ProvenanceContent, artifact_path: Path, workflow: WorkflowRuntime | None
     ) -> ProvenanceCapturePlan | None:
         """Resolve the policies for a save to `artifact_path`, or None to record nothing for it."""
-        ...
+        raise NotImplementedError
 
     async def capture_artifact_save(
         self,
@@ -150,8 +150,8 @@ class ArtifactCaptureHook(Protocol):
         workflow: WorkflowRuntime | None,
     ) -> ProvenanceCaptureResult:
         """Record the save described by `facts`. Report a failure in the result rather than raising."""
-        ...
+        raise NotImplementedError
 
     async def rollback_capture(self, details: ProvenanceWriteDetails, workflow: WorkflowRuntime | None) -> None:
         """Remove a record captured before a write that then failed. Best effort."""
-        ...
+        raise NotImplementedError
