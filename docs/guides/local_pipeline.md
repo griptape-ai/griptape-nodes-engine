@@ -40,7 +40,7 @@ Some models, such as FLUX.1 dev, are gated: you accept their terms on Hugging Fa
 
 Image and video models are large, and the most common failure is running out of graphics card memory. The [Estimate Pipeline Memory](../libraries/diffusers/nodes/PipelineMemoryEstimateNode.md) node tells you how much a run needs before you start it.
 
-If a model doesn't fit, Build Pipeline has settings that trade speed or quality for memory: quantization, fp8 casting and CPU offload. Its `Automatic` strategy picks them for your card. [Memory settings](../libraries/diffusers/guides/how-pipelines-work.md#memory-settings) explains each one and gives starting points by hardware. It also explains why using the Advanced Media Library in the same session can run you out of memory.
+If a model doesn't fit, Build Pipeline has settings that trade speed or quality for memory, such as quantization, fp8 casting and CPU offload. What works depends on your hardware, and NVIDIA cards and Macs behave differently. [Memory settings](../libraries/diffusers/guides/how-pipelines-work.md#memory-settings) explains each setting and gives starting points for both. It also explains why using the Advanced Media Library in the same session can run you out of memory.
 
 ## Cut the network after setup
 
