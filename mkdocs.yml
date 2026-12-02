@@ -300,6 +300,7 @@ plugins:
         Configuration and libraries:
           - guides/configuration.md: Engine configuration (workspace, secrets, libraries)
           - guides/local_editor.md: Serving the editor from the engine at 127.0.0.1:8126 instead of using the hosted editor
+          - guides/local_pipeline.md: Running every model on your own machine — local editor, Ollama or LM Studio, the Diffusion Library, memory settings, offline mode, and what still needs Griptape Cloud
           - guides/libraries.md: Installing and managing node libraries
           - guides/managed_environment.md: Running the engine inside an environment a studio's own tools prepare (library paths, provisioned by, worker command prefix)
           - guides/run_nodes_on_another_computer.md: Running a library's nodes on another computer's engine (distributed_execution.libraries, advertise_url, requirements, troubleshooting)
@@ -486,6 +487,7 @@ nav:
           - Configuration: guides/configuration.md
           - Transports: guides/transports.md
           - Running the Editor Locally: guides/local_editor.md
+          - Running a Fully Local Pipeline: guides/local_pipeline.md
           - Libraries: guides/libraries.md
           - Managed Environment: guides/managed_environment.md
           - Running Nodes on Another Computer: guides/run_nodes_on_another_computer.md
