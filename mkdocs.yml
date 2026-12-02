@@ -80,25 +80,25 @@ plugins:
         projects/sequences.md: guides/projects/sequences.md
         projects/customization.md: guides/projects/customization.md
         libraries/advanced_media/index.md: libraries/index.md
-        libraries/diffusers/add_latents.md: libraries/index.md
-        libraries/diffusers/configure_controlnet.md: libraries/index.md
-        libraries/diffusers/controlnet_pipeline.md: libraries/index.md
-        libraries/diffusers/create_noise_latents.md: libraries/index.md
-        libraries/diffusers/decode_hdr_latents.md: libraries/index.md
-        libraries/diffusers/decode_media_latent.md: libraries/index.md
-        libraries/diffusers/empty_latents.md: libraries/index.md
-        libraries/diffusers/encode_masked_media_latent.md: libraries/index.md
-        libraries/diffusers/encode_media_latent.md: libraries/index.md
-        libraries/diffusers/generate_media_latents.md: libraries/index.md
-        libraries/diffusers/latent_upsampler.md: libraries/index.md
-        libraries/diffusers/latents_composite_mask.md: libraries/index.md
-        libraries/diffusers/load_lora.md: libraries/index.md
-        libraries/diffusers/lora_pipeline.md: libraries/index.md
-        libraries/diffusers/media_gen_conditioning.md: libraries/index.md
-        libraries/diffusers/multiply_latents.md: libraries/index.md
-        libraries/diffusers/pipeline_builder.md: libraries/index.md
-        libraries/diffusers/save_latent_tensor.md: libraries/index.md
-        libraries/diffusers/subtract_latents.md: libraries/index.md
+        libraries/diffusers/add_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/configure_controlnet.md: libraries/diffusers/index.md
+        libraries/diffusers/controlnet_pipeline.md: libraries/diffusers/index.md
+        libraries/diffusers/create_noise_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/decode_hdr_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/decode_media_latent.md: libraries/diffusers/index.md
+        libraries/diffusers/empty_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/encode_masked_media_latent.md: libraries/diffusers/index.md
+        libraries/diffusers/encode_media_latent.md: libraries/diffusers/index.md
+        libraries/diffusers/generate_media_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/latent_upsampler.md: libraries/diffusers/index.md
+        libraries/diffusers/latents_composite_mask.md: libraries/diffusers/index.md
+        libraries/diffusers/load_lora.md: libraries/diffusers/index.md
+        libraries/diffusers/lora_pipeline.md: libraries/diffusers/index.md
+        libraries/diffusers/media_gen_conditioning.md: libraries/diffusers/index.md
+        libraries/diffusers/multiply_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/pipeline_builder.md: libraries/diffusers/index.md
+        libraries/diffusers/save_latent_tensor.md: libraries/diffusers/index.md
+        libraries/diffusers/subtract_latents.md: libraries/diffusers/index.md
         libraries/nuke/index.md: libraries/index.md
         libraries/nuke/nuke_end_flow.md: libraries/index.md
         libraries/nuke/nuke_script.md: libraries/index.md
