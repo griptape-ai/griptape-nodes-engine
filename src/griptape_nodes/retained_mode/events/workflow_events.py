@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -759,6 +759,14 @@ class PublishWorkflowRegisteredEventData:
             (e.g. "rocket") or a path/URL to an image the frontend renders as-is (e.g.
             "logos/my-target.svg" or "https://example.com/logo.png") — not raw image data. When
             None, the GUI uses its default/no icon, preserving today's behavior.
+        library_pre_run_hook: Optional async callable that massages a published workflow's input
+            before it's set on the Start node(s), when this target's Configuration node is present
+            and its identity matches the running artifact's `publish_target`. Receives and returns
+            the flow input dict.
+        library_post_run_hook: Optional async callable that massages a published workflow's output
+            after the flow resolves, before it's submitted, when this target's Configuration node
+            is present and its identity matches the running artifact's `publish_target`. Receives
+            and returns the flow output dict.
     """
 
     start_flow_node_type: str
@@ -771,6 +779,8 @@ class PublishWorkflowRegisteredEventData:
     icon: str | None = None
     configuration_node_type: str | None = None
     configuration_node_library_name: str | None = None
+    library_pre_run_hook: Callable[[dict], Coroutine[Any, Any, dict]] | None = None
+    library_post_run_hook: Callable[[dict], Coroutine[Any, Any, dict]] | None = None
 
     def owns_configuration_node(self, node: "BaseNode") -> bool:
         """Whether `node` is this target's Configuration node, matched by its node type and library."""
