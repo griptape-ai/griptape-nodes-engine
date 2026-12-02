@@ -15,9 +15,11 @@ subfolder. Page titles come from each page's `title:` front matter or first head
 import os
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
 
 from mkdocs.config.defaults import MkDocsConfig
+from mkdocs.livereload import LiveReloadServer
 from mkdocs.plugins import event_priority
 from mkdocs.structure.files import File, Files
 
@@ -64,6 +66,13 @@ def on_files(files: Files, config: MkDocsConfig) -> Files:
                 src_uri = f"libraries/{slug}/{path.relative_to(docs_source).as_posix()}"
                 files.append(File.generated(config, src_uri, abs_src_path=str(path)))
     return files
+
+
+def on_serve(server: LiveReloadServer, config: MkDocsConfig, builder: Callable) -> LiveReloadServer:  # noqa: ARG001
+    """Rebuild `mkdocs serve` when a page changes in a library's docs folder, which is outside docs_dir."""
+    for docs_source in _docs_sources.values():
+        server.watch(str(docs_source))
+    return server
 
 
 def _docs_source(slug: str, git_url: str) -> Path:
