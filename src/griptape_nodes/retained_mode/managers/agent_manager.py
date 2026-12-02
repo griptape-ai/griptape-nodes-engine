@@ -1827,16 +1827,18 @@ class AgentManager(EngineScoped):
         """Write chat provider state to config.
 
         The griptape_cloud entry is never written to agent.providers — it is
-        always synthesized on load. Its model override (when changed from default)
-        is stored separately under agent.griptape_cloud_model.
+        always synthesized on load. Its model is stored separately under
+        agent.griptape_cloud_model once it differs from the model that key
+        resolves to, so a choice survives a later change of DEFAULT_CHAT_MODEL
+        and a user who never chose keeps following it.
         """
         user_providers = [p for p in self._providers if p.name != _PROTECTED_PROVIDER_NAME]
         config_manager.set_config_value("agent.providers", [p.model_dump(exclude_none=True) for p in user_providers])
         config_manager.set_config_value("agent.active_provider", self._active_provider_name)
 
         gc = next((p for p in self._providers if p.name == _PROTECTED_PROVIDER_NAME), None)
-        default_model = DEFAULT_CHAT_MODEL
-        if gc and gc.model != default_model:
+        stored_model = config_manager.get_config_value("agent.griptape_cloud_model") or DEFAULT_CHAT_MODEL
+        if gc and gc.model != stored_model:
             config_manager.set_config_value("agent.griptape_cloud_model", gc.model)
 
     async def _acquire_mcp_toolsets(self, server_names: list[str]) -> _MCPAttachment:
