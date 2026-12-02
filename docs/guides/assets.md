@@ -131,6 +131,10 @@ precision from 16-bit sources when writing PNG. JPEG previews composite onto whi
 generator name, settings and cache behaviour stay the same. Cached previews keep their existing
 appearance until they are regenerated.
 
+OpenImageIO rounded previews omit source text, EXIF, GPS and XMP. A rounded PNG keeps a
+compatible source ICC colour profile if the pixels stay in their original colour space.
+Current workflow metadata is still added according to `auto_inject_workflow_metadata`.
+
 ## How the editor previews and downloads files
 
 When the engine needs to show you a file or let you download it, it

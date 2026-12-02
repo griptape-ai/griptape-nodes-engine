@@ -3,8 +3,11 @@
 from collections.abc import Callable
 from importlib.util import find_spec
 from pathlib import Path
+from struct import pack
 
 import pytest
+from PIL import Image, ImageCms, PngImagePlugin
+from PIL.ExifTags import GPS, Base
 
 if find_spec("OpenImageIO") is not None:
     from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.image_generation import (
@@ -33,6 +36,53 @@ def rounded_image_source(tmp_path_factory: pytest.TempPathFactory) -> Callable[[
         sorted(directory.glob("rounded_preview_*.yaml")), load_thumbnail_specifications()
     )
     return _image_source(rounded.sources.images, tmp_path_factory)
+
+
+@pytest.fixture
+def icc_profile() -> bytes:
+    """Return an RGB profile that can be carried through to a PNG preview."""
+    return ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+
+
+@pytest.fixture(params=["png", "jpg", "webp"])
+def image_with_metadata(request: pytest.FixtureRequest, tmp_path: Path, icc_profile: bytes) -> Path:
+    """Create a source with an ICC profile and metadata that the preview should drop."""
+    source_format = request.param
+    source_path = tmp_path / f"source.{source_format}"
+    exif = Image.Exif()
+    exif[Base.Orientation] = 6  # Rotate 90 degrees clockwise.
+    exif[Base.Artist] = "source artist"
+    exif[Base.ImageDescription] = "source description"
+    exif[Base.GPSInfo] = {GPS.GPSLatitudeRef: "N", GPS.GPSLatitude: (51.0, 30.0, 0.0)}
+    xmp = b'<x:xmpmeta xmlns:x="adobe:ns:meta/">source metadata</x:xmpmeta>'
+    with Image.new("RGB", (96, 64), "red") as image:
+        if source_format == "png":
+            text = PngImagePlugin.PngInfo()
+            text.add_text("Title", "source title")
+            text.add_text("Description", "source description")
+            text.add_text("Author", "source author")
+            text.add_text("gtn_workflow_name", "source workflow")
+            text.add_itxt("XML:com.adobe.xmp", xmp.decode())
+            text.add(b"gAMA", pack(">I", 45455))
+            image.save(source_path, icc_profile=icc_profile, exif=exif, pnginfo=text, dpi=(300, 144))
+        else:
+            image.save(source_path, icc_profile=icc_profile, exif=exif, xmp=xmp, dpi=(300, 144))
+
+    with Image.open(source_path) as stored:
+        source_info = stored.info
+        source_exif = stored.getexif()
+        source_gps = source_exif.get_ifd(Base.GPSInfo)
+    assert source_info["icc_profile"] == icc_profile
+    assert source_info["xmp"] == xmp
+    assert source_exif[Base.Artist] == "source artist"
+    assert source_gps[GPS.GPSLatitudeRef] == "N"
+    if source_format == "png":
+        assert source_info["Title"] == "source title"
+        assert source_info["gtn_workflow_name"] == "source workflow"
+        assert "gamma" in source_info
+    if source_format in {"png", "jpg"}:
+        assert "dpi" in source_info
+    return source_path
 
 
 def _image_source(
