@@ -40,7 +40,7 @@ _CLAUDE_ARGS = {"stream": True, "structured_output_strategy": "tool", "max_token
 _DEEPSEEK_R1_ARGS = {"stream": False, "structured_output_strategy": "tool", "top_p": None}
 _DEEPSEEK_V3_ARGS = {"stream": True, "structured_output_strategy": "tool"}
 _LLAMA_ARGS = {"stream": True, "structured_output_strategy": "tool"}
-_ERGO_ARGS = {"stream": True, "structured_output_strategy": "tool", "max_tokens": 64000}
+_ERGO_ARGS = {"stream": True, "structured_output_strategy": "tool"}
 _GEMINI_ARGS = {"stream": True}
 _OPENAI_ARGS = {"stream": True}
 
@@ -517,9 +517,9 @@ one case. A ``None`` in a preset means "don't send this field" — today only
 filtered out too. (The o-series also rejects ``top_p``, but its preset simply
 never sets it; see :data:`O_SERIES_MODELS`.)
 
-Resolves to the Claude models and ``ergo-1-0`` today, since they are the only
-entries whose presets carry a ``ModelSettings`` key. Every other catalog model
-has no preset setting to apply and keeps the provider default.
+Resolves to the Claude models today, since they are the only entries whose
+presets carry a ``ModelSettings`` key. Every other catalog model has no preset
+setting to apply and keeps the provider default.
 """
 
 

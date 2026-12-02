@@ -69,10 +69,6 @@ class TestModelSettings:
         ):
             assert MODEL_SETTINGS[model]["max_tokens"] == 64000  # noqa: PLR2004
 
-    def test_ergo_carries_its_max_tokens(self) -> None:
-        """Ergo reasons inside its output budget, so it can't run on a small provider default."""
-        assert MODEL_SETTINGS["ergo-1-0"] == {"max_tokens": 64000}
-
     def test_settings_are_derived_from_the_presets(self) -> None:
         """MODEL_SETTINGS must not drift from MODEL_CHOICES_ARGS."""
         for model in MODEL_CHOICES_ARGS:
