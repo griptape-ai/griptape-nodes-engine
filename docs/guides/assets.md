@@ -139,6 +139,13 @@ OpenImageIO rounded previews omit source text, EXIF, GPS and XMP. A rounded PNG 
 compatible source ICC colour profile if the pixels stay in their original colour space.
 Current workflow metadata is still added according to `auto_inject_workflow_metadata`.
 
+### Known OpenImageIO preview limitations
+
+Standard thumbnails and rounded previews can show washed-out colours in partially transparent
+areas of straight-alpha JPEG 2000 (`.jp2`) images and some DDS, SGI and RLA images. OpenImageIO
+3.2.2 does not reliably report how these files store their colour alongside alpha. The previews
+keep the existing interpretation for those layouts. Original files are unchanged.
+
 ## How the editor previews and downloads files
 
 When the engine needs to show you a file or let you download it, it
