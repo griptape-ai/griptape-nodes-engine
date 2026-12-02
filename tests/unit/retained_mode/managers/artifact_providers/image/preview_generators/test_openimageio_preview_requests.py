@@ -86,6 +86,43 @@ def straight_alpha_bmp(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture(params=["bmp", "png"], ids=["bitmap-backed", "png-backed"])
+def translucent_ico(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """Store the same straight samples in either ICO payload format."""
+    if "ico" not in OpenImageIOArtifactProvider.get_supported_formats():
+        pytest.skip("ICO preview tests require OpenImageIO's ICO reader")
+    path = tmp_path / "translucent.ico"
+    with Image.new("RGBA", (32, 32), _STRAIGHT_PIXEL) as image:
+        image.save(path, sizes=[(32, 32)], bitmap_format=request.param)
+    with Image.open(path) as stored:
+        pixel = stored.getpixel((16, 16))
+    assert pixel == _STRAIGHT_PIXEL
+    return path
+
+
+@pytest.fixture(params=[("DXT3", "DXT2"), ("DXT5", "DXT4")], ids=["dxt2", "dxt4"])
+def premultiplied_dds(request: pytest.FixtureRequest, tmp_path: Path) -> Path:
+    """Write associated samples using the corresponding DXT block encoding."""
+    if "dds" not in OpenImageIOArtifactProvider.get_supported_formats():
+        pytest.skip("DDS preview tests require OpenImageIO's DDS reader")
+    block_format, premultiplied_format = request.param
+    path = tmp_path / "premultiplied.dds"
+    associated_pixel = (33, 65, 99, 136)
+    with Image.new("RGBA", (32, 32), associated_pixel) as image:
+        image.save(path, pixel_format=block_format)
+    with Image.open(path) as stored:
+        pixel = stored.getpixel((16, 16))
+    assert pixel == associated_pixel
+    # DXT2/DXT4 use the DXT3/DXT5 block layouts with premultiplied RGB.
+    fourcc_offset = 84
+    fourcc_end = fourcc_offset + 4
+    content = bytearray(path.read_bytes())
+    assert content[fourcc_offset:fourcc_end] == block_format.encode("ascii")
+    content[fourcc_offset:fourcc_end] = premultiplied_format.encode("ascii")
+    path.write_bytes(content)
+    return path
+
+
 @pytest.fixture
 def straight_alpha_jpeg2000(tmp_path: Path) -> Path:
     """Write straight RGBA independently of the OpenImageIO reader under test."""
@@ -184,6 +221,35 @@ async def test_bmp_preview_preserves_colour_in_lossy_output(
             expected_rgb = tuple(round(value * opacity + _OPAQUE_ALPHA * (1 - opacity)) for value in expected_rgb)
     # Check a flat region away from the transparent half and allow for codec quantisation.
     assert pixel[:3] == pytest.approx(expected_rgb, abs=4)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("generator_name", [_STANDARD_THUMBNAIL, _ROUNDED_PREVIEW])
+async def test_ico_preview_preserves_straight_alpha(engine: Engine, translucent_ico: Path, generator_name: str) -> None:
+    """Bitmap and PNG icon payloads retain colour and opacity after resizing."""
+    path = await _generate_preview(engine, translucent_ico, generator_name, "png", max_width=16)
+
+    with Image.open(path) as preview:
+        size = preview.size
+        pixel = preview.getpixel((8, 8))
+    assert size == (16, 16)
+    assert pixel == _STRAIGHT_PIXEL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("generator_name", [_STANDARD_THUMBNAIL, _ROUNDED_PREVIEW])
+async def test_preview_keeps_dds_colour_straightened_by_the_reader(
+    engine: Engine, premultiplied_dds: Path, generator_name: str
+) -> None:
+    """The preview keeps the straight colour decoded from premultiplied DDS blocks."""
+    path = await _generate_preview(engine, premultiplied_dds, generator_name, "png", max_width=16)
+
+    with Image.open(path) as preview:
+        size = preview.size
+        pixel = preview.getpixel((8, 8))
+    assert size == (16, 16)
+    # The DDS reader divides RGB by 136/255 and truncates to integers.
+    assert pixel == (61, 121, 185, 136)
 
 
 @pytest.mark.asyncio
