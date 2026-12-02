@@ -147,8 +147,6 @@ venv.bak/
 
 # mkdocs documentation
 /site
-# Imported from each library's repository by scripts/library_docs_hook.py
-/docs/libraries/*/
 
 # mypy
 .mypy_cache/
