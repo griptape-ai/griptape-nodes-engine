@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Buffer
 from functools import partial
 from math import ceil, sqrt
 from typing import TYPE_CHECKING, Any
@@ -67,11 +68,14 @@ class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGen
         source_space = self._source_colour_space(image)
         output_format = self._output_pixel_format(image)
         image = self._prepare_geometry(image, self.params.max_width, self.params.max_height)
-        image = self._to_rgba(image)
-        image = self._convert_to_srgb(image, source_space=source_space)
+        rgba = self._to_rgba(image)
+        image = self._convert_to_srgb(rgba, source_space=source_space)
+        # The shared converter returns the input buffer when it skips colour conversion.
+        keep_source_profile = self.preview_format == "png" and image is rgba
         self._apply_corner_mask(image)
         if self.preview_format in {"jpg", "jpeg"}:
             image = self._composite_onto_white(image)
+        self._filter_output_metadata(image, keep_source_profile=keep_source_profile)
         self._write_preview(image, destination, output_format)
 
     def _to_rgba(self, image: oiio.ImageBuf) -> oiio.ImageBuf:
@@ -134,3 +138,15 @@ class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGen
     @classmethod
     def get_parameters(cls) -> type[BaseGeneratorParameters]:
         return PILRoundedParameters
+
+    @staticmethod
+    def _filter_output_metadata(image: oiio.ImageBuf, *, keep_source_profile: bool) -> None:
+        spec = image.specmod()
+        allowed = {"oiio:ColorSpace", "oiio:UnassociatedAlpha"}
+        if keep_source_profile:
+            profile = spec.getattribute("ICCProfile")
+            # Bytes 16-19 of the ICC header identify the profile's pixel colour model.
+            if isinstance(profile, Buffer) and bytes(memoryview(profile)[16:20]) == b"RGB ":
+                allowed.add("ICCProfile")
+        for name in [attribute.name for attribute in spec.extra_attribs if attribute.name not in allowed]:
+            spec.erase_attribute(name, casesensitive=True)

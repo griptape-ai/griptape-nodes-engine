@@ -6,6 +6,7 @@ import pytest
 from PIL import Image
 from pydantic import ValidationError
 
+from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.pil_rounded_preview_generator import (
     PILRoundedPreviewGenerator,
 )
@@ -39,6 +40,51 @@ def temp_output_dir(tmp_path: Path) -> str:
     output_dir = tmp_path / "output"
     output_dir.mkdir()
     return str(output_dir)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preview_format", ["png", "jpg", "webp"])
+async def test_rounded_preview_source_metadata_baseline(
+    engine: Engine, tmp_path: Path, image_with_metadata: Path, icc_profile: bytes, preview_format: str
+) -> None:
+    """Characterize which source metadata the Pillow fallback publishes in each format."""
+    # Given a source whose EXIF orientation affects rendering, with workflow injection disabled.
+    engine.config_manager.set_config_value("auto_inject_workflow_metadata", False)
+    engine.config_manager.set_config_value("preserve_source_metadata_in_thumbnails", True)
+    generator = PILRoundedPreviewGenerator(
+        str(image_with_metadata),
+        preview_format,
+        str(tmp_path),
+        f"preview.{preview_format}",
+        {"max_width": 40, "max_height": 40},
+        engine=engine,
+    )
+
+    # When the fallback renders and publishes the preview.
+    filename = await generator.attempt_generate_preview()
+
+    # Then the rotation is baked into the pixels, and only PNG carries the source profile.
+    with Image.open(tmp_path / filename) as preview:
+        size = preview.size
+        info = preview.info
+        exif = preview.getexif()
+    assert size == (27, 40)
+    assert not exif
+    source_metadata = {
+        "Title",
+        "Description",
+        "Author",
+        "gtn_workflow_name",
+        "xmp",
+        "XML:com.adobe.xmp",
+        "gamma",
+        "dpi",
+    }
+    assert source_metadata.isdisjoint(info)
+    if preview_format == "png":
+        assert info["icc_profile"] == icc_profile
+    else:
+        assert "icc_profile" not in info
 
 
 class TestPILRoundedPreviewGeneratorParameters:
