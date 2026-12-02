@@ -113,8 +113,11 @@ class OpenImageIOPreview:
 
         if spec.alpha_channel < 0 or spec.get_int_attribute("oiio:UnassociatedAlpha", -1) != -1:
             return
-        if source_format == "bmp":
-            # The BMP reader copies straight samples without tagging their association.
+        if source_format in {"bmp", "ico"}:
+            # The bitmap readers copy straight samples without tagging their association.
+            spec.attribute("oiio:UnassociatedAlpha", 1)
+        elif source_format == "dds" and spec.get_string_attribute("compression") in {"DXT2", "DXT4"}:
+            # The DDS reader already divides the colour in these layouts by alpha.
             spec.attribute("oiio:UnassociatedAlpha", 1)
 
     def _output_pixel_format(self, image: oiio.ImageBuf) -> oiio.BASETYPE:
