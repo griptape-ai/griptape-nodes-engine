@@ -109,9 +109,10 @@ Cached previews regenerate on the next request that allows regeneration if the s
 backend has changed. Follow-up work is tracked in
 [#6180](https://github.com/griptape-ai/griptape-nodes-engine/issues/6180).
 
-For OpenImageIO standard thumbnails, EXR output shows the display window, preserving cropped-render
-placement and proportions. Overscan is excluded, and missing pixels appear black or transparent
-according to the source channels. Scene-linear sources such as EXR and HDR are converted to
+For OpenImageIO standard thumbnails and rounded previews, EXR output shows the display window,
+preserving cropped-render placement and proportions. Overscan is excluded. Missing pixels appear
+black or transparent according to the source channels, including when the entire image lies
+outside the display window. Scene-linear sources such as EXR and HDR are converted to
 sRGB using the built-in colour configuration. Unsupported colour spaces, such as camera-log
 DPX, retain their pixel values and produce a warning. Original files are unchanged.
 

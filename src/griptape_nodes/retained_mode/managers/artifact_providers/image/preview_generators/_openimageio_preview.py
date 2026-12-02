@@ -166,13 +166,20 @@ class OpenImageIOPreview:
         top = max(spec.y, display.ybegin)
         right = min(spec.x + spec.width, display.xend)
         bottom = min(spec.y + spec.height, display.yend)
+        if left >= right or top >= bottom:
+            # Build the fitted blank frame without letting Lanczos sample outside the display window.
+            blank_spec = oiio.ImageSpec(spec)
+            fitted = oiio.ROI(0, width, 0, height, 0, 1, 0, spec.nchannels)
+            blank_spec.roi = fitted
+            blank_spec.roi_full = fitted
+            return self._checked(oiio.ImageBuf(blank_spec, zero=True), "frame")
         has_overscan = (
             spec.x < display.xbegin
             or spec.y < display.ybegin
             or spec.x + spec.width > display.xend
             or spec.y + spec.height > display.yend
         )
-        if has_overscan and left < right and top < bottom:
+        if has_overscan:
             image = self._checked(
                 oiio.ImageBufAlgo.crop(image, oiio.ROI(left, right, top, bottom, 0, 1, 0, spec.nchannels)),
                 "frame",
