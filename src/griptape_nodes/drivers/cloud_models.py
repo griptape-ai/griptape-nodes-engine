@@ -40,6 +40,7 @@ _CLAUDE_ARGS = {"stream": True, "structured_output_strategy": "tool", "max_token
 _DEEPSEEK_R1_ARGS = {"stream": False, "structured_output_strategy": "tool", "top_p": None}
 _DEEPSEEK_V3_ARGS = {"stream": True, "structured_output_strategy": "tool"}
 _LLAMA_ARGS = {"stream": True, "structured_output_strategy": "tool"}
+_ERGO_ARGS = {"stream": True, "structured_output_strategy": "tool"}
 _GEMINI_ARGS = {"stream": True}
 _OPENAI_ARGS = {"stream": True}
 
@@ -409,6 +410,17 @@ MODEL_CHOICES_ARGS = [
     },
     # Other
     {
+        "name": "ergo-1-0",
+        "icon": "logos/aws.svg",
+        "args": _ERGO_ARGS,
+        "vision": False,
+        "key": "gtc_ergo_1_0",
+        "provider": "amazon",
+        "display_name": "Amazon Ergo 1.0",
+        "family": "Ergo",
+        "key_support": KeySupport.REQUIRES_GRIPTAPE_KEY,
+    },
+    {
         "name": "deepseek-v3",
         "icon": "logos/deepseek.svg",
         "args": _DEEPSEEK_V3_ARGS,
@@ -738,6 +750,7 @@ _VENDOR_PROVIDER_DISPLAY_NAMES: dict[str, str] = {
     "openai": "OpenAI",
     "deepseek": "DeepSeek",
     "meta": "Meta",
+    "amazon": "Amazon",
 }
 
 # The catalog provider a `custom` connection's models resolve under. `custom` stays
