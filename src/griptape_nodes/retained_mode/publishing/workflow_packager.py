@@ -16,6 +16,7 @@ import posixpath
 import re
 import shutil
 import subprocess
+import tempfile
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -1024,6 +1025,48 @@ dependencies = [
             raise TypeError(msg)
         return True
 
+    def write_templated_file(
+        self,
+        template_path: Path,
+        destination: Path,
+        replacements: dict[str, str],
+    ) -> None:
+        """Read a caller-owned template, substitute placeholder tokens, and write it into a bundle.
+
+        A sibling of `write_download_models_script`, generalized for publishers that bring their
+        own template rather than the engine's bundled `DOWNLOAD_MODELS_TEMPLATE_NAME` one. The
+        caller picks the placeholder tokens; each `(key, value)` in `replacements` is substituted
+        with a plain string replace, same as `write_download_models_script` does with
+        `["REPLACE_DOWNLOAD_COMMANDS"]`.
+
+        Args:
+            template_path: The template file to read.
+            destination: The bundle directory to write into. The output keeps the template's
+                own filename.
+            replacements: Placeholder token -> substitution value.
+        """
+        read_result = GriptapeNodes.handle_request(
+            ReadFileRequest(file_path=str(template_path), workspace_only=False, encoding="utf-8")
+        )
+        if not isinstance(read_result, ReadFileResultSuccess):
+            msg = f"Failed to read template file from '{template_path}'."
+            raise TypeError(msg)
+        template = read_result.content
+        if not isinstance(template, str):
+            msg = f"Expected text content for template file at '{template_path}'."
+            raise TypeError(msg)
+
+        content = template
+        for key, value in replacements.items():
+            content = content.replace(key, value)
+
+        write_result = GriptapeNodes.handle_request(
+            WriteFileRequest(file_path=str(destination / template_path.name), content=content, encoding="utf-8")
+        )
+        if not isinstance(write_result, WriteFileResultSuccess):
+            msg = f"Failed to write templated file to '{destination}'."
+            raise TypeError(msg)
+
     @staticmethod
     def _remove_stale_download_models_script(destination: Path) -> None:
         """Delete a model download script left by an earlier publish of the same bundle."""
@@ -1275,6 +1318,40 @@ dependencies = [
             entrypoint_workflow_path=entrypoint_workflow_path,
             library_paths=tuple(Path(library_path) for library_path in library_paths),
         )
+
+    def package_to_zip(
+        self,
+        destination_zip: Path,
+        workflow: Workflow,
+        additional_reserved_paths: Iterable[Path] | None = None,
+    ) -> PackagedBundle:
+        """Bundle a workflow into a single zip file, for targets that need a single-file artifact.
+
+        Builds the standard folder bundle (see `package_to_folder`) into a temporary directory,
+        then zips that directory's contents into `destination_zip`. The returned `PackagedBundle`
+        is unchanged from `package_to_folder`: its paths are bundle-relative, so they still locate
+        the entrypoint workflow and libraries once the bundle is unzipped.
+
+        Args:
+            destination_zip: Where to write the zip file. Any existing file at this path is
+                overwritten.
+            workflow: The workflow to bundle.
+            additional_reserved_paths: Forwarded to `package_to_folder`.
+
+        Returns:
+            The bundle's contents, as reported by `package_to_folder`.
+        """
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle = self.package_to_folder(Path(temp_dir), workflow, additional_reserved_paths)
+            archive_path = shutil.make_archive(
+                base_name=str(destination_zip.with_suffix("")),
+                format="zip",
+                root_dir=temp_dir,
+            )
+            if Path(archive_path) != destination_zip:
+                Path(archive_path).replace(destination_zip)
+
+        return bundle
 
     # -- Reserved bundle path collisions --
 

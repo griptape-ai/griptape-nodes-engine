@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Self
 from griptape_nodes.bootstrap.workflow_executors.workflow_executor import WorkflowExecutor
 from griptape_nodes.common.macro_parser.core import ParsedMacro
 from griptape_nodes.common.project_templates.situation import BuiltInSituation
-from griptape_nodes.exe_types.node_types import EndNode, StartNode
+from griptape_nodes.exe_types.node_types import ConfigurationNode, EndNode, StartNode
 from griptape_nodes.retained_mode.engine import has_current_engine
 from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
 from griptape_nodes.retained_mode.events.base_events import (
@@ -38,6 +38,8 @@ from griptape_nodes.retained_mode.events.project_events import (
     SetCurrentProjectRequest,
 )
 from griptape_nodes.retained_mode.events.workflow_events import (
+    PublishWorkflowRegisteredEventData,
+    PublishWorkflowRequest,
     RunWorkflowFromScratchRequest,
     RunWorkflowFromScratchResultSuccess,
     SaveWorkflowFileFromSerializedFlowRequest,
@@ -65,6 +67,45 @@ class LocalExecutorError(Exception):
     """Exception raised during local workflow execution."""
 
 
+def _find_publish_target_event_data(
+    publish_target: tuple[str, str] | None, flow_name: str
+) -> PublishWorkflowRegisteredEventData | None:
+    """The registered publish target matching `publish_target`, if its Configuration node is present in `flow_name`.
+
+    A published artifact can run alongside Configuration nodes for OTHER publish targets in the
+    same flow, so a target's hooks fire only when both are true: its Configuration node is present
+    (mirroring `WorkflowPublishing._find_configuration_node`'s matching predicate), and the
+    running artifact's own `publish_target` names that same target.
+    """
+    if publish_target is None:
+        return None
+    node_type, library_name = publish_target
+
+    flow = GriptapeNodes.FlowManager().get_flow_by_name(flow_name)
+    has_matching_configuration_node = any(
+        isinstance(node, ConfigurationNode)
+        and node.metadata.get("node_type") == node_type
+        and node.metadata.get("library") == library_name
+        for node in flow.nodes.values()
+    )
+    if not has_matching_configuration_node:
+        return None
+
+    registered_handlers = GriptapeNodes.LibraryManager().get_registered_event_handlers(
+        request_type=PublishWorkflowRequest
+    )
+    for registered_handler in registered_handlers.values():
+        event_data = registered_handler.event_data
+        if (
+            isinstance(event_data, PublishWorkflowRegisteredEventData)
+            and event_data.configuration_node_type == node_type
+            and event_data.configuration_node_library_name == library_name
+        ):
+            return event_data
+
+    return None
+
+
 class LocalWorkflowExecutor(WorkflowExecutor):
     def __init__(  # noqa: PLR0913
         self,
@@ -85,6 +126,10 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         self._workflows_to_register = workflows_to_register or []
         self._save_on_failure_path = save_on_failure_path
         self._workflow: WorkflowRuntime | None = None
+        # Set in `arun`, the one method guaranteed to receive it on every path -- whether the
+        # caller constructs a default executor (via the codegen-generated `execute_workflow`'s
+        # `**kwargs` splat) or hands in an already-constructed custom one.
+        self._publish_target: tuple[str, str] | None = None
 
     async def __aenter__(self) -> Self:
         """Async context manager entry: initialize queue and broadcast app initialization."""
@@ -201,6 +246,10 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         self.output = output
 
     async def _set_input_for_flow(self, flow_name: str, flow_input: dict[str, dict]) -> None:
+        event_data = _find_publish_target_event_data(self._publish_target, flow_name)
+        if event_data is not None and event_data.library_pre_run_hook is not None:
+            flow_input = await event_data.library_pre_run_hook(flow_input)
+
         control_flow = GriptapeNodes.FlowManager().get_flow_by_name(flow_name)
         nodes = control_flow.nodes
         for node_name, node in nodes.items():
@@ -282,7 +331,11 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         result_event = event.wrapped_event
 
         if type(result_event.payload).__name__ == "ControlFlowResolvedEvent":
-            self._submit_output(self._get_output_for_flow(flow_name=flow_name))
+            output = self._get_output_for_flow(flow_name=flow_name)
+            event_data = _find_publish_target_event_data(self._publish_target, flow_name)
+            if event_data is not None and event_data.library_post_run_hook is not None:
+                output = await event_data.library_post_run_hook(output)
+            self._submit_output(output)
             logger.info("Workflow finished!")
             return True, None
         if type(result_event.payload).__name__ == "ControlFlowCancelledEvent":
@@ -455,6 +508,7 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         storage_backend: StorageBackend | None = None,  # noqa: ARG002
         *,
         pickle_control_flow_result: bool | None = None,  # noqa: ARG002 deprecated and ignored
+        publish_target: tuple[str, str] | None = None,
         **kwargs: Any,
     ) -> None:
         """Executes a local workflow.
@@ -469,10 +523,18 @@ class LocalWorkflowExecutor(WorkflowExecutor):
                 but ignored here: the storage backend is applied once at construction
                 via `_set_storage_backend`. Passing it to the run path has no effect.
             pickle_control_flow_result: Deprecated and ignored.
+            publish_target: The (node_type, library_name) identity of this artifact's publish
+                target's Configuration node, if it has one. Declared here rather than on
+                `__init__` because `arun` is the one method guaranteed to receive it on every
+                path: a default executor constructed by the codegen-generated
+                `execute_workflow`'s `**kwargs` splat, or an already-constructed custom one
+                handed to `execute_workflow` directly.
 
         Returns:
             None
         """
+        self._publish_target = publish_target
+
         flow_name = await self.aprepare_workflow_for_run(
             flow_input=flow_input,
             **kwargs,
