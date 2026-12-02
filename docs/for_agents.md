@@ -55,8 +55,7 @@ five cover most of the engine's first-party API surface:
 
 ## Library docs
 
-Node and library docs are no longer on this site. Each library ships its own
-docs, and there are two ways to read them.
+Each library ships its own docs, and there are two ways to read them.
 
 - With an engine running, call `GetNodeDocumentationRequest`,
     `ListLibraryDocumentationRequest`, and
@@ -65,7 +64,10 @@ docs, and there are two ways to read them.
     working with.
 - Without an engine, use the [libraries index](libraries/index.md), hosted at
     `/libraries/`. It links to each library's repository and to its
-    `docs/index.md`. The pages are plain markdown.
+    `docs/index.md`. The pages are plain markdown. Some libraries, such as
+    Diffusers, are also built into this site under `/libraries/<library>/`
+    and included in `llms-full.txt`; those pages follow the library's `main`
+    branch, which can be newer than the version you have installed.
 
 ## Stability
 

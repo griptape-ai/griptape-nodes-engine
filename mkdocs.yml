@@ -1,6 +1,9 @@
 site_name: Documentation
 site_url: !ENV [READTHEDOCS_CANONICAL_URL, "https://docs.griptapenodes.com/en/stable/"]
 
+hooks:
+  - scripts/library_docs_hook.py
+
 plugins:
   - search
   - mkdocstrings:
@@ -87,7 +90,6 @@ plugins:
         libraries/diffusers/encode_masked_media_latent.md: libraries/index.md
         libraries/diffusers/encode_media_latent.md: libraries/index.md
         libraries/diffusers/generate_media_latents.md: libraries/index.md
-        libraries/diffusers/index.md: libraries/index.md
         libraries/diffusers/latent_upsampler.md: libraries/index.md
         libraries/diffusers/latents_composite_mask.md: libraries/index.md
         libraries/diffusers/load_lora.md: libraries/index.md
@@ -245,12 +247,12 @@ plugins:
       full_output: llms-full.txt
       markdown_description: |
         Documentation for the Griptape Nodes engine: scripting (retained mode),
-        the project system, custom node development, and the engine MCP surface. Node and library docs ship with each
-        library, not on this site: see the libraries index for links to each
-        library's docs, or, with an engine running, use the documentation
-        requests described in the for-agents page. Use these files to ground an
-        agent in the engine's actual API rather than scraping rendered HTML or
-        fetching unrenderered raw markdown from `main`.
+        the project system, custom node development, the engine MCP surface, and
+        the docs of the node libraries listed under Node libraries. With an
+        engine running, the documentation requests described in the for-agents
+        page return the docs of the library version that is installed. Use
+        these files to ground an agent in the engine's actual API rather than
+        scraping rendered HTML or fetching unrenderered raw markdown from `main`.
       sections:
         Get started:
           - index.md: Top-level introduction to Griptape Nodes
@@ -376,6 +378,7 @@ plugins:
           - skills/griptape-nodes-workflows/SKILL.md: Build, run, and inspect workflows through the engine's MCP server
         Node libraries:
           - libraries/index.md: Overview of node libraries (installed by default and installable)
+          - libraries/*/*.md
 
 extra_css:
   - assets/css/extra.css
