@@ -130,10 +130,9 @@ class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGen
         centre = radius - 0.5
         alpha = spec.alpha_channel
         for row in range(radius):
+            # Even the last row is half a pixel from the centre, so the inset is positive.
             distance = centre - row
             inset = ceil(centre - sqrt(centre**2 - distance**2))
-            if inset <= 0:
-                continue
             for y in (row, spec.height - 1 - row):
                 for x in (0, spec.width - inset):
                     roi = oiio.ROI(spec.x + x, spec.x + x + inset, spec.y + y, spec.y + y + 1, 0, 1, alpha, alpha + 1)

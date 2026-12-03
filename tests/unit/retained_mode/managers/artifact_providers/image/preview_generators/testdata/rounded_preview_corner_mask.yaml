@@ -26,6 +26,30 @@ cases:
               # Transparent RGB can be affected by lossy chroma coding. Check the alpha contract separately.
               - {<<: *top_left, colour: [1, 0, 0, 0], max_absolute_error: 0.02}
               - {<<: *edge, position: {x: 32, y: 32}, max_absolute_error: 0.02}
+  - id: one_pixel_radius
+    operation: generate_rounded_preview
+    source: small_square
+    variant: png8
+    parameters: {max_width: 64, max_height: 64, corner_radius_percent: 2}
+    outputs:
+      - format: png
+        expect:
+          dimensions: {width: 64, height: 64}
+          channels: *rgba
+          pixels:
+            checks:
+              - *top_left
+              - {<<: *top_left, position: {x: 63, y: 0}}
+              - {<<: *top_left, position: {x: 0, y: 63}}
+              - {<<: *top_left, position: {x: 63, y: 63}}
+              - {<<: *edge, position: {x: 1, y: 0}}
+              - {<<: *edge, position: {x: 0, y: 1}}
+              - {<<: *edge, position: {x: 62, y: 0}}
+              - {<<: *edge, position: {x: 63, y: 1}}
+              - {<<: *edge, position: {x: 0, y: 62}}
+              - {<<: *edge, position: {x: 1, y: 63}}
+              - {<<: *edge, position: {x: 63, y: 62}}
+              - {<<: *edge, position: {x: 62, y: 63}}
   - id: explicit_zero
     operation: generate_rounded_preview
     source: small_square
