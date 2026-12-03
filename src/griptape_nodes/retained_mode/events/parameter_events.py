@@ -786,27 +786,37 @@ class ReorderParameterListItemResultFailure(ResultPayloadFailure):
 @dataclass
 @PayloadRegistry.register
 class MoveElementToPositionRequest(RequestPayload):
-    """Move a parameter or group to a new position among the elements beside it on a node.
+    """Move a parameter or group to a new position on a node, and optionally into another group.
 
     Use when: User drags a parameter or group to a new place on a node, such as reordering the
-    parameters added to Start Flow. The element keeps its connections and value. A saved
-    workflow rebuilds the user-added elements in their current order, as if they had been added in
-    that order, so an added element moved ahead of the node's own elements saves after them. It stays in the group it is in; the position counts the elements
-    in that group, or at the top level of the node when it is in none. Elements the editor doesn't
-    show, such as `exec_in` and `exec_out`, count too, and the result lists them. Items in a
-    ParameterList move with ReorderParameterListItemRequest.
+    parameters added to Start Flow, or moves a parameter from one group to another. The element
+    keeps its connections and value. A saved workflow rebuilds the user-added elements in their
+    current order and groups, as if they had been added that way, so an added element moved ahead
+    of the node's own elements saves after them.
+
+    The position counts the elements in the container the element ends up in, which is a group or
+    the top level of the node. With no destination the element stays in the container it is in.
+    Elements the editor doesn't show, such as `exec_in` and `exec_out`, count too, and the result
+    lists them. Items in a ParameterList move with ReorderParameterListItemRequest.
 
     Args:
         element_name: Name of the parameter or group to move
-        position: Index (0-based) the element should end up at among the elements beside it
+        position: Index (0-based) the element should end up at among the elements in its container.
+            When moving into another container, the end of that container is also allowed.
         node_name: Name of the node containing the element (None for current context)
+        destination_group_name: Name of the group to move the element into (None to stay in its
+            current container)
+        to_top_level: Move the element to the top level of the node. Do not combine with
+            destination_group_name.
 
-    Results: MoveElementToPositionResultSuccess (with the new order) | MoveElementToPositionResultFailure (node or element not found, element not in a group or at the top level, position out of range)
+    Results: MoveElementToPositionResultSuccess (with the new order of the container the element is in) | MoveElementToPositionResultFailure (node, element or group not found, element not in a group or at the top level, position out of range, group moved into itself)
     """
 
     element_name: str
     position: int
     node_name: str | None = None
+    destination_group_name: str | None = None
+    to_top_level: bool = False
 
 
 @dataclass
@@ -817,7 +827,7 @@ class MoveElementToPositionResultSuccess(WorkflowAlteredReportedMixin, ResultPay
     `altered_workflow_state` is False when the element was already at the position.
 
     Args:
-        element_names: Names of the elements beside the moved one, itself included, in their new order
+        element_names: Names of the elements in the container the element is in, itself included, in their new order
     """
 
     element_names: list[str]

@@ -800,6 +800,44 @@ class TestElementModificationCommands:
         assert group is not None
         assert [child.name for child in group.children] == ["third", "first", "second"]
 
+    def test_a_user_parameter_moved_between_containers_keeps_its_group_across_a_round_trip(
+        self, engine: Engine, library_name: str
+    ) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        engine.handle_request(
+            AddParameterGroupToNodeRequest(node_name=node_name, group_name="Extras", is_user_defined=True)
+        )
+        self._add_user_parameters(engine, node_name, "outside", "inside")
+        into_group = engine.handle_request(
+            MoveElementToPositionRequest(
+                node_name=node_name, element_name="inside", position=0, destination_group_name="Extras"
+            )
+        )
+        assert isinstance(into_group, MoveElementToPositionResultSuccess), into_group
+
+        copy = _round_trip(engine, node_name)
+
+        group = copy.root_ui_element.find_element_by_name("Extras")
+        assert group is not None
+        assert [child.name for child in group.children] == ["inside"]
+        outside = copy.get_parameter_by_name("outside")
+        assert outside is not None
+        assert outside.parent_group_name is None
+
+        out_of_group = engine.handle_request(
+            MoveElementToPositionRequest(node_name=node_name, element_name="inside", position=0, to_top_level=True)
+        )
+        assert isinstance(out_of_group, MoveElementToPositionResultSuccess), out_of_group
+
+        copy = _round_trip(engine, node_name)
+
+        group = copy.root_ui_element.find_element_by_name("Extras")
+        assert group is not None
+        assert [child.name for child in group.children] == []
+        inside = copy.get_parameter_by_name("inside")
+        assert inside is not None
+        assert inside.parent_group_name is None
+
 
 class TestLockState:
     """lock_node_command is emitted only when the live node is actually locked."""

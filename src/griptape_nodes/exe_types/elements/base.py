@@ -199,10 +199,33 @@ class BaseNodeElement:
         """
         self._children.remove(child)
         self._children.insert(position, child)
+        self._report_children()
+
+    def move_child_to_container(self, child: BaseNodeElement, destination: BaseNodeElement, position: int) -> None:
+        """Move `child`, already one of this element's children, into `destination` at `position`.
+
+        Like `move_child_to_position`, the child stays attached, so its connections and value are
+        untouched and no add or remove events go out. Both containers report their new children.
+        """
+        self._children.remove(child)
+        destination._children.insert(position, child)
+        child._parent = destination
+        self._release_child(child)
+        destination._claim_child(child)
+        self._report_children()
+        destination._report_children()
+
+    def _report_children(self) -> None:
         # The editor has no element for a node's root, so an event naming it makes the editor reload
         # the node, which reads the new top-level order from the engine.
         self._changes["children"] = [element.to_dict() for element in self._children]
         self._emit_alter_element_event_if_possible()
+
+    def _claim_child(self, child: BaseNodeElement) -> None:
+        """Hook run when `child` is moved into this element. Containers that track their children override it."""
+
+    def _release_child(self, child: BaseNodeElement) -> None:
+        """Hook run when `child` is moved out of this element. Containers that track their children override it."""
 
     def _on_node_attached(self) -> None:
         """Hook run when this element joins a node. Subclasses and mixins override it."""

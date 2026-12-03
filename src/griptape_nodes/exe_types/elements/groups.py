@@ -120,10 +120,14 @@ class ParameterGroup(UIOptionsMixin, BaseNodeElement):
         return differences
 
     def add_child(self, child: BaseNodeElement) -> None:
+        self._claim_child(child)
+        return super().add_child(child)
+
+    def _claim_child(self, child: BaseNodeElement) -> None:
         child.parent_group_name = self.name
         # Keep parent_element_name in sync with parent_group_name for Parameters.
         # These two fields track the same relationship but have different origins:
-        # - parent_group_name: set here by add_child(), always correct
+        # - parent_group_name: set here, always correct
         # - parent_element_name: set by Parameter constructors and handlers, used by
         #   BaseNode.add_parameter() to look up the group, and by cattrs serialization
         # Without this sync, Parameters created via the context manager path (which calls
@@ -131,7 +135,11 @@ class ParameterGroup(UIOptionsMixin, BaseNodeElement):
         # serialize without their parent group reference and reload as flat/root-level.
         if isinstance(child, Parameter):
             child.parent_element_name = self.name
-        return super().add_child(child)
+
+    def _release_child(self, child: BaseNodeElement) -> None:
+        child.parent_group_name = None
+        if isinstance(child, Parameter):
+            child.parent_element_name = None
 
     def remove_child(self, child: BaseNodeElement | str) -> None:
         """Clear parent tracking fields (inverse of add_child), then remove from the tree."""

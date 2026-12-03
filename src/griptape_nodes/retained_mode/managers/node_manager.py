@@ -6957,7 +6957,7 @@ class NodeManager(EngineScoped):
         )
 
     @handles(MoveElementToPositionRequest)
-    def on_move_element_to_position_request(  # noqa: C901, PLR0911
+    def on_move_element_to_position_request(  # noqa: C901, PLR0911, PLR0912
         self, request: MoveElementToPositionRequest, workflow: WorkflowRuntime
     ) -> ResultPayload:
         """Move a parameter or group to a new position among the elements beside it."""
@@ -7000,6 +7000,23 @@ class NodeManager(EngineScoped):
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is part of another parameter, so it can't be moved on its own."
             return MoveElementToPositionResultFailure(result_details=details)
 
+        if request.destination_group_name is not None and request.to_top_level:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because both a destination group and the top level were given. Choose one."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        destination = container
+        if request.to_top_level:
+            destination = node.root_ui_element
+        elif request.destination_group_name is not None:
+            destination_group = node.root_ui_element.find_element_by_name(request.destination_group_name)
+            if not isinstance(destination_group, ParameterGroup):
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}' into '{request.destination_group_name}'. Failed because the Node has no group with that name."
+                return MoveElementToPositionResultFailure(result_details=details)
+            destination = destination_group
+
+        if destination is not container:
+            return self._move_element_to_other_container(request, node_name, element, container, destination)
+
         sibling_count = len(container.children)
         position = request.position
         if position < 0 or position >= sibling_count:
@@ -7022,6 +7039,32 @@ class NodeManager(EngineScoped):
             element_names=[sibling.name for sibling in container.children],
             altered_workflow_state=True,
             result_details=f"Successfully moved '{request.element_name}' on Node '{node_name}' to position {position}.",
+        )
+
+    def _move_element_to_other_container(
+        self,
+        request: MoveElementToPositionRequest,
+        node_name: str,
+        element: BaseNodeElement,
+        container: BaseNodeElement,
+        destination: BaseNodeElement,
+    ) -> ResultPayload:
+        if destination is element or destination in element.find_elements_by_type(BaseNodeElement):
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' into '{destination.name}'. Failed because a group can't be moved into itself or into a group inside it."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        # The element is not in the destination yet, so the end of it is a valid place too.
+        destination_count = len(destination.children)
+        if request.position < 0 or request.position > destination_count:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {request.position}. Failed because the position is out of range (the destination has {destination_count} elements, so the last place is {destination_count})."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        container.move_child_to_container(element, destination, request.position)
+
+        return MoveElementToPositionResultSuccess(
+            element_names=[sibling.name for sibling in destination.children],
+            altered_workflow_state=True,
+            result_details=f"Successfully moved '{request.element_name}' on Node '{node_name}' to position {request.position} in '{destination.name}'.",
         )
 
     @handles(UnresolveNodeRequest)

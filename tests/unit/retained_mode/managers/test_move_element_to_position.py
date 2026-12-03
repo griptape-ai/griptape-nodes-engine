@@ -68,9 +68,23 @@ def _add[NodeT: BaseNode](engine: Engine, node: NodeT, flow_name: str) -> NodeT:
     return node
 
 
-def _move(engine: Engine, element_name: str, position: int, node_name: str = "Node") -> ResultPayload:
+def _move(  # noqa: PLR0913
+    engine: Engine,
+    element_name: str,
+    position: int,
+    node_name: str = "Node",
+    *,
+    destination_group_name: str | None = None,
+    to_top_level: bool = False,
+) -> ResultPayload:
     return engine.handle_request(
-        MoveElementToPositionRequest(node_name=node_name, element_name=element_name, position=position)
+        MoveElementToPositionRequest(
+            node_name=node_name,
+            element_name=element_name,
+            position=position,
+            destination_group_name=destination_group_name,
+            to_top_level=to_top_level,
+        )
     )
 
 
@@ -196,6 +210,108 @@ class TestWhatTheEditorIsTold:
         assert isinstance(alter, AlterElementEvent)
         assert alter.element_details["name"] == "settings"
         assert [child["name"] for child in alter.element_details["children"]] == ["y", "x"]
+
+
+class TestMovingToAnotherContainer:
+    def test_a_top_level_parameter_moves_into_a_group(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", 1, destination_group_name="settings")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert result.element_names == ["x", "a", "y"]
+        assert "a" not in _top_level_names(node)
+        moved = node.get_parameter_by_name("a")
+        assert moved is not None
+        assert moved.parent_group_name == "settings"
+        assert moved.parent_element_name == "settings"
+
+    def test_a_grouped_parameter_moves_to_the_top_level(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "x", 0, to_top_level=True)
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert result.element_names[0] == "x"
+        moved = node.get_parameter_by_name("x")
+        assert moved is not None
+        assert moved.parent_group_name is None
+        assert moved.parent_element_name is None
+        group = node.root_ui_element.find_element_by_name("settings")
+        assert group is not None
+        assert [child.name for child in group.children] == ["y"]
+
+    def test_the_end_of_the_destination_is_a_valid_position(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", 2, destination_group_name="settings")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert result.element_names == ["x", "y", "a"]
+
+    def test_a_moved_parameter_keeps_its_connection(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _Node(name="Node"), flow_name)
+        _add(engine, _Node(name="Other"), flow_name)
+        connect_result = engine.handle_request(
+            CreateConnectionRequest(
+                source_node_name="Other",
+                source_parameter_name="a",
+                target_node_name="Node",
+                target_parameter_name="a",
+            )
+        )
+        assert isinstance(connect_result, CreateConnectionResultSuccess), connect_result.result_details
+
+        result = _move(engine, "a", 0, destination_group_name="settings")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        connections = engine.current_workflow().flows.connections
+        assert connections.incoming_index["Node"]["a"]
+
+    def test_both_containers_report_their_children(
+        self, engine: Engine, flow_name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+        events: list[object] = []
+        monkeypatch.setattr(engine.event_manager, "put_event", events.append)
+
+        _move(engine, "a", 0, destination_group_name="settings")
+
+        element_events = _element_events(events)
+        assert [event.element_details["name"] for event in element_events if isinstance(event, AlterElementEvent)] == [
+            node.root_ui_element.name,
+            "settings",
+        ]
+        assert not [event for event in element_events if isinstance(event, RemoveElementEvent)]
+
+    def test_naming_a_group_and_the_top_level_is_refused(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", 0, destination_group_name="settings", to_top_level=True)
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+
+    def test_a_destination_that_is_not_a_group_is_refused(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _Node(name="Node"), flow_name)
+
+        for destination in ("b", "missing", "items"):
+            result = _move(engine, "a", 0, destination_group_name=destination)
+            assert isinstance(result, MoveElementToPositionResultFailure), destination
+
+    def test_a_group_cannot_move_into_itself(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "settings", 0, destination_group_name="settings")
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert "settings" in _top_level_names(node)
+
+    def test_a_position_past_the_end_of_the_destination_is_refused(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", 3, destination_group_name="settings")
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
 
 
 class TestRefusedMoves:
