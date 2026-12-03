@@ -2808,10 +2808,13 @@ class TestConnectingToParameterList:
         assert before_the_run is None
         assert self._over_limit(limited) is not None
 
-    def test_a_loaded_workflow_already_over_the_limit_marks_the_list_over_limit(
+    def test_a_loaded_workflow_already_over_the_limit_marks_the_list_over_limit_on_the_first_change(
         self, engine: Engine, flow_name: str
     ) -> None:
-        """A saved workflow makes its connections first, then restores values and saved outputs, as `initial_setup`."""
+        """A saved workflow makes its connections first, then restores values and saved outputs, as `initial_setup`.
+
+        A loading source leaves the lists it feeds alone, so the mark waits for the first change after the load.
+        """
         workflow = engine.current_workflow()
         flow = engine.flow_manager.get_flow_by_name_in(workflow, flow_name)
         for node in (_RecomputingListSource(name="Growing"), _LimitedImageCollector(name="Limited")):
@@ -2851,6 +2854,17 @@ class TestConnectingToParameterList:
                 value=[ImageUrlArtifact(value=f"https://example.com/{n}.png") for n in range(3)],
                 is_output=True,
                 initial_setup=True,
+            )
+        )
+
+        assert self._over_limit(limited) is None
+
+        engine.handle_request(
+            SetParameterValueRequest(
+                node_name="Growing",
+                parameter_name="images",
+                value=[ImageUrlArtifact(value=f"https://example.com/{n}.png") for n in range(3)],
+                is_output=True,
             )
         )
 
