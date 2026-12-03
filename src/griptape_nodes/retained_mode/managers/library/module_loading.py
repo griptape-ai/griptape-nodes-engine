@@ -272,6 +272,39 @@ class LibraryModuleLoading(EngineScoped):
         details = f"Completed cleanup of stable aliases for library: '{library_name}'."
         logger.debug(details)
 
+    def evict_library_package_modules(self, library_dir: Path, library_name: str) -> None:
+        """Drop the modules a library's own directory provides from sys.modules, so its next load re-imports them.
+
+        Node files are re-executed on every load, but the helper packages they import the normal way
+        (such as ``griptape_nodes_library.utils``) stay cached for the life of the process. Without
+        this, a reload or update that changes nodes and helpers together runs the new node code
+        against the old helpers.
+
+        Only modules found through the library directory's own sys.path entry are dropped: those whose
+        top-level package or module sits directly in that directory. The library's venv lives under
+        the same directory, but its packages sit deeper, so third-party dependencies stay loaded.
+        Extension modules stay too, since CPython cannot reliably import one a second time.
+
+        Args:
+            library_dir: Directory holding the library's JSON file, which registration puts on sys.path
+            library_name: Name of the library (for logging)
+        """
+        if not library_dir.is_dir():
+            return
+
+        top_level_names = {entry.name.removesuffix(".py") for entry in library_dir.iterdir()}
+        evicted = [
+            module_name
+            for module_name, module in list(sys.modules.items())
+            if module_name.partition(".")[0] in top_level_names
+            and self._is_provided_by_library_dir(module_name, module, library_dir)
+        ]
+        for module_name in evicted:
+            del sys.modules[module_name]
+
+        if evicted:
+            logger.debug("Evicted %d module(s) of library '%s' from sys.modules", len(evicted), library_name)
+
     def stable_module_names(self) -> set[str]:
         """Return the stable namespace of every registered library file, whether or not it has loaded yet."""
         return {*self._pending_stable_module_loaders, *self._stable_to_dynamic_module_mapping}
@@ -1168,6 +1201,35 @@ class LibraryModuleLoading(EngineScoped):
             )
             return None
         return workflow.workflow_id
+
+    @staticmethod
+    def _is_provided_by_library_dir(module_name: str, module: ModuleType | None, library_dir: Path) -> bool:
+        """Whether a module was imported from a top-level package or module directly in the library directory."""
+        if module is None:
+            return False
+        if is_dynamic_module_name(module_name) or module_name.startswith(STABLE_NAMESPACE_PREFIX):
+            # Node modules: load_module_from_file and the stable alias cleanup manage these.
+            return False
+        spec = getattr(module, "__spec__", None)
+        if spec is None:
+            return False
+        if isinstance(spec.loader, importlib.machinery.ExtensionFileLoader):
+            return False
+
+        if spec.has_location and spec.origin:
+            locations = [spec.origin]
+        else:
+            # Namespace packages have no origin, only the directories they span.
+            locations = list(spec.submodule_search_locations or [])
+
+        top_level_name = module_name.partition(".")[0]
+        for location in locations:
+            relative_location = relative_to_keeping_or_following_links(location, library_dir)
+            if relative_location is None or not relative_location.parts:
+                continue
+            if relative_location.parts[0] in (top_level_name, f"{top_level_name}.py"):
+                return True
+        return False
 
     @staticmethod
     def _is_users_workflow(workflow_file_path: Path, workspace_path: Path, library_info: LibraryInfo) -> bool:

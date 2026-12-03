@@ -767,15 +767,19 @@ class LibraryGitOperations(EngineScoped):
         # Unload the library. Only libraries that finished loading are in the registry, and
         # unregistering one that never got there raises, so skip the unload for a library the
         # git operation was meant to repair.
+        library_dir = Path(library_file_path).parent
         if library_name in LibraryRegistry.list_libraries():
             unload_result = self.engine.handle_request(UnloadLibraryFromRegistryRequest(library_name=library_name))
             if not unload_result.succeeded():
                 details = f"Failed to unload Library '{library_name}' after git operation."
                 return failure_result_class(result_details=details)
+        else:
+            # A failed load can still have imported the library's helpers, which the unload would
+            # otherwise have dropped.
+            self.engine.library_manager.module_loading.evict_library_package_modules(library_dir, library_name)
 
         # Search for the library JSON file using flexible pattern to handle filename variations
         # (after git operations, the filename might change between griptape-nodes-library.json and griptape_nodes_library.json)
-        library_dir = Path(library_file_path).parent
         actual_library_file = find_file_in_directory(library_dir, "griptape[-_]nodes[-_]library.json")
 
         if actual_library_file is None:

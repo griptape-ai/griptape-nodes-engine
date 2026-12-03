@@ -7,7 +7,10 @@ engine has to say so, because nothing about the raw ImportError suggests it.
 
 from __future__ import annotations
 
+import importlib
+import sys
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -18,7 +21,11 @@ from griptape_nodes.node_library.library_registry import (
     LibrarySchema,
 )
 from griptape_nodes.retained_mode.events.base_events import ResultDetails
-from griptape_nodes.retained_mode.events.library_events import UnloadLibraryFromRegistryRequest
+from griptape_nodes.retained_mode.events.library_events import (
+    ReloadAllLibrariesRequest,
+    UnloadLibraryFromRegistryRequest,
+    UpdateLibraryResultFailure,
+)
 from griptape_nodes.retained_mode.managers.fitness_problems.libraries.node_module_import_problem import (
     NodeModuleImportProblem,
 )
@@ -33,6 +40,7 @@ if TYPE_CHECKING:
 
 LIBRARY_NAME = "Stale Module Test Library"
 STABLE_NAMESPACE = "griptape_nodes.node_libraries.stale_module_test_library.some_node"
+UPDATED_VALUE = 2
 
 
 @pytest.fixture(autouse=True)
@@ -217,3 +225,105 @@ class TestReloadResultsReportRestart:
             ).restart_required
             is False
         )
+
+
+class TestUnloadEvictsLibraryPackages:
+    """Unloading drops the packages in a library's directory, so its next load imports their current code."""
+
+    @pytest.fixture
+    def library_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+        (tmp_path / "stale_test_helpers").mkdir()
+        (tmp_path / "stale_test_helpers" / "__init__.py").write_text("")
+        (tmp_path / "stale_test_helpers" / "utils.py").write_text("VALUE = 1\n")
+        (tmp_path / "stale_test_helper_module.py").write_text("VALUE = 1\n")
+        site_packages = tmp_path / ".venv" / "lib" / "site-packages"
+        (site_packages / "stale_test_dependency").mkdir(parents=True)
+        (site_packages / "stale_test_dependency" / "__init__.py").write_text("")
+
+        # The order registration leaves them in: the library's venv ahead of its directory.
+        monkeypatch.syspath_prepend(str(tmp_path))
+        monkeypatch.syspath_prepend(str(site_packages))
+        yield tmp_path
+        for module_name in list(sys.modules):
+            if module_name.startswith(("stale_test_helpers", "stale_test_helper_module", "stale_test_dependency")):
+                del sys.modules[module_name]
+
+    def test_helpers_are_evicted_and_dependencies_kept(self, engine: Engine, library_dir: Path) -> None:
+        manager = engine.library_manager
+        _register_library(manager, library_dir)
+        importlib.import_module("stale_test_helpers.utils")
+        importlib.import_module("stale_test_helper_module")
+        importlib.import_module("stale_test_dependency")
+
+        _unload(manager)
+
+        assert "stale_test_helpers" not in sys.modules
+        assert "stale_test_helpers.utils" not in sys.modules
+        assert "stale_test_helper_module" not in sys.modules
+        assert "stale_test_dependency" in sys.modules
+
+    def test_reloading_picks_up_updated_helpers(self, engine: Engine, library_dir: Path) -> None:
+        manager = engine.library_manager
+        _register_library(manager, library_dir)
+        assert importlib.import_module("stale_test_helpers.utils").VALUE == 1
+
+        (library_dir / "stale_test_helpers" / "utils.py").write_text(
+            f"VALUE = {UPDATED_VALUE}\nADDED_BY_UPDATE = True\n"
+        )
+        _unload(manager)
+        _register_library(manager, library_dir)
+
+        updated = importlib.import_module("stale_test_helpers.utils")
+        assert updated.VALUE == UPDATED_VALUE
+        assert updated.ADDED_BY_UPDATE is True
+
+    @pytest.mark.usefixtures("library_dir")
+    def test_packages_of_another_library_are_kept(
+        self, engine: Engine, tmp_path_factory: pytest.TempPathFactory
+    ) -> None:
+        manager = engine.library_manager
+        _register_library(manager, tmp_path_factory.mktemp("other_library"))
+        importlib.import_module("stale_test_helpers.utils")
+
+        _unload(manager)
+
+        assert "stale_test_helpers.utils" in sys.modules
+
+    @pytest.mark.asyncio
+    async def test_updating_a_library_that_failed_to_load_evicts_its_helpers(
+        self, engine: Engine, library_dir: Path
+    ) -> None:
+        # A library whose load failed never reached the registry, so updating it skips the unload.
+        importlib.import_module("stale_test_helpers.utils")
+
+        await engine.library_manager.git_operations.reload_library(
+            LIBRARY_NAME,
+            str(library_dir / "griptape_nodes_library.json"),
+            failure_result_class=UpdateLibraryResultFailure,
+        )
+
+        assert "stale_test_helpers.utils" not in sys.modules
+
+    @pytest.mark.asyncio
+    async def test_reloading_all_libraries_evicts_helpers_of_one_that_failed_to_load(
+        self, engine: Engine, library_dir: Path
+    ) -> None:
+        manager = engine.library_manager
+        # Recorded but never registered, as a library whose load failed is.
+        library_file_path = str(library_dir / "griptape_nodes_library.json")
+        manager._library_file_path_to_info[library_file_path] = LibraryManager.LibraryInfo(
+            lifecycle_state=LibraryManager.LibraryLifecycleState.FAILURE,
+            library_path=library_file_path,
+            is_sandbox=False,
+            library_name=LIBRARY_NAME,
+            fitness=LibraryManager.LibraryFitness.UNUSABLE,
+        )
+        importlib.import_module("stale_test_helpers.utils")
+
+        with (
+            patch.object(manager, "load_all_libraries_from_config", AsyncMock(return_value=[])),
+            patch.object(manager.workers, "start_workers_after_loading", AsyncMock()),
+        ):
+            await manager._run_reload_libraries(ReloadAllLibrariesRequest())
+
+        assert "stale_test_helpers.utils" not in sys.modules
