@@ -25,6 +25,9 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     MoveElementToPositionResultFailure,
     MoveElementToPositionResultSuccess,
     RemoveElementEvent,
+    RenameParameterGroupRequest,
+    RenameParameterGroupResultFailure,
+    RenameParameterGroupResultSuccess,
 )
 
 
@@ -634,3 +637,39 @@ class TestNodeWhoseLibraryDidNotLoad:
 
         assert isinstance(result, MoveElementToPositionResultFailure)
         assert "Missing Library" in str(result.result_details)
+
+
+class TestRenameParameterGroup:
+    def test_renames_group_and_children(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node("Node"), flow_name)
+
+        result = engine.handle_request(
+            RenameParameterGroupRequest(node_name="Node", group_name="settings", new_group_name="options")
+        )
+
+        assert isinstance(result, RenameParameterGroupResultSuccess)
+        assert node.get_group_by_name_or_element_id("settings") is None
+        group = node.get_group_by_name_or_element_id("options")
+        assert group is not None
+        for child in group.children:
+            assert child.parent_group_name == "options"
+            assert isinstance(child, Parameter)
+            assert child.parent_element_name == "options"
+
+    def test_refuses_name_in_use(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _Node("Node"), flow_name)
+
+        result = engine.handle_request(
+            RenameParameterGroupRequest(node_name="Node", group_name="settings", new_group_name="a")
+        )
+
+        assert isinstance(result, RenameParameterGroupResultFailure)
+
+    def test_refuses_group_not_added_by_user(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _MixedNode("Node"), flow_name)
+
+        result = engine.handle_request(
+            RenameParameterGroupRequest(node_name="Node", group_name="built_in_group", new_group_name="other")
+        )
+
+        assert isinstance(result, RenameParameterGroupResultFailure)

@@ -662,6 +662,54 @@ class RenameParameterResultFailure(ResultPayloadFailure):
 
 @dataclass
 @PayloadRegistry.register
+class RenameParameterGroupRequest(RequestPayload):
+    """Rename a group of parameters on a node.
+
+    Use when: A user renames a group they added to a node, such as on Start Flow.
+    Only groups the user added can be renamed.
+
+    Args:
+        group_name: Current name of the group
+        new_group_name: New name for the group
+        node_name: Name of the node containing the group (None for current context)
+
+    Results: RenameParameterGroupResultSuccess (with old and new names) | RenameParameterGroupResultFailure
+    """
+
+    group_name: str
+    new_group_name: str
+    # If node name is None, use the Current Context
+    node_name: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
+class RenameParameterGroupResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess):
+    """Group renamed successfully. Its children now belong to the new name.
+
+    Args:
+        old_group_name: Previous group name
+        new_group_name: New group name
+        node_name: Name of the node containing the group
+    """
+
+    old_group_name: str
+    new_group_name: str
+    node_name: str
+
+
+@dataclass
+@PayloadRegistry.register
+class RenameParameterGroupResultFailure(ResultPayloadFailure):
+    """Group rename failed.
+
+    Common causes: node not found or locked, group not found, group not added by the user,
+    name already in use, invalid new name.
+    """
+
+
+@dataclass
+@PayloadRegistry.register
 class GetConnectionsForParameterRequest(RequestPayload, GraphAccessMixin):
     """Get connections for a specific parameter on a node.
 

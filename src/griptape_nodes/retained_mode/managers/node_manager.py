@@ -256,6 +256,9 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     RemoveParameterFromNodeRequest,
     RemoveParameterFromNodeResultFailure,
     RemoveParameterFromNodeResultSuccess,
+    RenameParameterGroupRequest,
+    RenameParameterGroupResultFailure,
+    RenameParameterGroupResultSuccess,
     RenameParameterRequest,
     RenameParameterResultFailure,
     RenameParameterResultSuccess,
@@ -6001,6 +6004,61 @@ class NodeManager(EngineScoped):
                 value = None
             values[parameter.name] = value
         return values
+
+    @handles(RenameParameterGroupRequest)
+    def on_rename_parameter_group_request(  # noqa: PLR0911
+        self, request: RenameParameterGroupRequest, workflow: WorkflowRuntime
+    ) -> ResultPayload:
+        """Handle renaming a user-added parameter group on a node."""
+        node_name = request.node_name
+        if node_name is None:
+            if not workflow.context.has_current_node():
+                details = f"Attempted to rename ParameterGroup '{request.group_name}' in the Current Context. Failed because the Current Context was empty."
+                return RenameParameterGroupResultFailure(result_details=details)
+            node = workflow.context.get_current_node()
+            node_name = node.name
+        else:
+            try:
+                node = self.get_node_by_name_in(workflow, node_name)
+            except ValueError as err:
+                details = f"Attempted to rename ParameterGroup '{request.group_name}' on Node '{node_name}'. Failed because the Node could not be found. Error: {err}"
+                return RenameParameterGroupResultFailure(result_details=details)
+
+        if node.lock:
+            details = f"Attempted to rename ParameterGroup '{request.group_name}' on Node '{node_name}'. Failed because the Node is locked."
+            return RenameParameterGroupResultFailure(result_details=details)
+
+        group = node.get_element_by_name_and_type(request.group_name, ParameterGroup)
+        if not isinstance(group, ParameterGroup):
+            details = f"Attempted to rename ParameterGroup '{request.group_name}' on Node '{node_name}'. Failed because no such ParameterGroup was found."
+            return RenameParameterGroupResultFailure(result_details=details)
+
+        if not group.user_defined:
+            details = f"Attempted to rename ParameterGroup '{request.group_name}' on Node '{node_name}'. Failed because the ParameterGroup was not added by the user."
+            return RenameParameterGroupResultFailure(result_details=details)
+
+        if not request.new_group_name.strip():
+            details = f"Attempted to rename ParameterGroup '{request.group_name}' on Node '{node_name}'. Failed because the new name was empty."
+            return RenameParameterGroupResultFailure(result_details=details)
+
+        if node.get_element_by_name_and_type(request.new_group_name) is not None:
+            details = f"Attempted to rename ParameterGroup '{request.group_name}' to '{request.new_group_name}' on Node '{node_name}'. Failed because an element with that name already exists."
+            return RenameParameterGroupResultFailure(result_details=details)
+
+        old_name = group.name
+        group.name = request.new_group_name
+        group.track_change("name", request.new_group_name)
+        for child in group.children:
+            child.parent_group_name = request.new_group_name
+            if isinstance(child, Parameter):
+                child.parent_element_name = request.new_group_name
+
+        return RenameParameterGroupResultSuccess(
+            old_group_name=old_name,
+            new_group_name=request.new_group_name,
+            node_name=node_name,
+            result_details=f"Successfully renamed ParameterGroup '{old_name}' to '{request.new_group_name}' on Node '{node_name}'.",
+        )
 
     @handles(RenameParameterRequest)
     def on_rename_parameter_request(self, request: RenameParameterRequest, workflow: WorkflowRuntime) -> ResultPayload:  # noqa: C901, PLR0911, PLR0912
