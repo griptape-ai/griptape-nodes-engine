@@ -87,6 +87,40 @@ async def test_rounded_preview_source_metadata_baseline(
         assert "icc_profile" not in info
 
 
+def test_rounded_parameter_schema_for_editor() -> None:
+    """Keep the editor-facing fields, bounds, defaults and types stable."""
+    parameters = PILRoundedPreviewGenerator.get_parameters()
+    schema = parameters.model_json_schema()["properties"]
+    editor_fields = {
+        name: {key: value for key, value in field.items() if key not in {"title", "description"}}
+        for name, field in schema.items()
+    }
+
+    assert editor_fields == {
+        "max_width": {
+            "default": 1024,
+            "exclusiveMinimum": 0,
+            "maximum": 8192,
+            "type": "integer",
+            "editor_schema_type": "integer",
+        },
+        "max_height": {
+            "default": 1024,
+            "exclusiveMinimum": 0,
+            "maximum": 8192,
+            "type": "integer",
+            "editor_schema_type": "integer",
+        },
+        "corner_radius_percent": {
+            "default": 2.0,
+            "minimum": 0.0,
+            "maximum": 10.0,
+            "type": "number",
+            "editor_schema_type": "number",
+        },
+    }
+
+
 class TestPILRoundedPreviewGeneratorParameters:
     """Test parameter validation."""
 

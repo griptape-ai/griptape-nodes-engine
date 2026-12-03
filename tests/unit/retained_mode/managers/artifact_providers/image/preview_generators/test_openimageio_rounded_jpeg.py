@@ -53,3 +53,16 @@ async def test_non_finite_exr_samples_leave_white_jpeg_matte(
     with Image.open(tmp_path / filename) as preview:
         centre = preview.getpixel((16, 16))
     assert centre == pytest.approx((255, 255, 255), abs=2)
+
+
+def test_non_finite_transparent_colour_leaves_white_matte_before_encoding(engine: Engine, tmp_path: Path) -> None:
+    """Prevent late non-finite samples from contributing to the matte."""
+    generator = OpenImageIORoundedPreviewGenerator("source.exr", "jpg", str(tmp_path), "preview.jpg", {}, engine=engine)
+    image = oiio.ImageBuf(oiio.ImageSpec(1, 1, 4, oiio.FLOAT))
+    image.specmod().attribute("oiio:UnassociatedAlpha", 1)
+    filled = oiio.ImageBufAlgo.fill(image, (float("inf"), float("nan"), 0.0, 0.0))
+    assert filled
+
+    blended = generator._composite_onto_white(image)
+
+    assert blended.getpixel(0, 0) == (1.0, 1.0, 1.0)

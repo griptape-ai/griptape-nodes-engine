@@ -19,6 +19,18 @@ images:
             checks:
               - {kind: sample, position: {x: 16, y: 16}, colour: [1000, 1000, 1000, 1], max_absolute_error: 1.e-6}
               - {kind: sample, position: {x: 48, y: 16}, colour: [0, 0, 0, 0], max_absolute_error: 1.e-6}
+  - id: finite_half_float_highlight
+    source:
+      dimensions: {width: 128, height: 128}
+      channels: [R, G, B, A]
+      alpha_association: premultiplied
+      pixels:
+        pattern: checkerboard
+        cell_dimensions: {width: 6, height: 128}
+        colours: [[65504, 65504, 65504, 1], [0, 0, 0, 0]]
+    variants:
+      - {id: exr_half, format: exr, sample_type: float16}
+      - {id: exr_float, format: exr, sample_type: float32}
 cases:
   - id: colormatte_white
     operation: generate_rounded_preview
@@ -52,3 +64,23 @@ cases:
               # The first negative Lanczos lobe lies in the transparent half.
               # Neutral RGB avoids chroma bleed; allow up to five JPEG sample levels.
               - {kind: sample, position: {x: 17, y: 8}, colour: [1, 1, 1], max_absolute_error: 0.02}
+  - id: finite_half_highlight_keeps_white_corner
+    operation: generate_rounded_preview
+    source: finite_half_float_highlight
+    variant: exr_half
+    parameters: &highlight_bounds {max_width: 64, max_height: 64, corner_radius_percent: 10}
+    outputs: &highlight_matte
+      - format: jpg
+        expect:
+          dimensions: {width: 64, height: 64}
+          channels: [R, G, B]
+          pixels:
+            checks:
+              # A corner sample under the first bright stripe. Allow five JPEG sample levels.
+              - {kind: sample, position: {x: 1, y: 0}, colour: [1, 1, 1], max_absolute_error: 0.02}
+  - id: finite_float_highlight_keeps_white_corner
+    operation: generate_rounded_preview
+    source: finite_half_float_highlight
+    variant: exr_float
+    parameters: *highlight_bounds
+    outputs: *highlight_matte

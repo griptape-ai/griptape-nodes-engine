@@ -5,9 +5,11 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 import OpenImageIO as oiio
+from PIL import Image
+from PIL.ExifTags import Base
 
 from griptape_nodes.drivers.image_metadata.png_chunks import read_png_text, rewrite_png_text_bytes
 from griptape_nodes.files.path_utils import canonicalize_for_io
@@ -29,6 +31,15 @@ GRAYSCALE_ALPHA_CHANNELS = 2
 GRAYSCALE_ALPHA_CHANNEL_NAMES = ("Y", "A")
 RGB_CHANNEL_NAMES = ("R", "G", "B")
 RGBA_CHANNEL_NAMES = (*RGB_CHANNEL_NAMES, "A")
+
+_WEBP_EXTENDED_HEADER_SIZE = 30
+_WEBP_ANIMATION_FLAG = 0x02
+_WEBP_EXTENDED_CHUNK_SIZE = 10
+
+
+class _WebPCanvas(NamedTuple):
+    width: int
+    height: int
 
 
 class OpenImageIOPreview:
@@ -77,21 +88,20 @@ class OpenImageIOPreview:
 
     def _read_image(self, source: Path, *, max_source_pixels: int) -> oiio.ImageBuf:
         """Decode the private source file eagerly before rendering."""
+        animated_canvas = self._animated_webp_canvas(source)
+        if animated_canvas is not None:
+            self._check_source_pixel_limit(
+                animated_canvas.width, animated_canvas.height, depth=1, max_source_pixels=max_source_pixels
+            )
+            return self._read_webp_first_frame(source, animated_canvas)
+
         config = oiio.ImageSpec()
         # Prevent OIIO from premultiplying the alpha so we write back what we read.
         config.attribute("oiio:UnassociatedAlpha", 1)
 
         image = oiio.ImageBuf(str(source), 0, 0, config)
         spec = image.spec()
-        source_pixels = spec.width * spec.height * max(1, spec.depth)
-        if source_pixels > max_source_pixels:
-            msg = (
-                f"Attempted to create a preview for '{self.source_file_location}'. Failed due to the image "
-                f"dimensions {spec.width} x {spec.height} containing {source_pixels:,} pixels, exceeding "
-                f"max_thumbnail_source_pixels={max_source_pixels:,}. Increase this setting only if your "
-                "machine has enough memory."
-            )
-            raise OSError(msg)
+        self._check_source_pixel_limit(spec.width, spec.height, depth=spec.depth, max_source_pixels=max_source_pixels)
         if not image.read(force=True):
             reason = image.geterror()
             msg = f"Attempted to load image '{self.source_file_location}'. Failed due to {reason}."
@@ -99,6 +109,66 @@ class OpenImageIOPreview:
 
         self._normalize_decoded_alpha(image)
         return image
+
+    def _check_source_pixel_limit(self, width: int, height: int, *, depth: int, max_source_pixels: int) -> None:
+        source_pixels = width * height * max(1, depth)
+        if source_pixels > max_source_pixels:
+            msg = (
+                f"Attempted to create a preview for '{self.source_file_location}'. Failed due to the image "
+                f"dimensions {width} x {height} containing {source_pixels:,} pixels, exceeding "
+                f"max_thumbnail_source_pixels={max_source_pixels:,}. Increase this setting only if your "
+                "machine has enough memory."
+            )
+            raise OSError(msg)
+
+    def _read_webp_first_frame(self, source: Path, canvas: _WebPCanvas) -> oiio.ImageBuf:
+        """Decode the composited first frame; OpenImageIO 3.2.2 leaves pixels outside its rectangle uninitialised."""
+        try:
+            frame = Image.open(source, formats=["WEBP"])
+        except (OSError, Image.DecompressionBombError) as error:
+            msg = f"Attempted to load image '{self.source_file_location}'. Failed due to {error}."
+            raise OSError(msg) from error
+
+        with frame:
+            if frame.size != canvas:
+                msg = f"Attempted to load image '{self.source_file_location}'. Failed due to inconsistent WebP canvas dimensions."
+                raise OSError(msg)
+            orientation = frame.getexif().get(Base.Orientation, 1)
+            profile = frame.info.get("icc_profile")
+            channels = len(frame.getbands())
+            try:
+                pixels = frame.tobytes()
+            except (OSError, EOFError) as error:
+                msg = f"Attempted to load image '{self.source_file_location}'. Failed due to {error}."
+                raise OSError(msg) from error
+
+        pixel_buffer = memoryview(pixels).cast("B", (canvas.height, canvas.width, channels))
+        image = self._checked(oiio.ImageBuf(pixel_buffer), "decode")
+        spec = image.specmod()
+        spec.attribute("oiio:ColorSpace", SRGB_COLOUR_SPACE)
+        spec.attribute("Orientation", orientation)
+        if spec.alpha_channel >= 0:
+            spec.attribute("oiio:UnassociatedAlpha", 1)
+        if profile:
+            spec.attribute("ICCProfile", oiio.TypeDesc(f"uint8[{len(profile)}]"), profile)
+        return image
+
+    def _animated_webp_canvas(self, source: Path) -> _WebPCanvas | None:
+        """Identify animated WebP and parse its VP8X canvas before a decoder can allocate it."""
+        with source.open("rb") as stream:
+            header = stream.read(_WEBP_EXTENDED_HEADER_SIZE)
+        if header[:4] != b"RIFF" or header[8:16] != b"WEBPVP8X":
+            return None
+        if not header[20:21] or not header[20] & _WEBP_ANIMATION_FLAG:
+            return None
+        chunk_size = int.from_bytes(header[16:20], "little")
+        if len(header) != _WEBP_EXTENDED_HEADER_SIZE or chunk_size != _WEBP_EXTENDED_CHUNK_SIZE:
+            msg = f"Attempted to load image '{self.source_file_location}'. Failed due to an invalid WebP canvas header."
+            raise OSError(msg)
+        # VP8X stores canvas dimensions as 24-bit little-endian values minus one.
+        width = int.from_bytes(header[24:27], "little") + 1
+        height = int.from_bytes(header[27:30], "little") + 1
+        return _WebPCanvas(width, height)
 
     def _normalize_decoded_alpha(self, image: oiio.ImageBuf) -> None:
         """Correct reader-specific alpha metadata before filtering and export."""
