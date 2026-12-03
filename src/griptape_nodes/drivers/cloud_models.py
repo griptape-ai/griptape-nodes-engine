@@ -633,8 +633,8 @@ DEPRECATED_MODEL_CATALOG_ARGS = [
 ]
 
 
-# Model IDs whose backend does not accept top_p (the OpenAI o-series).
-# Kept in sync with the o-entries in MODEL_CHOICES_ARGS.
+# Model IDs whose backend does not accept top_p (the OpenAI o-series). Empty since
+# Griptape Cloud retired them; kept because griptape-nodes-library-standard imports it.
 O_SERIES_MODELS: set[str] = set()
 
 
