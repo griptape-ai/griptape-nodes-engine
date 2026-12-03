@@ -100,11 +100,13 @@ class ParameterGroup(UIOptionsMixin, BaseNodeElement):
         # Add in our deltas.
         our_dict["name"] = self.name
         our_dict["ui_options"] = self.ui_options
+        our_dict["is_user_defined"] = self.user_defined
         return our_dict
 
     def to_event(self, node: BaseNode) -> dict:
         event_data = super().to_event(node)
         event_data["ui_options"] = self.ui_options
+        event_data["is_user_defined"] = self.user_defined
         return event_data
 
     def equals(self, other: ParameterGroup) -> dict:
