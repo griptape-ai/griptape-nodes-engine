@@ -1528,6 +1528,19 @@ class BaseNode(ABC):
         self._deferred_inputs_were_reset = False
         return was_reset
 
+    def routing_state_for_sync(self) -> dict[str, Any] | None:
+        """Run state a subclass's `get_next_control_output()` needs carried back from a worker.
+
+        A plain attribute a subclass's own `process()` writes never travels back from a worker's
+        copy of the node (only parameter values do), so a node whose control-flow routing branches
+        on one needs it carried across that boundary explicitly, as a dict the subclass defines and
+        owns. `None` means this node type has nothing to carry.
+        """
+        return None
+
+    def apply_synced_routing_state(self, routing_state: dict[str, Any]) -> None:  # noqa: B027
+        """Apply routing state a worker's run of this node carried back. Paired with `routing_state_for_sync`."""
+
     def get_next_control_output(self) -> Parameter | None:
         # The default behavior for nodes is to find the first control output found.
         # Advanced nodes can override this behavior (e.g., nodes that have multiple possible
@@ -2776,7 +2789,7 @@ class SuccessFailureNode(BaseNode):
             return self.control_parameter_out
         return self.failure_output
 
-    def execution_succeeded_for_sync(self) -> bool | None:
+    def routing_state_for_sync(self) -> dict[str, Any] | None:
         """`_execution_succeeded`, so a worker's run of this node carries it back to the orchestrator.
 
         `get_next_control_output` branches on this plain attribute rather than the already-synced
@@ -2784,11 +2797,11 @@ class SuccessFailureNode(BaseNode):
         to a stop rather than being misread as a reported failure; a worker's run needs that same
         three-way read, so the attribute (not just the parameter) has to make the trip.
         """
-        return self._execution_succeeded
+        return {"execution_succeeded": self._execution_succeeded}
 
-    def apply_synced_execution_succeeded(self, *, execution_succeeded: bool | None) -> None:
-        """Apply the result a worker's run of this node carried back. Paired with `execution_succeeded_for_sync`."""
-        self._execution_succeeded = execution_succeeded
+    def apply_synced_routing_state(self, routing_state: dict[str, Any]) -> None:
+        """Apply the routing state a worker's run of this node carried back. Paired with `routing_state_for_sync`."""
+        self._execution_succeeded = routing_state["execution_succeeded"]
 
     def _has_outgoing_connections(self, parameter: Parameter) -> bool:
         """Check if a specific parameter has outgoing connections."""

@@ -45,7 +45,6 @@ from griptape_nodes.exe_types.node_types import (
     EndNode,
     NodeResolutionState,
     StartNode,
-    SuccessFailureNode,
 )
 from griptape_nodes.exe_types.variable_resolver import VariableResolver
 from griptape_nodes.exe_types.workflow_node import WorkflowNode
@@ -414,12 +413,13 @@ class NodeExecutor(EngineScoped):
                     **{name: result.parameter_output_values[name] for name in result.outputs_set_by_run},
                 }
             )
-            # So a SuccessFailureNode's control-flow routing, which reads a plain attribute rather
-            # than a parameter, sees the worker's run result instead of the pre-run placeholder
-            # this node's own copy was left with. Same reasoning as the write above; a no-op on the
-            # local/in-process path, since that path already wrote the attribute in place.
-            if isinstance(node, SuccessFailureNode):
-                node.apply_synced_execution_succeeded(execution_succeeded=result.execution_succeeded)
+            # So control-flow routing that reads a plain attribute rather than a parameter (see
+            # BaseNode.routing_state_for_sync) sees the worker's run result instead of the pre-run
+            # placeholder this node's own copy was left with. `None` means the node type has nothing
+            # to carry, not that it reported a result, so it's a no-op here rather than a write of
+            # "nothing happened" -- same reasoning as the parameter_output_values write above.
+            if result.routing_state is not None:
+                node.apply_synced_routing_state(result.routing_state)
         finally:
             current_executing_node_name.reset(token)
             # A connection torn down while this node was running left its input value in place so the

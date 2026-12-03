@@ -64,7 +64,6 @@ from griptape_nodes.exe_types.node_types import (
     ErrorProxyNode,
     NodeDependencies,
     NodeResolutionState,
-    SuccessFailureNode,
     TransformedParameterValue,
     _values_differ,
     aprocess_scope,
@@ -4376,19 +4375,9 @@ class NodeManager(EngineScoped):
             return self._worker_execution_result(node)
         return ExecuteNodeResultSuccess(
             parameter_output_values=dict(node.parameter_output_values),
-            execution_succeeded=self._execution_succeeded_for_sync(node),
+            routing_state=node.routing_state_for_sync(),
             result_details=f"Node '{node_name}' executed successfully.",
         )
-
-    @staticmethod
-    def _execution_succeeded_for_sync(node: BaseNode) -> bool | None:
-        """A `SuccessFailureNode`'s result, so its control-flow routing sees a worker's run of it.
-
-        `None` for any other node type, which has no such plain attribute to carry.
-        """
-        if isinstance(node, SuccessFailureNode):
-            return node.execution_succeeded_for_sync()
-        return None
 
     def _worker_execution_result(self, node: BaseNode) -> ResultPayload:
         """The result a worker sends back: outputs with cached objects swapped for their keys."""
@@ -4408,7 +4397,7 @@ class NodeManager(EngineScoped):
             parameter_output_values=output_values,
             parameter_values_set_by_run=self._sendable_values_set_by_run(node, set_by_run, output_values),
             outputs_set_by_run=sorted(set_by_run.keys() & output_values.keys()),
-            execution_succeeded=self._execution_succeeded_for_sync(node),
+            routing_state=node.routing_state_for_sync(),
             result_details=f"Node '{node.name}' executed successfully.",
         )
 
