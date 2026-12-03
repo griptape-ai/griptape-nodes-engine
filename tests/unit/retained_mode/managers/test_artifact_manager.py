@@ -47,6 +47,7 @@ from griptape_nodes.retained_mode.managers.artifact_providers import (
     BaseArtifactProvider,
     ImageArtifactProvider,
 )
+from griptape_nodes.retained_mode.runtime.binding import NO_WORKFLOW
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from griptape_nodes.utils import ffmpeg_cache
 from tests.workflow_context import unsaved_workflow_open
@@ -2163,10 +2164,14 @@ async def test_preview_request_text_policy(  # noqa: PLR0913 - Independent polic
     assert isinstance(registration, RegisterArtifactProviderResultSuccess)
     engine.config_manager.set_config_value("preserve_source_metadata_in_thumbnails", preserve)
     engine.config_manager.set_config_value("auto_inject_workflow_metadata", inject)
-    fields = {"gtn_flow_commands": "CURRENT", "gtn_workflow_name": "current_workflow"}
-    if not bound:
-        fields = {"gtn_saved_at": "current_time"}
-    mocker.patch(
+    binding = NO_WORKFLOW
+    expected_workflow = None
+    fields = {"gtn_saved_at": "current_time"}
+    if bound:
+        expected_workflow = _open_workflow()
+        binding = expected_workflow
+        fields = {"gtn_flow_commands": "CURRENT", "gtn_workflow_name": "current_workflow"}
+    collect_metadata = mocker.patch(
         "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.collect_workflow_metadata",
         return_value=fields,
     )
@@ -2178,11 +2183,8 @@ async def test_preview_request_text_policy(  # noqa: PLR0913 - Independent polic
         preview_generator_parameters={"max_width": 20, "max_height": 20},
     )
 
-    # When the actual engine preview request renders and publishes.
-    if bound:
-        with unsaved_workflow_open(engine):
-            result = await engine.ahandle_request(request)
-    else:
+    # When the engine renders and publishes under the selected workflow binding.
+    with engine.bind_workflow(binding):
         result = await engine.ahandle_request(request)
 
     # Then preservation and publication metadata apply independently.
@@ -2199,21 +2201,54 @@ async def test_preview_request_text_policy(  # noqa: PLR0913 - Independent polic
             "artist_note": "\u00e9 \u732b",
         }
     if inject:
+        collect_metadata.assert_called_once()
+        actual_engine, actual_workflow = collect_metadata.call_args.args
+        assert actual_engine is engine
+        assert actual_workflow is expected_workflow
         expected.update(fields)
+    else:
+        collect_metadata.assert_not_called()
     for key in ["gtn_workflow", "gtn_node_name", "gtn_flow_commands", "artist_note", *fields]:
         assert text.get(key) == expected.get(key)
-    assert len(encoded) < 10000  # noqa: PLR2004 - Large source text must remain compressed.
     after = source.read_bytes()
     assert after == original
-    if preserve:
-        offset = 8
-        found = False
-        while offset < len(encoded):
-            size = struct.unpack(">I", encoded[offset : offset + 4])[0]
-            kind = encoded[offset + 4 : offset + 8]
-            payload = encoded[offset + 8 : offset + 8 + size]
-            if payload.startswith(b"gtn_workflow\x00"):
-                assert kind == b"zTXt"
-                found = True
-            offset += size + 12
-        assert found
+
+
+@pytest.mark.asyncio
+async def test_preview_preserves_long_workflow_text_as_compressed_png_chunk(engine: Engine, tmp_path: Path) -> None:
+    """Long source workflow text survives thumbnail publication as a zTXt chunk."""
+    source = tmp_path / "source.png"
+    _write_png_with_source_workflow_text(source)
+    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+    engine.config_manager.set_config_value("preserve_source_metadata_in_thumbnails", True)
+    engine.config_manager.set_config_value("auto_inject_workflow_metadata", False)
+
+    result = await engine.ahandle_request(
+        GeneratePreviewRequest(
+            macro_path=MacroPath(ParsedMacro(str(source)), {}),
+            artifact_provider_name="Image",
+            format="png",
+            preview_generator_name="Standard Thumbnail Generation",
+            preview_generator_parameters={"max_width": 20, "max_height": 20},
+        )
+    )
+
+    assert isinstance(result, GeneratePreviewResultSuccess)
+    assert isinstance(result.paths_to_preview, str)
+    encoded = await anyio.Path(result.paths_to_preview).read_bytes()
+    text = _read_png_text(encoded)
+    assert text["gtn_workflow"] == LONG_SOURCE_WORKFLOW_TEXT
+    assert len(encoded) < 10000  # noqa: PLR2004 - Large source text must remain compressed.
+
+    workflow_chunk_types: list[bytes] = []
+    offset = 8  # Skip the PNG signature.
+    while offset < len(encoded):
+        size, kind = struct.unpack_from(">I4s", encoded, offset)
+        payload_start = offset + 8
+        if kind in {b"tEXt", b"zTXt", b"iTXt"} and encoded.startswith(
+            b"gtn_workflow\x00", payload_start, payload_start + size
+        ):
+            workflow_chunk_types.append(kind)
+        offset = payload_start + size + 4  # Skip the payload and CRC.
+    assert workflow_chunk_types == [b"zTXt"]

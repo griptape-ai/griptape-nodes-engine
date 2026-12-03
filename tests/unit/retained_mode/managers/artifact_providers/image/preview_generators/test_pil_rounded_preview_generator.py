@@ -149,6 +149,20 @@ class TestPILRoundedPreviewGeneratorParameters:
         assert generator.params.max_height == 150  # noqa: PLR2004
         assert generator.params.corner_radius_percent == 2.0  # noqa: PLR2004
 
+    def test_constructor_coerces_numeric_strings(self, temp_test_image: str, temp_output_dir: str) -> None:
+        generator = PILRoundedPreviewGenerator(
+            source_file_location=temp_test_image,
+            preview_format="png",
+            destination_preview_directory=temp_output_dir,
+            destination_preview_file_name="output.png",
+            params={"max_width": "150", "corner_radius_percent": "4.5"},
+        )
+
+        assert isinstance(generator.params.max_width, int)
+        assert generator.params.max_width == 150  # noqa: PLR2004
+        assert isinstance(generator.params.corner_radius_percent, float)
+        assert generator.params.corner_radius_percent == 4.5  # noqa: PLR2004
+
 
 class TestPILRoundedPreviewGeneratorClassMethods:
     """Test class methods."""
