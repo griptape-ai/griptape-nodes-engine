@@ -18,9 +18,6 @@ from griptape_nodes.retained_mode.events.project_events import MacroPath
 from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import ImageArtifactProvider
 
 try:
-    from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
-        OpenImageIOArtifactProvider,
-    )
     from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_rounded_preview_generator import (
         OpenImageIORoundedPreviewGenerator,
     )
@@ -82,13 +79,6 @@ async def test_rounded_preview_contract(
 
     # Then the encoded file satisfies the rounded contract.
     assert_image(tmp_path / filename, output.expect, label=contract.id)
-
-
-@pytest.fixture
-def register_openimageio_provider(engine: Engine) -> None:
-    """Route preview requests through the OpenImageIO provider."""
-    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=OpenImageIOArtifactProvider))
-    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
 
 
 _OPAQUE_ALPHA = 255

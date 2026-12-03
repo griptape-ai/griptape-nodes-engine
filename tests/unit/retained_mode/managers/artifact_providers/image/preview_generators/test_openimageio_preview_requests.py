@@ -46,12 +46,7 @@ _WASHED_OUT_PIXEL = (191, 255, 255, 80)
 _STANDARD_THUMBNAIL = "Standard Thumbnail Generation"
 _ROUNDED_PREVIEW = "Rounded Image Preview Generation"
 
-
-@pytest.fixture(autouse=True)
-def register_openimageio_provider(engine: Engine) -> None:
-    """Route preview requests through the OpenImageIO provider."""
-    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=OpenImageIOArtifactProvider))
-    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+pytestmark = pytest.mark.usefixtures("register_openimageio_provider")
 
 
 @pytest.mark.asyncio

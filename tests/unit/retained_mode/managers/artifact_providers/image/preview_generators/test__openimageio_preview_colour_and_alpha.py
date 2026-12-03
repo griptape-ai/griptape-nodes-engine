@@ -20,15 +20,13 @@ from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.artifact_events import (
     GeneratePreviewRequest,
     GeneratePreviewResultSuccess,
-    RegisterArtifactProviderRequest,
-    RegisterArtifactProviderResultSuccess,
 )
 from griptape_nodes.retained_mode.events.project_events import MacroPath
-from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
-    OpenImageIOArtifactProvider,
-)
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
     OpenImageIOThumbnailGenerator as ThumbnailGenerator,
+)
+from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.preview_generator import (
+    failed_image,
 )
 
 
@@ -100,9 +98,7 @@ class TestPreviewColourManagement:
         self, engine: Engine, tmp_path: Path, mocker: MockerFixture, step: str, image_source: Callable[[str, str], Path]
     ) -> None:
         source = image_source("scene_alpha", "exr")
-        failed = oiio.ImageBuf("/nonexistent/failed.png")
-        assert failed.has_error
-        mocker.patch.object(oiio.ImageBufAlgo, step, return_value=failed)
+        mocker.patch.object(oiio.ImageBufAlgo, step, return_value=failed_image(tmp_path))
 
         with pytest.raises(OSError, match="for its preview"):
             await _render(engine, source, tmp_path)
@@ -128,6 +124,7 @@ class TestPreviewColourManagement:
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("register_openimageio_provider")
 @pytest.mark.parametrize("depth", ["uint8", "uint16"])
 @pytest.mark.parametrize("channels", ["RGBA", "YA"])
 @pytest.mark.parametrize("output_format", ["png", "jpg", "webp"])
@@ -151,8 +148,6 @@ async def test_associated_tiff_preview_has_straight_colour(  # noqa: PLR0913, PL
     source = tmp_path / "associated.tiff"
     written = image.write(str(source), datatype, "tiff")
     assert written
-    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=OpenImageIOArtifactProvider))
-    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
     engine.config_manager.set_config_value("auto_inject_workflow_metadata", False)
 
     # When a real preview request runs with or without a reduction.
@@ -305,8 +300,7 @@ def test_failed_float_conversion_stops_alpha_resize(engine: Engine, tmp_path: Pa
     """A failed working-format conversion surfaces before alpha arithmetic."""
     image = oiio.ImageBuf(oiio.ImageSpec(40, 40, 4, oiio.UINT8))
     image.specmod().alpha_channel = 3
-    failed = oiio.ImageBuf("/nonexistent/failed.png")
-    mocker.patch.object(oiio.ImageBuf, "copy", return_value=failed)
+    mocker.patch.object(oiio.ImageBuf, "copy", return_value=failed_image(tmp_path))
     premult = mocker.spy(oiio.ImageBufAlgo, "premult")
     generator = ThumbnailGenerator("source.png", "png", str(tmp_path), "preview.png", {}, engine=engine)
 
@@ -351,8 +345,7 @@ async def test_unresized_alpha_failure_cleans_temp_and_preserves_preview(
     assert written
     destination = tmp_path / "preview.webp"
     destination.write_bytes(b"previous")
-    failed = oiio.ImageBuf("/nonexistent/failed.png")
-    mocker.patch.object(oiio.ImageBufAlgo, "unpremult", return_value=failed)
+    mocker.patch.object(oiio.ImageBufAlgo, "unpremult", return_value=failed_image(tmp_path))
     generator = ThumbnailGenerator(str(source), "webp", str(tmp_path), destination.name, {}, engine=engine)
     render = mocker.spy(generator, "_render_thumbnail")
 
@@ -375,9 +368,7 @@ async def test_failed_alpha_resize_keeps_previous_preview(
     source = image_source("alpha_edge_black", "png8")
     existing = tmp_path / "preview.png"
     existing.write_bytes(b"previous preview")
-    failed = oiio.ImageBuf("/nonexistent/failed.png")
-    assert failed.has_error
-    mocker.patch.object(oiio.ImageBufAlgo, step, return_value=failed)
+    mocker.patch.object(oiio.ImageBufAlgo, step, return_value=failed_image(tmp_path))
     generator = ThumbnailGenerator(
         str(source), "png", str(tmp_path), "preview.png", {"max_width": 16, "max_height": 16}, engine=engine
     )

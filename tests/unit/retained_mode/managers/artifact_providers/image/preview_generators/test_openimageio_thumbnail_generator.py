@@ -36,6 +36,9 @@ from griptape_nodes.retained_mode.events.artifact_events import (
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
     OpenImageIOThumbnailGenerator as ThumbnailGenerator,
 )
+from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.preview_generator import (
+    failed_image,
+)
 
 
 class TestThumbnailGeneratorParameterValidation:
@@ -67,9 +70,7 @@ class TestThumbnailGeneratorOpenImageIOFailures:
     ) -> None:
         # Given a grayscale source that JPEG output must expand to RGB, and a failing conversion.
         source = image_source("grayscale", "png8")
-        failed = oiio.ImageBuf("/nonexistent/failed.png")
-        assert failed.has_error
-        mocker.patch.object(oiio.ImageBufAlgo, "channels", return_value=failed)
+        mocker.patch.object(oiio.ImageBufAlgo, "channels", return_value=failed_image(tmp_path))
         generator = ThumbnailGenerator(str(source), "jpg", str(tmp_path), "preview.jpg", {}, engine=engine)
 
         with pytest.raises(OSError, match="Attempted to convert image channels"):
