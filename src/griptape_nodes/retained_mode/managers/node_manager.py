@@ -7053,7 +7053,9 @@ class NodeManager(EngineScoped):
                 return MoveElementToPositionResultFailure(result_details=details)
 
             neighbor_container = neighbor._parent
-            if neighbor_container is not node.root_ui_element and not isinstance(neighbor_container, ParameterGroup):
+            if neighbor_container is None or (
+                neighbor_container is not node.root_ui_element and not isinstance(neighbor_container, ParameterGroup)
+            ):
                 details = f"Attempted to move '{request.element_name}' on Node '{node_name}' next to '{neighbor_name}'. Failed because '{neighbor_name}' is part of another parameter, so nothing can be placed beside it."
                 return MoveElementToPositionResultFailure(result_details=details)
 
