@@ -1062,3 +1062,27 @@ class TestArunThreadsPublishTarget:
         assert await_args is not None
         assert "publish_target" not in await_args.kwargs
         assert executor._publish_target == ("MyTarget", "My Library")
+
+
+class TestInitAcceptsPublishTarget:
+    """__init__ accepts publish_target too, not just arun.
+
+    Codegen's generated `execute_workflow(input, *, workflow_executor=None, **kwargs)` passes
+    every unrecognized kwarg -- `publish_target` included -- to BOTH `LocalWorkflowExecutor(**kwargs)`
+    and `executor.arun(**kwargs)` when the caller doesn't supply a pre-built executor. Without this
+    parameter on `__init__`, that default path raised TypeError at construction, before `arun` ever
+    ran, so `execute_workflow(input=..., publish_target=(...))` with no explicit `workflow_executor`
+    never actually worked.
+    """
+
+    def test_init_does_not_raise_with_publish_target(self) -> None:
+        """The default-executor path codegen takes must not crash before arun runs."""
+        executor = LocalWorkflowExecutor(publish_target=("MyTarget", "My Library"))
+
+        assert executor._publish_target == ("MyTarget", "My Library")
+
+    def test_init_defaults_publish_target_to_none(self) -> None:
+        """Every other existing caller of LocalWorkflowExecutor() must see no behavior change."""
+        executor = LocalWorkflowExecutor()
+
+        assert executor._publish_target is None

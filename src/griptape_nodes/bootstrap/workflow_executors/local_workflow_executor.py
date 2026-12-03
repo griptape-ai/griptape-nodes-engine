@@ -108,6 +108,7 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         workflows_to_register: list[str] | None = None,
         save_on_failure_path: str | None = None,
         pickle_control_flow_result: bool = False,  # noqa: ARG002 deprecated and ignored
+        publish_target: tuple[str, str] | None = None,
     ):
         super().__init__()
         # None keeps the configured storage backend.
@@ -118,10 +119,14 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         self._workflows_to_register = workflows_to_register or []
         self._save_on_failure_path = save_on_failure_path
         self._workflow: WorkflowRuntime | None = None
-        # Set in `arun`, the one method guaranteed to receive it on every path -- whether the
-        # caller constructs a default executor (via the codegen-generated `execute_workflow`'s
-        # `**kwargs` splat) or hands in an already-constructed custom one.
-        self._publish_target: tuple[str, str] | None = None
+        # Accepted here too, not just in `arun`: the codegen-generated `execute_workflow`'s
+        # `**kwargs` splat passes every unrecognized kwarg -- `publish_target` included -- to
+        # BOTH this constructor and `arun` when the caller doesn't supply a pre-built executor,
+        # so a bare `__init__` without this parameter raises TypeError before `arun` ever runs.
+        # `arun` still re-sets it directly, since it's the one method guaranteed to receive it on
+        # every path, including when the caller hands in an already-constructed custom executor
+        # (which never runs through this constructor with these kwargs at all).
+        self._publish_target: tuple[str, str] | None = publish_target
 
     async def __aenter__(self) -> Self:
         """Async context manager entry: initialize queue and broadcast app initialization."""
