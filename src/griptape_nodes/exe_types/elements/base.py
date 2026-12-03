@@ -205,7 +205,8 @@ class BaseNodeElement:
         """Move `child`, already one of this element's children, into `destination` at `position`.
 
         Like `move_child_to_position`, the child stays attached, so its connections and value are
-        untouched and no add or remove events go out. Both containers report their new children.
+        untouched and no add or remove events go out. A move to or from the top level reports only
+        the root, which reloads the whole node in the editor. A move between two groups reports both.
         """
         self._children.remove(child)
         destination._children.insert(position, child)
