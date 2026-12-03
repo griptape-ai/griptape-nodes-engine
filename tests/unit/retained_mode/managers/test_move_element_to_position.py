@@ -165,16 +165,21 @@ class TestMovingAnElement:
 
 
 class TestWhatTheEditorIsTold:
-    def test_a_top_level_move_sends_no_add_or_remove_events(
+    def test_a_top_level_move_reports_the_roots_new_children_and_sends_no_add_or_remove_events(
         self, engine: Engine, flow_name: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        _add(engine, _Node(name="Node"), flow_name)
+        node = _add(engine, _Node(name="Node"), flow_name)
         events: list[object] = []
         monkeypatch.setattr(engine.event_manager, "put_event", events.append)
 
         _move(engine, "c", 0)
 
-        assert _element_events(events) == []
+        element_events = _element_events(events)
+        assert len(element_events) == 1
+        alter = element_events[0]
+        assert isinstance(alter, AlterElementEvent)
+        assert alter.element_details["element_id"] == node.root_ui_element.element_id
+        assert [child["name"] for child in alter.element_details["children"]] == _top_level_names(node)
 
     def test_a_move_inside_a_group_reports_the_groups_new_children(
         self, engine: Engine, flow_name: str, monkeypatch: pytest.MonkeyPatch
