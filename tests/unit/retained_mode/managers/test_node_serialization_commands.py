@@ -60,6 +60,7 @@ from griptape_nodes.retained_mode.events.node_events import (
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.events.parameter_events import (
+    AddParameterGroupToNodeRequest,
     AddParameterToNodeRequest,
     AddParameterToNodeResultFailure,
     AddParameterToNodeResultSuccess,
@@ -766,6 +767,38 @@ class TestElementModificationCommands:
             element.name for element in copy.root_ui_element.children if element.name in {"first", "second", "third"}
         ]
         assert copied == original == ["third", "first", "second"]
+
+    def test_user_parameters_moved_inside_a_user_group_keep_their_order_across_a_round_trip(
+        self, engine: Engine, library_name: str
+    ) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        group_result = engine.handle_request(
+            AddParameterGroupToNodeRequest(node_name=node_name, group_name="Extras", is_user_defined=True)
+        )
+        assert group_result.succeeded(), group_result
+        for parameter_name in ("first", "second", "third"):
+            add_result = engine.handle_request(
+                AddParameterToNodeRequest(
+                    node_name=node_name,
+                    parameter_name=parameter_name,
+                    type="str",
+                    default_value="",
+                    tooltip=parameter_name,
+                    is_user_defined=True,
+                    parent_element_name="Extras",
+                )
+            )
+            assert isinstance(add_result, AddParameterToNodeResultSuccess), add_result
+        move_result = engine.handle_request(
+            MoveElementToPositionRequest(node_name=node_name, element_name="third", position=0)
+        )
+        assert isinstance(move_result, MoveElementToPositionResultSuccess), move_result
+
+        copy = _round_trip(engine, node_name)
+
+        group = copy.root_ui_element.find_element_by_name("Extras")
+        assert group is not None
+        assert [child.name for child in group.children] == ["third", "first", "second"]
 
 
 class TestLockState:
