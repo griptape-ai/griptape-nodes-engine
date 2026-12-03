@@ -246,6 +246,31 @@ async def test_preview_warns_and_ignores_invalid_icc(
 
 
 @pytest.mark.asyncio
+async def test_rounded_preview_falls_back_when_icc_transform_returns_no_pixels(
+    engine: Engine, wide_gamut_png: Path, caplog: pytest.LogCaptureFixture, mocker: MockerFixture
+) -> None:
+    """Publish fallback colour and preserve opacity when the ICC transform yields no image."""
+    apply_transform = mocker.patch.object(ImageCms, "applyTransform", return_value=None)
+    generator = OpenImageIORoundedPreviewGenerator(
+        str(wide_gamut_png), "webp", str(wide_gamut_png.parent), "preview.webp", {}, engine=engine
+    )
+
+    filename = await generator.attempt_generate_preview()
+
+    apply_transform.assert_called_once()
+    with Image.open(wide_gamut_png.parent / filename) as preview:
+        pixel = preview.getpixel((16, 16))
+        assert "icc_profile" not in preview.info
+    assert isinstance(pixel, tuple)
+    assert pixel[:3] == pytest.approx((100, 153, 210), abs=4)
+    assert pixel[3:] == (128,)
+    assert (
+        f"Could not use the ICC profile for preview of '{wide_gamut_png}': "
+        "the colour profile transform returned no pixels" in caplog.messages
+    )
+
+
+@pytest.mark.asyncio
 async def test_rounded_preview_falls_back_without_littlecms(
     engine: Engine, tmp_path: Path, caplog: pytest.LogCaptureFixture, mocker: MockerFixture
 ) -> None:
