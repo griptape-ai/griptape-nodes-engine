@@ -13,15 +13,14 @@ from griptape_nodes.retained_mode.events.artifact_events import (
 from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import ImageArtifactProvider
 
 try:
-    import OpenImageIO  # noqa: F401
+    from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_rounded_preview_generator import (
+        OpenImageIORoundedPreviewGenerator,
+    )
 except ModuleNotFoundError as error:
     if error.name != "OpenImageIO":
         raise
     pytest.skip("OpenImageIO renderer tests require the optional dependency", allow_module_level=True)
 
-from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_rounded_preview_generator import (
-    OpenImageIORoundedPreviewGenerator,
-)
 from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.image_assertions import (
     assert_image,
 )
