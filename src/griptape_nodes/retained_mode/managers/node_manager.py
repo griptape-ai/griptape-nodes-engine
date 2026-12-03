@@ -7017,11 +7017,12 @@ class NodeManager(EngineScoped):
         if destination is not container:
             return self._move_element_to_other_container(request, node_name, element, container, destination)
 
-        sibling_count = len(container.children)
-        position = request.position
-        if position < 0 or position >= sibling_count:
-            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {request.position}. Failed because the position is out of range (there are {sibling_count} elements beside it, counting itself)."
+        if request.position < 0:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {request.position}. Failed because the position is out of range. Positions start at 0."
             return MoveElementToPositionResultFailure(result_details=details)
+
+        # A position past the end means the last place.
+        position = min(request.position, len(container.children) - 1)
 
         if container.children.index(element) == position:
             details = (
@@ -7053,18 +7054,19 @@ class NodeManager(EngineScoped):
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}' into '{destination.name}'. Failed because a group can't be moved into itself or into a group inside it."
             return MoveElementToPositionResultFailure(result_details=details)
 
-        # The element is not in the destination yet, so the end of it is a valid place too.
-        destination_count = len(destination.children)
-        if request.position < 0 or request.position > destination_count:
-            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {request.position}. Failed because the position is out of range (the destination has {destination_count} elements, so the last place is {destination_count})."
+        if request.position < 0:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {request.position}. Failed because the position is out of range. Positions start at 0."
             return MoveElementToPositionResultFailure(result_details=details)
 
-        container.move_child_to_container(element, destination, request.position)
+        # The element is not in the destination yet, so the end of it is a valid place, and a
+        # position past the end means that place.
+        position = min(request.position, len(destination.children))
+        container.move_child_to_container(element, destination, position)
 
         return MoveElementToPositionResultSuccess(
             element_names=[sibling.name for sibling in destination.children],
             altered_workflow_state=True,
-            result_details=f"Successfully moved '{request.element_name}' on Node '{node_name}' to position {request.position} in '{destination.name}'.",
+            result_details=f"Successfully moved '{request.element_name}' on Node '{node_name}' to position {position} in '{destination.name}'.",
         )
 
     @handles(UnresolveNodeRequest)

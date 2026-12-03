@@ -802,14 +802,14 @@ class MoveElementToPositionRequest(RequestPayload):
     Args:
         element_name: Name of the parameter or group to move
         position: Index (0-based) the element should end up at among the elements in its container.
-            When moving into another container, the end of that container is also allowed.
+            A position past the end means the last place. A negative position is refused.
         node_name: Name of the node containing the element (None for current context)
         destination_group_name: Name of the group to move the element into (None or an empty
             string to stay in its current container)
         to_top_level: Move the element to the top level of the node. Do not combine with
             destination_group_name.
 
-    Results: MoveElementToPositionResultSuccess (with the new order of the container the element is in) | MoveElementToPositionResultFailure (node, element or group not found, element not in a group or at the top level, position out of range, group moved into itself)
+    Results: MoveElementToPositionResultSuccess (with the new order of the container the element is in) | MoveElementToPositionResultFailure (node, element or group not found, element not in a group or at the top level, negative position, group moved into itself)
     """
 
     element_name: str

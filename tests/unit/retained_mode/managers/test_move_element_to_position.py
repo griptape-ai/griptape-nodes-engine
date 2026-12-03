@@ -336,24 +336,42 @@ class TestMovingToAnotherContainer:
         assert isinstance(result, MoveElementToPositionResultFailure)
         assert "settings" in _top_level_names(node)
 
-    def test_a_position_past_the_end_of_the_destination_is_refused(self, engine: Engine, flow_name: str) -> None:
+    def test_a_position_past_the_end_of_the_destination_means_the_last_place(
+        self, engine: Engine, flow_name: str
+    ) -> None:
         _add(engine, _Node(name="Node"), flow_name)
 
-        result = _move(engine, "a", 3, destination_group_name="settings")
+        result = _move(engine, "a", 99, destination_group_name="settings")
 
-        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert result.element_names == ["x", "y", "a"]
 
 
 class TestRefusedMoves:
-    @pytest.mark.parametrize("position", [-1, 5])
-    def test_a_position_out_of_range_is_refused(self, engine: Engine, flow_name: str, position: int) -> None:
+    def test_a_negative_position_is_refused(self, engine: Engine, flow_name: str) -> None:
         node = _add(engine, _Node(name="Node"), flow_name)
 
-        result = _move(engine, "a", position)
+        result = _move(engine, "a", -1)
 
         assert isinstance(result, MoveElementToPositionResultFailure)
         assert "out of range" in str(result.result_details)
         assert _top_level_names(node) == ["a", "b", "c", "settings", "items"]
+
+    def test_a_negative_position_into_another_container_is_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", -1, destination_group_name="settings")
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert "a" in _top_level_names(node)
+
+    def test_a_position_past_the_end_means_the_last_place(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", 99)
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert _top_level_names(node) == ["b", "c", "settings", "items", "a"]
 
     def test_an_unknown_element_is_refused(self, engine: Engine, flow_name: str) -> None:
         _add(engine, _Node(name="Node"), flow_name)
