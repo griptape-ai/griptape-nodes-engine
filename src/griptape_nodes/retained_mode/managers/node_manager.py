@@ -5040,6 +5040,17 @@ class NodeManager(EngineScoped):
         )
 
     @staticmethod
+    def _built_in_element_after(
+        container: BaseNodeElement, element: BaseNodeElement, position: int
+    ) -> BaseNodeElement | None:
+        """The first element built in to the node that would come after ``element`` placed at ``position``."""
+        others = [child for child in container.children if child is not element]
+        for other in others[position:]:
+            if not getattr(other, "user_defined", False):
+                return other
+        return None
+
+    @staticmethod
     def _groups_and_parameters_in_order(container: BaseNodeElement) -> list[ParameterGroup | Parameter]:
         """Every group and parameter under ``container``, each group ahead of what it holds."""
         found: list[ParameterGroup | Parameter] = []
@@ -7000,6 +7011,12 @@ class NodeManager(EngineScoped):
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is part of another parameter, so it can't be moved on its own."
             return MoveElementToPositionResultFailure(result_details=details)
 
+        # The node rebuilds its own elements in its own order when a workflow loads, so only elements
+        # a user added can keep a new place.
+        if not getattr(element, "user_defined", False):
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is built in to the node. Only parameters and groups added to the node can be moved."
+            return MoveElementToPositionResultFailure(result_details=details)
+
         if request.destination_group_name and request.to_top_level:
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because both a destination group and the top level were given. Choose one."
             return MoveElementToPositionResultFailure(result_details=details)
@@ -7034,6 +7051,11 @@ class NodeManager(EngineScoped):
                 result_details=ResultDetails(message=details, level=logging.DEBUG),
             )
 
+        built_in_after = NodeManager._built_in_element_after(container, element, position)
+        if built_in_after is not None:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {position}. Failed because it would sit ahead of '{built_in_after.name}', which is built in to the node. Elements added to a node always come after the node's own."
+            return MoveElementToPositionResultFailure(result_details=details)
+
         container.move_child_to_position(element, position)
 
         return MoveElementToPositionResultSuccess(
@@ -7061,6 +7083,11 @@ class NodeManager(EngineScoped):
         # The element is not in the destination yet, so the end of it is a valid place, and a
         # position past the end means that place.
         position = min(request.position, len(destination.children))
+        built_in_after = NodeManager._built_in_element_after(destination, element, position)
+        if built_in_after is not None:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {position} in '{destination.name}'. Failed because it would sit ahead of '{built_in_after.name}', which is built in to the node. Elements added to a node always come after the node's own."
+            return MoveElementToPositionResultFailure(result_details=details)
+
         container.move_child_to_container(element, destination, position)
 
         return MoveElementToPositionResultSuccess(

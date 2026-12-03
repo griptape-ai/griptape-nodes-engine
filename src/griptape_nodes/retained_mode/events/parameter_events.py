@@ -791,8 +791,9 @@ class MoveElementToPositionRequest(RequestPayload):
     Use when: User drags a parameter or group to a new place on a node, such as reordering the
     parameters added to Start Flow, or moves a parameter from one group to another. The element
     keeps its connections and value. A saved workflow rebuilds the user-added elements in their
-    current order and groups, as if they had been added that way, so an added element moved ahead
-    of the node's own elements saves after them.
+    current order and groups, as if they had been added that way. Only elements added to the node
+    can move, and one can't go ahead of an element the node builds itself, because the node
+    rebuilds its own elements first when a workflow loads.
 
     The position counts the elements in the container the element ends up in, which is a group or
     the top level of the node. With no destination the element stays in the container it is in.
@@ -809,7 +810,7 @@ class MoveElementToPositionRequest(RequestPayload):
         to_top_level: Move the element to the top level of the node. Do not combine with
             destination_group_name.
 
-    Results: MoveElementToPositionResultSuccess (with the new order of the container the element is in) | MoveElementToPositionResultFailure (node, element or group not found, element not in a group or at the top level, negative position, group moved into itself)
+    Results: MoveElementToPositionResultSuccess (with the new order of the container the element is in) | MoveElementToPositionResultFailure (node, element or group not found, element built in to the node, element placed ahead of a built-in one, element not in a group or at the top level, negative position, group moved into itself)
     """
 
     element_name: str

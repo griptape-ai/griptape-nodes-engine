@@ -732,13 +732,22 @@ class TestElementModificationCommands:
             )
             assert isinstance(add_result, AddParameterToNodeResultSuccess), add_result
 
+    def _first_position_of(self, engine: Engine, node_name: str, element_name: str) -> int:
+        node = engine.object_manager.get_object_by_name(node_name)
+        assert isinstance(node, BaseNode)
+        return [element.name for element in node.root_ui_element.children].index(element_name)
+
     def test_moved_user_parameters_are_saved_as_if_added_in_the_new_order(
         self, engine: Engine, library_name: str
     ) -> None:
         node_name = _create_text_node(engine, library_name, "N1")
         self._add_user_parameters(engine, node_name, "first", "second", "third")
         move_result = engine.handle_request(
-            MoveElementToPositionRequest(node_name=node_name, element_name="third", position=0)
+            MoveElementToPositionRequest(
+                node_name=node_name,
+                element_name="third",
+                position=self._first_position_of(engine, node_name, "first"),
+            )
         )
         assert isinstance(move_result, MoveElementToPositionResultSuccess), move_result
 
@@ -754,7 +763,14 @@ class TestElementModificationCommands:
     ) -> None:
         node_name = _create_text_node(engine, library_name, "N1")
         self._add_user_parameters(engine, node_name, "first", "second", "third")
-        engine.handle_request(MoveElementToPositionRequest(node_name=node_name, element_name="third", position=0))
+        move_result = engine.handle_request(
+            MoveElementToPositionRequest(
+                node_name=node_name,
+                element_name="third",
+                position=self._first_position_of(engine, node_name, "first"),
+            )
+        )
+        assert isinstance(move_result, MoveElementToPositionResultSuccess), move_result
         node = engine.object_manager.get_object_by_name(node_name)
         assert isinstance(node, BaseNode)
         original = [
@@ -825,7 +841,12 @@ class TestElementModificationCommands:
         assert outside.parent_group_name is None
 
         out_of_group = engine.handle_request(
-            MoveElementToPositionRequest(node_name=node_name, element_name="inside", position=0, to_top_level=True)
+            MoveElementToPositionRequest(
+                node_name=node_name,
+                element_name="inside",
+                position=self._first_position_of(engine, node_name, "outside"),
+                to_top_level=True,
+            )
         )
         assert isinstance(out_of_group, MoveElementToPositionResultSuccess), out_of_group
 

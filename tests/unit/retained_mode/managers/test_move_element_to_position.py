@@ -38,15 +38,45 @@ class _Node(BaseNode):
                     type="str",
                     tooltip="",
                     allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY, ParameterMode.OUTPUT},
+                    user_defined=True,
                 )
             )
-        with ParameterGroup(name="settings") as group:
-            Parameter(name="x", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY})
-            Parameter(name="y", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY})
+        with ParameterGroup(name="settings", user_defined=True) as group:
+            Parameter(name="x", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY}, user_defined=True)
+            Parameter(name="y", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY}, user_defined=True)
         self.add_node_element(group)
         self.add_parameter(
-            ParameterList(name="items", input_types=["str"], tooltip="", allowed_modes={ParameterMode.INPUT})
+            ParameterList(
+                name="items", input_types=["str"], tooltip="", allowed_modes={ParameterMode.INPUT}, user_defined=True
+            )
         )
+
+    def process(self) -> None:
+        return None
+
+
+class _MixedNode(BaseNode):
+    """Elements the node builds itself come first, then ones a user added."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name=name)
+        for parameter_name in ("built_in_1", "built_in_2"):
+            self.add_parameter(
+                Parameter(name=parameter_name, type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY})
+            )
+        with ParameterGroup(name="built_in_group") as group:
+            Parameter(name="built_in_child", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY})
+        self.add_node_element(group)
+        for parameter_name in ("mine_1", "mine_2"):
+            self.add_parameter(
+                Parameter(
+                    name=parameter_name,
+                    type="str",
+                    tooltip="",
+                    allowed_modes={ParameterMode.PROPERTY},
+                    user_defined=True,
+                )
+            )
 
     def process(self) -> None:
         return None
@@ -345,6 +375,63 @@ class TestMovingToAnotherContainer:
 
         assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
         assert result.element_names == ["x", "y", "a"]
+
+
+class TestOnlyUserAddedElementsMove:
+    def test_a_built_in_parameter_is_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _MixedNode(name="Node"), flow_name)
+        before = _top_level_names(node)
+
+        result = _move(engine, "built_in_1", 2)
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert "built in" in str(result.result_details)
+        assert _top_level_names(node) == before
+
+    def test_a_built_in_group_and_its_parameters_are_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _MixedNode(name="Node"), flow_name)
+        before = _top_level_names(node)
+
+        group_result = _move(engine, "built_in_group", 0)
+        child_result = _move(engine, "built_in_child", 0, to_top_level=True)
+
+        assert isinstance(group_result, MoveElementToPositionResultFailure)
+        assert isinstance(child_result, MoveElementToPositionResultFailure)
+        assert _top_level_names(node) == before
+
+    def test_an_added_parameter_cannot_go_ahead_of_a_built_in_one(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _MixedNode(name="Node"), flow_name)
+        before = _top_level_names(node)
+
+        result = _move(engine, "mine_2", 0)
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert "built_in_1" in str(result.result_details)
+        assert _top_level_names(node) == before
+
+    def test_an_added_parameter_cannot_go_ahead_of_a_built_in_one_in_another_container(
+        self, engine: Engine, flow_name: str
+    ) -> None:
+        _add(engine, _MixedNode(name="Node"), flow_name)
+
+        result = _move(engine, "mine_1", 0, destination_group_name="built_in_group")
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert "built_in_child" in str(result.result_details)
+
+    def test_an_added_parameter_moves_among_the_added_ones_and_to_the_end(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _MixedNode(name="Node"), flow_name)
+        first_added = [child.name for child in node.root_ui_element.children].index("mine_1")
+
+        in_front = _move(engine, "mine_2", first_added)
+
+        assert isinstance(in_front, MoveElementToPositionResultSuccess), in_front.result_details
+        assert [child.name for child in node.root_ui_element.children][first_added] == "mine_2"
+
+        to_the_end = _move(engine, "mine_2", 99, destination_group_name="built_in_group")
+
+        assert isinstance(to_the_end, MoveElementToPositionResultSuccess), to_the_end.result_details
+        assert to_the_end.element_names == ["built_in_child", "mine_2"]
 
 
 class TestRefusedMoves:

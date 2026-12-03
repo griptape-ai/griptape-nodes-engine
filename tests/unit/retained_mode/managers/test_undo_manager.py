@@ -345,7 +345,15 @@ class TestUndoAndRedo:
                     is_user_defined=True,
                 ),
             )
-        _ok(engine, workflow, MoveElementToPositionRequest(node_name="a", element_name="p3", position=0), "move")
+        node = _node(workflow, "a")
+        assert node is not None
+        first_added = [element.name for element in node.root_ui_element.children].index("p1")
+        _ok(
+            engine,
+            workflow,
+            MoveElementToPositionRequest(node_name="a", element_name="p3", position=first_added),
+            "move",
+        )
         _set(engine, workflow, "a", "first", group="type")
 
         def added_order() -> list[str]:
