@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Buffer
+from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 import OpenImageIO as oiio
-from PIL import Image
+from PIL import Image, ImageCms, features
 from PIL.ExifTags import Base
 
 from griptape_nodes.drivers.image_metadata.png_chunks import read_png_text, rewrite_png_text_bytes
@@ -40,6 +43,14 @@ _WEBP_EXTENDED_CHUNK_SIZE = 10
 class _WebPCanvas(NamedTuple):
     width: int
     height: int
+
+
+@dataclass(frozen=True)
+class PreparedPreviewColour:
+    """Preview pixels with an optional compatible PNG colour profile."""
+
+    image: oiio.ImageBuf
+    output_profile: bytes | None = None
 
 
 class OpenImageIOPreview:
@@ -292,6 +303,51 @@ class OpenImageIOPreview:
             return image
         return self._checked(oiio.ImageBufAlgo.unpremult(image), "unpremultiply")
 
+    def _prepare_profiled_colour(self, image: oiio.ImageBuf) -> PreparedPreviewColour | None:
+        spec = image.spec()
+        raw_profile = spec.getattribute("ICCProfile")
+        if not isinstance(raw_profile, Buffer):
+            return None
+
+        profile = bytes(raw_profile)
+        colour_channels = self._colour_channel_indices(spec)
+        try:
+            transform = self._build_icc_transform(profile, colour_channel_count=len(colour_channels))
+            if self.preview_format != "png":
+                return PreparedPreviewColour(self._convert_icc_to_srgb(image, transform, colour_channels))
+        except ImageCms.PyCMSError as error:
+            logger.warning("Could not use the ICC profile for preview of '%s': %s", self.source_file_location, error)
+            image.specmod().erase_attribute("ICCProfile")
+            return None
+
+        return PreparedPreviewColour(image, output_profile=profile)
+
+    def _convert_icc_to_srgb(
+        self, image: oiio.ImageBuf, transform: ImageCms.ImageCmsTransform, colour_channels: tuple[int, ...]
+    ) -> oiio.ImageBuf:
+        spec = image.spec()
+        names = ("Y",) if transform.input_mode == "L" else RGB_CHANNEL_NAMES
+        colour = self._checked(oiio.ImageBufAlgo.channels(image, colour_channels, names), "select colour channels for")
+        pixels = memoryview(cast("Buffer", colour.get_pixels(oiio.UINT8)))
+        with Image.frombytes(transform.input_mode, (spec.width, spec.height), pixels.tobytes()) as source:
+            converted = ImageCms.applyTransform(source, transform)
+        if converted is None:
+            msg = "the colour profile transform returned no pixels"
+            raise ImageCms.PyCMSError(msg)
+        with converted:
+            rgb_pixels = memoryview(converted.tobytes()).cast("B", (spec.height, spec.width, len(RGB_CHANNEL_NAMES)))
+        rgb = self._checked(oiio.ImageBuf(rgb_pixels), "prepare profile-converted pixels for")
+        if spec.alpha_channel >= 0:
+            alpha = self._checked(oiio.ImageBufAlgo.channels(image, (spec.alpha_channel,), ("A",)), "select alpha for")
+            rgba = self._checked(oiio.ImageBufAlgo.channel_append(rgb, alpha), "restore alpha for")
+        else:
+            rgba = rgb
+        output_spec = rgba.specmod()
+        if spec.alpha_channel >= 0:
+            output_spec.attribute("oiio:UnassociatedAlpha", 1)
+        output_spec.attribute("oiio:ColorSpace", SRGB_COLOUR_SPACE)
+        return rgba
+
     def _convert_to_srgb(self, image: oiio.ImageBuf, *, source_space: str | None) -> oiio.ImageBuf:
         """Convert scene-referred pixels to sRGB, which is what the 8-bit preview formats hold.
 
@@ -342,6 +398,34 @@ class OpenImageIOPreview:
             msg = f"Attempted to {action} '{self.source_file_location}' for its preview. Failed due to {image.geterror()}."
             raise OSError(msg)
         return image
+
+    @staticmethod
+    def _colour_channel_indices(spec: oiio.ImageSpec) -> tuple[int, ...]:
+        return tuple(index for index in range(spec.nchannels) if index not in {spec.alpha_channel, spec.z_channel})
+
+    @staticmethod
+    def _build_icc_transform(profile: bytes, *, colour_channel_count: int) -> ImageCms.ImageCmsTransform:
+        if not features.check_module("littlecms2"):
+            msg = "the colour profile converter is unavailable"
+            raise ImageCms.PyCMSError(msg)
+        # The ICC header identifies the pixel colour model at bytes 16 through 19.
+        colour_model = profile[16:20]
+        if colour_model == b"GRAY" and colour_channel_count == 1:
+            mode = "L"
+        elif colour_model == b"RGB " and colour_channel_count == len(RGB_CHANNEL_NAMES):
+            mode = "RGB"
+        else:
+            msg = "the profile's colour model does not match the decoded channels"
+            raise ImageCms.PyCMSError(msg)
+        return ImageCms.buildTransform(BytesIO(profile), ImageCms.createProfile("sRGB"), mode, "RGB")
+
+    @staticmethod
+    def _tag_png_profile(image: oiio.ImageBuf, profile: bytes) -> None:
+        spec = image.specmod()
+        # The ICC profile supplies the colour space and transfer curve.
+        spec.erase_attribute("oiio:Gamma")
+        spec.attribute("oiio:ColorSpace", "ICC")
+        spec.attribute("ICCProfile", oiio.TypeDesc(f"uint8[{len(profile)}]"), profile)
 
     @staticmethod
     def _source_colour_space(image: oiio.ImageBuf) -> str | None:

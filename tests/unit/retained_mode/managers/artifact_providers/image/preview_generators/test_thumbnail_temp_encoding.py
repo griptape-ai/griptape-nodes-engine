@@ -216,7 +216,10 @@ async def test_cancellation_waits_for_encoding_before_cleaning_temp(  # noqa: PL
     started = threading.Event()
     release = threading.Event()
     staged: list[Path] = []
-    render_thumbnail = generator._render_thumbnail
+    if isinstance(generator, OpenImageIORoundedPreviewGenerator):
+        original_render = generator._render_rounded_preview
+    else:
+        original_render = generator._render_thumbnail
 
     def render(image: oiio.ImageBuf, path: Path) -> None:
         staged.append(path)
@@ -225,7 +228,7 @@ async def test_cancellation_waits_for_encoding_before_cleaning_temp(  # noqa: PL
         if not release.wait(timeout=5):
             message = "Encoder was not released"
             raise TimeoutError(message)
-        render_thumbnail(image, path)
+        original_render(image, path)
 
     render_method = "_render_rounded_preview" if rounded else "_render_thumbnail"
     mocker.patch.object(generator, render_method, side_effect=render)
