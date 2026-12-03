@@ -662,32 +662,35 @@ def _registered_handler(event_data: object) -> RegisteredEventHandler:
 
 
 class TestFindPublishTargetEventData:
-    """_find_publish_target_event_data fires a target's hooks only for its OWN Configuration node."""
+    """_find_publish_target_event_data resolves the registered target `publish_target` names.
+
+    It does not require that target's Configuration node to be present in the running flow: a
+    target's first publish packages the artifact before its Configuration node is created, so
+    that artifact's own graph has none yet, and the lookup still has to succeed.
+    """
 
     def test_returns_none_when_publish_target_is_none(self) -> None:
         """A run with no publish target (today's normal case) looks up nothing."""
         with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
-            result = _find_publish_target_event_data(None, "flow")
-
-        assert result is None
-        mock_gn.FlowManager.assert_not_called()
-
-    def test_returns_none_when_no_matching_configuration_node_is_present(self) -> None:
-        """A flow with no Configuration node for the target behaves identically to before (no regression)."""
-        flow = MagicMock()
-        flow.nodes = {}
-
-        with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
-            mock_gn.FlowManager.return_value.get_flow_by_name.return_value = flow
-            result = _find_publish_target_event_data(("MyTarget", "My Library"), "flow")
+            result = _find_publish_target_event_data(None)
 
         assert result is None
         mock_gn.LibraryManager.assert_not_called()
 
+    def test_returns_none_when_no_registered_target_matches(self) -> None:
+        """No registered target shares this identity: behaves identically to before (no regression)."""
+        with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
+            mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {}
+            result = _find_publish_target_event_data(("MyTarget", "My Library"))
+
+        assert result is None
+
     def test_returns_the_matching_targets_event_data(self) -> None:
-        """A Configuration node present for the running target's identity resolves its event data."""
-        flow = MagicMock()
-        flow.nodes = {"Config": _configuration_node("MyTarget", "My Library")}
+        """A registered target sharing the running artifact's identity resolves its event data.
+
+        No Configuration node needs to exist anywhere for this to work -- this is exactly the
+        first-publish case, where the artifact was packaged before its Configuration node existed.
+        """
         event_data = PublishWorkflowRegisteredEventData(
             start_flow_node_type="Start",
             start_flow_node_library_name="My Library",
@@ -698,26 +701,20 @@ class TestFindPublishTargetEventData:
         )
 
         with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
-            mock_gn.FlowManager.return_value.get_flow_by_name.return_value = flow
             mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {
                 "My Library": _registered_handler(event_data)
             }
-            result = _find_publish_target_event_data(("MyTarget", "My Library"), "flow")
+            result = _find_publish_target_event_data(("MyTarget", "My Library"))
 
         assert result is event_data
 
-    def test_ignores_a_configuration_node_for_a_different_target(self) -> None:
-        """Two Configuration nodes for different targets in the same flow: only the matching one fires.
+    def test_ignores_a_different_registered_target(self) -> None:
+        """Two registered targets: only the one matching `publish_target` fires.
 
         This is the multi-Configuration-node case the design exists for: a published artifact for
-        target A must not run target B's hooks just because target B also left a Configuration
-        node in the same workflow.
+        target A must not run target B's hooks just because target B is also registered (or has
+        also left a Configuration node in the same workflow -- this function no longer looks).
         """
-        flow = MagicMock()
-        flow.nodes = {
-            "ConfigA": _configuration_node("TargetA", "Library A"),
-            "ConfigB": _configuration_node("TargetB", "Library B"),
-        }
         event_data_a = PublishWorkflowRegisteredEventData(
             start_flow_node_type="Start",
             start_flow_node_library_name="Library A",
@@ -736,12 +733,11 @@ class TestFindPublishTargetEventData:
         )
 
         with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
-            mock_gn.FlowManager.return_value.get_flow_by_name.return_value = flow
             mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {
                 "Library A": _registered_handler(event_data_a),
                 "Library B": _registered_handler(event_data_b),
             }
-            result = _find_publish_target_event_data(("TargetB", "Library B"), "flow")
+            result = _find_publish_target_event_data(("TargetB", "Library B"))
 
         assert result is event_data_b
 
@@ -776,6 +772,47 @@ class TestSetInputForFlowPublishTargetHook:
         start_node = MagicMock(spec=StartNode)
         flow = MagicMock()
         flow.nodes = {"Config": _configuration_node("MyTarget", "My Library"), "Start": start_node}
+        set_result = MagicMock()
+        set_result.failed.return_value = False
+
+        async def pre_run_hook(flow_input: dict) -> dict:
+            return {"Start": {"text": flow_input["Start"]["text"].upper()}}
+
+        event_data = PublishWorkflowRegisteredEventData(
+            start_flow_node_type="Start",
+            start_flow_node_library_name="My Library",
+            end_flow_node_type="End",
+            end_flow_node_library_name="My Library",
+            configuration_node_type="MyTarget",
+            configuration_node_library_name="My Library",
+            library_pre_run_hook=pre_run_hook,
+        )
+
+        with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
+            mock_gn.FlowManager.return_value.get_flow_by_name.return_value = flow
+            mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {
+                "My Library": _registered_handler(event_data)
+            }
+            mock_gn.ahandle_request = AsyncMock(return_value=set_result)
+            await executor._set_input_for_flow(flow_name="flow", flow_input={"Start": {"text": "original"}})
+
+        values = {call.args[0].parameter_name: call.args[0].value for call in mock_gn.ahandle_request.await_args_list}
+        assert values == {"text": "ORIGINAL"}
+
+    @pytest.mark.asyncio
+    async def test_matching_publish_target_hook_fires_with_no_configuration_node_present(self) -> None:
+        """The hook fires even with no Configuration node anywhere in the flow.
+
+        A target's first publish packages the artifact before its Configuration node is created
+        (`WorkflowPublishing.on_publish_workflow_request` calls the publisher before
+        `_store_configuration`), so that artifact's own graph has no such node yet. The hook must
+        still fire on that run -- `publish_target` alone is enough to resolve it.
+        """
+        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
+        executor._publish_target = ("MyTarget", "My Library")
+        start_node = MagicMock(spec=StartNode)
+        flow = MagicMock()
+        flow.nodes = {"Start": start_node}
         set_result = MagicMock()
         set_result.failed.return_value = False
 
