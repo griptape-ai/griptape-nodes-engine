@@ -433,13 +433,14 @@ class TestWhileTheNodeLoads:
             yield
 
     @pytest.mark.usefixtures("asking_fails")
-    def test_a_stored_whole_list_is_counted_and_read_as_connected(self) -> None:
+    def test_a_stored_whole_list_is_counted_from_its_rows(self) -> None:
+        """A stored value mid-load may be a list saved at its default, whose rows are saved too."""
         node, parameter_list = self._node()
         stored = ["a", "b"]
         node.parameter_values["refs"] = stored
 
         with node_loading(node.name):
-            assert node._list_rows.offered_item_count(parameter_list, {}) == len(stored)
+            assert node._list_rows.offered_item_count(parameter_list, {}) == 0
             assert node.get_parameter_value("refs") == stored
 
     @pytest.mark.usefixtures("asking_fails")
