@@ -118,7 +118,8 @@ DPX, retain their pixel values and produce a warning. Original files are unchang
 
 OpenImageIO standard thumbnails and rounded previews keep the source colours of transparent BMP
 and ICO images and DXT2 or DXT4 DDS textures. PNG and WebP keep the transparency. Standard JPEG
-thumbnails drop it, and rounded JPEG previews composite onto white.
+thumbnails drop it, and rounded JPEG previews composite onto white. For animated WebP, both
+generators use the first frame as it appears on the full canvas, including its transparent areas.
 
 ### Rounded Image Preview Generation
 
@@ -136,8 +137,10 @@ generator name, settings and cache behaviour stay the same. Cached previews keep
 appearance until they are regenerated.
 
 OpenImageIO rounded previews omit source text, EXIF, GPS and XMP. A rounded PNG keeps a
-compatible source ICC colour profile if the pixels stay in their original colour space.
-Current workflow metadata is still added according to `auto_inject_workflow_metadata`.
+compatible embedded ICC profile and uses grayscale plus alpha for a grayscale profile. Rounded
+JPEG and WebP convert profiled colours to sRGB. If the preview cannot use a profile, the engine
+logs a warning and renders using the source colour-space tag or the usual default. Current workflow
+metadata is still added according to `auto_inject_workflow_metadata`.
 
 ### Known OpenImageIO preview limitations
 

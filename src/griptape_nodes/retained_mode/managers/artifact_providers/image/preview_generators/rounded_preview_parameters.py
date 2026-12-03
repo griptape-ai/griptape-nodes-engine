@@ -8,7 +8,7 @@ from griptape_nodes.retained_mode.managers.artifact_providers.base_generator_par
 )
 
 
-class PILRoundedParameters(BaseGeneratorParameters):
+class RoundedPreviewParameters(BaseGeneratorParameters):
     """Parameters for rounded preview generation."""
 
     max_width: PositiveInt = Field(

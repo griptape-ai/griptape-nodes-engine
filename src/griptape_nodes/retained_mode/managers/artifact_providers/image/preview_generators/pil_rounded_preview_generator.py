@@ -19,7 +19,7 @@ from griptape_nodes.retained_mode.managers.artifact_providers.base_artifact_prev
     BaseArtifactPreviewGenerator,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.rounded_preview_parameters import (
-    PILRoundedParameters,
+    RoundedPreviewParameters,
 )
 from griptape_nodes.utils.async_utils import to_thread
 
@@ -71,7 +71,7 @@ class PILRoundedPreviewGenerator(BaseArtifactPreviewGenerator):
 
         # Validate and convert dict -> Pydantic model
         # Raises ValidationError if invalid
-        self.params = PILRoundedParameters.model_validate(params)
+        self.params = RoundedPreviewParameters.model_validate(params)
 
     @classmethod
     def get_friendly_name(cls) -> str:
@@ -103,7 +103,7 @@ class PILRoundedPreviewGenerator(BaseArtifactPreviewGenerator):
     @classmethod
     def get_parameters(cls) -> type[BaseGeneratorParameters]:
         """Get parameter model class."""
-        return PILRoundedParameters
+        return RoundedPreviewParameters
 
     async def attempt_generate_preview(self) -> str:
         """Attempt to generate preview file with rounded corners.

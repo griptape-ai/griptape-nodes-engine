@@ -1,9 +1,12 @@
 """Metadata written by the OpenImageIO rounded preview generator."""
 
+from base64 import b64decode
+from io import BytesIO
 from pathlib import Path
+from struct import pack
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageCms, PngImagePlugin
 from PIL.ExifTags import IFD, Base
 
 from griptape_nodes.retained_mode.engine import Engine
@@ -56,40 +59,130 @@ async def test_rounded_preview_filters_source_metadata(
     source_fields = {"Title", "Description", "Author", "gtn_workflow_name", "xmp", "XML:com.adobe.xmp", "comment"}
     assert source_fields.isdisjoint(info)
     assert not any(isinstance(key, str) and key.startswith(("GPS:", "ICCProfile:")) for key in info)
-    # The shared PNG source has a gamma tag that triggers colour conversion.
-    if preview_format == "png" and image_with_metadata.suffix != ".png":
+    if preview_format == "png":
         assert info["icc_profile"] == icc_profile
     else:
         assert "icc_profile" not in info
 
 
-@pytest.mark.asyncio
-async def test_rounded_png_drops_source_profile_after_colour_conversion(
-    engine: Engine, tmp_path: Path, icc_profile: bytes
-) -> None:
-    """A rounded PNG must not attach the input profile to converted pixels."""
-    # Given a profiled source whose linear colour tag triggers conversion.
-    engine.config_manager.set_config_value("auto_inject_workflow_metadata", False)
-    source = tmp_path / "linear.png"
-    spec = oiio.ImageSpec(16, 16, 3, oiio.FLOAT)
-    spec.attribute("oiio:ColorSpace", "lin_rec709_scene")
-    spec.attribute("ICCProfile", oiio.TypeDesc(f"uint8[{len(icc_profile)}]"), icc_profile)
-    image = oiio.ImageBuf(spec)
-    filled = oiio.ImageBufAlgo.fill(image, (0.25, 0.25, 0.25))
-    assert filled
-    written = image.write(str(source), oiio.UINT16)
-    assert written
+# Synthetic Little CMS profiles: D65 white point, gamma 2.2. The RGB profile
+# uses Adobe RGB primaries. Generated with cmsCreateRGBProfile and cmsCreateGrayProfile.
+_WIDE_RGB_PROFILE = b64decode(
+    "AAACOGxjbXMEQAAAbW50clJHQiBYWVogB+oADAADAAkANwAqYWNzcEFQUEwAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAALZGVzYwAAAQgAAAA0Y3BydAAAATwAAABMd3RwdAAAAYgAAAAUY2hhZAAAAZwAAAAs"
+    "clhZWgAAAcgAAAAUYlhZWgAAAdwAAAAUZ1hZWgAAAfAAAAAUclRSQwAAAgQAAAAQZ1RSQwAAAgQAAAAQ"
+    "YlRSQwAAAgQAAAAQY2hybQAAAhQAAAAkbWx1YwAAAAAAAAABAAAADGVuVVMAAAAYAAAAHABSAEcAQgAg"
+    "AGIAdQBpAGwAdAAtAGkAbm1sdWMAAAAAAAAAAQAAAAxlblVTAAAAMAAAABwATgBvACAAYwBvAHAAeQBy"
+    "AGkAZwBoAHQALAAgAHUAcwBlACAAZgByAGUAZQBsAHlYWVogAAAAAAAA9tYAAQAAAADTLXNmMzIAAAAA"
+    "AAEMQgAABd7///MlAAAHkwAA/ZD///uh///9ogAAA9wAAMBuWFlaIAAAAAAAAJwYAABPpQAABPxYWVog"
+    "AAAAAAAAJjEAABAvAAC+m1hZWiAAAAAAAAA0jQAAoCwAAA+VcGFyYQAAAAAAAAAAAAIzM2Nocm0AAAAA"
+    "AAMAAAAAo9cAAFR7AAA1wwAAtcMAACZmAAAPXA=="
+)
+_GRAY_PROFILE = b64decode(
+    "AAABXGxjbXMEQAAAbW50ckdSQVlYWVogB+oADAADAAkANwAqYWNzcEFQUEwAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAPbWAAEAAAAA0y1sY21zAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAEZGVzYwAAALQAAAA2Y3BydAAAAOwAAABMd3RwdAAAATgAAAAUa1RSQwAAAUwAAAAQ"
+    "bWx1YwAAAAAAAAABAAAADGVuVVMAAAAaAAAAHABnAHIAYQB5ACAAYgB1AGkAbAB0AC0AaQBuAABtbHVj"
+    "AAAAAAAAAAEAAAAMZW5VUwAAADAAAAAcAE4AbwAgAGMAbwBwAHkAcgBpAGcAaAB0ACwAIAB1AHMAZQAg"
+    "AGYAcgBlAGUAbAB5WFlaIAAAAAAAAPNRAAEAAAABFsxwYXJhAAAAAAAAAAAAAjMz"
+)
+
+
+@pytest.fixture
+def wide_gamut_png(tmp_path: Path) -> Path:
+    """Write Adobe RGB pixels with both an ICC profile and a PNG gamma chunk."""
+    source = tmp_path / "profile.png"
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add(b"gAMA", pack(">I", 45455))
+    with Image.new("RGBA", (32, 32), (100, 153, 210, 128)) as image:
+        image.save(source, pnginfo=metadata, icc_profile=_WIDE_RGB_PROFILE)
     with Image.open(source) as stored:
-        assert stored.info["icc_profile"] == icc_profile
+        assert stored.info["icc_profile"] == _WIDE_RGB_PROFILE
+        assert stored.info["gamma"] == pytest.approx(0.45455)
+    return source
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preview_format", ["png", "jpg", "webp"])
+async def test_rounded_preview_respects_embedded_profile(
+    engine: Engine, wide_gamut_png: Path, preview_format: str
+) -> None:
+    """Retain the PNG profile or bake its colour into sRGB for lossy output."""
+    generator = OpenImageIORoundedPreviewGenerator(
+        str(wide_gamut_png), preview_format, str(wide_gamut_png.parent), f"preview.{preview_format}", {}, engine=engine
+    )
+    filename = await generator.attempt_generate_preview()
+    with Image.open(wide_gamut_png.parent / filename) as preview:
+        pixel = preview.getpixel((16, 16))
+        info = preview.info
+    if preview_format == "png":
+        assert info["icc_profile"] == _WIDE_RGB_PROFILE
+        assert {"gamma", "srgb", "chromaticity"}.isdisjoint(info)
+        assert pixel == (100, 153, 210, 128)
+        return
+
+    with Image.open(wide_gamut_png) as stored, stored.convert("RGB") as rgb:
+        converted = ImageCms.profileToProfile(
+            rgb, BytesIO(_WIDE_RGB_PROFILE), ImageCms.createProfile("sRGB"), outputMode="RGB"
+        )
+    assert converted is not None
+    with converted:
+        reference = converted.getpixel((16, 16))
+    assert isinstance(reference, tuple)
+    assert "icc_profile" not in info
+    if preview_format == "jpg":
+        expected = tuple(round(value * 128 / 255 + 127) for value in reference)
+    else:
+        expected = (*reference, 128)
+    assert pixel == pytest.approx(expected, abs=4)
+
+
+@pytest.mark.asyncio
+async def test_profiled_grayscale_png_preserves_sixteen_bit_samples(engine: Engine, tmp_path: Path) -> None:
+    """Keep grayscale samples and transparency at their original precision."""
+    source = tmp_path / "gray.png"
+    sample = (12345 / 65535, 23456 / 65535)
+    spec = oiio.ImageSpec(32, 32, 2, oiio.UINT16)
+    spec.channelnames = ["Y", "A"]
+    spec.alpha_channel = 1
+    spec.attribute("oiio:UnassociatedAlpha", 1)
+    spec.attribute("ICCProfile", oiio.TypeDesc(f"uint8[{len(_GRAY_PROFILE)}]"), _GRAY_PROFILE)
+    image = oiio.ImageBuf(spec)
+    filled = oiio.ImageBufAlgo.fill(image, sample)
+    assert filled
+    written = image.write(str(source))
+    assert written
     generator = OpenImageIORoundedPreviewGenerator(str(source), "png", str(tmp_path), "preview.png", {}, engine=engine)
 
-    # When the rounded generator converts and publishes the image.
     filename = await generator.attempt_generate_preview()
 
-    # Then the output contains sRGB samples and no inherited ICC profile.
     path = tmp_path / filename
-    preview = oiio.ImageBuf(str(path))
-    pixel = preview.getpixel(8, 8)
-    assert pixel == pytest.approx((0.5371, 0.5371, 0.5371, 1), abs=2e-5)
     with Image.open(path) as stored:
-        assert "icc_profile" not in stored.info
+        assert stored.info["icc_profile"] == _GRAY_PROFILE
+    config = oiio.ImageSpec()
+    config.attribute("oiio:UnassociatedAlpha", 1)
+    preview = oiio.ImageBuf(str(path), 0, 0, config)
+    assert preview.spec().format == oiio.UINT16
+    assert preview.spec().channelnames == ("Y", "A")
+    assert preview.getpixel(16, 16) == pytest.approx(sample, abs=1e-7)
+
+
+@pytest.mark.asyncio
+async def test_rounded_preview_warns_and_ignores_invalid_icc(
+    engine: Engine, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Render with default colour handling when the ICC transform is invalid."""
+    source = tmp_path / "bad-profile.tiff"
+    invalid_profile = _WIDE_RGB_PROFILE[:128] + bytes(len(_WIDE_RGB_PROFILE) - 128)
+    # Preserve the RGB marker while removing the transform tags.
+    with Image.new("RGB", (32, 32), (100, 153, 210)) as image:
+        image.save(source, icc_profile=invalid_profile)
+    generator = OpenImageIORoundedPreviewGenerator(str(source), "png", str(tmp_path), "preview.png", {}, engine=engine)
+
+    filename = await generator.attempt_generate_preview()
+
+    with Image.open(tmp_path / filename) as preview:
+        assert "icc_profile" not in preview.info
+        assert preview.getpixel((16, 16)) == (100, 153, 210, 255)
+    assert "ICC profile" in caplog.text
