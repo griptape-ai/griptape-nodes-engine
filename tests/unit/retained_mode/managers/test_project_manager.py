@@ -14280,9 +14280,12 @@ class TestRefreshProjectTemplates:
 
 
 def test_default_temp_location_resolves_through_project(engine: Engine) -> None:
-    """The default project provides an absolute temp location."""
+    """The default project resolves its temp directory under the workspace."""
+    expected = engine.config_manager.workspace_path / "temp"
+
     result = engine.handle_request(
         GetPathForMacroRequest(parsed_macro=macro_parser.ParsedMacro("{temp}"), variables={})
     )
     assert isinstance(result, GetPathForMacroResultSuccess)
     assert result.absolute_path.is_absolute()
+    assert canonicalize_for_identity(result.absolute_path) == canonicalize_for_identity(expected)
