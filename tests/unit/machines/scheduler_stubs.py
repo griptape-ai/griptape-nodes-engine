@@ -11,6 +11,8 @@ import asyncio
 from typing import NamedTuple
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from griptape_nodes.common.directed_graph import DirectedGraph
 from griptape_nodes.exe_types.connections import Connections
 from griptape_nodes.exe_types.node_types import BaseNode, NodeResolutionState
@@ -109,3 +111,18 @@ async def let_the_run_finish(driver: asyncio.Task, release: asyncio.Event, hold:
     release.set()
     hold.set()
     await asyncio.wait_for(driver, timeout=1)
+
+
+async def wait_for_node_state(dag_builder: DagBuilder, name: str, state: NodeState, timeout_s: float = 1.0) -> None:
+    """Wait up to `timeout_s` for the driver to bring `name` to `state`, failing the test if it does not.
+
+    Bounded by time, not by event-loop turns: dispatch runs `validate_before_node_run` in a
+    thread before the node becomes PROCESSING, so how many turns that takes depends on the OS.
+    """
+    dag_node = dag_builder.node_to_reference[name]
+    try:
+        async with asyncio.timeout(timeout_s):
+            while dag_node.node_state is not state:  # noqa: ASYNC110 -- the state is the machine's, not an event this test owns
+                await asyncio.sleep(0)
+    except TimeoutError:
+        pytest.fail(f"{name} is {dag_node.node_state.name}, expected {state.name} within {timeout_s}s")
