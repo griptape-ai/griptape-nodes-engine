@@ -1249,14 +1249,14 @@ class OSManager(EngineScoped):
             # Driver validates and reads
             content = await driver.read(location, timeout=120.0)
 
-            # Add basic metadata
             file_size = len(content)
             mime_type = self._detect_mime_type_from_location(location)
-            is_text = self._is_text_content(content, mime_type)
+            is_text = not request.return_raw_bytes and self._is_text_content(content, mime_type)
             encoding = "utf-8" if is_text else None
+            should_thumbnail = not request.return_raw_bytes and request.should_transform_image_content_to_thumbnail
 
             # Handle image thumbnail generation (if requested)
-            if mime_type.startswith("image/") and request.should_transform_image_content_to_thumbnail and not is_text:
+            if should_thumbnail and mime_type.startswith("image/") and not is_text:
                 content = await self._generate_thumbnail_from_image_content(content, location, mime_type)
                 # Thumbnail returns a string (URL or data URI), not bytes
                 decoded_content: str | bytes = content

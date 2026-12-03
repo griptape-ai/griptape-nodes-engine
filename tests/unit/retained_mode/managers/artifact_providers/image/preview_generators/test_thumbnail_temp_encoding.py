@@ -103,7 +103,7 @@ async def test_encoding_uses_project_temp_and_dispatches_bytes(
     assert decode_source.suffix == source.suffix
     assert not scratch.parent.exists()
     assert len(reads) == 1
-    assert reads[0].should_transform_image_content_to_thumbnail is False
+    assert reads[0].return_raw_bytes is True
     assert filename == destination.name
     assert len(writes) == 1
     assert isinstance(writes[0].content, bytes)

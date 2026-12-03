@@ -167,6 +167,7 @@ class PreviewMetadata(BaseModel):
     preview_generator_name: str
     preview_generator_parameters: dict[str, Any]
     artifact_metadata: dict[str, Any] | None = None
+    artifact_metadata_provider_key: str | None = None
 
 
 class PreviewSettings(BaseModel):
@@ -416,8 +417,8 @@ class ArtifactManager(EngineScoped):
         same format" decision so ``check_write_format_from_bytes``,
         ``check_write_format_from_path``, ``check_read_permission``, and
         ``provider_for_write`` don't drift on it.
-        Currently just "first registered class wins" per the provider
-        registry order; ambiguity handling is tracked at
+        The registry puts fallback providers last. Other providers retain
+        registration order. Further ambiguity handling is tracked at
         https://github.com/griptape-ai/griptape-nodes-engine/issues/4027.
         """
         if not fmt:
@@ -677,6 +678,7 @@ class ArtifactManager(EngineScoped):
                 preview_generator_name=generator_name,
                 preview_generator_parameters=deepcopy(request.preview_generator_parameters),
                 artifact_metadata=_artifact_metadata.model_dump() if _artifact_metadata else None,
+                artifact_metadata_provider_key=provider_class.artifact_metadata_provider_key,
             )
 
             # Step 2: Serialize to JSON
@@ -996,8 +998,12 @@ class ArtifactManager(EngineScoped):
         source_mtime = file_info_result.file_entry.modified_time
         source_is_stale = self._is_preview_source_stale(metadata, source_size, source_mtime)
 
-        # Determine if there's any validity issue
-        has_validity_issue = metadata_version_outdated or preview_files_missing or source_is_stale
+        metadata_provider_changed = (
+            metadata.artifact_metadata_provider_key != provider_class.artifact_metadata_provider_key
+        )
+        has_validity_issue = (
+            metadata_version_outdated or metadata_provider_changed or preview_files_missing or source_is_stale
+        )
 
         # Match on policy to determine if regeneration is needed
         should_regenerate_preview = False
@@ -1012,6 +1018,13 @@ class ArtifactManager(EngineScoped):
                                 f"Preview metadata version {metadata.version} is outdated. "
                                 f"Latest version is {PreviewMetadata.LATEST_SCHEMA_VERSION}. "
                                 f"Please regenerate the preview."
+                            )
+                        )
+                    if metadata_provider_changed:
+                        return GetPreviewForArtifactResultFailure(
+                            result_details=(
+                                f"Attempted to get preview for '{source_path}'. "
+                                "The source metadata provider has changed. Please regenerate the preview."
                             )
                         )
                     if preview_files_missing:

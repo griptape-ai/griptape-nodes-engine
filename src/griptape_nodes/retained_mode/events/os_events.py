@@ -534,7 +534,9 @@ class ReadFileRequest(RequestPayload):
                         If None, workspace constraints don't apply (e.g., cloud environments).
                         TODO: Remove workspace_only parameter - see https://github.com/griptape-ai/griptape-nodes-engine/issues/2753
         should_transform_image_content_to_thumbnail: If True, convert image files to thumbnail data URLs.
-                        If False, return raw image bytes. Default True for backwards compatibility.
+                        If False, skip image thumbnail conversion. Default True for backwards compatibility.
+        return_raw_bytes: If True, return the original bytes without text decoding or thumbnail conversion.
+                          Takes precedence over should_transform_image_content_to_thumbnail. Default False.
 
     Results: ReadFileResultSuccess (with content) | ReadFileResultFailure (file not found, permission denied)
     """
@@ -547,6 +549,7 @@ class ReadFileRequest(RequestPayload):
         True  # TODO: Remove - see https://github.com/griptape-ai/griptape-nodes-engine/issues/2753
     )
     should_transform_image_content_to_thumbnail: bool = True
+    return_raw_bytes: bool = False
 
 
 @dataclass
