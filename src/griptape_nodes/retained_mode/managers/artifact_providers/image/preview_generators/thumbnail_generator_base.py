@@ -59,7 +59,7 @@ class BaseThumbnailGenerator(BaseImagePreviewGenerator):
         # Raises ValidationError if invalid
         self.params = ThumbnailParameters.model_validate(params)
 
-    def _preview_encoder(self, *, max_source_pixels: int) -> Callable[[bytes, Path], bytes]:
+    def _build_preview_encoder(self, *, max_source_pixels: int) -> Callable[[bytes, Path], bytes]:
         preserve_text = self.engine.config_manager.get_config_value(
             "preserve_source_metadata_in_thumbnails", default=False, cast_type=bool
         )
