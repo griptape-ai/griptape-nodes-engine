@@ -458,6 +458,7 @@ class TestCollectValuesFromUpstreamNodes:
         target_node = MagicMock(spec=BaseNode)
         target_node.name = "Nano Banana"
         target_node.lock = False
+        target_node.is_frozen = False
         target_node.parameters = [target_parameter]
 
         node_reference = MagicMock()
