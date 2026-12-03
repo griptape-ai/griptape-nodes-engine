@@ -7000,14 +7000,14 @@ class NodeManager(EngineScoped):
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is part of another parameter, so it can't be moved on its own."
             return MoveElementToPositionResultFailure(result_details=details)
 
-        if request.destination_group_name is not None and request.to_top_level:
+        if request.destination_group_name and request.to_top_level:
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because both a destination group and the top level were given. Choose one."
             return MoveElementToPositionResultFailure(result_details=details)
 
         destination = container
         if request.to_top_level:
             destination = node.root_ui_element
-        elif request.destination_group_name is not None:
+        elif request.destination_group_name:
             destination_group = node.root_ui_element.find_element_by_name(request.destination_group_name)
             if not isinstance(destination_group, ParameterGroup):
                 details = f"Attempted to move '{request.element_name}' on Node '{node_name}' into '{request.destination_group_name}'. Failed because the Node has no group with that name."

@@ -303,6 +303,17 @@ class TestMovingToAnotherContainer:
         ]
         assert names == ["settings", "other"]
 
+    def test_an_empty_destination_group_name_means_stay_in_the_container(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "y", 0, destination_group_name="")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert result.element_names == ["y", "x"]
+        group = node.root_ui_element.find_element_by_name("settings")
+        assert group is not None
+        assert [child.name for child in group.children] == ["y", "x"]
+
     def test_naming_a_group_and_the_top_level_is_refused(self, engine: Engine, flow_name: str) -> None:
         _add(engine, _Node(name="Node"), flow_name)
 

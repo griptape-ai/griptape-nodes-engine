@@ -804,8 +804,8 @@ class MoveElementToPositionRequest(RequestPayload):
         position: Index (0-based) the element should end up at among the elements in its container.
             When moving into another container, the end of that container is also allowed.
         node_name: Name of the node containing the element (None for current context)
-        destination_group_name: Name of the group to move the element into (None to stay in its
-            current container)
+        destination_group_name: Name of the group to move the element into (None or an empty
+            string to stay in its current container)
         to_top_level: Move the element to the top level of the node. Do not combine with
             destination_group_name.
 
