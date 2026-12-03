@@ -43,11 +43,17 @@ class ListRows:
         self._warned: set[str] = set()
 
     def holds_no_value(self, parameter: Parameter) -> TypeGuard[ParameterList]:
-        """Whether `parameter` is a list read from its rows, which keeps no value of its own."""
+        """Whether `parameter` is a list read from its rows, which keeps no value of its own.
+
+        While the list's node loads, its connections may not be made yet, so this is answered from the
+        stored value the way `_has_connected_whole_list_value` answers it, without asking the workflow.
+        """
         if not isinstance(parameter, ParameterList):
             return False
         if ParameterMode.INPUT not in parameter.allowed_modes:
             return True
+        if loading_node_name() == self._node.name:
+            return not self._node._has_connected_whole_list_value(parameter)
         return not self._node._param_has_incoming_connection(parameter.name)
 
     def list_of(self, parameter: Parameter) -> ParameterList | None:
