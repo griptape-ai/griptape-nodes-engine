@@ -10,13 +10,21 @@ from PIL import Image, ImageCms, PngImagePlugin
 from PIL.ExifTags import GPS, Base
 
 from griptape_nodes.retained_mode.engine import Engine
+from griptape_nodes.retained_mode.events.artifact_events import (
+    RegisterArtifactProviderRequest,
+    RegisterArtifactProviderResultSuccess,
+)
 from griptape_nodes.retained_mode.events.project_events import GetCurrentProjectRequest, GetCurrentProjectResultSuccess
 
 if find_spec("OpenImageIO") is not None:
+    from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
+        OpenImageIOArtifactProvider,
+    )
     from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.image_generation import (
         write_variant,
     )
 else:
+    OpenImageIOArtifactProvider = None
     write_variant = None
 from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.image_specifications import (
     ImageSpecification,
@@ -108,6 +116,15 @@ def _image_source(
         return cached[key]
 
     return get_source
+
+
+@pytest.fixture
+def register_openimageio_provider(engine: Engine) -> None:
+    """Route preview requests through the OpenImageIO provider."""
+    if OpenImageIOArtifactProvider is None:
+        pytest.skip("OpenImageIO preview requests require the optional dependency")
+    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=OpenImageIOArtifactProvider))
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
 
 
 @pytest.fixture

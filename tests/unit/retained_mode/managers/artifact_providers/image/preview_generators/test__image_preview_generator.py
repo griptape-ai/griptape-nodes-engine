@@ -15,8 +15,6 @@ from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.artifact_events import (
     GeneratePreviewRequest,
     GeneratePreviewResultSuccess,
-    RegisterArtifactProviderRequest,
-    RegisterArtifactProviderResultSuccess,
 )
 from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
 from griptape_nodes.retained_mode.events.os_events import (
@@ -37,9 +35,6 @@ from griptape_nodes.retained_mode.managers.event_manager import ResultContext
 try:
     import OpenImageIO as oiio
 
-    from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
-        OpenImageIOArtifactProvider,
-    )
     from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
         OpenImageIOThumbnailGenerator as ThumbnailGenerator,
     )
@@ -50,13 +45,6 @@ except ModuleNotFoundError as error:
 from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.preview_generator import (
     make_openimageio_preview_generator,
 )
-
-
-@pytest.fixture
-def register_openimageio_provider(engine: Engine) -> None:
-    """Route preview requests through the OpenImageIO provider."""
-    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=OpenImageIOArtifactProvider))
-    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
 
 
 @pytest.mark.asyncio

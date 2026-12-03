@@ -28,6 +28,9 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image._backends.op
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
     OpenImageIOThumbnailGenerator as ThumbnailGenerator,
 )
+from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.preview_generator import (
+    failed_image,
+)
 
 
 class TestPreviewGeometry:
@@ -99,13 +102,6 @@ class TestPreviewGeometry:
             assert corner == pytest.approx((0, 1, 0), abs=1e-6)
 
     @staticmethod
-    def _failed_image() -> oiio.ImageBuf:
-        """An image buffer that reports an error, as OpenImageIO does when an operation fails."""
-        failed = oiio.ImageBuf("/nonexistent/failed.png")
-        assert failed.has_error
-        return failed
-
-    @staticmethod
     def _generator(
         engine: Engine, source: Path, tmp_path: Path, preview_format: str, params: dict[str, int] | None = None
     ) -> ThumbnailGenerator:
@@ -129,7 +125,7 @@ class TestPreviewGeometry:
     ) -> None:
         # Given a source larger than the bounds, so it is resized, and a failing OpenImageIO step.
         source = image_source("small_square", "png8")
-        mocker.patch.object(oiio.ImageBufAlgo, step, return_value=self._failed_image())
+        mocker.patch.object(oiio.ImageBufAlgo, step, return_value=failed_image(tmp_path))
         generator = self._generator(engine, source, tmp_path, "png", {"max_width": 16, "max_height": 16})
 
         # When the thumbnail is generated, then the failing step is named and nothing is published.
@@ -151,7 +147,7 @@ class TestPreviewGeometry:
             source = image_source("window_nonzero_display", "exr_half")
         existing = tmp_path / "preview.png"
         existing.write_bytes(b"previous preview")
-        mocker.patch.object(oiio.ImageBufAlgo, step, return_value=self._failed_image())
+        mocker.patch.object(oiio.ImageBufAlgo, step, return_value=failed_image(tmp_path))
         generator = self._generator(engine, source, tmp_path, "png")
 
         # When framing fails, the previous preview survives and staging is removed.
