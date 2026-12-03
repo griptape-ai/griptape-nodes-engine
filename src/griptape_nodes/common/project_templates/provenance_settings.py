@@ -31,14 +31,23 @@ class ProvenanceCapturePolicy(StrEnum):
     NO_PROVENANCE_RECORDED = "no_provenance_recorded"
     # Record the human-readable envelope (artifact identity + content hash,
     # producing node, parameter summary, parent links) plus the producing
-    # node's engine-serialized commands inline. Answers "what made this file,
-    # from what, with what settings."
+    # node's engine-serialized commands inline, so the node can be rebuilt
+    # exactly. Answers "what made this file, from what, with what settings."
     PRODUCING_NODE_ONLY = "producing_node_only"
     # Everything PRODUCING_NODE_ONLY records, plus the entire workflow embedded
     # in the record as the text of a runnable .py workflow file. Answers "give
-    # me back the whole rig that produced this." Strict superset: the envelope
-    # shape never changes between levels, only the payload block grows.
+    # me back the whole rig that produced this."
     FULL_WORKFLOW_SNAPSHOT = "full_workflow_snapshot"
+
+
+# The policies that write a record, from least to most captured. Each records
+# everything the ones before it record: the envelope shape never changes, only
+# the payload grows. A hook that caps the level a save asked for walks this
+# order.
+RECORDING_CAPTURE_POLICIES: tuple[ProvenanceCapturePolicy, ...] = (
+    ProvenanceCapturePolicy.PRODUCING_NODE_ONLY,
+    ProvenanceCapturePolicy.FULL_WORKFLOW_SNAPSHOT,
+)
 
 
 class ProvenanceFailurePolicy(StrEnum):

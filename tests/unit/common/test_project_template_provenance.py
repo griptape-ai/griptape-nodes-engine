@@ -14,6 +14,7 @@ from griptape_nodes.common.project_templates import (
 from griptape_nodes.common.project_templates.provenance_settings import (
     ENGINE_DEFAULT_FAILURE_POLICY,
     ENGINE_DEFAULT_PER_ARTIFACT_TYPE,
+    RECORDING_CAPTURE_POLICIES,
     ProvenanceCapturePolicy,
     ProvenanceFailurePolicy,
     ProvenanceSettings,
@@ -121,6 +122,19 @@ provenance:
         )
         merged, _ = _merge(template.to_overlay_yaml(DEFAULT_PROJECT_TEMPLATE))
         assert merged.provenance == template.provenance
+
+
+class TestCaptureLevels:
+    def test_recording_levels_list_every_policy_that_writes_a_record(self) -> None:
+        not_levels = {ProvenanceCapturePolicy.INHERIT_PROJECT_POLICY, ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED}
+        assert set(RECORDING_CAPTURE_POLICIES) == set(ProvenanceCapturePolicy) - not_levels
+        assert len(RECORDING_CAPTURE_POLICIES) == len(set(RECORDING_CAPTURE_POLICIES))
+
+    def test_recording_levels_run_from_least_to_most_captured(self) -> None:
+        assert RECORDING_CAPTURE_POLICIES == (
+            ProvenanceCapturePolicy.PRODUCING_NODE_ONLY,
+            ProvenanceCapturePolicy.FULL_WORKFLOW_SNAPSHOT,
+        )
 
 
 class TestPolicyResolution:
