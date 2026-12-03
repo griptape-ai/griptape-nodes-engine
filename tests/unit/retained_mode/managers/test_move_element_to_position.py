@@ -102,17 +102,21 @@ def _add[NodeT: BaseNode](engine: Engine, node: NodeT, flow_name: str) -> NodeT:
 def _move(  # noqa: PLR0913
     engine: Engine,
     element_name: str,
-    position: int,
+    position: int | None = None,
     node_name: str = "Node",
     *,
     destination_group_name: str | None = None,
     to_top_level: bool = False,
+    before: str | None = None,
+    after: str | None = None,
 ) -> ResultPayload:
     return engine.handle_request(
         MoveElementToPositionRequest(
             node_name=node_name,
             element_name=element_name,
             position=position,
+            before_element_name=before,
+            after_element_name=after,
             destination_group_name=destination_group_name,
             to_top_level=to_top_level,
         )
@@ -432,6 +436,119 @@ class TestOnlyUserAddedElementsMove:
 
         assert isinstance(to_the_end, MoveElementToPositionResultSuccess), to_the_end.result_details
         assert to_the_end.element_names == ["built_in_child", "mine_2"]
+
+
+class TestPlacingNextToANeighbor:
+    def test_an_element_goes_before_a_named_neighbor(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "c", before="a")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert _top_level_names(node) == ["c", "a", "b", "settings", "items"]
+
+    def test_an_element_goes_after_a_named_neighbor(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", after="b")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert _top_level_names(node) == ["b", "a", "c", "settings", "items"]
+
+    def test_an_element_goes_after_the_last_neighbor(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", after="items")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert _top_level_names(node) == ["b", "c", "settings", "items", "a"]
+
+    def test_a_neighbor_leaves_the_elements_between_in_place(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        _move(engine, "c", after="a")
+
+        # `b` stands in for an element the editor hides: it keeps its place relative to what it sat beside.
+        assert _top_level_names(node) == ["a", "c", "b", "settings", "items"]
+
+    def test_the_neighbors_container_decides_where_it_goes(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", before="y")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert result.element_names == ["x", "a", "y"]
+        moved = node.get_parameter_by_name("a")
+        assert moved is not None
+        assert moved.parent_group_name == "settings"
+
+    def test_a_neighbor_in_another_container_than_the_destination_is_refused(
+        self, engine: Engine, flow_name: str
+    ) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", before="y", to_top_level=True)
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert "a" in _top_level_names(node)
+
+    def test_a_missing_neighbor_or_the_element_itself_is_refused(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _Node(name="Node"), flow_name)
+
+        assert isinstance(_move(engine, "a", before="missing"), MoveElementToPositionResultFailure)
+        assert isinstance(_move(engine, "a", after="a"), MoveElementToPositionResultFailure)
+
+    def test_a_neighbor_inside_a_list_is_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+        items = node.get_parameter_by_name("items")
+        assert isinstance(items, ParameterList)
+        items.add_child_parameter()
+        row = items.get_child_parameters()[0]
+
+        result = _move(engine, "a", before=row.name)
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+
+    def test_more_than_one_way_to_say_where_is_refused(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _Node(name="Node"), flow_name)
+
+        assert isinstance(_move(engine, "a", 1, before="c"), MoveElementToPositionResultFailure)
+        assert isinstance(_move(engine, "a", before="b", after="c"), MoveElementToPositionResultFailure)
+
+    def test_an_added_parameter_cannot_go_before_a_built_in_neighbor(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _MixedNode(name="Node"), flow_name)
+        before = _top_level_names(node)
+
+        result = _move(engine, "mine_2", before="built_in_2")
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert _top_level_names(node) == before
+
+
+class TestNoPlaceGiven:
+    def test_an_element_with_no_position_or_neighbor_goes_last(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert _top_level_names(node) == ["b", "c", "settings", "items", "a"]
+
+    def test_an_element_with_no_place_goes_last_in_its_group(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "x")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert result.element_names == ["y", "x"]
+
+    def test_an_element_with_no_place_goes_last_in_the_destination(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _Node(name="Node"), flow_name)
+
+        result = _move(engine, "a", destination_group_name="settings")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert result.element_names == ["x", "y", "a"]
 
 
 class TestRefusedMoves:

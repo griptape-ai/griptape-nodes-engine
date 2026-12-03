@@ -6968,7 +6968,7 @@ class NodeManager(EngineScoped):
         )
 
     @handles(MoveElementToPositionRequest)
-    def on_move_element_to_position_request(  # noqa: C901, PLR0911, PLR0912
+    def on_move_element_to_position_request(  # noqa: C901, PLR0911, PLR0912, PLR0915
         self, request: MoveElementToPositionRequest, workflow: WorkflowRuntime
     ) -> ResultPayload:
         """Move a parameter or group to a new position among the elements beside it."""
@@ -7021,6 +7021,15 @@ class NodeManager(EngineScoped):
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because both a destination group and the top level were given. Choose one."
             return MoveElementToPositionResultFailure(result_details=details)
 
+        where_given = [
+            request.position is not None,
+            bool(request.before_element_name),
+            bool(request.after_element_name),
+        ]
+        if where_given.count(True) > 1:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because more than one of position, before_element_name, and after_element_name was given. Choose one."
+            return MoveElementToPositionResultFailure(result_details=details)
+
         destination = container
         if request.to_top_level:
             destination = node.root_ui_element
@@ -7031,15 +7040,45 @@ class NodeManager(EngineScoped):
                 return MoveElementToPositionResultFailure(result_details=details)
             destination = destination_group
 
-        if destination is not container:
-            return self._move_element_to_other_container(request, node_name, element, container, destination)
+        # With no position and no neighbor, the last place stands in once it is clamped below.
+        requested_position = request.position
+        if requested_position is None:
+            requested_position = len(destination.children)
 
-        if request.position < 0:
-            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {request.position}. Failed because the position is out of range. Positions start at 0."
+        neighbor_name = request.before_element_name or request.after_element_name
+        if neighbor_name:
+            neighbor = node.root_ui_element.find_element_by_name(neighbor_name)
+            if neighbor is None or neighbor is node.root_ui_element or neighbor is element:
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}' next to '{neighbor_name}'. Failed because the Node has no other parameter or group with that name."
+                return MoveElementToPositionResultFailure(result_details=details)
+
+            neighbor_container = neighbor._parent
+            if neighbor_container is not node.root_ui_element and not isinstance(neighbor_container, ParameterGroup):
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}' next to '{neighbor_name}'. Failed because '{neighbor_name}' is part of another parameter, so nothing can be placed beside it."
+                return MoveElementToPositionResultFailure(result_details=details)
+
+            named_destination = request.to_top_level or request.destination_group_name
+            if named_destination and destination is not neighbor_container:
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}' next to '{neighbor_name}'. Failed because '{neighbor_name}' is not in the destination that was given."
+                return MoveElementToPositionResultFailure(result_details=details)
+
+            destination = neighbor_container
+            others = [child for child in destination.children if child is not element]
+            requested_position = others.index(neighbor)
+            if request.after_element_name:
+                requested_position += 1
+
+        if destination is not container:
+            return self._move_element_to_other_container(
+                request, node_name, element, container, destination, requested_position
+            )
+
+        if requested_position < 0:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {requested_position}. Failed because the position is out of range. Positions start at 0."
             return MoveElementToPositionResultFailure(result_details=details)
 
         # A position past the end means the last place.
-        position = min(request.position, len(container.children) - 1)
+        position = min(requested_position, len(container.children) - 1)
 
         if container.children.index(element) == position:
             details = (
@@ -7064,25 +7103,26 @@ class NodeManager(EngineScoped):
             result_details=f"Successfully moved '{request.element_name}' on Node '{node_name}' to position {position}.",
         )
 
-    def _move_element_to_other_container(
+    def _move_element_to_other_container(  # noqa: PLR0913, PLR0917
         self,
         request: MoveElementToPositionRequest,
         node_name: str,
         element: BaseNodeElement,
         container: BaseNodeElement,
         destination: BaseNodeElement,
+        requested_position: int,
     ) -> ResultPayload:
         if destination is element or destination in element.find_elements_by_type(BaseNodeElement):
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}' into '{destination.name}'. Failed because a group can't be moved into itself or into a group inside it."
             return MoveElementToPositionResultFailure(result_details=details)
 
-        if request.position < 0:
-            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {request.position}. Failed because the position is out of range. Positions start at 0."
+        if requested_position < 0:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {requested_position}. Failed because the position is out of range. Positions start at 0."
             return MoveElementToPositionResultFailure(result_details=details)
 
         # The element is not in the destination yet, so the end of it is a valid place, and a
         # position past the end means that place.
-        position = min(request.position, len(destination.children))
+        position = min(requested_position, len(destination.children))
         built_in_after = NodeManager._built_in_element_after(destination, element, position)
         if built_in_after is not None:
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {position} in '{destination.name}'. Failed because it would sit ahead of '{built_in_after.name}', which is built in to the node. Elements added to a node always come after the node's own."

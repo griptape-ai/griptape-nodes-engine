@@ -795,26 +795,36 @@ class MoveElementToPositionRequest(RequestPayload):
     can move, and one can't go ahead of an element the node builds itself, because the node
     rebuilds its own elements first when a workflow loads.
 
-    The position counts the elements in the container the element ends up in, which is a group or
-    the top level of the node. With no destination the element stays in the container it is in.
-    Elements the editor doesn't show, such as `exec_in` and `exec_out`, count too, and the result
-    lists them. Items in a ParameterList move with ReorderParameterListItemRequest.
+    Say where it goes with at most one of `position`, `before_element_name`, or
+    `after_element_name`. With none, the element goes last in its container. Naming a neighbor is the safest for a client that shows only some of a
+    node's elements, because a node also holds elements the editor never shows (`exec_in`,
+    `exec_out`, other control parameters, and any a user hid), and `position` counts them all. The
+    result lists every element, hidden ones included, in their new order. A hidden element keeps
+    its place in that list, so showing it again later leaves it where it was. The element ends up
+    in the neighbor's container, which a destination, if given, must match. With no neighbor and no
+    destination, the element stays in the container it is in. Items in a ParameterList move with
+    ReorderParameterListItemRequest.
 
     Args:
         element_name: Name of the parameter or group to move
-        position: Index (0-based) the element should end up at among the elements in its container.
-            A position past the end means the last place. A negative position is refused.
+        position: Index (0-based) among the elements in the container the element ends up in, hidden
+            ones included. A position past the end means the last place. A negative position is
+            refused. Leave it unset, along with the two names, to put the element last.
+        before_element_name: Put the element right before this parameter or group
+        after_element_name: Put the element right after this parameter or group
         node_name: Name of the node containing the element (None for current context)
         destination_group_name: Name of the group to move the element into (None or an empty
             string to stay in its current container)
         to_top_level: Move the element to the top level of the node. Do not combine with
             destination_group_name.
 
-    Results: MoveElementToPositionResultSuccess (with the new order of the container the element is in) | MoveElementToPositionResultFailure (node, element or group not found, element built in to the node, element placed ahead of a built-in one, element not in a group or at the top level, negative position, group moved into itself)
+    Results: MoveElementToPositionResultSuccess (with the new order of the container the element is in) | MoveElementToPositionResultFailure (node, element, group or neighbor not found, more than one of position and the neighbors given, element built in to the node, element placed ahead of a built-in one, element not in a group or at the top level, negative position, group moved into itself)
     """
 
     element_name: str
-    position: int
+    position: int | None = None
+    before_element_name: str | None = None
+    after_element_name: str | None = None
     node_name: str | None = None
     destination_group_name: str | None = None
     to_top_level: bool = False
