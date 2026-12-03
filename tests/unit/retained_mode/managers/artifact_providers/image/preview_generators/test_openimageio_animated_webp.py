@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from PIL import Image, features
+from PIL import Image, ImageCms, WebPImagePlugin, features
 from pytest_mock import MockerFixture
 
 from griptape_nodes.retained_mode.engine import Engine
@@ -102,7 +102,8 @@ async def test_animated_webp_budget_checks_canvas_before_opening_decoder(
         await generator.attempt_generate_preview()
 
     open_with_pillow.assert_not_called()
-    assert destination.read_bytes() == b"previous"
+    surviving = destination.read_bytes()
+    assert surviving == b"previous"
 
 
 @pytest.fixture
@@ -126,4 +127,101 @@ async def test_truncated_animated_webp_preserves_existing_preview(engine: Engine
     with pytest.raises(OSError, match="Attempted to load image"):
         await generator.attempt_generate_preview()
 
-    assert destination.read_bytes() == b"previous"
+    surviving = destination.read_bytes()
+    assert surviving == b"previous"
+
+
+@pytest.fixture
+def invalid_canvas_webp(webp_frames: Path) -> Path:
+    """Keep the animation flag while truncating the VP8X chunk."""
+    source = webp_frames.with_stem("invalid-canvas")
+    header = webp_frames.read_bytes()[:24]
+    source.write_bytes(header)
+    return source
+
+
+@pytest.mark.asyncio
+async def test_invalid_animated_webp_canvas_is_rejected_before_decoding(
+    engine: Engine, invalid_canvas_webp: Path, mocker: MockerFixture
+) -> None:
+    """A malformed animated canvas never reaches the Pillow decoder."""
+    destination = invalid_canvas_webp.parent / "preview.png"
+    destination.write_bytes(b"previous")
+    generator = OpenImageIOThumbnailGenerator(
+        str(invalid_canvas_webp), "png", str(destination.parent), destination.name, {}, engine=engine
+    )
+    open_with_pillow = mocker.spy(Image, "open")
+
+    with pytest.raises(OSError, match="invalid WebP canvas header"):
+        await generator.attempt_generate_preview()
+
+    open_with_pillow.assert_not_called()
+    surviving = destination.read_bytes()
+    assert surviving == b"previous"
+
+
+@pytest.mark.asyncio
+async def test_animated_webp_rejects_inconsistent_decoder_canvas(
+    engine: Engine, webp_frames: Path, mocker: MockerFixture
+) -> None:
+    """Reject a decoded frame whose size disagrees with the stored canvas."""
+    destination = webp_frames.parent / "preview.png"
+    destination.write_bytes(b"previous")
+    generator = OpenImageIOThumbnailGenerator(
+        str(webp_frames), "png", str(destination.parent), destination.name, {}, engine=engine
+    )
+    with Image.new("RGBA", _PATCH_SIZE) as frame:
+        mocker.patch.object(Image, "open", return_value=frame)
+
+        with pytest.raises(OSError, match="inconsistent WebP canvas dimensions"):
+            await generator.attempt_generate_preview()
+
+    surviving = destination.read_bytes()
+    assert surviving == b"previous"
+
+
+@pytest.mark.asyncio
+async def test_animated_webp_frame_read_error_preserves_existing_preview(
+    engine: Engine, webp_frames: Path, mocker: MockerFixture
+) -> None:
+    """Report a first-frame read failure after Pillow opens the source."""
+    destination = webp_frames.parent / "preview.png"
+    destination.write_bytes(b"previous")
+    generator = OpenImageIOThumbnailGenerator(
+        str(webp_frames), "png", str(destination.parent), destination.name, {}, engine=engine
+    )
+    error = EOFError("first frame could not be read")
+    read_pixels = mocker.patch.object(WebPImagePlugin.WebPImageFile, "tobytes", side_effect=error)
+
+    with pytest.raises(OSError, match="first frame could not be read") as raised:
+        await generator.attempt_generate_preview()
+
+    read_pixels.assert_called_once()
+    assert raised.value.__cause__ is error
+    surviving = destination.read_bytes()
+    assert surviving == b"previous"
+
+
+@pytest.mark.asyncio
+async def test_animated_webp_png_preview_preserves_embedded_profile(engine: Engine, tmp_path: Path) -> None:
+    """Carry a compatible ICC profile and the first frame's pixels into PNG."""
+    if not features.check("webp") or not features.check_module("littlecms2"):
+        pytest.skip("Profiled WebP tests require Pillow's WebP codec and LittleCMS")
+    source = tmp_path / "profiled.webp"
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    with Image.new("RGBA", _CANVAS, _SAMPLE) as first, Image.new("RGB", _CANVAS, "red") as second:
+        first.save(source, save_all=True, append_images=[second], lossless=True, icc_profile=profile)
+    with Image.open(source) as stored:
+        assert isinstance(stored, WebPImagePlugin.WebPImageFile)
+        assert stored.is_animated
+        assert stored.info["icc_profile"] == profile
+    generator = OpenImageIORoundedPreviewGenerator(
+        str(source), "png", str(tmp_path), "preview.png", {"corner_radius_percent": 0}, engine=engine
+    )
+
+    filename = await generator.attempt_generate_preview()
+
+    with Image.open(tmp_path / filename) as preview:
+        sample = preview.getpixel((40, 30))
+        assert preview.info["icc_profile"] == profile
+    assert sample == _SAMPLE

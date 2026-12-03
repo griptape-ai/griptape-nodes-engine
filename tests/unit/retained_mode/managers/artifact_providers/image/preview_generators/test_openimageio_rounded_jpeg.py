@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 from PIL import Image
+from pytest_mock import MockerFixture
 
 from griptape_nodes.retained_mode.engine import Engine
 
@@ -66,3 +67,45 @@ def test_non_finite_transparent_colour_leaves_white_matte_before_encoding(engine
     blended = generator._composite_onto_white(image)
 
     assert blended.getpixel(0, 0) == (1.0, 1.0, 1.0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "message"),
+    [
+        pytest.param("zero", "round the corners", id="corner-mask"),
+        pytest.param("clamp", "limit opacity", id="opacity-clamp"),
+        pytest.param("fill", "create a white background", id="white-fill"),
+        pytest.param("fixNonFinite", "remove invalid samples", id="sample-cleanup"),
+    ],
+)
+async def test_rounded_render_failure_cleans_scratch_and_preserves_preview(
+    engine: Engine, tmp_path: Path, mocker: MockerFixture, operation: str, message: str
+) -> None:
+    """Report the failing OpenImageIO step before it can replace a preview."""
+    # Given a floating-point source and an existing preview.
+    source = tmp_path / "source.exr"
+    image = oiio.ImageBuf(oiio.ImageSpec(32, 32, 3, oiio.FLOAT))
+    filled = oiio.ImageBufAlgo.fill(image, (0.25, 0.5, 0.75))
+    assert filled
+    written = image.write(str(source))
+    assert written
+    destination = tmp_path / "preview.jpg"
+    destination.write_bytes(b"previous")
+    generator = OpenImageIORoundedPreviewGenerator(
+        str(source), "jpg", str(tmp_path), destination.name, {"corner_radius_percent": 10}, engine=engine
+    )
+    render = mocker.spy(generator, "_render_rounded_preview")
+    failed_operation = mocker.patch.object(oiio.ImageBufAlgo, operation, return_value=False)
+
+    # When the renderer encounters the failing operation.
+    with pytest.raises(OSError, match=message) as failure:
+        await generator.attempt_generate_preview()
+
+    # Then private scratch storage is removed and the old preview survives.
+    failed_operation.assert_called_once()
+    assert str(source) in str(failure.value)
+    scratch = render.call_args.args[1]
+    assert not scratch.parent.exists()
+    surviving = destination.read_bytes()
+    assert surviving == b"previous"

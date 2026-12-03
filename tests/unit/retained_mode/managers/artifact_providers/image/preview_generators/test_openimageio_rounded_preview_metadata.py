@@ -6,7 +6,7 @@ from pathlib import Path
 from struct import pack
 
 import pytest
-from PIL import Image, ImageCms, PngImagePlugin
+from PIL import Image, ImageCms, PngImagePlugin, features
 from PIL.ExifTags import IFD, Base
 from pytest_mock import MockerFixture
 
@@ -243,3 +243,48 @@ async def test_preview_warns_and_ignores_invalid_icc(
         pixel = preview.getpixel((16, 16))
     assert pixel == expected
     assert "ICC profile" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_rounded_preview_falls_back_without_littlecms(
+    engine: Engine, tmp_path: Path, caplog: pytest.LogCaptureFixture, mocker: MockerFixture
+) -> None:
+    """Publish the fallback colour when LittleCMS is unavailable."""
+    source = tmp_path / "profiled.tiff"
+    with Image.new("RGB", (32, 32), (100, 153, 210)) as image:
+        image.save(source, icc_profile=_WIDE_RGB_PROFILE)
+    mocker.patch.object(features, "check_module", return_value=False)
+    generator = OpenImageIORoundedPreviewGenerator(str(source), "png", str(tmp_path), "preview.png", {}, engine=engine)
+
+    filename = await generator.attempt_generate_preview()
+
+    with Image.open(tmp_path / filename) as preview:
+        pixel = preview.getpixel((16, 16))
+        assert "icc_profile" not in preview.info
+    assert pixel == (100, 153, 210, 255)
+    assert (
+        f"Could not use the ICC profile for preview of '{source}': the colour profile converter is unavailable"
+        in caplog.messages
+    )
+
+
+@pytest.mark.asyncio
+async def test_rounded_preview_falls_back_for_mismatched_icc_colour_model(
+    engine: Engine, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Publish default RGB colour when the source profile describes grayscale."""
+    source = tmp_path / "mismatched-profile.tiff"
+    with Image.new("RGB", (32, 32), (100, 153, 210)) as image:
+        image.save(source, icc_profile=_GRAY_PROFILE)
+    generator = OpenImageIORoundedPreviewGenerator(str(source), "png", str(tmp_path), "preview.png", {}, engine=engine)
+
+    filename = await generator.attempt_generate_preview()
+
+    with Image.open(tmp_path / filename) as preview:
+        pixel = preview.getpixel((16, 16))
+        assert "icc_profile" not in preview.info
+    assert pixel == (100, 153, 210, 255)
+    assert (
+        f"Could not use the ICC profile for preview of '{source}': "
+        "the profile's colour model does not match the decoded channels" in caplog.messages
+    )

@@ -3,6 +3,7 @@
 import json
 from pathlib import Path
 from struct import pack, pack_into, unpack_from
+from typing import Literal
 
 import pytest
 from PIL import Image, features
@@ -16,6 +17,8 @@ from griptape_nodes.retained_mode.events.artifact_events import (
     GetPreviewForArtifactRequest,
     GetPreviewForArtifactResultFailure,
     GetPreviewForArtifactResultSuccess,
+    GetPreviewGeneratorDetailsRequest,
+    GetPreviewGeneratorDetailsResultSuccess,
     PreviewGenerationPolicy,
     RegisterArtifactProviderRequest,
     RegisterArtifactProviderResultSuccess,
@@ -23,6 +26,8 @@ from griptape_nodes.retained_mode.events.artifact_events import (
 from griptape_nodes.retained_mode.events.project_events import MacroPath
 
 try:
+    import OpenImageIO as oiio
+
     from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
         OpenImageIOArtifactProvider,
     )
@@ -174,6 +179,89 @@ async def _generate_preview(
     assert isinstance(result, GeneratePreviewResultSuccess), result
     assert isinstance(result.paths_to_preview, str)
     return result.paths_to_preview
+
+
+def _write_single_channel_exr(path: Path, channel: Literal["A", "Z"], samples: tuple[float, float]) -> None:
+    spec = oiio.ImageSpec(64, 32, 1, oiio.HALF)
+    spec.channelnames = (channel,)
+    if channel == "A":
+        spec.alpha_channel = 0
+    else:
+        spec.z_channel = 0
+    spec.attribute("oiio:ColorSpace", "sRGB")
+    image = oiio.ImageBuf(spec)
+    left, right = samples
+    filled = oiio.ImageBufAlgo.fill(image, (left,))
+    assert filled
+    filled_right = oiio.ImageBufAlgo.fill(image, (right,), roi=oiio.ROI(32, 64, 0, 32, 0, 1, 0, 1))
+    assert filled_right
+    written = image.write(str(path), oiio.HALF, "openexr")
+    assert written
+
+    stored = oiio.ImageBuf(str(path))
+    native = stored.nativespec()
+    assert native.channelnames == (channel,)
+    assert native.alpha_channel == spec.alpha_channel
+    assert native.z_channel == spec.z_channel
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("generator_name", "expected_pixels"),
+    [
+        pytest.param(_STANDARD_THUMBNAIL, (0, 255), id="standard"),
+        pytest.param(_ROUNDED_PREVIEW, ((0, 0, 0, 255), (255, 255, 255, 255)), id="rounded"),
+    ],
+)
+async def test_depth_only_exr_preview_displays_depth_as_grayscale(
+    engine: Engine, tmp_path: Path, generator_name: str, expected_pixels: tuple[int | tuple[int, ...], ...]
+) -> None:
+    """A depth-only EXR previews as a grayscale image with full opacity."""
+    source = tmp_path / "depth-only.exr"
+    _write_single_channel_exr(source, "Z", (0.0, 1.0))
+
+    path = await _generate_preview(engine, source, generator_name, "png", max_width=64)
+
+    with Image.open(path) as preview:
+        pixels = (preview.getpixel((16, 16)), preview.getpixel((48, 16)))
+    assert pixels == expected_pixels
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("preview_format", "expected_pixels"),
+    [
+        pytest.param("png", ((0, 64), (0, 191)), id="png"),
+        pytest.param("webp", ((0, 0, 0, 64), (0, 0, 0, 191)), id="webp"),
+        pytest.param("jpg", ((0, 0, 0), (0, 0, 0)), id="jpeg"),
+    ],
+)
+async def test_alpha_only_exr_thumbnail_uses_black_colour(
+    engine: Engine, tmp_path: Path, preview_format: str, expected_pixels: tuple[tuple[int, ...], ...]
+) -> None:
+    """PNG and WebP keep opacity on black. JPEG publishes opaque black."""
+    source = tmp_path / "alpha-only.exr"
+    _write_single_channel_exr(source, "A", (0.25, 0.75))
+
+    path = await _generate_preview(engine, source, _STANDARD_THUMBNAIL, preview_format, max_width=64)
+
+    with Image.open(path) as preview:
+        pixels = (preview.getpixel((16, 16)), preview.getpixel((48, 16)))
+    assert pixels == expected_pixels
+
+
+def test_rounded_preview_details_advertise_installed_readers(engine: Engine) -> None:
+    """Rounded preview details list the registered provider's supported source formats."""
+    result = engine.handle_request(
+        GetPreviewGeneratorDetailsRequest(
+            provider_friendly_name="Image", preview_generator_friendly_name=_ROUNDED_PREVIEW
+        )
+    )
+
+    assert isinstance(result, GetPreviewGeneratorDetailsResultSuccess), result
+    assert result.friendly_name == _ROUNDED_PREVIEW
+    assert {"png", "jpg"} <= result.supported_source_formats
+    assert result.supported_source_formats == OpenImageIOArtifactProvider.get_supported_formats()
 
 
 @pytest.mark.asyncio
