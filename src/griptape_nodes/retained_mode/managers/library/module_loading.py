@@ -272,7 +272,7 @@ class LibraryModuleLoading(EngineScoped):
         details = f"Completed cleanup of stable aliases for library: '{library_name}'."
         logger.debug(details)
 
-    def evict_library_package_modules(self, library_dir: Path, library_name: str) -> None:
+    def evict_library_package_modules(self, library_dir: Path) -> None:
         """Drop the modules a library's own directory provides from sys.modules, so its next load re-imports them.
 
         Node files are re-executed on every load, but the helper packages they import the normal way
@@ -285,9 +285,11 @@ class LibraryModuleLoading(EngineScoped):
         the same directory, but its packages sit deeper, so third-party dependencies stay loaded.
         Extension modules stay too, since CPython cannot reliably import one a second time.
 
+        Code outside the library that imported a helper at module level keeps the evicted version, so
+        import library helpers lazily from anywhere else.
+
         Args:
             library_dir: Directory holding the library's JSON file, which registration puts on sys.path
-            library_name: Name of the library (for logging)
         """
         if not library_dir.is_dir():
             return
@@ -303,7 +305,7 @@ class LibraryModuleLoading(EngineScoped):
             del sys.modules[module_name]
 
         if evicted:
-            logger.debug("Evicted %d module(s) of library '%s' from sys.modules", len(evicted), library_name)
+            logger.debug("Evicted %d module(s) of the library in '%s' from sys.modules", len(evicted), library_dir)
 
     def stable_module_names(self) -> set[str]:
         """Return the stable namespace of every registered library file, whether or not it has loaded yet."""

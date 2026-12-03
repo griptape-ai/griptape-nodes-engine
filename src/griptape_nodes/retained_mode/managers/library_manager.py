@@ -108,7 +108,7 @@ class LibraryManager(EngineScoped):
     _library_file_path_to_info: dict[str, LibraryInfo]
 
     # Libraries whose node modules were already imported when they were unloaded. Python caches
-    # modules process-wide, and unloading evicts only the packages in the library's own directory,
+    # modules process-wide, and registering evicts only the packages in the library's own directory,
     # so re-registering such a library cannot replace everything already in memory: its third-party
     # dependencies and extension modules stay at the version this process first imported. Only an
     # engine restart clears that, so these names are remembered for the life of the process and
@@ -582,13 +582,6 @@ class LibraryManager(EngineScoped):
                 if not unload_library_result.succeeded():
                     details = f"When preparing to reload all libraries, failed to unload library '{library_name}'."
                     return ReloadAllLibrariesResultFailure(result_details=details)
-
-            # What is left failed to load, so the unloads above skipped it, but its helpers can
-            # still have been imported.
-            for library_info in self._library_file_path_to_info.values():
-                self.module_loading.evict_library_package_modules(
-                    Path(library_info.library_path).parent, library_info.library_name or library_info.library_path
-                )
 
             # Notify pre-reload callbacks (e.g. to terminate worker processes) before
             # load_all_libraries_from_config runs so that workers can be cleanly restarted.
