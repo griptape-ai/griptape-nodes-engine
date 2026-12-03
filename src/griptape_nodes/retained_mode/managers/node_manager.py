@@ -6006,7 +6006,7 @@ class NodeManager(EngineScoped):
         return values
 
     @handles(RenameParameterGroupRequest)
-    def on_rename_parameter_group_request(  # noqa: PLR0911
+    def on_rename_parameter_group_request(  # noqa: C901, PLR0911
         self, request: RenameParameterGroupRequest, workflow: WorkflowRuntime
     ) -> ResultPayload:
         """Handle renaming a user-added parameter group on a node."""
