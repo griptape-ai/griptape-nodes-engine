@@ -212,8 +212,15 @@ class BaseNodeElement:
         child._parent = destination
         self._release_child(child)
         destination._claim_child(child)
-        self._report_children()
-        destination._report_children()
+        # A root's event makes the editor reload the whole node, group contents included. A second
+        # event for the group would only race that reload.
+        if self._parent is None:
+            self._report_children()
+        elif destination._parent is None:
+            destination._report_children()
+        else:
+            self._report_children()
+            destination._report_children()
 
     def _report_children(self) -> None:
         # The editor has no element for a node's root, so an event naming it makes the editor reload

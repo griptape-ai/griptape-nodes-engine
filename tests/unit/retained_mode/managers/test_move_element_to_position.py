@@ -17,6 +17,7 @@ from griptape_nodes.retained_mode.events.connection_events import (
 )
 from griptape_nodes.retained_mode.events.flow_events import CreateFlowRequest, CreateFlowResultSuccess
 from griptape_nodes.retained_mode.events.parameter_events import (
+    AddParameterGroupToNodeRequest,
     AddParameterToNodeRequest,
     AddParameterToNodeResultSuccess,
     AlterElementEvent,
@@ -268,7 +269,7 @@ class TestMovingToAnotherContainer:
         connections = engine.current_workflow().flows.connections
         assert connections.incoming_index["Node"]["a"]
 
-    def test_both_containers_report_their_children(
+    def test_a_move_touching_the_top_level_sends_one_event_for_it(
         self, engine: Engine, flow_name: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         node = _add(engine, _Node(name="Node"), flow_name)
@@ -276,13 +277,31 @@ class TestMovingToAnotherContainer:
         monkeypatch.setattr(engine.event_manager, "put_event", events.append)
 
         _move(engine, "a", 0, destination_group_name="settings")
+        _move(engine, "x", 0, to_top_level=True)
 
         element_events = _element_events(events)
         assert [event.element_details["name"] for event in element_events if isinstance(event, AlterElementEvent)] == [
             node.root_ui_element.name,
-            "settings",
+            node.root_ui_element.name,
         ]
         assert not [event for event in element_events if isinstance(event, RemoveElementEvent)]
+
+    def test_a_move_between_two_groups_reports_both(
+        self, engine: Engine, flow_name: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _add(engine, _Node(name="Node"), flow_name)
+        group_result = engine.handle_request(AddParameterGroupToNodeRequest(node_name="Node", group_name="other"))
+        assert group_result.succeeded(), group_result.result_details
+        events: list[object] = []
+        monkeypatch.setattr(engine.event_manager, "put_event", events.append)
+
+        result = _move(engine, "x", 0, destination_group_name="other")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        names = [
+            event.element_details["name"] for event in _element_events(events) if isinstance(event, AlterElementEvent)
+        ]
+        assert names == ["settings", "other"]
 
     def test_naming_a_group_and_the_top_level_is_refused(self, engine: Engine, flow_name: str) -> None:
         _add(engine, _Node(name="Node"), flow_name)
