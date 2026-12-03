@@ -2,16 +2,11 @@
 
 from __future__ import annotations
 
-import logging
-from collections.abc import Buffer
-from dataclasses import dataclass
 from functools import partial
-from io import BytesIO
 from math import ceil, sqrt
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 import OpenImageIO as oiio
-from PIL import Image, ImageCms, features
 
 from griptape_nodes.retained_mode.managers.artifact_providers.image._backends import openimageio
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators._image_preview_generator import (
@@ -22,8 +17,8 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_gene
     GRAYSCALE_ALPHA_CHANNEL_NAMES,
     RGB_CHANNEL_NAMES,
     RGBA_CHANNEL_NAMES,
-    SRGB_COLOUR_SPACE,
     OpenImageIOPreview,
+    PreparedPreviewColour,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.rounded_preview_parameters import (
     RoundedPreviewParameters,
@@ -37,15 +32,6 @@ if TYPE_CHECKING:
     from griptape_nodes.retained_mode.managers.artifact_providers.base_generator_parameters import (
         BaseGeneratorParameters,
     )
-
-
-logger = logging.getLogger("griptape_nodes")
-
-
-@dataclass(frozen=True)
-class _PreparedColour:
-    image: oiio.ImageBuf
-    output_profile: bytes | None = None
 
 
 class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGenerator):
@@ -98,62 +84,24 @@ class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGen
         self._filter_output_metadata(image, output_profile=colour.output_profile)
         self._write_preview(image, destination, output_format)
 
-    def _prepare_colour(self, image: oiio.ImageBuf, *, source_space: str | None) -> _PreparedColour:
-        raw_profile = image.spec().getattribute("ICCProfile")
-        if isinstance(raw_profile, Buffer):
-            try:
-                return self._prepare_profiled_colour(image, bytes(raw_profile))
-            except ImageCms.PyCMSError as error:
-                logger.warning(
-                    "Could not use the ICC profile for preview of '%s': %s", self.source_file_location, error
-                )
-
-        rgba = self._to_rgba(image)
-        return _PreparedColour(self._convert_to_srgb(rgba, source_space=source_space))
-
-    def _prepare_profiled_colour(self, image: oiio.ImageBuf, profile: bytes) -> _PreparedColour:
-        spec = image.spec()
-        colour_channels = tuple(channel for channel in range(spec.nchannels) if channel != spec.alpha_channel)
-        transform = self._build_icc_transform(profile, colour_channel_count=len(colour_channels))
-        if self.preview_format != "png":
-            return _PreparedColour(self._convert_icc_to_srgb(image, transform, colour_channels))
-        if transform.input_mode == "L":
-            alpha = self._source_alpha(image)
+    def _prepare_colour(self, image: oiio.ImageBuf, *, source_space: str | None) -> PreparedPreviewColour:
+        profiled = self._prepare_profiled_colour(image)
+        if profiled is None:
+            rgba = self._to_rgba(image)
+            return PreparedPreviewColour(self._convert_to_srgb(rgba, source_space=source_space))
+        colour_channels = self._colour_channel_indices(profiled.image.spec())
+        if profiled.output_profile is not None and len(colour_channels) == 1:
+            alpha = self._source_alpha(profiled.image)
             gray_alpha = self._select_straight_channels(
-                image, (colour_channels[0], alpha), GRAYSCALE_ALPHA_CHANNEL_NAMES
+                profiled.image, (*colour_channels, alpha), GRAYSCALE_ALPHA_CHANNEL_NAMES
             )
-            return _PreparedColour(gray_alpha, output_profile=profile)
-        return _PreparedColour(self._to_rgba(image), output_profile=profile)
-
-    def _convert_icc_to_srgb(
-        self, image: oiio.ImageBuf, transform: ImageCms.ImageCmsTransform, colour_channels: tuple[int, ...]
-    ) -> oiio.ImageBuf:
-        spec = image.spec()
-        names = ("Y",) if transform.input_mode == "L" else RGB_CHANNEL_NAMES
-        colour = self._checked(oiio.ImageBufAlgo.channels(image, colour_channels, names), "select colour channels for")
-        pixels = memoryview(cast("Buffer", colour.get_pixels(oiio.UINT8)))
-        with Image.frombytes(transform.input_mode, (spec.width, spec.height), pixels.tobytes()) as source:
-            converted = ImageCms.applyTransform(source, transform)
-        if converted is None:
-            msg = "the colour profile transform returned no pixels"
-            raise ImageCms.PyCMSError(msg)
-        with converted:
-            rgb_pixels = memoryview(converted.tobytes()).cast("B", (spec.height, spec.width, len(RGB_CHANNEL_NAMES)))
-        rgb = self._checked(oiio.ImageBuf(rgb_pixels), "prepare profile-converted pixels for")
-        if spec.alpha_channel >= 0:
-            alpha = self._checked(oiio.ImageBufAlgo.channels(image, (spec.alpha_channel,), ("A",)), "select alpha for")
-            rgba = self._checked(oiio.ImageBufAlgo.channel_append(rgb, alpha), "restore alpha for")
-        else:
-            rgba = self._to_rgba(rgb)
-        rgba.specmod().attribute("oiio:UnassociatedAlpha", 1)
-        rgba.specmod().attribute("oiio:ColorSpace", SRGB_COLOUR_SPACE)
-        return rgba
+            return PreparedPreviewColour(gray_alpha, output_profile=profiled.output_profile)
+        return PreparedPreviewColour(self._to_rgba(profiled.image), output_profile=profiled.output_profile)
 
     def _to_rgba(self, image: oiio.ImageBuf) -> oiio.ImageBuf:
-        spec = image.spec()
-        colour_channels: list[int | float] = [
-            channel for channel in range(spec.nchannels) if channel != spec.alpha_channel
-        ]
+        colour_channels: list[int | float] = list(self._colour_channel_indices(image.spec()))
+        if not colour_channels and image.spec().z_channel >= 0:
+            colour_channels = [image.spec().z_channel]
         if not colour_channels:
             # OpenImageIO uses float channel entries as constant samples.
             colour_channels = [0.0] * len(RGB_CHANNEL_NAMES)
@@ -243,24 +191,7 @@ class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGen
             return 1.0  # A float channel entry supplies a constant instead of a source index.
         return alpha
 
-    @staticmethod
-    def _build_icc_transform(profile: bytes, *, colour_channel_count: int) -> ImageCms.ImageCmsTransform:
-        if not features.check_module("littlecms2"):
-            msg = "the colour profile converter is unavailable"
-            raise ImageCms.PyCMSError(msg)
-        # The ICC header identifies the pixel colour model at bytes 16 through 19.
-        colour_model = profile[16:20]
-        if colour_model == b"GRAY" and colour_channel_count == 1:
-            mode = "L"
-        elif colour_model == b"RGB " and colour_channel_count == len(RGB_CHANNEL_NAMES):
-            mode = "RGB"
-        else:
-            msg = "the profile's colour model does not match the decoded channels"
-            raise ImageCms.PyCMSError(msg)
-        return ImageCms.buildTransform(BytesIO(profile), ImageCms.createProfile("sRGB"), mode, "RGB")
-
-    @staticmethod
-    def _filter_output_metadata(image: oiio.ImageBuf, *, output_profile: bytes | None) -> None:
+    def _filter_output_metadata(self, image: oiio.ImageBuf, *, output_profile: bytes | None) -> None:
         spec = image.specmod()
         allowed = {"oiio:UnassociatedAlpha"}
         if output_profile is None:
@@ -268,6 +199,4 @@ class OpenImageIORoundedPreviewGenerator(OpenImageIOPreview, BaseImagePreviewGen
         for name in [attribute.name for attribute in spec.extra_attribs if attribute.name not in allowed]:
             spec.erase_attribute(name, casesensitive=True)
         if output_profile is not None:
-            # The PNG writer assumes sRGB when this tag is absent. The ICC profile supplies the colour space.
-            spec.attribute("oiio:ColorSpace", "ICC")
-            spec.attribute("ICCProfile", oiio.TypeDesc(f"uint8[{len(output_profile)}]"), output_profile)
+            self._tag_png_profile(image, output_profile)

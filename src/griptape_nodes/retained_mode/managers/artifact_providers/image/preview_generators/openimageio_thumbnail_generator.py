@@ -8,6 +8,7 @@ import OpenImageIO as oiio
 
 from griptape_nodes.retained_mode.managers.artifact_providers.image._backends import openimageio
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators._openimageio_preview import (
+    GRAYSCALE_ALPHA_CHANNEL_NAMES,
     RGB_CHANNEL_NAMES,
     RGBA_CHANNEL_NAMES,
     OpenImageIOPreview,
@@ -68,35 +69,55 @@ class OpenImageIOThumbnailGenerator(OpenImageIOPreview, BaseThumbnailGenerator):
         source_space = self._source_colour_space(image)
         output_format = self._output_pixel_format(image)
         image = self._prepare_geometry(image, self.params.max_width, self.params.max_height)
-        image = self._normalize_channels(image)
-        image = self._convert_to_srgb(image, source_space=source_space)
+        profiled = self._prepare_profiled_colour(image)
+        if profiled is None:
+            image = self._normalize_channels(image)
+            image = self._convert_to_srgb(image, source_space=source_space)
+        else:
+            image = self._normalize_channels(profiled.image)
+            if profiled.output_profile is not None:
+                self._tag_png_profile(image, profiled.output_profile)
         self._write_preview(image, destination, output_format)
 
     def _normalize_channels(self, image: oiio.ImageBuf) -> oiio.ImageBuf:
-        """Select channels supported by the preview format.
+        """Select colour and optional opacity for the preview format."""
+        spec = image.spec()
+        colour = self._colour_channel_indices(spec)
+        if not colour and spec.alpha_channel == 0:
+            return self._normalize_alpha_only(image)
+        if not colour:
+            colour = (0,)  # A depth-only image displays as grayscale.
 
-        JPEG expands grayscale to RGB and drops alpha. WebP expands grayscale
-        to RGB and retains alpha when present. PNG retains grayscale channels.
-        Other inputs keep their first three channels for JPEG or first four
-        channels for PNG/WebP. Return the original image when no conversion is needed.
-        """
-        channel_count = image.spec().nchannels
-        max_channels = len(RGBA_CHANNEL_NAMES)
-        # Map input channel counts to source indices for each output channel.
-        # Repeating index 0 fills R/G/B with grayscale; index 1 retains grayscale alpha.
-        grayscale_channels: dict[int, tuple[int, ...]] = {}
-        if self.preview_format in {"jpg", "jpeg"}:
-            max_channels = len(RGB_CHANNEL_NAMES)
-            grayscale_channels = {1: (0, 0, 0), 2: (0, 0, 0)}
-        elif self.preview_format == "webp":
-            grayscale_channels = {1: (0, 0, 0), 2: (0, 0, 0, 1)}
+        if len(colour) < len(RGB_CHANNEL_NAMES):
+            channel_order = colour[:1]
+            channel_names = ("Y",)
+            if self.preview_format != "png":
+                channel_order *= len(RGB_CHANNEL_NAMES)
+                channel_names = RGB_CHANNEL_NAMES
+        else:
+            channel_order = colour[: len(RGB_CHANNEL_NAMES)]
+            channel_names = RGB_CHANNEL_NAMES
 
-        channel_order = grayscale_channels.get(channel_count, tuple(range(min(channel_count, max_channels))))
-        if channel_order == tuple(range(channel_count)):
+        if spec.alpha_channel >= 0 and self.preview_format in {"png", "webp"}:
+            channel_order = (*channel_order, spec.alpha_channel)
+            if channel_names == RGB_CHANNEL_NAMES:
+                channel_names = RGBA_CHANNEL_NAMES
+            else:
+                channel_names = GRAYSCALE_ALPHA_CHANNEL_NAMES
+
+        if channel_order == tuple(range(spec.nchannels)):
             return image
 
-        converted = oiio.ImageBufAlgo.channels(image, channel_order, RGBA_CHANNEL_NAMES[: len(channel_order)])
-        if converted.has_error:
-            msg = f"Attempted to convert image channels for '{self.source_file_location}'. Failed due to {converted.geterror()}."
-            raise OSError(msg)
-        return converted
+        return self._checked(
+            oiio.ImageBufAlgo.channels(image, channel_order, channel_names), "convert image channels for"
+        )
+
+    def _normalize_alpha_only(self, image: oiio.ImageBuf) -> oiio.ImageBuf:
+        """Use black colour for a source which carries opacity alone."""
+        if self.preview_format == "png":
+            order, names = (0.0, 0), GRAYSCALE_ALPHA_CHANNEL_NAMES
+        elif self.preview_format == "webp":
+            order, names = (0.0, 0.0, 0.0, 0), RGBA_CHANNEL_NAMES
+        else:
+            order, names = (0.0, 0.0, 0.0), RGB_CHANNEL_NAMES
+        return self._checked(oiio.ImageBufAlgo.channels(image, order, names), "convert image channels for")

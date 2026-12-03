@@ -8,8 +8,14 @@ from struct import pack
 import pytest
 from PIL import Image, ImageCms, PngImagePlugin
 from PIL.ExifTags import IFD, Base
+from pytest_mock import MockerFixture
 
 from griptape_nodes.retained_mode.engine import Engine
+from griptape_nodes.retained_mode.events.artifact_events import (
+    RegisterArtifactProviderRequest,
+    RegisterArtifactProviderResultSuccess,
+)
+from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import ImageArtifactProvider
 
 try:
     import OpenImageIO as oiio
@@ -21,6 +27,29 @@ except ModuleNotFoundError as error:
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_rounded_preview_generator import (
     OpenImageIORoundedPreviewGenerator,
 )
+from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
+    OpenImageIOThumbnailGenerator,
+)
+
+
+@pytest.mark.asyncio
+async def test_rounded_preview_skips_source_text_reader(
+    engine: Engine, tmp_path: Path, image_with_metadata: Path, mocker: MockerFixture
+) -> None:
+    """Rounded PNG ignores the thumbnail source text setting."""
+    engine.config_manager.set_config_value("preserve_source_metadata_in_thumbnails", True)
+    read_text = mocker.patch(
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators._openimageio_preview.read_png_text"
+    )
+    generator = OpenImageIORoundedPreviewGenerator(
+        str(image_with_metadata), "png", str(tmp_path), "rounded.png", {}, engine=engine
+    )
+
+    filename = await generator.attempt_generate_preview()
+
+    read_text.assert_not_called()
+    with Image.open(tmp_path / filename) as preview:
+        assert "gtn_workflow_name" not in preview.info
 
 
 @pytest.mark.asyncio
@@ -105,11 +134,23 @@ def wide_gamut_png(tmp_path: Path) -> Path:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("preview_format", ["png", "jpg", "webp"])
-async def test_rounded_preview_respects_embedded_profile(
-    engine: Engine, wide_gamut_png: Path, preview_format: str
+@pytest.mark.parametrize("generator_class", [OpenImageIORoundedPreviewGenerator, OpenImageIOThumbnailGenerator])
+async def test_preview_respects_embedded_profile(
+    engine: Engine,
+    wide_gamut_png: Path,
+    preview_format: str,
+    generator_class: type[OpenImageIORoundedPreviewGenerator | OpenImageIOThumbnailGenerator],
+    mocker: MockerFixture,
 ) -> None:
     """Retain the PNG profile or bake its colour into sRGB for lossy output."""
-    generator = OpenImageIORoundedPreviewGenerator(
+    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+    engine.config_manager.set_config_value("auto_inject_workflow_metadata", True)
+    mocker.patch(
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.collect_workflow_metadata",
+        return_value={"gtn_saved_at": "current_time"},
+    )
+    generator = generator_class(
         str(wide_gamut_png), preview_format, str(wide_gamut_png.parent), f"preview.{preview_format}", {}, engine=engine
     )
     filename = await generator.attempt_generate_preview()
@@ -119,6 +160,7 @@ async def test_rounded_preview_respects_embedded_profile(
     if preview_format == "png":
         assert info["icc_profile"] == _WIDE_RGB_PROFILE
         assert {"gamma", "srgb", "chromaticity"}.isdisjoint(info)
+        assert info["gtn_saved_at"] == "current_time"
         assert pixel == (100, 153, 210, 128)
         return
 
@@ -131,15 +173,22 @@ async def test_rounded_preview_respects_embedded_profile(
         reference = converted.getpixel((16, 16))
     assert isinstance(reference, tuple)
     assert "icc_profile" not in info
-    if preview_format == "jpg":
+    if preview_format == "jpg" and generator_class is OpenImageIORoundedPreviewGenerator:
         expected = tuple(round(value * 128 / 255 + 127) for value in reference)
+    elif preview_format == "jpg":
+        expected = reference
     else:
         expected = (*reference, 128)
     assert pixel == pytest.approx(expected, abs=4)
 
 
 @pytest.mark.asyncio
-async def test_profiled_grayscale_png_preserves_sixteen_bit_samples(engine: Engine, tmp_path: Path) -> None:
+@pytest.mark.parametrize("generator_class", [OpenImageIORoundedPreviewGenerator, OpenImageIOThumbnailGenerator])
+async def test_profiled_grayscale_png_preserves_sixteen_bit_samples(
+    engine: Engine,
+    tmp_path: Path,
+    generator_class: type[OpenImageIORoundedPreviewGenerator | OpenImageIOThumbnailGenerator],
+) -> None:
     """Keep grayscale samples and transparency at their original precision."""
     source = tmp_path / "gray.png"
     sample = (12345 / 65535, 23456 / 65535)
@@ -153,7 +202,7 @@ async def test_profiled_grayscale_png_preserves_sixteen_bit_samples(engine: Engi
     assert filled
     written = image.write(str(source))
     assert written
-    generator = OpenImageIORoundedPreviewGenerator(str(source), "png", str(tmp_path), "preview.png", {}, engine=engine)
+    generator = generator_class(str(source), "png", str(tmp_path), "preview.png", {}, engine=engine)
 
     filename = await generator.attempt_generate_preview()
 
@@ -169,8 +218,12 @@ async def test_profiled_grayscale_png_preserves_sixteen_bit_samples(engine: Engi
 
 
 @pytest.mark.asyncio
-async def test_rounded_preview_warns_and_ignores_invalid_icc(
-    engine: Engine, tmp_path: Path, caplog: pytest.LogCaptureFixture
+@pytest.mark.parametrize("generator_class", [OpenImageIORoundedPreviewGenerator, OpenImageIOThumbnailGenerator])
+async def test_preview_warns_and_ignores_invalid_icc(
+    engine: Engine,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    generator_class: type[OpenImageIORoundedPreviewGenerator | OpenImageIOThumbnailGenerator],
 ) -> None:
     """Render with default colour handling when the ICC transform is invalid."""
     source = tmp_path / "bad-profile.tiff"
@@ -178,11 +231,15 @@ async def test_rounded_preview_warns_and_ignores_invalid_icc(
     # Preserve the RGB marker while removing the transform tags.
     with Image.new("RGB", (32, 32), (100, 153, 210)) as image:
         image.save(source, icc_profile=invalid_profile)
-    generator = OpenImageIORoundedPreviewGenerator(str(source), "png", str(tmp_path), "preview.png", {}, engine=engine)
+    generator = generator_class(str(source), "png", str(tmp_path), "preview.png", {}, engine=engine)
 
     filename = await generator.attempt_generate_preview()
 
+    expected = (100, 153, 210)
+    if generator_class is OpenImageIORoundedPreviewGenerator:
+        expected = (*expected, 255)
     with Image.open(tmp_path / filename) as preview:
         assert "icc_profile" not in preview.info
-        assert preview.getpixel((16, 16)) == (100, 153, 210, 255)
+        pixel = preview.getpixel((16, 16))
+    assert pixel == expected
     assert "ICC profile" in caplog.text

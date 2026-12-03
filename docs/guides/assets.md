@@ -82,10 +82,9 @@ transparent pixels do not add dark or coloured fringes to visible edges.
 
 Grayscale images also get WebP and JPEG previews. WebP retains grayscale transparency;
 JPEG removes transparency after restoring straight colour, without compositing onto a new
-background. PNG retains grayscale channels and transparency. For images
-with more than four channels, PNG and WebP previews use the first four as red, green, blue
-and alpha. JPEG previews use the first three as red, green and blue. Extra channels remain
-in the original file.
+background. PNG retains grayscale channels and transparency. OpenImageIO uses the declared
+alpha channel for opacity and omits depth when colour channels are present. Extra channels
+remain in the original file.
 
 <a id="generator-level-format-support"></a>
 
@@ -136,11 +135,13 @@ samples in an OpenImageIO rounded JPEG preview are treated as zero before render
 generator name, settings and cache behaviour stay the same. Cached previews keep their existing
 appearance until they are regenerated.
 
-OpenImageIO rounded previews omit source text, EXIF, GPS and XMP. A rounded PNG keeps a
-compatible embedded ICC profile and uses grayscale plus alpha for a grayscale profile. Rounded
-JPEG and WebP convert profiled colours to sRGB. If the preview cannot use a profile, the engine
-logs a warning and renders using the source colour-space tag or the usual default. Current workflow
-metadata is still added according to `auto_inject_workflow_metadata`.
+OpenImageIO rounded previews omit source text, EXIF, GPS and XMP. Current workflow metadata
+is still added according to `auto_inject_workflow_metadata`.
+
+OpenImageIO standard and rounded PNG previews retain a compatible embedded ICC profile and
+its colour values. JPEG and WebP previews convert profiled colours to sRGB. If the preview
+cannot use a profile, the engine logs a warning and renders using the source colour-space
+tag or the usual default.
 
 ### Known OpenImageIO preview limitations
 
