@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Self
 from griptape_nodes.bootstrap.workflow_executors.workflow_executor import WorkflowExecutor
 from griptape_nodes.common.macro_parser.core import ParsedMacro
 from griptape_nodes.common.project_templates.situation import BuiltInSituation
-from griptape_nodes.exe_types.node_types import ConfigurationNode, EndNode, StartNode
+from griptape_nodes.exe_types.node_types import EndNode, StartNode
 from griptape_nodes.retained_mode.engine import has_current_engine
 from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
 from griptape_nodes.retained_mode.events.base_events import (
@@ -68,28 +68,20 @@ class LocalExecutorError(Exception):
 
 
 def _find_publish_target_event_data(
-    publish_target: tuple[str, str] | None, flow_name: str
+    publish_target: tuple[str, str] | None,
 ) -> PublishWorkflowRegisteredEventData | None:
-    """The registered publish target matching `publish_target`, if its Configuration node is present in `flow_name`.
+    """The registered publish target matching `publish_target`, the entry-point script's own identity.
 
-    A published artifact can run alongside Configuration nodes for OTHER publish targets in the
-    same flow, so a target's hooks fire only when both are true: its Configuration node is present
-    (mirroring `WorkflowPublishing._find_configuration_node`'s matching predicate), and the
-    running artifact's own `publish_target` names that same target.
+    `publish_target` already uniquely names the target (its Configuration node's type and owning
+    library), baked in by that target's publisher when it wrote the entry-point script. Nothing
+    further needs confirming against the running flow: a target's first publish packages the
+    artifact before its Configuration node is created (`WorkflowPublishing.on_publish_workflow_request`
+    calls the publisher before `_store_configuration`), so that artifact's own graph has no such
+    node yet, and requiring one here would silently skip every target's first run.
     """
     if publish_target is None:
         return None
     node_type, library_name = publish_target
-
-    flow = GriptapeNodes.FlowManager().get_flow_by_name(flow_name)
-    has_matching_configuration_node = any(
-        isinstance(node, ConfigurationNode)
-        and node.metadata.get("node_type") == node_type
-        and node.metadata.get("library") == library_name
-        for node in flow.nodes.values()
-    )
-    if not has_matching_configuration_node:
-        return None
 
     registered_handlers = GriptapeNodes.LibraryManager().get_registered_event_handlers(
         request_type=PublishWorkflowRequest
@@ -246,7 +238,7 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         self.output = output
 
     async def _set_input_for_flow(self, flow_name: str, flow_input: dict[str, dict]) -> None:
-        event_data = _find_publish_target_event_data(self._publish_target, flow_name)
+        event_data = _find_publish_target_event_data(self._publish_target)
         if event_data is not None and event_data.library_pre_run_hook is not None:
             flow_input = await event_data.library_pre_run_hook(flow_input)
 
@@ -332,7 +324,7 @@ class LocalWorkflowExecutor(WorkflowExecutor):
 
         if type(result_event.payload).__name__ == "ControlFlowResolvedEvent":
             output = self._get_output_for_flow(flow_name=flow_name)
-            event_data = _find_publish_target_event_data(self._publish_target, flow_name)
+            event_data = _find_publish_target_event_data(self._publish_target)
             if event_data is not None and event_data.library_post_run_hook is not None:
                 output = await event_data.library_post_run_hook(output)
             self._submit_output(output)
