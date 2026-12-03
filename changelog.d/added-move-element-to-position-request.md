@@ -5,5 +5,6 @@
   another group (`destination_group_name`) or to the top level (`to_top_level`). The parameter
   keeps its connections and value. Only parameters and groups added to the node can move, and not
   ahead of the node's own. Saved workflows, copies, and undo rebuild the added parameters in the
-  new order and groups.
+  new order and groups. Parameter groups now report `is_user_defined` in a node's details, as
+  parameters do, so the editor can tell which ones can move.
   [#6509](https://github.com/griptape-ai/griptape-nodes-engine/issues/6509)
