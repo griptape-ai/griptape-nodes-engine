@@ -2515,6 +2515,22 @@ class _DescribeNodeTypeProbe(BaseNode):
         self.add_parameter(image)
 
 
+class _DanglingReplacementProbe(BaseNode):
+    """Probe whose deprecated parameter names a replacement the node does not have."""
+
+    def __init__(self, name: str, metadata: dict[Any, Any] | None = None) -> None:
+        super().__init__(name=name, metadata=metadata)
+        image = Parameter(
+            name="image",
+            type="ImageArtifact",
+            input_types=["ImageArtifact"],
+            tooltip="Image to describe",
+            allowed_modes={ParameterMode.INPUT},
+            deprecation=ParameterDeprecation(replacement="imagez"),
+        )
+        self.add_parameter(image)
+
+
 class _RaisingProbe(BaseNode):
     """Stand-in for node types whose __init__ performs failing I/O (auth, network, disk)."""
 
@@ -2716,6 +2732,25 @@ class TestDescribeNodeTypeRequest:
         )
         assert by_name["images"].deprecation is None
         assert by_name["prompt"].deprecation is None
+
+    def test_warns_when_deprecated_parameter_names_missing_replacement(self, engine: Engine) -> None:
+        library_manager = engine.library_manager
+        self._register_probe_library()
+        library = LibraryRegistry.get_library(name=self._LIBRARY_NAME)
+        library.register_new_node_type(
+            _DanglingReplacementProbe,
+            NodeMetadata(category="test", description="Dangling replacement probe", display_name="Dangling"),
+        )
+
+        result = library_manager.catalog.describe_node_type_request(
+            DescribeNodeTypeRequest(node_type=_DanglingReplacementProbe.__name__, library=self._LIBRARY_NAME),
+        )
+
+        assert isinstance(result, DescribeNodeTypeResultSuccess)
+        assert result.parameters == []
+        assert isinstance(result.result_details, ResultDetails)
+        assert any(detail.level == logging.WARNING for detail in result.result_details.result_details)
+        assert "'imagez'" in str(result.result_details)
 
     def test_resolves_library_when_node_type_is_unambiguous(self, engine: Engine) -> None:
         library_manager = engine.library_manager

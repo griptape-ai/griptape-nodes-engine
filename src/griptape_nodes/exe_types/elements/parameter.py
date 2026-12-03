@@ -8,7 +8,7 @@ import uuid
 import warnings
 from abc import ABC, abstractmethod
 from copy import deepcopy
-from dataclasses import field
+from dataclasses import asdict, field
 from typing import TYPE_CHECKING, Any
 
 from griptape_nodes.exe_types.elements.badge import set_initial_badge
@@ -308,10 +308,7 @@ class Parameter(UIOptionsMixin, BaseNodeElement):
         our_dict["allow_variable_substitution"] = self.allow_variable_substitution
         our_dict["deprecation"] = None
         if self.deprecation is not None:
-            our_dict["deprecation"] = {
-                "deprecation_message": self.deprecation.deprecation_message,
-                "replacement": self.deprecation.replacement,
-            }
+            our_dict["deprecation"] = asdict(self.deprecation)
         our_dict["ui_options"] = self.ui_options
 
         # Let's bundle up the mode details.

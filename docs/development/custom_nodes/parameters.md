@@ -638,14 +638,22 @@ self.add_parameter(
 Both fields are optional. `replacement` is the name of the parameter on the same node to use instead.
 `deprecation_message` says why, or anything else a reader needs.
 
-The helper classes (`ParameterImage`, `ParameterString`, ...) don't take `deprecation` as an argument. Set it
-after construction instead, before adding the parameter:
+The helper classes (`ParameterImage`, `ParameterString`, ...) and containers (`ParameterList`, ...) take
+`deprecation` too:
 
 ```python
-image = ParameterImage(name="image", tooltip="Image to describe. Replaced by 'images'.", hide=True)
-image.deprecation = ParameterDeprecation(replacement="images")
-self.add_parameter(image)
+self.add_parameter(
+    ParameterImage(
+        name="image",
+        tooltip="Image to describe. Replaced by 'images'.",
+        hide=True,
+        deprecation=ParameterDeprecation(replacement="images"),
+    )
+)
 ```
+
+`replacement` must name a parameter the node has. If it doesn't, `DescribeNodeTypeRequest` reports a warning and
+leaves the node's parameters out, so a typo shows up the first time the node is described.
 
 `DescribeNodeTypeRequest` reports it on the parameter's `deprecation` field, so MCP clients and the built-in chat
 leave deprecated parameters out of new workflows and use the replacement. It comes from your node's code each time
