@@ -22,6 +22,7 @@ from griptape_nodes.servers.mcp import (
     _BATCH_PER_REQUEST_TIMEOUT_MS,
     ENGINE_TOOLS,
     EVENT_REQUEST_BATCH_TOOL_NAME,
+    MCP_DOC_PAGE_LIMIT_CHARS,
     SUPPORTED_REQUEST_EVENTS,
     ToolCallSender,
     _build_batch_requests,
@@ -191,6 +192,70 @@ class TestBuildBatchPairs:
             _build_batch_requests(
                 [{"request_type": "CreateNodeRequest", "request": {"node_type": "X", "bogus_field": 1}}], ENGINE_TOOLS
             )
+
+
+CALLER_LIMIT = 500
+
+
+class TestLibraryDocsTools:
+    def test_the_docs_requests_are_tools_the_agent_can_call(self) -> None:
+        for name in (
+            "GetNodeDocumentationRequest",
+            "ListLibraryDocumentationRequest",
+            "GetLibraryDocumentationPageRequest",
+        ):
+            assert name in SUPPORTED_REQUEST_EVENTS
+            assert name in ENGINE_TOOLS
+
+    @pytest.mark.asyncio
+    async def test_a_page_read_without_a_limit_comes_back_in_a_capped_part(self) -> None:
+        seen: dict[str, object] = {}
+
+        async def fake_dispatch(payload: object, _sender: object, timeout_ms: int | None = None) -> dict[str, Any]:  # noqa: ARG001
+            seen["payload"] = payload
+            return {"result_type": "GetLibraryDocumentationPageResultSuccess", "result": {}}
+
+        with patch.object(mcp_module, "_dispatch_to_engine", fake_dispatch):
+            await call_tool(
+                _NO_CONTEXT,
+                CallToolRequestParams(
+                    name="GetLibraryDocumentationPageRequest", arguments={"library": "Lib", "path": "index.md"}
+                ),
+            )
+
+        assert seen["payload"].limit == MCP_DOC_PAGE_LIMIT_CHARS  # type: ignore[attr-defined]
+
+    @pytest.mark.asyncio
+    async def test_a_limit_the_caller_sets_is_kept(self) -> None:
+        seen: dict[str, object] = {}
+
+        async def fake_dispatch(payload: object, _sender: object, timeout_ms: int | None = None) -> dict[str, Any]:  # noqa: ARG001
+            seen["payload"] = payload
+            return {"result_type": "GetNodeDocumentationResultSuccess", "result": {}}
+
+        with patch.object(mcp_module, "_dispatch_to_engine", fake_dispatch):
+            await call_tool(
+                _NO_CONTEXT,
+                CallToolRequestParams(
+                    name="GetNodeDocumentationRequest", arguments={"node_type": "Agent", "limit": CALLER_LIMIT}
+                ),
+            )
+
+        assert seen["payload"].limit == CALLER_LIMIT  # type: ignore[attr-defined]
+
+    def test_a_batched_docs_read_gets_the_same_cap(self) -> None:
+        (request,) = _build_batch_requests(
+            [{"request_type": "GetNodeDocumentationRequest", "request": {"node_type": "Agent"}}], ENGINE_TOOLS
+        )
+
+        assert request.limit == MCP_DOC_PAGE_LIMIT_CHARS  # type: ignore[attr-defined]
+
+    def test_the_listing_is_left_alone(self) -> None:
+        (request,) = _build_batch_requests(
+            [{"request_type": "ListLibraryDocumentationRequest", "request": {"library": "Lib"}}], ENGINE_TOOLS
+        )
+
+        assert not hasattr(request, "limit")
 
 
 class TestResolveBatchTimeoutMs:
@@ -640,7 +705,8 @@ class TestLibraryTools:
             )
 
         assert result.is_error is False
-        assert seen["payload"] == ProbeStartRenderRequest(frame=7)
+        payload = cast("ProbeStartRenderRequest", seen["payload"])
+        assert payload == ProbeStartRenderRequest(frame=7, undo_group=payload.undo_group)
 
     @pytest.mark.asyncio
     async def test_library_endpoint_rejects_engine_tools(self) -> None:
@@ -693,7 +759,7 @@ def _payload(result: Any) -> Any:
 
 
 class TestToolCallWorkflow:
-    """A tool call acts on the workflow its header names, else the one its MCP session opened."""
+    """A tool call acts on the workflow its header names, else the one its MCP session opened, else fails."""
 
     @pytest.fixture(autouse=True)
     def dispatch_on_this_loop(self) -> Iterator[None]:
@@ -722,14 +788,25 @@ class TestToolCallWorkflow:
         return opened[0], opened[1]
 
     @pytest.mark.asyncio
-    async def test_a_call_naming_no_workflow_acts_on_the_open_one(self, engine: Engine) -> None:
+    async def test_a_call_naming_no_workflow_fails_even_with_one_open(self, engine: Engine) -> None:
         entry = engine.workflow_registry.register_unsaved("only", listed=False)
         only = engine.open_workflow(entry.workflow_id)
 
         result = await call_tool(_NO_CONTEXT, _create_flow_call("canvas"))
 
-        assert _payload(result)["ok"], result
-        assert "canvas" in only.flows.name_to_parent_name
+        assert not _payload(result)["ok"]
+        assert "names no workflow" in result.content[0].text  # type: ignore[union-attr]
+        assert "canvas" not in only.flows.name_to_parent_name
+
+    @pytest.mark.asyncio
+    async def test_a_call_naming_no_workflow_fails_with_several_open(
+        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        result = await call_tool(_NO_CONTEXT, _create_flow_call("canvas"))
+
+        assert not _payload(result)["ok"]
+        assert "did not name one" in result.content[0].text  # type: ignore[union-attr]
+        assert all("canvas" not in workflow.flows.name_to_parent_name for workflow in two_open)
 
     @pytest.mark.asyncio
     async def test_the_header_names_the_workflow(self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]) -> None:
@@ -1128,3 +1205,60 @@ class TestToolCallWorkflow:
         assert _payload(result)["ok"], result
         assert "canvas" in first.flows.name_to_parent_name
         assert "canvas" not in third.flows.name_to_parent_name
+
+
+class TestUndoGroups:
+    """What an agent changes can be undone, one tool call at a time."""
+
+    def test_undo_and_redo_are_tools(self) -> None:
+        assert "UndoRequest" in ENGINE_TOOLS
+        assert "RedoRequest" in ENGINE_TOOLS
+
+    @pytest.mark.asyncio
+    async def test_each_tool_call_is_a_step_of_its_own(self) -> None:
+        seen: list[RequestPayload] = []
+
+        async def fake_dispatch(payload: RequestPayload, _sender: object, timeout_ms: int | None = None) -> dict:  # noqa: ARG001
+            seen.append(payload)
+            return {"result_type": "SetNodeMetadataResultSuccess", "result": {}}
+
+        params = CallToolRequestParams(name="SetNodeMetadataRequest", arguments={"node_name": "a", "metadata": {}})
+        with patch.object(mcp_module, "_dispatch_to_engine", fake_dispatch):
+            await call_tool(_NO_CONTEXT, params)
+            await call_tool(_NO_CONTEXT, params)
+
+        first, second = seen
+        assert first.undo_group is not None
+        assert second.undo_group is not None
+        assert first.undo_group != second.undo_group
+
+    @pytest.mark.asyncio
+    async def test_a_batch_is_one_step(self) -> None:
+        seen: list[RequestPayload] = []
+
+        async def fake_dispatch(payload: RequestPayload, _sender: object, timeout_ms: int | None = None) -> dict:  # noqa: ARG001
+            seen.append(payload)
+            return {"result_type": "SetNodeMetadataResultSuccess", "result": {}}
+
+        inner = {"request_type": "SetNodeMetadataRequest", "request": {"node_name": "a", "metadata": {}}}
+        params = CallToolRequestParams(name=EVENT_REQUEST_BATCH_TOOL_NAME, arguments={"requests": [inner, inner]})
+        with patch.object(mcp_module, "_dispatch_to_engine", fake_dispatch):
+            await call_tool(_NO_CONTEXT, params)
+
+        first, second = seen
+        assert first.undo_group is not None
+        assert first.undo_group == second.undo_group
+
+    @pytest.mark.asyncio
+    async def test_a_group_the_agent_names_is_kept(self) -> None:
+        seen: list[RequestPayload] = []
+
+        async def fake_dispatch(payload: RequestPayload, _sender: object, timeout_ms: int | None = None) -> dict:  # noqa: ARG001
+            seen.append(payload)
+            return {"result_type": "SetNodeMetadataResultSuccess", "result": {}}
+
+        arguments = {"node_name": "a", "metadata": {}, "undo_group": "layout"}
+        with patch.object(mcp_module, "_dispatch_to_engine", fake_dispatch):
+            await call_tool(_NO_CONTEXT, CallToolRequestParams(name="SetNodeMetadataRequest", arguments=arguments))
+
+        assert seen[0].undo_group == "layout"

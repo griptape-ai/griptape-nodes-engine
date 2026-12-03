@@ -264,6 +264,41 @@ class TestProviderRegistry:
         assert ImageArtifactProvider in providers_png
         assert AlternateImageProvider in providers_png
 
+    def test_format_lookup_preserves_registration_order_within_priority_groups(self) -> None:
+        # Given providers registered in alternating order, with fallback priority only for EXR.
+        class RegularProvider(ImageArtifactProvider):
+            @classmethod
+            def get_friendly_name(cls) -> str:
+                return cls.__name__
+
+            @classmethod
+            def get_supported_formats(cls) -> set[str]:
+                return {"exr", "png"}
+
+        class AlternateRegularProvider(RegularProvider):
+            pass
+
+        class FallbackProvider(RegularProvider):
+            @classmethod
+            def is_fallback_for_format(cls, file_format: str) -> bool:
+                return file_format == "exr"
+
+        class AlternateFallbackProvider(FallbackProvider):
+            pass
+
+        registry = ProviderRegistry()
+        registration_order = [FallbackProvider, RegularProvider, AlternateFallbackProvider, AlternateRegularProvider]
+        for provider in registration_order:
+            registry.register_provider(provider)
+
+        # When looking up both formats.
+        exr_providers = registry.get_provider_classes_by_format("exr")
+        png_providers = registry.get_provider_classes_by_format("png")
+
+        # Then EXR puts fallback providers last, and PNG keeps the original order.
+        assert exr_providers == [RegularProvider, AlternateRegularProvider, FallbackProvider, AlternateFallbackProvider]
+        assert png_providers == registration_order
+
     def test_lazy_instantiation_creates_singleton(self) -> None:
         """Test that get_or_create_provider_instance creates and caches singleton."""
         registry = ProviderRegistry()
@@ -405,3 +440,44 @@ class TestProviderRegistry:
         assert "artifacts.image.preview_generation.preview_generator" in config_schema
         assert config_schema["artifacts.image.preview_generation.preview_format"] == "webp"
         assert config_schema["artifacts.image.preview_generation.preview_generator"] == "Standard Thumbnail Generation"
+
+    def test_unregister_provider_not_registered_is_ignored(self) -> None:
+        """Test that unregistering a provider class that was never registered leaves the registry unchanged."""
+        registry = ProviderRegistry()
+        registry.register_provider(ImageArtifactProvider)
+
+        registry.unregister_provider(BaseArtifactProvider)
+
+        assert registry.get_all_provider_classes() == [ImageArtifactProvider]
+        assert registry.get_provider_classes_by_format("png") == [ImageArtifactProvider]
+        assert registry.get_provider_class_by_friendly_name("Image") is ImageArtifactProvider
+
+    def test_unregister_provider_keeps_other_providers_for_shared_format(self) -> None:
+        """Test that unregistering a provider keeps other providers registered for the same format."""
+
+        class AlternateImageProvider(BaseArtifactProvider):
+            @classmethod
+            def get_friendly_name(cls) -> str:
+                return "AlternateImage"
+
+            @classmethod
+            def get_supported_formats(cls) -> set[str]:
+                return {"png"}
+
+            @classmethod
+            def get_preview_formats(cls) -> set[str]:
+                return set()
+
+            @classmethod
+            def get_artifact_metadata(cls, _source_path: str) -> None:
+                return None
+
+        registry = ProviderRegistry()
+        registry.register_provider(ImageArtifactProvider)
+        registry.register_provider(AlternateImageProvider)
+
+        registry.unregister_provider(AlternateImageProvider)
+
+        assert registry.get_all_provider_classes() == [ImageArtifactProvider]
+        assert registry.get_provider_classes_by_format("png") == [ImageArtifactProvider]
+        assert registry.get_provider_class_by_friendly_name("AlternateImage") is None

@@ -98,6 +98,15 @@
       }
     },
     {
+      "class_name": "SucceedsNode",
+      "file_path": "worker_behavior_nodes.py",
+      "metadata": {
+        "category": "test",
+        "description": "A SuccessFailureNode that always succeeds",
+        "display_name": "SucceedsNode"
+      }
+    },
+    {
       "class_name": "EditorBehaviorNode",
       "file_path": "worker_behavior_nodes.py",
       "metadata": {

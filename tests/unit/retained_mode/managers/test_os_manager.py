@@ -11,6 +11,8 @@ import send2trash
 
 from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.common.sequences import MissingItemPolicy, NoTokenBehavior, SequenceScanOptions
+from griptape_nodes.files.drivers.griptape_cloud_file_driver import GriptapeCloudFileDriver
+from griptape_nodes.files.file_driver import FileDriverRegistry
 from griptape_nodes.files.path_utils import normalize_path_for_platform, resolve_path_safely
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.base_events import ResultDetails
@@ -71,16 +73,18 @@ from tests.workflow_context import unsaved_workflow_open
 WINDOWS_MAX_PATH = 260
 
 
+@pytest.fixture
+def setup_workspace(tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
+    """Use a temporary workspace and restore the original path after each test."""
+    original_workspace = engine.config_manager.workspace_path
+    engine.config_manager.workspace_path = tmp_path
+    yield
+    engine.config_manager.workspace_path = original_workspace
+
+
+@pytest.mark.usefixtures("setup_workspace")
 class TestWriteFileRequest:
     """Test WriteFileRequest with various scenarios."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Automatically set workspace to tmp_path for all tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_write_text_file_success(self, engine: Engine, tmp_path: Path) -> None:
         """Test successfully writing a text file."""
@@ -215,16 +219,9 @@ class TestWriteFileRequest:
         assert result.failure_reason == FileIOFailureReason.PERMISSION_DENIED
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestReadFileRequest:
     """Test ReadFileRequest with failure_reason support."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Automatically set workspace to tmp_path for all tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_read_text_file_success(self, engine: Engine, tmp_path: Path) -> None:
         """Test successfully reading a text file."""
@@ -237,6 +234,21 @@ class TestReadFileRequest:
         assert isinstance(result, ReadFileResultSuccess)
         assert result.content == "Test content"
         assert result.encoding == "utf-8"
+
+    def test_raw_read_preserves_bytes_of_text_file(self, engine: Engine, tmp_path: Path) -> None:
+        """Keep the original bytes and MIME type, with no text encoding."""
+        file_path = tmp_path / "test.txt"
+        content = b"First line\r\nSecond line\n"
+        file_path.write_bytes(content)
+
+        result = engine.handle_request(ReadFileRequest(file_path=str(file_path), return_raw_bytes=True))
+
+        assert isinstance(result, ReadFileResultSuccess)
+        assert result.content == content
+        assert result.file_size == len(content)
+        assert result.mime_type == "text/plain"
+        assert result.encoding is None
+        assert result.is_text is False
 
     def test_read_binary_file_success(self, engine: Engine, tmp_path: Path) -> None:
         """Test successfully reading a binary file."""
@@ -273,6 +285,26 @@ class TestReadFileRequest:
 
         assert isinstance(result, ReadFileResultFailure)
         assert result.failure_reason == FileIOFailureReason.PERMISSION_DENIED
+
+    def test_read_directory_returns_is_directory(self, engine: Engine, tmp_path: Path) -> None:
+        """Reading a directory returns IS_DIRECTORY."""
+        result = engine.handle_request(ReadFileRequest(file_path=str(tmp_path)))
+
+        assert isinstance(result, ReadFileResultFailure)
+        assert result.failure_reason == FileIOFailureReason.IS_DIRECTORY
+
+    def test_read_file_unexpected_error_returns_io_error_naming_the_file(self, engine: Engine, tmp_path: Path) -> None:
+        """An error the reader did not anticipate becomes an IO_ERROR that names the file."""
+        file_path = tmp_path / "test.txt"
+        file_path.write_text("Content")
+
+        with patch.object(Path, "open", side_effect=RuntimeError("unexpected")):
+            result = engine.handle_request(ReadFileRequest(file_path=str(file_path)))
+
+        assert isinstance(result, ReadFileResultFailure)
+        assert result.failure_reason == FileIOFailureReason.IO_ERROR
+        assert str(file_path) in str(result.result_details)
+        assert "unexpected" in str(result.result_details)
 
     def test_read_file_invalid_path(self, engine: Engine) -> None:
         """Test reading with invalid path - empty path."""
@@ -372,6 +404,19 @@ class TestReadFileRequestImagePreview:
         assert isinstance(result.content, str)
         assert result.content.startswith("data:image/aces;base64,")
 
+    def test_raw_read_takes_precedence_over_thumbnail_conversion(self, engine: Engine, tmp_path: Path) -> None:
+        """Return the full image even when thumbnail conversion defaults to on."""
+        file_path = tmp_path / "test.png"
+        file_path.write_bytes(self._ONE_PIXEL_PNG)
+
+        result = engine.handle_request(ReadFileRequest(file_path=str(file_path), return_raw_bytes=True))
+
+        assert isinstance(result, ReadFileResultSuccess)
+        assert result.content == self._ONE_PIXEL_PNG
+        assert result.mime_type == "image/png"
+        assert result.encoding is None
+        assert result.is_text is False
+
     def test_should_transform_image_content_to_thumbnail_false_skips_decoding(
         self, engine: Engine, tmp_path: Path
     ) -> None:
@@ -390,16 +435,9 @@ class TestReadFileRequestImagePreview:
         assert result.content == self._ONE_PIXEL_PNG
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestCreateFileRequest:
     """Test CreateFileRequest with failure_reason support."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Automatically set workspace to tmp_path for all tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_create_empty_file_success(self, engine: Engine, tmp_path: Path) -> None:
         """Test creating an empty file."""
@@ -459,16 +497,9 @@ class TestCreateFileRequest:
         assert result.failure_reason == FileIOFailureReason.PERMISSION_DENIED
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestRenameFileRequest:
     """Test RenameFileRequest with failure_reason support."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Automatically set workspace to tmp_path for all tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_rename_file_success(self, engine: Engine, tmp_path: Path) -> None:
         """Test successfully renaming a file."""
@@ -526,17 +557,198 @@ class TestRenameFileRequest:
         assert isinstance(result, RenameFileResultFailure)
         assert result.failure_reason == FileIOFailureReason.PERMISSION_DENIED
 
+    def test_rename_file_overwrite_replaces_file(self, engine: Engine, tmp_path: Path) -> None:
+        """Overwrite replaces an existing destination file."""
+        os_manager = engine.os_manager
+        old_path = tmp_path / "old.txt"
+        new_path = tmp_path / "new.txt"
+        old_path.write_text("Old content")
+        new_path.write_text("New content")
 
+        request = RenameFileRequest(
+            old_path=str(old_path), new_path=str(new_path), workspace_only=False, overwrite=True
+        )
+        result = os_manager.on_rename_file_request(request)
+
+        assert isinstance(result, RenameFileResultSuccess)
+        assert not old_path.exists()
+        assert new_path.read_text() == "Old content"
+
+    def test_rename_file_overwrite_failure_keeps_destination_file(self, engine: Engine, tmp_path: Path) -> None:
+        """A failed overwrite leaves the existing destination file in place."""
+        os_manager = engine.os_manager
+        old_path = tmp_path / "old.txt"
+        new_path = tmp_path / "new.txt"
+        old_path.write_text("Old content")
+        new_path.write_text("New content")
+
+        request = RenameFileRequest(
+            old_path=str(old_path), new_path=str(new_path), workspace_only=False, overwrite=True
+        )
+        with patch.object(Path, "replace", side_effect=PermissionError("Permission denied")):
+            result = os_manager.on_rename_file_request(request)
+
+        assert isinstance(result, RenameFileResultFailure)
+        assert result.failure_reason == FileIOFailureReason.PERMISSION_DENIED
+        assert old_path.read_text() == "Old content"
+        assert new_path.read_text() == "New content"
+
+    def test_rename_file_overwrite_replaces_directory(self, engine: Engine, tmp_path: Path) -> None:
+        """Overwrite replaces a non-empty destination directory and leaves no backup behind."""
+        os_manager = engine.os_manager
+        old_path = tmp_path / "old_dir"
+        new_path = tmp_path / "new_dir"
+        old_path.mkdir()
+        (old_path / "a.txt").write_text("from old")
+        new_path.mkdir()
+        (new_path / "b.txt").write_text("from new")
+
+        request = RenameFileRequest(
+            old_path=str(old_path), new_path=str(new_path), workspace_only=False, overwrite=True
+        )
+        result = os_manager.on_rename_file_request(request)
+
+        assert isinstance(result, RenameFileResultSuccess)
+        assert not old_path.exists()
+        assert sorted(p.name for p in new_path.iterdir()) == ["a.txt"]
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["new_dir"]
+
+    def test_rename_file_overwrite_failure_restores_directory(self, engine: Engine, tmp_path: Path) -> None:
+        """When the source can't be moved, the destination directory is put back."""
+        os_manager = engine.os_manager
+        old_path = tmp_path / "old_dir"
+        new_path = tmp_path / "new_dir"
+        old_path.mkdir()
+        new_path.mkdir()
+        (new_path / "b.txt").write_text("from new")
+        real_rename = Path.rename
+
+        def failing_rename(self: Path, target: Path) -> Path:
+            if self == old_path:
+                msg = "Permission denied"
+                raise PermissionError(msg)
+            return real_rename(self, target)
+
+        request = RenameFileRequest(
+            old_path=str(old_path), new_path=str(new_path), workspace_only=False, overwrite=True
+        )
+        with patch.object(Path, "rename", failing_rename):
+            result = os_manager.on_rename_file_request(request)
+
+        assert isinstance(result, RenameFileResultFailure)
+        assert result.failure_reason == FileIOFailureReason.PERMISSION_DENIED
+        assert old_path.is_dir()
+        assert (new_path / "b.txt").read_text() == "from new"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["new_dir", "old_dir"]
+
+    def test_rename_file_overwrite_replaces_directory_with_file(self, engine: Engine, tmp_path: Path) -> None:
+        """Overwrite can put a file where a directory was."""
+        os_manager = engine.os_manager
+        old_path = tmp_path / "old.txt"
+        new_path = tmp_path / "target"
+        old_path.write_text("Old content")
+        new_path.mkdir()
+        (new_path / "b.txt").write_text("from new")
+
+        request = RenameFileRequest(
+            old_path=str(old_path), new_path=str(new_path), workspace_only=False, overwrite=True
+        )
+        result = os_manager.on_rename_file_request(request)
+
+        assert isinstance(result, RenameFileResultSuccess)
+        assert new_path.read_text() == "Old content"
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["target"]
+
+    def test_rename_file_overwrite_restore_failure_names_backup(self, engine: Engine, tmp_path: Path) -> None:
+        """When the destination can't be put back, the failure says where it was kept."""
+        os_manager = engine.os_manager
+        old_path = tmp_path / "old_dir"
+        new_path = tmp_path / "new_dir"
+        old_path.mkdir()
+        new_path.mkdir()
+        (new_path / "b.txt").write_text("from new")
+        real_rename = Path.rename
+
+        def failing_rename(self: Path, target: Path) -> Path:
+            if self == old_path or self.name.startswith(".gtn-replace-"):
+                msg = "Permission denied"
+                raise PermissionError(msg)
+            return real_rename(self, target)
+
+        request = RenameFileRequest(
+            old_path=str(old_path), new_path=str(new_path), workspace_only=False, overwrite=True
+        )
+        with patch.object(Path, "rename", failing_rename):
+            result = os_manager.on_rename_file_request(request)
+
+        assert isinstance(result, RenameFileResultFailure)
+        backups = [p for p in tmp_path.iterdir() if p.name.startswith(".gtn-replace-")]
+        assert len(backups) == 1
+        assert (backups[0] / "b.txt").read_text() == "from new"
+        assert str(backups[0]) in str(result.result_details)
+
+    @pytest.mark.skipif(platform.system() == "Windows", reason="symlink creation needs privileges on Windows")
+    def test_rename_file_overwrite_replaces_symlink_not_target(self, engine: Engine, tmp_path: Path) -> None:
+        """A symlink at the destination is replaced; the directory it points to is left alone."""
+        os_manager = engine.os_manager
+        old_path = tmp_path / "old.txt"
+        link_target = tmp_path / "real_dir"
+        new_path = tmp_path / "link"
+        old_path.write_text("Old content")
+        link_target.mkdir()
+        (link_target / "b.txt").write_text("from target")
+        new_path.symlink_to(link_target, target_is_directory=True)
+
+        request = RenameFileRequest(
+            old_path=str(old_path), new_path=str(new_path), workspace_only=False, overwrite=True
+        )
+        result = os_manager.on_rename_file_request(request)
+
+        assert isinstance(result, RenameFileResultSuccess)
+        assert not new_path.is_symlink()
+        assert new_path.read_text() == "Old content"
+        assert (link_target / "b.txt").read_text() == "from target"
+
+    @pytest.mark.skipif(platform.system() == "Windows", reason="symlink creation needs privileges on Windows")
+    def test_rename_file_overwrite_rejects_symlink_onto_its_target(self, engine: Engine, tmp_path: Path) -> None:
+        """Overwrite refuses to replace a file with a link to that same file."""
+        os_manager = engine.os_manager
+        new_path = tmp_path / "f.txt"
+        old_path = tmp_path / "link"
+        new_path.write_text("Content")
+        old_path.symlink_to(new_path)
+
+        request = RenameFileRequest(
+            old_path=str(old_path), new_path=str(new_path), workspace_only=False, overwrite=True
+        )
+        result = os_manager.on_rename_file_request(request)
+
+        assert isinstance(result, RenameFileResultFailure)
+        assert result.failure_reason == FileIOFailureReason.INVALID_PATH
+        assert not new_path.is_symlink()
+        assert new_path.read_text() == "Content"
+
+    def test_rename_file_overwrite_rejects_destination_containing_source(self, engine: Engine, tmp_path: Path) -> None:
+        """Overwrite refuses to replace a directory with something inside it."""
+        os_manager = engine.os_manager
+        new_path = tmp_path / "parent"
+        old_path = new_path / "child.txt"
+        new_path.mkdir()
+        old_path.write_text("Content")
+
+        request = RenameFileRequest(
+            old_path=str(old_path), new_path=str(new_path), workspace_only=False, overwrite=True
+        )
+        result = os_manager.on_rename_file_request(request)
+
+        assert isinstance(result, RenameFileResultFailure)
+        assert result.failure_reason == FileIOFailureReason.INVALID_PATH
+        assert old_path.read_text() == "Content"
+
+
+@pytest.mark.usefixtures("setup_workspace")
 class TestListDirectoryRequest:
     """Test ListDirectoryRequest with failure_reason support."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Automatically set workspace to tmp_path for all tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_list_directory_success(self, engine: Engine, tmp_path: Path) -> None:
         """Test successfully listing a directory with sequence grouping disabled."""
@@ -758,15 +970,9 @@ class TestListDirectoryRequest:
         assert str(symlink_path) == str(symlink_dir.absolute())
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestListDirectorySequencesRequest:
     """Test ListDirectorySequencesRequest — sequences-only result."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_returns_only_sequences(self, engine: Engine, tmp_path: Path) -> None:
         """Non-sequence files are absent from the result; sequences are present."""
@@ -827,15 +1033,9 @@ class TestListDirectorySequencesRequest:
         assert result.failure_reason == FileIOFailureReason.FILE_NOT_FOUND
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestDeduceSequencesFromFileListRequest:
     """Test DeduceSequencesFromFileListRequest — no-I/O sequence detection."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def _write_frames(self, directory: Path, basename: str, ext: str, frames: list[int]) -> list[str]:
         paths = []
@@ -1215,16 +1415,9 @@ class TestTryResolveWindowsSpecialFolder:
         assert result is None
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestExpandPath:
     """Test OSManager._expand_path integration."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Set workspace to tmp_path for tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_expand_path_relative_anchored_on_workspace(
         self,
@@ -1273,18 +1466,11 @@ class TestExpandPath:
         assert result == expected
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestResolveFilePath:
     """Test OSManager.resolve_file_path anchoring behaviour."""
 
     UNSET_VAR_NAME = "GRIPTAPE_UNSET_VAR_FOR_TEST"
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Set workspace to tmp_path for tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     @pytest.mark.parametrize(
         "path_str",
@@ -1332,16 +1518,9 @@ class TestResolveFilePath:
         assert not result.is_relative_to(workspace_path)
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestWindowsLongPathHandling:
     r"""Test Windows long path handling with \\?\ prefix."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Automatically set workspace to tmp_path for all tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     @pytest.fixture
     def long_path(self, tmp_path: Path) -> Path:
@@ -1400,16 +1579,9 @@ class TestWindowsLongPathHandling:
         assert file_path.exists()
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestDeleteFileRequest:
     """Test DeleteFileRequest with various scenarios."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Automatically set workspace to tmp_path for all tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     @pytest.mark.asyncio
     async def test_delete_file_success(self, engine: Engine, tmp_path: Path) -> None:
@@ -1775,16 +1947,9 @@ class TestDeleteFileRequest:
         assert result.outcome == DeletionOutcome.SENT_TO_RECYCLE_BIN
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestGetFileInfoRequest:
     """Test GetFileInfoRequest with various scenarios."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Automatically set workspace to tmp_path for all tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_get_file_info_success(self, engine: Engine, tmp_path: Path) -> None:
         """Test successfully getting file info."""
@@ -1854,16 +2019,9 @@ class TestFileIOFailureReasons:
         assert len(values) == len(set(values))
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestCreateNewFilePolicy:
     """Test CREATE_NEW file policy with auto-incrementing filenames."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        """Automatically set workspace to tmp_path for all tests."""
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_create_new_first_file(self, engine: Engine, tmp_path: Path) -> None:
         """Test CREATE_NEW policy creates file with requested name if available."""
@@ -2082,15 +2240,9 @@ class TestGetDirectorySizeGb:
         assert size_gb == 4096 / (1024**3)
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestGetNextUnusedFilenameRequest:
     """Test GetNextUnusedFilenameRequest preview behavior."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_base_filename_available_returns_unindexed_path(self, engine: Engine, tmp_path: Path) -> None:
         """When the base filename is free, preview returns that path and no index."""
@@ -2160,15 +2312,9 @@ class TestGetNextUnusedFilenameRequest:
         assert legacy_glob == "/anywhere/render_v???.png"
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestGetNextVersionIndexRequest:
     """Test GetNextVersionIndexRequest index-preview behavior."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_required_index_returns_one_when_no_matches(self, engine: Engine, tmp_path: Path) -> None:
         """Required index templates start at index 1 when nothing exists yet."""
@@ -2263,15 +2409,9 @@ class TestGetNextVersionIndexRequest:
         assert result.index == 3  # noqa: PLR2004
 
 
+@pytest.mark.usefixtures("setup_workspace")
 class TestMakeDirectoryRequest:
     """Test MakeDirectoryRequest handler."""
-
-    @pytest.fixture(autouse=True)
-    def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
-        original_workspace = engine.config_manager.workspace_path
-        engine.config_manager.workspace_path = tmp_path
-        yield
-        engine.config_manager.workspace_path = original_workspace
 
     def test_create_new_directory_success(self, engine: Engine, tmp_path: Path) -> None:
         """Creating a directory that does not yet exist returns success with already_existed=False."""
@@ -2605,3 +2745,30 @@ class TestLaunchExternalViewerRequest:
         assert result.failure_reason == FileIOFailureReason.INVALID_PATH
         assert "openexr.viewer_args" in str(result.result_details)
         popen.assert_not_called()
+
+
+class TestCloudFileDriverCredential:
+    @pytest.mark.asyncio
+    async def test_a_read_sends_the_renewed_credential_through_the_same_driver(self, engine: Engine) -> None:
+        """A session credential renews, and the driver this manager registered lives as long as the process."""
+        os_manager = engine.os_manager
+        driver = GriptapeCloudFileDriver(bucket_id="bucket", api_key="the first session token")
+        sent: list[str | None] = []
+
+        async def read(_location: str, **_kwargs: object) -> bytes:
+            sent.append(driver.api_key)
+            return b"content"
+
+        driver.read = read  # type: ignore[method-assign]
+        os_manager._cloud_file_driver = driver
+        location = "https://cloud.griptape.ai/buckets/bucket/assets/a.txt"
+        with (
+            patch.object(FileDriverRegistry, "get_driver", return_value=driver),
+            patch(
+                "griptape_nodes.retained_mode.managers.os_manager.resolve_cloud_credential",
+                return_value="the renewed session token",
+            ),
+        ):
+            await os_manager._read_via_driver(location, ReadFileRequest(file_path=location))
+
+        assert sent == ["the renewed session token"]

@@ -7,7 +7,4 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_gene
     PILThumbnailGenerator,
 )
 
-__all__ = [
-    "PILRoundedPreviewGenerator",
-    "PILThumbnailGenerator",
-]
+__all__ = ["PILRoundedPreviewGenerator", "PILThumbnailGenerator"]

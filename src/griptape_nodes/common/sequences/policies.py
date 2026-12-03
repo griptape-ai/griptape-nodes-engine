@@ -1,6 +1,6 @@
 """Gap-handling policy logic for sequences.
 
-Pure functions that take a `fileseq.FileSequence` plus the present-numbers
+Pure functions that take a `LiteralHyphenFileSequence` plus the present-numbers
 map and produce a list of `Sequence` objects shaped according to the chosen
 policy. No I/O, no fileseq state mutation — just transformation.
 
@@ -31,9 +31,9 @@ class PolicyContext:
     """Bundle of inputs for `apply_policy`.
 
     Groups the unchanging context (range, discovered range, fileseq-or-literal
-    target, drop count) so callers and helpers can pass one object instead of
+    target) so callers and helpers can pass one object instead of
     nine keyword arguments. `fseq` is the structural protocol satisfied by
-    both `fileseq.FileSequence` and `_LiteralTarget`; only its metadata
+    both `LiteralHyphenFileSequence` and `_LiteralTarget`; only its metadata
     accessors (basename / padding / extension / zfill) are read here.
     """
 
@@ -45,7 +45,6 @@ class PolicyContext:
     last: int
     discovered_first: int
     discovered_last: int
-    dropped_negative_number_count: int
 
 
 def apply_policy(context: PolicyContext) -> list[Sequence]:
@@ -88,7 +87,6 @@ def _build_split_sequence(run: list[int], context: PolicyContext) -> Sequence:
         pattern=_canonical_pattern(context.fseq),
         directory=context.directory,
         policy=MissingItemPolicy.SPLIT,
-        dropped_negative_number_count=context.dropped_negative_number_count,
         present_numbers=set(run),
     )
 
@@ -124,7 +122,6 @@ def _apply_single(context: PolicyContext) -> Sequence:
         pattern=_canonical_pattern(context.fseq),
         directory=context.directory,
         policy=context.policy,
-        dropped_negative_number_count=context.dropped_negative_number_count,
         present_numbers=set(in_range_present.keys()),
     )
 
@@ -206,8 +203,6 @@ def _format_number(fseq: TargetPattern, number: int) -> str:
     width = fseq.zfill()
     if width <= 0:
         return str(number)
-    if number < 0:
-        return f"-{abs(number):0{width}d}"
     return f"{number:0{width}d}"
 
 
