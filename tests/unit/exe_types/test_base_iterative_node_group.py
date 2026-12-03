@@ -310,6 +310,13 @@ class TestExecutionModeControlVisibility:
         iterative_group.set_parameter_value("execution_mode", EXECUTION_MODE_ALL_AT_ONCE)
         assert not skip.ui_options.get("hide")
 
+    def test_mode_change_clears_saved_hide_on_skip(self, iterative_group: MockIterativeGroup) -> None:
+        skip = iterative_group.get_parameter_by_name("skip_iteration")
+        assert skip is not None
+        iterative_group.hide_parameter_by_name("skip_iteration")
+        iterative_group.set_parameter_value("execution_mode", EXECUTION_MODE_ONE_AT_A_TIME)
+        assert not skip.ui_options.get("hide")
+
     def test_break_shows_only_when_running_one_at_a_time(self, iterative_group: MockIterativeGroup) -> None:
         break_loop = iterative_group.get_parameter_by_name("break_loop")
         assert break_loop is not None

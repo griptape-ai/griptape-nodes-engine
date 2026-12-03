@@ -247,8 +247,10 @@ class BaseIterativeNodeGroup(SubflowNodeGroup):
             run_in_order = EXECUTION_MODE_VALUE_LOOKUP.get(value, True)
             self.set_parameter_value("run_in_order", run_in_order)
 
-            # Skip works in both modes: a skipped iteration adds nothing to results. Break is only
-            # shown when running in order, since in parallel every iteration has already started.
+            # Skip works in both modes: a skipped iteration adds nothing to results. Showing it on
+            # every mode change also clears a `hide` that a workflow saved by an older version replays.
+            # Break is only shown when running in order, since in parallel every iteration has already started.
+            self.show_parameter_by_name(self.skip_iteration.name)
             if run_in_order:
                 self.show_parameter_by_name(self.break_loop.name)
             else:
