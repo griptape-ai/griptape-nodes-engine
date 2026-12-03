@@ -11,6 +11,7 @@ from unittest.mock import patch
 import pytest
 
 from griptape_nodes.exe_types.core_types import ParameterList, ParameterMode
+from griptape_nodes.exe_types.node_loading import node_loading
 
 from .mocks import MockNode
 
@@ -412,3 +413,40 @@ class TestMaxItemsCountsWhatTheNodeReads:
 
         assert typed.to_dict()["opens_nested_lists"] is True
         assert whole_entries.to_dict()["opens_nested_lists"] is False
+
+
+class TestWhileTheNodeLoads:
+    """Mid-load a list's connections may not be made yet, so its value is read without asking about them."""
+
+    @staticmethod
+    def _node() -> tuple[MockNode, ParameterList]:
+        node = MockNode()
+        parameter_list = ParameterList(
+            name="refs", tooltip="t", input_types=["ImageUrlArtifact"], allowed_modes={ParameterMode.INPUT}, max_items=3
+        )
+        node.add_parameter(parameter_list)
+        return node, parameter_list
+
+    @pytest.fixture
+    def asking_fails(self) -> Iterator[None]:
+        with patch.object(MockNode, "_param_has_incoming_connection", side_effect=AssertionError("asked mid-load")):
+            yield
+
+    @pytest.mark.usefixtures("asking_fails")
+    def test_a_stored_whole_list_is_counted_from_its_rows(self) -> None:
+        """A stored value mid-load may be a list saved at its default, whose rows are saved too."""
+        node, parameter_list = self._node()
+        stored = ["a", "b"]
+        node.parameter_values["refs"] = stored
+
+        with node_loading(node.name):
+            assert node._list_rows.offered_item_count(parameter_list, {}) == 0
+            assert node.get_parameter_value("refs") == stored
+
+    @pytest.mark.usefixtures("asking_fails")
+    def test_a_list_with_no_stored_value_is_read_from_its_rows(self) -> None:
+        node, parameter_list = self._node()
+        node.set_parameter_value(parameter_list.add_child_parameter().name, "a", initial_setup=True)
+
+        with node_loading(node.name):
+            assert node._list_rows.offered_item_count(parameter_list, {}) == 1
