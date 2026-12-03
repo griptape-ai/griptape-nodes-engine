@@ -277,8 +277,8 @@ class TestPILRoundedPreviewGeneratorGeneration:
         assert output_path.exists()
 
     @pytest.mark.asyncio
-    async def test_generate_transparent_png_input(self, temp_transparent_image: str, temp_output_dir: str) -> None:
-        """Test generating preview from transparent PNG input."""
+    async def test_rounding_replaces_source_alpha(self, temp_transparent_image: str, temp_output_dir: str) -> None:
+        """Record the Pillow fallback's interior alpha when rounding applies."""
         generator = PILRoundedPreviewGenerator(
             source_file_location=temp_transparent_image,
             preview_format="png",

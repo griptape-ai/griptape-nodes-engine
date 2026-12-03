@@ -30,6 +30,8 @@ from griptape_nodes.retained_mode.events.project_events import (
 )
 
 try:
+    import OpenImageIO as oiio
+
     from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
         OpenImageIOThumbnailGenerator,
     )
@@ -203,15 +205,16 @@ async def test_cancellation_waits_for_encoding_before_cleaning_temp(
     started = threading.Event()
     release = threading.Event()
     staged: list[Path] = []
+    render_thumbnail = generator._render_thumbnail
 
-    def render(_image: object, path: Path) -> None:
+    def render(image: oiio.ImageBuf, path: Path) -> None:
         staged.append(path)
         path.write_bytes(b"partial")
         started.set()
         if not release.wait(timeout=5):
             message = "Encoder was not released"
             raise TimeoutError(message)
-        path.write_bytes(b"complete")
+        render_thumbnail(image, path)
 
     mocker.patch.object(generator, "_render_thumbnail", side_effect=render)
     operation = asyncio.create_task(generator.attempt_generate_preview())

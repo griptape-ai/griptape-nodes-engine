@@ -1,6 +1,7 @@
 """PNG source text retention is opt-in and separate from publication provenance."""
 
 import struct
+import zlib
 from io import BytesIO
 from pathlib import Path
 
@@ -10,6 +11,7 @@ from PIL import Image, ImageCms, PngImagePlugin
 from pytest_mock import MockerFixture
 
 from griptape_nodes.common.macro_parser import ParsedMacro
+from griptape_nodes.drivers.image_metadata.png_chunks import read_png_text
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.artifact_events import (
     GeneratePreviewRequest,
@@ -86,6 +88,61 @@ async def test_source_text_policy_preserves_icc_profile(engine: Engine, tmp_path
     with Image.open(result.paths_to_preview) as image:
         output_profile = image.info.get("icc_profile")
     assert output_profile == profile
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preserve", [False, True])
+async def test_bad_optional_text_keeps_preview_pixels_and_workflow_metadata(
+    engine: Engine, tmp_path: Path, mocker: MockerFixture, caplog: pytest.LogCaptureFixture, *, preserve: bool
+) -> None:
+    """Unreadable optional text does not block OpenImageIO preview publication."""
+    provider = pytest.importorskip(
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider",
+        exc_type=ModuleNotFoundError,
+    ).OpenImageIOArtifactProvider
+    source = tmp_path / "artist-image.png"
+    with Image.new("RGB", (8, 4), "red") as image:
+        image.save(source)
+    png = source.read_bytes()
+    payload = b"artist_note\x00damaged text"
+    chunk = b"tEXt" + payload
+    invalid_crc = zlib.crc32(chunk) ^ 1
+    damaged_text = struct.pack(">I", len(payload)) + chunk + struct.pack(">I", invalid_crc)
+    end = png.rindex(b"IEND") - 4
+    source.write_bytes(png[:end] + damaged_text + png[end:])
+    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=provider))
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+    engine.config_manager.set_config_value(SETTING, preserve)
+    engine.config_manager.set_config_value("auto_inject_workflow_metadata", True)
+    mocker.patch(
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.collect_workflow_metadata",
+        return_value={"gtn_saved_at": "current_time"},
+    )
+    read_text = mocker.patch(
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators._openimageio_preview.read_png_text",
+        wraps=read_png_text,
+    )
+
+    result = await engine.ahandle_request(
+        GeneratePreviewRequest(
+            macro_path=MacroPath(ParsedMacro(str(source)), {}), artifact_provider_name="Image", format="png"
+        )
+    )
+
+    assert isinstance(result, GeneratePreviewResultSuccess)
+    assert isinstance(result.paths_to_preview, str)
+    encoded = await anyio.Path(result.paths_to_preview).read_bytes()
+    with Image.open(BytesIO(encoded)) as image:
+        pixel = image.getpixel((2, 2))
+    assert pixel == (255, 0, 0)
+    text = _text(encoded)
+    assert text["gtn_saved_at"] == "current_time"
+    assert "artist_note" not in text
+    if preserve:
+        read_text.assert_called_once()
+        assert f"Could not preserve PNG text from '{source}'" in caplog.text
+    else:
+        read_text.assert_not_called()
 
 
 @pytest.mark.asyncio

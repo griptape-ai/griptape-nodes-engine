@@ -54,24 +54,26 @@ class OpenImageIOPreview:
             source = canonicalize_for_io(Path(private_directory) / f"source{source_suffix}")
             source.write_bytes(source_bytes)
             image = self._read_image(source, max_source_pixels=max_source_pixels)
-            source_text = self._strip_source_png_text(image, source)
+            source_text = {}
+            if (
+                preserve_text
+                and self.preview_format == "png"
+                and image.nativespec().get_string_attribute("oiio:SourceFileFormat") == "png"
+            ):
+                source_text = self._read_source_png_text(source)
             scratch = canonicalize_for_io(Path(private_directory) / f"preview.{self.preview_format}")
             render(image, scratch)
             content = scratch.read_bytes()
-        if preserve_text and source_text:
-            content = rewrite_png_text_bytes(content, source_text)
+        if self.preview_format == "png":
+            content = rewrite_png_text_bytes(content, source_text, discard_existing=True)
         return content
 
-    def _strip_source_png_text(self, image: oiio.ImageBuf, source: Path) -> dict[str, str]:
-        if self.preview_format != "png" or image.nativespec().get_string_attribute("oiio:SourceFileFormat") != "png":
+    def _read_source_png_text(self, source: Path) -> dict[str, str]:
+        try:
+            return read_png_text(source)
+        except (OSError, ValueError) as error:
+            logger.warning("Could not preserve PNG text from '%s': %s", self.source_file_location, error)
             return {}
-        source_text = read_png_text(source)
-        spec = image.specmod()
-        rendering_attributes = {"oiio:ColorSpace", "ICCProfile", "Orientation", "oiio:UnassociatedAlpha"}
-        for key in source_text:
-            if key not in rendering_attributes:
-                spec.erase_attribute(key)
-        return source_text
 
     def _read_image(self, source: Path, *, max_source_pixels: int) -> oiio.ImageBuf:
         """Decode the private source file eagerly before rendering."""
@@ -103,17 +105,17 @@ class OpenImageIOPreview:
         return oiio.UINT8
 
     def _write_preview(self, image: oiio.ImageBuf, destination: Path, output_format: oiio.BASETYPE) -> None:
+        spec = image.specmod()
         if self.preview_format in {"jpg", "jpeg"}:
             # Match Pillow's default JPEG quality and chroma subsampling.
-            image.specmod().attribute("compression", "jpeg:75")
-            image.specmod().attribute("CompressionQuality", 75)
-            image.specmod().attribute("jpeg:subsampling", "4:2:0")
-            image.specmod().attribute("jpeg:progressive", 0)
-
-        if self.preview_format == "webp":
+            spec.attribute("compression", "jpeg:75")
+            spec.attribute("CompressionQuality", 75)
+            spec.attribute("jpeg:subsampling", "4:2:0")
+            spec.attribute("jpeg:progressive", 0)
+        elif self.preview_format == "webp":
             # Match Pillow's static WebP encoding defaults.
-            image.specmod().attribute("compression", "webp:80")
-            image.specmod().attribute("webp:method", 4)
+            spec.attribute("compression", "webp:80")
+            spec.attribute("webp:method", 4)
 
         if not image.write(str(destination), output_format, self.preview_format):
             msg = f"Attempted to encode image '{self.source_file_location}'. Failed due to {image.geterror()}."

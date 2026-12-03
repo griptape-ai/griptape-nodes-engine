@@ -47,7 +47,7 @@ class BaseImagePreviewGenerator(BaseArtifactPreviewGenerator):
             msg = f"Attempted to prepare temporary encoding for '{self.source_file_location}'. Failed due to {temp_result.result_details}."
             raise OSError(msg)
         max_source_pixels = self.engine.config_manager.get_config_value("max_thumbnail_source_pixels", cast_type=int)
-        encode_preview = self._preview_encoder(max_source_pixels=max_source_pixels)
+        encode_preview = self._build_preview_encoder(max_source_pixels=max_source_pixels)
         content = await to_thread(encode_preview, read.content, temp_result.absolute_path)
         destination = str(Path(self.destination_preview_directory) / self.destination_preview_file_name)
         result = await self.engine.ahandle_request(WriteFileRequest(file_path=destination, content=content))
@@ -57,5 +57,5 @@ class BaseImagePreviewGenerator(BaseArtifactPreviewGenerator):
         return Path(result.final_file_path).name
 
     @abstractmethod
-    def _preview_encoder(self, *, max_source_pixels: int) -> Callable[[bytes, Path], bytes]:
+    def _build_preview_encoder(self, *, max_source_pixels: int) -> Callable[[bytes, Path], bytes]:
         """Read encoder settings and return the worker operation."""
