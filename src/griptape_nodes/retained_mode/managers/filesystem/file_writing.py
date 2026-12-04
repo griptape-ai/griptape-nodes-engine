@@ -472,10 +472,9 @@ class FileWriter(EngineScoped):
 
         None when there is nothing to capture: no hook is installed, the write appends (appended bytes
         cannot be taken back, so appends are never captured), the request carries neither provenance
-        nor sidecar metadata, no artifact provider claims the file's extension (a project's table is
-        keyed by artifact kind, so such a file can never get a record), the text cannot be encoded
-        (the write itself then fails), or the hook's plan records nothing. The write then goes ahead
-        exactly as it would with no hook. When the hook raises while planning, see `_run_plan`.
+        nor sidecar metadata, no artifact provider claims the file's extension, the text cannot be
+        encoded (the write itself then fails), or the hook's plan records nothing. The write then goes
+        ahead exactly as it would with no hook. When the hook raises while planning, see `_run_plan`.
         """
         file_path = aligned.file_path
         hook = self.engine.event_manager.artifact_capture_hook
