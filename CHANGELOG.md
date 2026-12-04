@@ -12,6 +12,20 @@ the engine's request API from working without edits. Migration steps live in
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.114.1] - 2026-12-03
+
+### Removed
+
+- The chat sidebar and the Griptape Cloud model dropdowns no longer offer `o1` or `o3-mini`, which
+  Griptape Cloud no longer serves. Saved selections of `o1` load as `gpt-5`, and `o3-mini` and
+  `o1-mini` load as `gpt-5-mini`.
+
+### Fixed
+
+- Loading a workflow no longer reports a `graph-access-while-loading` strict-mode warning for nodes with a
+  list parameter that has `max_items`, such as `Nano Banana`'s image inputs. The engine's own item-limit
+  check asked whether the list was connected before the load had made its connections.
+
 ## [0.114.0] - 2026-12-02
 
 ### Added
@@ -1685,7 +1699,8 @@ the engine's request API from working without edits. Migration steps live in
   than a copy of it, and a value that refers to itself no longer fails the node with a
   `RecursionError`. Inline `{VAR}` substitution returns a value it did not rewrite unchanged.
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.114.0...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.114.1...HEAD
+[0.114.1]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.114.0...v0.114.1
 [0.114.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.113.0...v0.114.0
 [0.113.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.112.0...v0.113.0
 [0.112.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.111.1...v0.112.0
