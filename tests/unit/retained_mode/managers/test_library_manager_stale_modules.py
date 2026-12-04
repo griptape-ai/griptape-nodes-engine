@@ -316,3 +316,54 @@ class TestRegisteringEvictsLibraryPackages:
         )
 
         assert "stale_test_helpers.utils" in sys.modules
+
+
+class TestNodesAcrossARegistration:
+    """A workflow stays open across a single-library update, so its nodes mix old and new imports."""
+
+    _ARTIFACT_SOURCE = "class StaleTestArtifact:\n    pass\n"
+    _PRODUCER_SOURCE = (
+        "from stale_test_helpers.artifacts import StaleTestArtifact\n\ndef produce():\n    return StaleTestArtifact()\n"
+    )
+    _CONSUMER_SOURCE = (
+        "from stale_test_helpers.artifacts import StaleTestArtifact\n"
+        "\n"
+        "def accepts(value):\n"
+        "    return isinstance(value, StaleTestArtifact)\n"
+    )
+
+    @pytest.fixture
+    def library_dir(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+        (tmp_path / "stale_test_helpers").mkdir()
+        (tmp_path / "stale_test_helpers" / "__init__.py").write_text("")
+        (tmp_path / "stale_test_helpers" / "artifacts.py").write_text(self._ARTIFACT_SOURCE)
+        (tmp_path / "producer_node.py").write_text(self._PRODUCER_SOURCE)
+        (tmp_path / "consumer_node.py").write_text(self._CONSUMER_SOURCE)
+        monkeypatch.syspath_prepend(str(tmp_path))
+        yield tmp_path
+        for module_name in list(sys.modules):
+            if module_name.startswith("stale_test_helpers"):
+                del sys.modules[module_name]
+
+    @pytest.mark.xfail(
+        strict=True,
+        reason=(
+            "Updating one library re-imports its helpers but leaves the open workflow's nodes on the "
+            "classes from the first import, so a node added after the update rejects their outputs."
+        ),
+    )
+    @pytest.mark.asyncio
+    async def test_node_added_after_update_accepts_output_of_node_from_before(
+        self, engine: Engine, library_dir: Path
+    ) -> None:
+        manager = engine.library_manager
+        # A node on the canvas before the update, holding a value it produced.
+        producer = manager.module_loading.load_module_from_file(library_dir / "producer_node.py", LIBRARY_NAME)
+        value_from_before = producer.produce()
+
+        # Update and switch ref re-register the library without clearing the open workflow.
+        await TestRegisteringEvictsLibraryPackages._register_from_file(manager, library_dir)
+
+        # A node added after the update, connected to the one from before.
+        consumer = manager.module_loading.load_module_from_file(library_dir / "consumer_node.py", LIBRARY_NAME)
+        assert consumer.accepts(value_from_before)
