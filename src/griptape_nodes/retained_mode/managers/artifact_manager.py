@@ -293,8 +293,8 @@ class ArtifactManager(EngineScoped):
 
         The kind is the claiming provider's friendly name, lowercased: ``"image"``, ``"video"`` or
         ``"audio"`` for the built-in providers. These are the keys of a project's provenance
-        ``per_artifact_type`` table. When several providers claim the extension, the first
-        registered wins, as in every other provider lookup here (`_provider_class_for_format`).
+        ``per_artifact_type`` table. When several providers claim the extension, the same one
+        wins as in every other provider lookup here (`_provider_class_for_format`).
         """
         provider_class = self._provider_class_for_format(file_path.suffix.lstrip(".").lower())
         if provider_class is None:
