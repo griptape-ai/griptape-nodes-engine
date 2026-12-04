@@ -12,6 +12,58 @@ the engine's request API from working without edits. Migration steps live in
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.115.0] - 2026-12-04
+
+### Added
+
+- `MoveElementToPositionRequest` moves a parameter or group to a new place on a node, such as
+  reordering the parameters added to Start Flow. Say where with `position`, or with
+  `before_element_name` or `after_element_name`, which stay correct when the editor hides some of a
+  node's parameters. With none of them the element goes last. It can also move the element into
+  another group (`destination_group_name`) or to the top level (`to_top_level`). The parameter
+  keeps its connections and value. Only parameters and groups added to the node can move, and not
+  ahead of the node's own. Saved workflows, copies, and undo rebuild the added parameters in the
+  new order and groups. Parameter groups now report `is_user_defined` in a node's details, as
+  parameters do, so the editor can tell which ones can move.
+  [#6509](https://github.com/griptape-ai/griptape-nodes-engine/issues/6509)
+- `GeneratePreviewRequest` and `GeneratePreviewFromDefaultsRequest` can generate standard
+  thumbnails from formats such as EXR, HDR and DPX when the corresponding OpenImageIO readers
+  are installed. Automatic previews keep using a registered specialised provider for formats
+  such as EXR. See [standard thumbnail source formats](docs/guides/assets.md#standard-thumbnail-source-formats).
+  [#6180](https://github.com/griptape-ai/griptape-nodes-engine/issues/6180)
+- `ReadFileRequest` accepts `return_raw_bytes=True` to return the original bytes without text
+  decoding or thumbnail conversion. Standard thumbnails can read formats such as PFM even when the
+  system has no MIME type for them.
+- `RenameParameterGroupRequest` renames a group that a user added to a node, such as a group on
+  Start Flow. The group's parameters stay in it. Groups a node builds itself cannot be renamed.
+
+### Changed
+
+- With OpenImageIO installed, image preview metadata reports the reader's colour-space tag and
+  uses the display window for cropped EXR images. Save-path macros use the same metadata for
+  image formats the engine recognises during writes. Cached image previews refresh when a request
+  allows regeneration and the metadata backend has changed.
+- Loop groups set to "Run Group Items All at Once" now show **Skip to Next Iteration**, so an
+  iteration can leave its item out of **results** without running the group in order. A group
+  saved in that mode on an earlier version shows it after switching **Execution Mode** once.
+  [#6335](https://github.com/griptape-ai/griptape-nodes-engine/issues/6335)
+
+### Fixed
+
+- Library workers no longer fail to start when the active project declares its own `id` and was
+  picked through the `project_file` setting or the workspace's `griptape-nodes-project.yml` rather
+  than added to `projects_to_register`. A worker now finds a project by id among every project its
+  machine has registered, the same ones the engine loads at startup.
+  [#6533](https://github.com/griptape-ai/griptape-nodes-engine/issues/6533)
+- When a library's worker fails to start, the node error now says why, such as the worker being
+  unable to take on the engine's project, instead of only that the worker stopped while starting
+  up. Failures before the worker reaches its engine, and crashes, still point to the engine log.
+  [#6534](https://github.com/griptape-ai/griptape-nodes-engine/issues/6534)
+- A `SuccessFailureNode` that runs in a worker (a library declaring `pip_dependencies_exec`) now
+  follows its Succeeded output after a successful run, instead of following Failed and silently
+  dead-ending the workflow.
+  [#6505](https://github.com/griptape-ai/griptape-nodes-engine/issues/6505)
+
 ## [0.114.1] - 2026-12-03
 
 ### Removed
@@ -1699,7 +1751,8 @@ the engine's request API from working without edits. Migration steps live in
   than a copy of it, and a value that refers to itself no longer fails the node with a
   `RecursionError`. Inline `{VAR}` substitution returns a value it did not rewrite unchanged.
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.114.1...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.115.0...HEAD
+[0.115.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.114.1...v0.115.0
 [0.114.1]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.114.0...v0.114.1
 [0.114.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.113.0...v0.114.0
 [0.113.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.112.0...v0.113.0
