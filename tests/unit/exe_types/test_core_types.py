@@ -86,6 +86,7 @@ class TestBaseNodeElement:
                             "parent_group_name": None,
                             "badge": NO_BADGE,
                             "ui_options": {},
+                            "is_user_defined": False,
                             "children": [
                                 {
                                     "element_id": "leaf1",
@@ -177,6 +178,7 @@ class TestBaseNodeElement:
                             "parent_group_name": None,
                             "badge": NO_BADGE,
                             "ui_options": {},
+                            "is_user_defined": False,
                             "children": [
                                 {
                                     "element_id": "leaf1",
@@ -309,6 +311,7 @@ class TestBaseNodeElement:
                             "parent_group_name": None,
                             "badge": NO_BADGE,
                             "ui_options": {},
+                            "is_user_defined": False,
                             "children": [],
                         },
                     ],
