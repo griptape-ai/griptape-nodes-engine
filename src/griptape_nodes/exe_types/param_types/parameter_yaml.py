@@ -7,7 +7,14 @@ from typing import Any
 from ruamel.yaml import YAML
 from ruamel.yaml.error import MarkedYAMLError, YAMLError
 
-from griptape_nodes.exe_types.core_types import BadgeData, InvalidParameterValueError, Parameter, ParameterMode, Trait
+from griptape_nodes.exe_types.core_types import (
+    BadgeData,
+    InvalidParameterValueError,
+    Parameter,
+    ParameterDeprecation,
+    ParameterMode,
+    Trait,
+)
 
 _MAPPING_VALUES_PROBLEM = "mapping values are not allowed here"
 
@@ -90,6 +97,7 @@ class ParameterYaml(Parameter):
         user_defined: bool = False,
         private: bool = False,
         exclude_from_metadata: bool = False,
+        deprecation: ParameterDeprecation | None = None,
         element_id: str | None = None,
         element_type: str | None = None,
         parent_container_name: str | None = None,
@@ -148,6 +156,7 @@ class ParameterYaml(Parameter):
             user_defined=user_defined,
             private=private,
             exclude_from_metadata=exclude_from_metadata,
+            deprecation=deprecation,
             element_id=element_id,
             element_type=element_type,
             parent_container_name=parent_container_name,
