@@ -25,7 +25,10 @@ from griptape_nodes.retained_mode.events.flow_events import (
     SerializeFlowToCommandsRequest,
     SerializeFlowToCommandsResultSuccess,
 )
-from griptape_nodes.retained_mode.events.library_events import RegisterLibraryFromFileRequest
+from griptape_nodes.retained_mode.events.library_events import (
+    RegisterLibraryFromFileRequest,
+    RegisterLibraryFromFileResultFailure,
+)
 from griptape_nodes.retained_mode.events.parameter_events import SetParameterValueRequest
 from griptape_nodes.retained_mode.events.project_events import (
     ActivateWorkspaceProjectRequest,
@@ -319,6 +322,10 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         never learns to register it. Every other run (the live editor, a re-publish once the node
         exists) already has the library loaded by the time this runs, so this is a no-op there; it
         only does anything for a standalone run of a target's first-ever publish.
+
+        Raises:
+            LocalExecutorError: Registration failed. Letting the run continue would surface a
+                misleading "no library by that name is registered" error later instead of this one.
         """
         if self._publish_target is None:
             return
@@ -330,7 +337,13 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         manifest_path = _find_bundled_library_json(bundle_root, self._publish_target)
         if manifest_path is None:
             return
-        await GriptapeNodes.ahandle_request(RegisterLibraryFromFileRequest(file_path=str(manifest_path)))
+        result = await GriptapeNodes.ahandle_request(RegisterLibraryFromFileRequest(file_path=str(manifest_path)))
+        if isinstance(result, RegisterLibraryFromFileResultFailure):
+            msg = (
+                f"Attempted to register publish target library '{self._publish_target}' from "
+                f"'{manifest_path}'. Failed due to {result.result_details}."
+            )
+            raise LocalExecutorError(msg)
 
     async def _set_input_for_flow(self, flow_name: str, flow_input: dict[str, dict]) -> None:
         event_data = _find_publish_target_event_data(self._publish_target)

@@ -32,6 +32,7 @@ from griptape_nodes.retained_mode.events.flow_events import (
     GetTopLevelFlowRequest,
     SerializeFlowToCommandsRequest,
 )
+from griptape_nodes.retained_mode.events.library_events import RegisterLibraryFromFileResultFailure
 from griptape_nodes.retained_mode.events.project_events import (
     ActivateWorkspaceProjectRequest,
     ActivateWorkspaceProjectResultFailure,
@@ -963,6 +964,30 @@ class TestEnsurePublishTargetLibraryRegistered:
         sent_request = await_args.args[0]
         assert sent_request.file_path == str(manifest_path)
 
+    @pytest.mark.asyncio
+    async def test_a_failed_registration_raises_instead_of_running_without_the_library(
+        self, tmp_path: Path
+    ) -> None:
+        """Silently continuing would surface a misleading 'no library by that name' error later."""
+        workflow_path = tmp_path / "my_workflow.py"
+        workflow_path.touch()
+        repo_dir = tmp_path / "libraries" / "my-library-repo"
+        repo_dir.mkdir(parents=True)
+        manifest_path = repo_dir / "griptape_nodes_library.json"
+        manifest_path.write_text('{"name": "My Library"}', encoding="utf-8")
+
+        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
+        executor._publish_target = "My Library"
+        executor._workflows_to_register = [str(workflow_path)]
+
+        with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
+            mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {}
+            mock_gn.ahandle_request = AsyncMock(
+                return_value=RegisterLibraryFromFileResultFailure(result_details="library JSON is invalid")
+            )
+            with pytest.raises(LocalExecutorError, match="My Library"):
+                await executor._ensure_publish_target_library_registered()
+
 
 class TestSetInputForFlowPublishTargetHook:
     """library_pre_run_hook massages flow_input before it reaches the Start node(s)."""
@@ -1029,7 +1054,7 @@ class TestSetInputForFlowPublishTargetHook:
         assert values == {"text": "ORIGINAL"}
 
     @pytest.mark.asyncio
-    async def test_a_different_registered_librarys_hook_does_not_fire(self) -> None:
+    async def test_a_different_registered_libraries_hook_does_not_fire(self) -> None:
         """Two registered libraries: a different one's hook must not fire for this publish_target."""
         executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
         executor._publish_target = "Library A"
@@ -1164,7 +1189,7 @@ class TestHandleExecutionEventPublishTargetHook:
         assert executor.output == {"End": {"text": "ORIGINAL"}}
 
     @pytest.mark.asyncio
-    async def test_a_different_registered_librarys_hook_does_not_fire(self) -> None:
+    async def test_a_different_registered_libraries_hook_does_not_fire(self) -> None:
         """Two registered libraries: a different one's hook must not fire for this publish_target."""
         executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
         executor._publish_target = "Library A"
