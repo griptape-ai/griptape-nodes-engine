@@ -249,10 +249,16 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     MigrateParameterRequest,
     MigrateParameterResultFailure,
     MigrateParameterResultSuccess,
+    MoveElementToPositionRequest,
+    MoveElementToPositionResultFailure,
+    MoveElementToPositionResultSuccess,
     ParameterAndMode,
     RemoveParameterFromNodeRequest,
     RemoveParameterFromNodeResultFailure,
     RemoveParameterFromNodeResultSuccess,
+    RenameParameterGroupRequest,
+    RenameParameterGroupResultFailure,
+    RenameParameterGroupResultSuccess,
     RenameParameterRequest,
     RenameParameterResultFailure,
     RenameParameterResultSuccess,
@@ -4926,22 +4932,24 @@ class NodeManager(EngineScoped):
         # Parameters left out of the commands below, so their values must be left out too.
         omitted_parameter_names: set[str] = set()
 
-        # Serialize only user-defined ParameterGroups (like parameters)
+        # Groups and parameters replay in the order they are added, so walking the tree in order
+        # gives the copy the same order as an artist who built these elements in that sequence.
+        # A group comes before the elements inside it, so each has its parent when it is added.
         all_groups = node.root_ui_element.find_elements_by_type(ParameterGroup)
-        for group in all_groups:
-            if group.user_defined:
-                add_group_request = AddParameterGroupToNodeRequest(
-                    node_name=node_name,
-                    group_name=group.name,
-                    parent_element_name=group.parent_group_name,
-                    ui_options=group.ui_options or {},
-                    is_user_defined=True,
-                    initial_setup=True,
-                )
-                element_modification_commands.append(add_group_request)
-
-        # Then serialize parameters
-        for parameter in node.parameters:
+        for element in NodeManager._groups_and_parameters_in_order(node.root_ui_element):
+            if isinstance(element, ParameterGroup):
+                if element.user_defined:
+                    add_group_request = AddParameterGroupToNodeRequest(
+                        node_name=node_name,
+                        group_name=element.name,
+                        parent_element_name=element.parent_group_name,
+                        ui_options=element.ui_options or {},
+                        is_user_defined=True,
+                        initial_setup=True,
+                    )
+                    element_modification_commands.append(add_group_request)
+                continue
+            parameter = element
             # Create the parameter, or alter it on the existing node
             if parameter.user_defined:
                 # Always serialize user-defined parameters regardless of node type
@@ -5033,6 +5041,27 @@ class NodeManager(EngineScoped):
         return _NodeStructureCommands(
             commands=element_modification_commands, omitted_parameter_names=omitted_parameter_names
         )
+
+    @staticmethod
+    def _built_in_element_after(
+        container: BaseNodeElement, element: BaseNodeElement, position: int
+    ) -> BaseNodeElement | None:
+        """The first element built in to the node that would come after ``element`` placed at ``position``."""
+        others = [child for child in container.children if child is not element]
+        for other in others[position:]:
+            if not getattr(other, "user_defined", False):
+                return other
+        return None
+
+    @staticmethod
+    def _groups_and_parameters_in_order(container: BaseNodeElement) -> list[ParameterGroup | Parameter]:
+        """Every group and parameter under ``container``, each group ahead of what it holds."""
+        found: list[ParameterGroup | Parameter] = []
+        for child in container.children:
+            if isinstance(child, (ParameterGroup, Parameter)):
+                found.append(child)
+            found.extend(NodeManager._groups_and_parameters_in_order(child))
+        return found
 
     def check_response(self, response: object, class_to_check: type, attribute_to_retrieve: Any) -> Any:
         """Helper function for remake_duplicates to check whether response is of a particular type before getting an attribute.
@@ -5975,6 +6004,61 @@ class NodeManager(EngineScoped):
                 value = None
             values[parameter.name] = value
         return values
+
+    @handles(RenameParameterGroupRequest)
+    def on_rename_parameter_group_request(  # noqa: C901, PLR0911
+        self, request: RenameParameterGroupRequest, workflow: WorkflowRuntime
+    ) -> ResultPayload:
+        """Handle renaming a user-added parameter group on a node."""
+        node_name = request.node_name
+        if node_name is None:
+            if not workflow.context.has_current_node():
+                details = f"Attempted to rename ParameterGroup '{request.group_name}' in the Current Context. Failed because the Current Context was empty."
+                return RenameParameterGroupResultFailure(result_details=details)
+            node = workflow.context.get_current_node()
+            node_name = node.name
+        else:
+            try:
+                node = self.get_node_by_name_in(workflow, node_name)
+            except ValueError as err:
+                details = f"Attempted to rename ParameterGroup '{request.group_name}' on Node '{node_name}'. Failed because the Node could not be found. Error: {err}"
+                return RenameParameterGroupResultFailure(result_details=details)
+
+        if node.lock:
+            details = f"Attempted to rename ParameterGroup '{request.group_name}' on Node '{node_name}'. Failed because the Node is locked."
+            return RenameParameterGroupResultFailure(result_details=details)
+
+        group = node.get_element_by_name_and_type(request.group_name, ParameterGroup)
+        if not isinstance(group, ParameterGroup):
+            details = f"Attempted to rename ParameterGroup '{request.group_name}' on Node '{node_name}'. Failed because no such ParameterGroup was found."
+            return RenameParameterGroupResultFailure(result_details=details)
+
+        if not group.user_defined:
+            details = f"Attempted to rename ParameterGroup '{request.group_name}' on Node '{node_name}'. Failed because the ParameterGroup was not added by the user."
+            return RenameParameterGroupResultFailure(result_details=details)
+
+        if not request.new_group_name.strip():
+            details = f"Attempted to rename ParameterGroup '{request.group_name}' on Node '{node_name}'. Failed because the new name was empty."
+            return RenameParameterGroupResultFailure(result_details=details)
+
+        if node.get_element_by_name_and_type(request.new_group_name) is not None:
+            details = f"Attempted to rename ParameterGroup '{request.group_name}' to '{request.new_group_name}' on Node '{node_name}'. Failed because an element with that name already exists."
+            return RenameParameterGroupResultFailure(result_details=details)
+
+        old_name = group.name
+        group.name = request.new_group_name
+        group.track_change("name", request.new_group_name)
+        for child in group.children:
+            child.parent_group_name = request.new_group_name
+            if isinstance(child, Parameter):
+                child.parent_element_name = request.new_group_name
+
+        return RenameParameterGroupResultSuccess(
+            old_group_name=old_name,
+            new_group_name=request.new_group_name,
+            node_name=node_name,
+            result_details=f"Successfully renamed ParameterGroup '{old_name}' to '{request.new_group_name}' on Node '{node_name}'.",
+        )
 
     @handles(RenameParameterRequest)
     def on_rename_parameter_request(self, request: RenameParameterRequest, workflow: WorkflowRuntime) -> ResultPayload:  # noqa: C901, PLR0911, PLR0912
@@ -6939,6 +7023,177 @@ class NodeManager(EngineScoped):
 
         return ReorderParameterListItemResultSuccess(
             result_details=f"Successfully reordered item in ParameterList '{request.parameter_list_name}' on Node '{node_name}' from index {request.from_index} to {request.to_index}."
+        )
+
+    @handles(MoveElementToPositionRequest)
+    def on_move_element_to_position_request(  # noqa: C901, PLR0911, PLR0912, PLR0915
+        self, request: MoveElementToPositionRequest, workflow: WorkflowRuntime
+    ) -> ResultPayload:
+        """Move a parameter or group to a new position among the elements beside it."""
+        node_name = request.node_name
+        if node_name is None:
+            if not workflow.context.has_current_node():
+                details = f"Attempted to move '{request.element_name}' in the Current Context. Failed because the Current Context was empty."
+                return MoveElementToPositionResultFailure(result_details=details)
+            node = workflow.context.get_current_node()
+            node_name = node.name
+        else:
+            try:
+                node = self.get_node_by_name_in(workflow, node_name)
+            except ValueError as err:
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node could not be found. Error: {err}"
+                return MoveElementToPositionResultFailure(result_details=details)
+
+        if node.lock:
+            details = (
+                f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node is locked."
+            )
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        if isinstance(node, ErrorProxyNode):
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node's library '{node.original_library_name}' did not load."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        element = node.root_ui_element.find_element_by_name(request.element_name)
+        if element is None or element is node.root_ui_element:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node has no parameter or group with that name."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        container = element._parent
+        if isinstance(container, ParameterList):
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is an item in the list '{container.name}', so reorder it within the list."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        # Only the top level and groups hold elements in an order a saved workflow rebuilds.
+        if container is None or (container is not node.root_ui_element and not isinstance(container, ParameterGroup)):
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is part of another parameter, so it can't be moved on its own."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        # The node rebuilds its own elements in its own order when a workflow loads, so only elements
+        # a user added can keep a new place.
+        if not getattr(element, "user_defined", False):
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because it is built in to the node. Only parameters and groups added to the node can be moved."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        if request.destination_group_name and request.to_top_level:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because both a destination group and the top level were given. Choose one."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        where_given = [
+            request.position is not None,
+            bool(request.before_element_name),
+            bool(request.after_element_name),
+        ]
+        if where_given.count(True) > 1:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because more than one of position, before_element_name, and after_element_name was given. Choose one."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        destination = container
+        if request.to_top_level:
+            destination = node.root_ui_element
+        elif request.destination_group_name:
+            destination_group = node.root_ui_element.find_element_by_name(request.destination_group_name)
+            if not isinstance(destination_group, ParameterGroup):
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}' into '{request.destination_group_name}'. Failed because the Node has no group with that name."
+                return MoveElementToPositionResultFailure(result_details=details)
+            destination = destination_group
+
+        # With no position and no neighbor, the last place stands in once it is clamped below.
+        requested_position = request.position
+        if requested_position is None:
+            requested_position = len(destination.children)
+
+        neighbor_name = request.before_element_name or request.after_element_name
+        if neighbor_name:
+            neighbor = node.root_ui_element.find_element_by_name(neighbor_name)
+            if neighbor is None or neighbor is node.root_ui_element or neighbor is element:
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}' next to '{neighbor_name}'. Failed because the Node has no other parameter or group with that name."
+                return MoveElementToPositionResultFailure(result_details=details)
+
+            neighbor_container = neighbor._parent
+            if neighbor_container is None or (
+                neighbor_container is not node.root_ui_element and not isinstance(neighbor_container, ParameterGroup)
+            ):
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}' next to '{neighbor_name}'. Failed because '{neighbor_name}' is part of another parameter, so nothing can be placed beside it."
+                return MoveElementToPositionResultFailure(result_details=details)
+
+            named_destination = request.to_top_level or request.destination_group_name
+            if named_destination and destination is not neighbor_container:
+                details = f"Attempted to move '{request.element_name}' on Node '{node_name}' next to '{neighbor_name}'. Failed because '{neighbor_name}' is not in the destination that was given."
+                return MoveElementToPositionResultFailure(result_details=details)
+
+            destination = neighbor_container
+            others = [child for child in destination.children if child is not element]
+            requested_position = others.index(neighbor)
+            if request.after_element_name:
+                requested_position += 1
+
+        if destination is not container:
+            return self._move_element_to_other_container(
+                request, node_name, element, container, destination, requested_position
+            )
+
+        if requested_position < 0:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {requested_position}. Failed because the position is out of range. Positions start at 0."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        # A position past the end means the last place.
+        position = min(requested_position, len(container.children) - 1)
+
+        if container.children.index(element) == position:
+            details = (
+                f"'{request.element_name}' on Node '{node_name}' is already at position {position}. No move needed."
+            )
+            return MoveElementToPositionResultSuccess(
+                element_names=[sibling.name for sibling in container.children],
+                altered_workflow_state=False,
+                result_details=ResultDetails(message=details, level=logging.DEBUG),
+            )
+
+        built_in_after = NodeManager._built_in_element_after(container, element, position)
+        if built_in_after is not None:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {position}. Failed because it would sit ahead of '{built_in_after.name}', which is built in to the node. Elements added to a node always come after the node's own."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        container.move_child_to_position(element, position)
+
+        return MoveElementToPositionResultSuccess(
+            element_names=[sibling.name for sibling in container.children],
+            altered_workflow_state=True,
+            result_details=f"Successfully moved '{request.element_name}' on Node '{node_name}' to position {position}.",
+        )
+
+    def _move_element_to_other_container(  # noqa: PLR0913, PLR0917
+        self,
+        request: MoveElementToPositionRequest,
+        node_name: str,
+        element: BaseNodeElement,
+        container: BaseNodeElement,
+        destination: BaseNodeElement,
+        requested_position: int,
+    ) -> ResultPayload:
+        if destination is element or destination in element.find_elements_by_type(BaseNodeElement):
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' into '{destination.name}'. Failed because a group can't be moved into itself or into a group inside it."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        if requested_position < 0:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {requested_position}. Failed because the position is out of range. Positions start at 0."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        # The element is not in the destination yet, so the end of it is a valid place, and a
+        # position past the end means that place.
+        position = min(requested_position, len(destination.children))
+        built_in_after = NodeManager._built_in_element_after(destination, element, position)
+        if built_in_after is not None:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}' to position {position} in '{destination.name}'. Failed because it would sit ahead of '{built_in_after.name}', which is built in to the node. Elements added to a node always come after the node's own."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        container.move_child_to_container(element, destination, position)
+
+        return MoveElementToPositionResultSuccess(
+            element_names=[sibling.name for sibling in destination.children],
+            altered_workflow_state=True,
+            result_details=f"Successfully moved '{request.element_name}' on Node '{node_name}' to position {position} in '{destination.name}'.",
         )
 
     @handles(UnresolveNodeRequest)
