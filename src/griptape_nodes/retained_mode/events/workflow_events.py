@@ -748,6 +748,8 @@ class PublishWorkflowRegisteredEventData:
             ``configuration`` and writes back the ``configuration`` the publisher returns. When None,
             the target keeps no Configuration node.
         configuration_node_library_name: Library that provides the Configuration node type.
+            Required whenever configuration_node_type is set: on_register_event_handler() raises
+            if a Configuration node type is named without it.
         icon: Optional icon identifier for the publishing target. When set, the GUI may render it
             next to the target in the publish menu/dropdown. The value is either a Lucide icon name
             (e.g. "rocket") or a path/URL to an image the frontend renders as-is (e.g.
