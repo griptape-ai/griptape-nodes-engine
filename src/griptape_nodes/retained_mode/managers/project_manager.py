@@ -3651,11 +3651,17 @@ class ProjectManager(EngineScoped):
         if project_id in self._successfully_loaded_project_templates:
             return True
         self._config_manager.load_configs()
+        id_index = await self._build_id_index()
+        project_file_path = id_index.get(project_id)
+        if project_file_path is None:
+            return False
+        # The load resolves an id-based parent through the boot index. One a loader that is still
+        # running built is borrowed as it is, and left for that loader to clear.
+        owns_boot_index = not self._boot_id_index_built
+        if owns_boot_index:
+            self._boot_id_to_file_path = id_index
+            self._boot_id_index_built = True
         try:
-            await self._build_boot_id_index()
-            project_file_path = self._boot_id_to_file_path.get(project_id)
-            if project_file_path is None:
-                return False
             load_result = await self._load_and_cache_project_template(project_file_path, persist_path=False)
             if load_result.failed():
                 logger.error(
@@ -3665,7 +3671,8 @@ class ProjectManager(EngineScoped):
                     load_result.result_details,
                 )
         finally:
-            self._clear_boot_id_index()
+            if owns_boot_index:
+                self._clear_boot_id_index()
         return project_id in self._successfully_loaded_project_templates
 
     @property
