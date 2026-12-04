@@ -131,6 +131,104 @@ class TestTrimResponse:
 
         assert trimmed == {"ok": True}
 
+    def test_drops_null_fields_of_nested_descriptions(self) -> None:
+        raw = {
+            "result_type": "DescribeNodeTypeResultSuccess",
+            "result": {
+                "result_details": None,
+                "library": "Probe Library",
+                "node_type": "Probe",
+                "metadata": None,
+                "parameters": [
+                    {
+                        "name": "prompt",
+                        "type": "str",
+                        "default_value": None,
+                        "tooltip": None,
+                        "ui_options": {"display_name": "Prompt", "placeholder_text": None},
+                        "parent_container_name": None,
+                        "max_items": None,
+                    },
+                ],
+            },
+        }
+
+        trimmed = _trim_response(raw)
+
+        assert trimmed == {
+            "ok": True,
+            "library": "Probe Library",
+            "node_type": "Probe",
+            "parameters": [{"name": "prompt", "type": "str", "ui_options": {"display_name": "Prompt"}}],
+        }
+
+    def test_keeps_null_entries_inside_parameter_values(self) -> None:
+        # A client edits the value and sends it back whole, so a dropped null key would be lost.
+        raw = {
+            "result_type": "GetParameterValueResultSuccess",
+            "result": {
+                "input_types": ["dict"],
+                "type": "dict",
+                "output_type": "dict",
+                "value": {"prompt": "x", "seed": None, "nested": {"steps": None}},
+            },
+        }
+
+        trimmed = _trim_response(raw)
+
+        assert trimmed["value"] == {"prompt": "x", "seed": None, "nested": {"steps": None}}
+
+    def test_keeps_null_entries_inside_description_defaults_and_options(self) -> None:
+        raw = {
+            "result_type": "DescribeNodeTypeResultSuccess",
+            "result": {
+                "library": "Probe Library",
+                "node_type": "Probe",
+                "parameters": [
+                    {"name": "config", "default_value": {"seed": None}, "options": [None, "a"]},
+                ],
+            },
+        }
+
+        trimmed = _trim_response(raw)
+
+        assert trimmed["parameters"] == [{"name": "config", "default_value": {"seed": None}, "options": [None, "a"]}]
+
+    def test_drops_only_top_level_nulls_for_an_unknown_result_type(self) -> None:
+        raw = {
+            "result_type": "SomethingSuccess",
+            "result": {"tooltip": None, "nested": {"value": None}},
+        }
+
+        trimmed = _trim_response(raw)
+
+        assert trimmed == {"ok": True, "nested": {"value": None}}
+
+    def test_keeps_falsy_values_that_are_not_null(self) -> None:
+        raw = {
+            "result_type": "SomethingSuccess",
+            "result": {
+                "altered_workflow_state": False,
+                "count": 0,
+                "label": "",
+                "items": [],
+                "settings": {},
+                "nested": {"enabled": False, "values": [0, "", None]},
+            },
+        }
+
+        trimmed = _trim_response(raw)
+
+        assert trimmed == {
+            "ok": True,
+            "altered_workflow_state": False,
+            "count": 0,
+            "label": "",
+            "items": [],
+            "settings": {},
+            "nested": {"enabled": False, "values": [0, "", None]},
+        }
+
 
 class TestEventRequestBatchInputSchema:
     def test_enumerates_every_supported_request_type(self) -> None:
@@ -315,6 +413,27 @@ class TestTrimBatchResults:
         assert trimmed == [
             {"ok": True, "details": "a", "node_name": "A_1"},
             {"ok": True, "details": "b", "node_name": "B_1"},
+        ]
+
+    def test_drops_null_fields_from_each_inner_response(self) -> None:
+        raw = [
+            {
+                "result_type": "DescribeNodeTypeResultSuccess",
+                "result": {"node_type": "A", "tooltip": None, "parameters": [{"name": "x", "ui_options": None}]},
+            },
+            Exception("boom"),
+            {
+                "result_type": "DescribeNodeTypeResultFailure",
+                "result": {"result_details": "Missing", "node_type": None},
+            },
+        ]
+
+        trimmed = _trim_batch_results(raw)
+
+        assert trimmed == [
+            {"ok": True, "node_type": "A", "parameters": [{"name": "x"}]},
+            {"ok": False, "details": "boom"},
+            {"ok": False, "details": "Missing"},
         ]
 
     def test_maps_exception_slots_to_failure_responses(self) -> None:
