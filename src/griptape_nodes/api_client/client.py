@@ -16,6 +16,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus, InvalidURI
 
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
+from griptape_nodes.utils.tls_utils import websocket_ssl_context
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -219,7 +220,9 @@ class Client:
         automatically reconnecting on failures.
         """
         try:
-            async for websocket in connect(self.url, additional_headers=self.headers):
+            async for websocket in connect(
+                self.url, additional_headers=self.headers, ssl=websocket_ssl_context(self.url)
+            ):
                 should_reconnect = await self._handle_websocket_session(websocket)
                 if not should_reconnect:
                     break
