@@ -117,7 +117,11 @@ class ArtifactCaptureHook(Protocol):
     async def plan_capture(
         self, provenance: ProvenanceContent, artifact_path: Path, workflow: WorkflowRuntime | None
     ) -> ProvenanceCapturePlan | None:
-        """Resolve what the record for a save to `artifact_path` holds, or None to record nothing for it."""
+        """Resolve what the record for a save to `artifact_path` holds, or None to record nothing for it.
+
+        Return None when the current project's template has no `save_artifact_provenance`
+        situation: the project has nowhere to put records.
+        """
         raise NotImplementedError
 
     async def capture_artifact_save(

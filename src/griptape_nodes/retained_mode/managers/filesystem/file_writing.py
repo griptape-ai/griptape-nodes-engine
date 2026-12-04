@@ -246,7 +246,6 @@ class _ProvenanceCapture:
 class FileWriter(EngineScoped):
     def __init__(self, event_manager: EventManager, *, engine: Engine | None = None) -> None:
         super().__init__(engine)
-        self._event_manager = event_manager
         event_manager.register_request_handlers(self)
 
     @handles(WriteFileRequest)
@@ -478,7 +477,7 @@ class FileWriter(EngineScoped):
         hook raises while planning, see `_run_plan`.
         """
         file_path = aligned.file_path
-        hook = self._event_manager.artifact_capture_hook
+        hook = self.engine.event_manager.artifact_capture_hook
         if hook is None or request.append:
             return None
         provenance = self._provenance_for_capture(request)
