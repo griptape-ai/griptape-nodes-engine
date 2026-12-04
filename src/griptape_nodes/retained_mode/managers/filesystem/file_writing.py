@@ -474,8 +474,8 @@ class FileWriter(EngineScoped):
         cannot be taken back, so appends are never captured), the request carries neither provenance
         nor sidecar metadata, no artifact provider claims the file's extension (a project's table is
         keyed by artifact kind, so such a file can never get a record), the text cannot be encoded
-        (the write itself then fails), or the hook's plan records nothing. The write then goes ahead exactly as it would with no hook. When the
-        hook raises while planning, see `_run_plan`.
+        (the write itself then fails), or the hook's plan records nothing. The write then goes ahead
+        exactly as it would with no hook. When the hook raises while planning, see `_run_plan`.
         """
         file_path = aligned.file_path
         hook = self.engine.event_manager.artifact_capture_hook
@@ -485,8 +485,8 @@ class FileWriter(EngineScoped):
         if provenance is None:
             return None
         if self.engine.artifact_manager.artifact_kind_for_path(file_path) is None:
-            # Workflow files, sidecars and other unclaimed formats never get a record, so a hook that
-            # fails while planning must not be able to fail their saves.
+            # Workflow files and node outputs in formats no provider claims never get a record, so a
+            # hook that fails while planning must not be able to fail their saves.
             return None
         content_bytes = self._content_bytes_for_provenance(content, request.encoding)
         if content_bytes is None:

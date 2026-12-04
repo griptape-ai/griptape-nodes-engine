@@ -18,7 +18,10 @@ import pytest
 
 from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
 from griptape_nodes.retained_mode.engine import Engine
-from griptape_nodes.retained_mode.events.artifact_events import RegisterArtifactProviderRequest
+from griptape_nodes.retained_mode.events.artifact_events import (
+    RegisterArtifactProviderRequest,
+    RegisterArtifactProviderResultSuccess,
+)
 from griptape_nodes.retained_mode.events.os_events import (
     ExistingFilePolicy,
     FileIOFailureReason,
@@ -141,10 +144,8 @@ def unsaved_workflow(engine: Engine) -> Generator[None, None, None]:
 @pytest.fixture(autouse=True)
 def image_provider(engine: Engine) -> None:
     """Only files an artifact provider claims reach the hook, so these tests save `.png` files."""
-    if engine.artifact_manager.artifact_kind_for_path(Path("a.png")) is None:
-        engine.artifact_manager.on_handle_register_artifact_provider_request(
-            RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider)
-        )
+    result = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+    assert isinstance(result, RegisterArtifactProviderResultSuccess), result.result_details
 
 
 @pytest.fixture
@@ -579,6 +580,7 @@ class TestHookExceptions:
         assert isinstance(result, WriteFileResultFailure)
         assert result.failure_reason == FileIOFailureReason.PROVENANCE_WRITE_FAILED
         assert "plan exploded" in str(result.result_details)
+        assert "could not plan or write" in str(result.result_details)
         assert not (tmp_path / "hero.png").exists()
         assert hook.captures == []
 
@@ -590,14 +592,6 @@ class TestHookExceptions:
         result = _write(engine, tmp_path / "flow.py", file_metadata=SidecarContent(situation=situation))
         assert isinstance(result, WriteFileResultSuccess)
         assert (tmp_path / "flow.py").read_text() == "new content"
-
-    def test_a_plan_exception_error_names_the_hook_as_the_cause(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
-    ) -> None:
-        hook.raise_in_plan = True
-        result = _write(engine, tmp_path / "hero.png", provenance=_provenance())
-        assert isinstance(result, WriteFileResultFailure)
-        assert "could not plan or write" in str(result.result_details)
 
     def test_capture_exception_counts_as_a_failed_capture(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook

@@ -123,7 +123,9 @@ class ArtifactCaptureHook(Protocol):
         """Resolve what the record for a save to `artifact_path` holds, or None to record nothing for it.
 
         Return None when the current project's template has no `save_artifact_provenance`
-        situation: the project has nowhere to put records.
+        situation: the project has nowhere to put records. The level the project asks for is
+        `resolve_capture_policy(settings, artifact_kind=ArtifactManager.artifact_kind_for_path(artifact_path))`;
+        the engine calls only for paths that lookup gives a kind.
         """
         raise NotImplementedError
 
