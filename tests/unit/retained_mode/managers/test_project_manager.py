@@ -132,6 +132,7 @@ def _stub_config_for_listing(mock_config: Mock, *, global_workspace: str = "/glo
     mock_config.read_config_file.return_value = {}
     mock_config.compute_project_provisioning_config.return_value = {}
     mock_config.configured_global_workspace_path.return_value = Path(global_workspace).expanduser().resolve()
+    mock_config.workspace_path = Path(global_workspace).expanduser().resolve()
     mock_config.default_libraries_root.side_effect = partial(ConfigManager.default_libraries_root, mock_config)
 
 
@@ -147,6 +148,16 @@ def _line_of(yaml_text: str, needle: str) -> int:
             return line_number
     msg = f"'{needle}' does not appear in the fixture YAML"
     raise AssertionError(msg)
+
+
+def _without_seed(pm: ProjectManager) -> ProjectManager:
+    """Give `pm` no seed project.
+
+    A fixture that answers every config key with one value cannot say "no project_file", so it
+    models a machine with no seed directly.
+    """
+    pm._seed_project_file_path = Mock(return_value=None)  # type: ignore[method-assign]
+    return pm
 
 
 @pytest.fixture
@@ -216,7 +227,7 @@ def project_manager_with_empty_project_list() -> ProjectManager:
     mock_config_manager.env_config = {}
     mock_config_manager.merged_config = {}
     mock_config_manager.get_config_value.return_value = []
-    return ProjectManager(mock_event_manager, mock_config_manager, Mock())
+    return _without_seed(ProjectManager(mock_event_manager, mock_config_manager, Mock()))
 
 
 @pytest.fixture
@@ -4050,7 +4061,7 @@ class TestResolveWorkspaceDirForProjectId:
 
     It mirrors decide_workspace (sharing the _decide_workspace_pre/post_inheritance helpers) but
     resolves the id -> path and the parent chain from disk so it works for a project absent from the
-    live registry. These tests drive the real _build_unloaded_id_index and
+    live registry. These tests drive the real _build_id_index and
     _inherit_workspace_from_parents_offline, mocking only the _read_overlay I/O seam.
     """
 
@@ -4155,6 +4166,8 @@ class TestResolveWorkspaceDirForProjectId:
         mock_config.configured_global_workspace_path.return_value = cls._resolved(
             env_workspace or configured_root or default_root or "/global/ws"
         )
+        # No workspace-default project file lives there, so the only projects are the specs.
+        mock_config.workspace_path = cls._resolved(env_workspace or configured_root or default_root or "/global/ws")
         mock_config.default_libraries_root.side_effect = partial(ConfigManager.default_libraries_root, mock_config)
         mock_config.compute_project_provisioning_config.side_effect = lambda project_dir, _workspace_dir, **_kwargs: (
             dir_to_config.get(Path(project_dir), {})
@@ -4727,7 +4740,7 @@ class TestResolveLibrariesRootForProjectId(TestResolveWorkspaceDirForProjectId):
     adjacent-config input. Returns None when no libraries_dir is declared anywhere in the chain, so the
     caller falls back to the workspace-relative libraries directory. Reuses the disk/config modeling
     from TestResolveWorkspaceDirForProjectId (the specs now also carry an optional `libraries_dir`),
-    driving the real _build_unloaded_id_index and _inherit_libraries_dir_from_parents_offline.
+    driving the real _build_id_index and _inherit_libraries_dir_from_parents_offline.
     """
 
     @staticmethod
@@ -4877,7 +4890,7 @@ class TestResolveLibrariesRootForProjectId(TestResolveWorkspaceDirForProjectId):
         overlay twice per hop (once to probe libraries_dir, once next iteration for its parent link).
         The shared single-read walker must read each node once. This measures the walker in isolation
         (id-index built first, before the counter is installed) so it does not conflate the walk with
-        _build_unloaded_id_index's disk scan or the caller's branch-0 own-overlay read. Uses a 3-level
+        _build_id_index's disk scan or the caller's branch-0 own-overlay read. Uses a 3-level
         chain where the top ancestor supplies the libraries_dir, so the walk visits every node.
         """
         grand_file = tmp_path / "g" / "griptape-nodes-project.yml"
@@ -4898,7 +4911,7 @@ class TestResolveLibrariesRootForProjectId(TestResolveWorkspaceDirForProjectId):
 
         # Build the id-index up front so its disk scan is not counted; the counter measures only the
         # walker's own reads.
-        id_index = await pm._build_unloaded_id_index()
+        id_index = await pm._build_id_index()
         child_canonical = canonicalize_for_identity(child_file)
 
         read_counts: dict[Path, int] = {}
@@ -11507,6 +11520,8 @@ parent_project_id: "ghost-parent-id"
             if key == PROJECTS_TO_REGISTER_KEY:
                 # Child listed BEFORE its parent on purpose.
                 return [str(child_path), str(parent_path)]
+            if key == "project_file":
+                return None
             return []
 
         cast("Mock", pm._config_manager).get_config_value.side_effect = get_config_value_side_effect
@@ -11644,29 +11659,159 @@ PACKAGING_PROJECT_YAML = """\
 """
 
 
-class TestEnsureProjectLoadedByPath:
-    """A worker adopting its orchestrator's project must find one known only via project_file.
+def _write_project_with_id(
+    project_file: Path, *, project_id: str | None = None, parent_project_id: str | None = None
+) -> Path:
+    """Write a minimal project file that declares `project_id` and `parent_project_id` when given."""
+    lines = ['project_template_schema_version: "0.3.3"', f'name: "{project_file.parent.name}"']
+    if project_id is not None:
+        lines.append(f'id: "{project_id}"')
+    if parent_project_id is not None:
+        lines.append(f'parent_project_id: "{parent_project_id}"')
+    project_file.parent.mkdir(parents=True, exist_ok=True)
+    project_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return project_file
 
-    Registered-project re-derivation covers projects_to_register alone. The orchestrator's
-    project usually arrives via the persisted `project_file` -- how every install names its
-    project after any activation -- and a worker whose re-derivation missed it refused adoption
-    and ran against a different workspace than its orchestrator. The id is the canonical template
-    path, so a readable file at that path is loadable directly.
+
+class TestEnsureProjectLoaded:
+    """A worker adopting its orchestrator's project resolves the id on its own machine.
+
+    The id names the project; each machine maps it to its own file through the projects it has
+    registered: the seed (project_file, else the workspace default), projects_to_register files, and
+    files under its directories. Adoption runs before the worker's own boot loads any of them.
     """
 
     @pytest.mark.asyncio
-    async def test_a_project_known_only_by_path_is_loaded(self, engine: Engine, tmp_path: Path) -> None:
-        project_yaml = _write_project_base_dir(tmp_path / "proj")
+    async def test_a_seed_with_a_custom_id_is_loaded(self, engine: Engine, tmp_path: Path) -> None:
+        seed = _write_project_with_id(tmp_path / "seed" / "griptape-nodes-project.yml", project_id="proj-seed")
+        engine.config_manager.set_config_value("project_file", str(seed))
         pm = engine.project_manager
-        project_id = str(project_yaml.resolve())
-        assert project_id not in pm._successfully_loaded_project_templates
 
-        assert await pm.ensure_project_loaded(project_id) is True
-        assert project_id in pm._successfully_loaded_project_templates
+        assert await pm.ensure_project_loaded("proj-seed") is True
+        assert pm._successfully_loaded_project_templates["proj-seed"].project_file_path == seed.resolve()
 
     @pytest.mark.asyncio
-    async def test_a_nonexistent_id_still_reports_absent(self, engine: Engine, tmp_path: Path) -> None:
-        assert await engine.project_manager.ensure_project_loaded(str(tmp_path / "nope.yml")) is False
+    async def test_a_seed_whose_id_is_its_path_is_loaded(self, engine: Engine, tmp_path: Path) -> None:
+        seed = _write_project_base_dir(tmp_path / "proj")
+        engine.config_manager.set_config_value("project_file", str(seed))
+        project_id = str(canonicalize_for_identity(seed))
+
+        assert await engine.project_manager.ensure_project_loaded(project_id) is True
+
+    @pytest.mark.asyncio
+    async def test_a_workspace_default_seed_with_an_id_is_loaded(self, engine: Engine, tmp_path: Path) -> None:
+        workspace = tmp_path / "workspace"
+        _write_project_with_id(workspace / "griptape-nodes-project.yml", project_id="proj-workspace")
+        engine.config_manager.set_config_value("workspace_directory", str(workspace))
+
+        assert await engine.project_manager.ensure_project_loaded("proj-workspace") is True
+
+    @pytest.mark.asyncio
+    async def test_a_project_under_a_registered_directory_is_loaded(self, engine: Engine, tmp_path: Path) -> None:
+        _write_project_with_id(tmp_path / "shows" / "show-a" / "griptape-nodes-project.yml", project_id="proj-dir")
+        engine.config_manager.set_config_value(PROJECTS_TO_REGISTER_KEY, [str(tmp_path / "shows")])
+
+        assert await engine.project_manager.ensure_project_loaded("proj-dir") is True
+
+    @pytest.mark.asyncio
+    async def test_only_the_adopted_project_is_loaded(self, engine: Engine, tmp_path: Path) -> None:
+        wanted = _write_project_with_id(tmp_path / "a" / "griptape-nodes-project.yml", project_id="proj-a")
+        other = _write_project_with_id(tmp_path / "b" / "griptape-nodes-project.yml", project_id="proj-b")
+        engine.config_manager.set_config_value(PROJECTS_TO_REGISTER_KEY, [str(wanted), str(other)])
+        pm = engine.project_manager
+
+        assert await pm.ensure_project_loaded("proj-a") is True
+        assert "proj-b" not in pm._successfully_loaded_project_templates
+
+    @pytest.mark.asyncio
+    async def test_an_unregistered_id_reports_absent_and_loads_nothing(self, engine: Engine, tmp_path: Path) -> None:
+        listed = _write_project_with_id(tmp_path / "a" / "griptape-nodes-project.yml", project_id="proj-a")
+        engine.config_manager.set_config_value(PROJECTS_TO_REGISTER_KEY, [str(listed)])
+        pm = engine.project_manager
+        loaded_before = set(pm._successfully_loaded_project_templates)
+
+        assert await pm.ensure_project_loaded("proj-elsewhere") is False
+        assert set(pm._successfully_loaded_project_templates) == loaded_before
+        assert pm._boot_id_to_file_path == {}
+
+    @pytest.mark.asyncio
+    async def test_an_unregistered_project_file_path_is_not_an_id(self, engine: Engine, tmp_path: Path) -> None:
+        """A path id names a project only on the machine that registered it, so a stray file is not one."""
+        stray = _write_project_base_dir(tmp_path / "stray")
+
+        assert await engine.project_manager.ensure_project_loaded(str(canonicalize_for_identity(stray))) is False
+
+    @pytest.mark.asyncio
+    async def test_a_duplicate_id_resolves_to_the_seed(self, engine: Engine, tmp_path: Path) -> None:
+        """Boot loads the seed first and refuses the duplicate, so adoption must pick the same file."""
+        seed = _write_project_with_id(tmp_path / "seed" / "griptape-nodes-project.yml", project_id="proj-dup")
+        listed = _write_project_with_id(tmp_path / "listed" / "griptape-nodes-project.yml", project_id="proj-dup")
+        engine.config_manager.set_config_value("project_file", str(seed))
+        engine.config_manager.set_config_value(PROJECTS_TO_REGISTER_KEY, [str(listed)])
+        pm = engine.project_manager
+
+        assert (await pm._build_id_index())["proj-dup"] == seed.resolve()
+        assert await pm.ensure_project_loaded("proj-dup") is True
+        assert pm._successfully_loaded_project_templates["proj-dup"].project_file_path == seed.resolve()
+
+    @pytest.mark.asyncio
+    async def test_a_parent_under_a_registered_directory_resolves_by_id(self, engine: Engine, tmp_path: Path) -> None:
+        _write_project_with_id(tmp_path / "bases" / "base" / "griptape-nodes-project.yml", project_id="proj-base")
+        child = _write_project_with_id(
+            tmp_path / "child" / "griptape-nodes-project.yml", project_id="proj-child", parent_project_id="proj-base"
+        )
+        engine.config_manager.set_config_value("project_file", str(child))
+        engine.config_manager.set_config_value(PROJECTS_TO_REGISTER_KEY, [str(tmp_path / "bases")])
+
+        assert await engine.project_manager.ensure_project_loaded("proj-child") is True
+
+    @pytest.mark.asyncio
+    async def test_a_boot_index_another_loader_built_survives_adoption(self, engine: Engine, tmp_path: Path) -> None:
+        """An adoption during a loader's run leaves that loader's index for it to use and clear."""
+        _write_project_with_id(tmp_path / "a" / "griptape-nodes-project.yml", project_id="proj-a")
+        engine.config_manager.set_config_value(PROJECTS_TO_REGISTER_KEY, [str(tmp_path / "a")])
+        pm = engine.project_manager
+        await pm._build_boot_id_index()
+        loaders_index = pm._boot_id_to_file_path
+
+        assert await pm.ensure_project_loaded("proj-a") is True
+        assert pm._boot_id_index_built is True
+        assert pm._boot_id_to_file_path is loaders_index
+
+
+class TestRegisteredDirectoryParentAtBoot:
+    """Boot resolves an id-based parent that only a registered directory holds."""
+
+    @pytest.mark.asyncio
+    async def test_a_listed_child_loads_before_its_directory_parent(self, engine: Engine, tmp_path: Path) -> None:
+        _write_project_with_id(tmp_path / "bases" / "base" / "griptape-nodes-project.yml", project_id="proj-base")
+        child = _write_project_with_id(
+            tmp_path / "child" / "griptape-nodes-project.yml", project_id="proj-child", parent_project_id="proj-base"
+        )
+        # The child file is loaded before the directory is scanned.
+        engine.config_manager.set_config_value(PROJECTS_TO_REGISTER_KEY, [str(child), str(tmp_path / "bases")])
+        pm = engine.project_manager
+
+        await pm._load_registered_projects()
+
+        assert "proj-child" in pm._successfully_loaded_project_templates
+        assert "proj-base" in pm._successfully_loaded_project_templates
+
+
+class TestOfflineResolversIgnoreUnregisteredPaths:
+    """The offline resolvers resolve an id only through this machine's registered projects."""
+
+    @pytest.mark.asyncio
+    async def test_an_unregistered_project_file_path_resolves_no_workspace(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        stray = _write_project_base_dir(tmp_path / "stray")
+
+        resolved = await engine.project_manager.resolve_workspace_dir_for_project_id(
+            str(canonicalize_for_identity(stray))
+        )
+
+        assert resolved is None
 
 
 def _write_project_base_dir(base_dir: Path, adjacent_config: dict | None = None) -> Path:
@@ -13957,7 +14102,7 @@ class TestRefreshProjectTemplates:
         mock_config_manager.merged_config = {}
         mock_config_manager.get_config_value.return_value = []
         mock_config_manager.read_config_file_value.return_value = None
-        return ProjectManager(mock_event_manager, mock_config_manager, Mock())
+        return _without_seed(ProjectManager(mock_event_manager, mock_config_manager, Mock()))
 
     def _engine_reading_disk(self) -> MagicMock:
         """An engine whose ReadFileRequest reads the real file, failing when it does not exist."""
@@ -14013,7 +14158,7 @@ class TestRefreshProjectTemplates:
         with (
             patch.object(pm, "_engine", mock_engine),
             patch.object(pm, "_register_project_path"),
-            patch.object(pm, "_build_unloaded_id_index", new=AsyncMock(return_value={})),
+            patch.object(pm, "_build_id_index", new=AsyncMock(return_value={})),
         ):
             cast("Mock", pm._event_manager).evaluate_authorization_checkpoint.return_value = None
             await pm._load_registered_projects()

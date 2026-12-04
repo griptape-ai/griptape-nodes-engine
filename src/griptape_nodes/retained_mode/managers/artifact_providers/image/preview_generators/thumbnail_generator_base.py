@@ -71,7 +71,7 @@ class BaseThumbnailGenerator(BaseArtifactPreviewGenerator):
             ReadFileRequest(
                 file_path=self.source_file_location,
                 workspace_only=False,
-                should_transform_image_content_to_thumbnail=False,
+                return_raw_bytes=True,
             )
         )
         if not isinstance(read, ReadFileResultSuccess):

@@ -11,6 +11,7 @@ from tests.unit.retained_mode.managers.artifact_providers.image.preview_generato
     Specification,
     expand_cases,
     load_specifications,
+    load_thumbnail_specifications,
 )
 
 
@@ -57,18 +58,18 @@ def test_schema_declares_discriminated_models() -> None:
     assert jpeg["const"] == "uint8"
 
 
-def test_repository_specification_expands_unchanged() -> None:
-    """Characterize the committed case identifiers before simplifying validation."""
-    specification = load_specifications(Path(__file__).parent.parent / "testdata" / "thumbnail_cases.yaml")
+def test_repository_specification_expands_in_filename_order() -> None:
+    """Pin the expanded thumbnail case count and check filename order."""
+    specification = load_thumbnail_specifications()
     cases = expand_cases(specification)
     expected_case_count = 303
     assert len(cases) == expected_case_count
     assert cases == expand_cases(specification)
-    assert cases[0].id == "square/png8/default/png"
-    assert cases[284].id == "gradient/png16/resampling/png"
-    assert cases[285].id == "checkerboard/png8/resampling/png"
-    assert cases[294].id == "window_partial_overlap/exr_half/display_frame/png"
-    assert cases[-1].id == "alpha_edge_associated/exr_half/resize/webp"
+    assert cases[0].id == "alpha_edge_black/png8/resize/png"
+    assert cases[73].id == "small_square/png8/square-bounds/webp"
+    assert cases[150].id == "orientation/orientation_6/orientation_6/png"
+    assert cases[225].id == "one_bit/png1/square-bounds/jpg"
+    assert cases[-1].id == "alpha/png8/no-upscaling/webp"
 
 
 @pytest.mark.parametrize(

@@ -13,12 +13,13 @@ work, see the [Libraries guide](../guides/libraries.md).
 The docs for each library, including a page for each node, ship in the
 library's own `docs/` folder. From engine 0.110.0 they show in the editor's
 **Docs** panel. On an older engine, read them on GitHub. The pages are plain
-markdown.
+markdown. Some libraries, such as Diffusers, also have their docs on this
+site, built from that same folder.
 
 - **[Standard Library](https://github.com/griptape-ai/griptape-nodes-library-standard)**: The default nodes: agents, text, images, video, audio, lists, dicts, JSON, execution flow, and more. Installed by default.
     [Docs folder](https://github.com/griptape-ai/griptape-nodes-library-standard/tree/main/docs) | [docs/index.md](https://github.com/griptape-ai/griptape-nodes-library-standard/blob/main/docs/index.md)
 - **[Diffusers](https://github.com/griptape-ai/griptape-nodes-library-diffusers)**: Modular Diffusers pipelines. Build media generation workflows from individual, connectable diffusion stages. Needs a GPU (CUDA or MPS).
-    [Docs folder](https://github.com/griptape-ai/griptape-nodes-library-diffusers/tree/main/docs) | [docs/index.md](https://github.com/griptape-ai/griptape-nodes-library-diffusers/blob/main/docs/index.md)
+    [Docs on this site](diffusers/index.md) | [Docs folder](https://github.com/griptape-ai/griptape-nodes-library-diffusers/tree/main/docs)
 - **[Nuke](https://github.com/griptape-ai/griptape-nodes-library-nuke)**: Run `.nk` scripts headlessly from the canvas and publish workflows as versioned Nuke gizmos. Needs a local Foundry Nuke installation and license.
     [Docs folder](https://github.com/griptape-ai/griptape-nodes-library-nuke/tree/main/docs) | [docs/index.md](https://github.com/griptape-ai/griptape-nodes-library-nuke/blob/main/docs/index.md)
 - **[OpenColorIO](https://github.com/griptape-ai/griptape-nodes-library-opencolorio)**: Color management with OCIO configs, the standard for film, VFX, and animation pipelines. Needs an OCIO config.

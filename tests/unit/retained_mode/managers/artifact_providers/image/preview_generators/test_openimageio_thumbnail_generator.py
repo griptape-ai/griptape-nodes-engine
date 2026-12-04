@@ -1,3 +1,4 @@
+import json
 import logging
 from collections.abc import Callable
 from pathlib import Path
@@ -14,10 +15,23 @@ except ModuleNotFoundError as error:
 from pydantic import ValidationError
 from pytest_mock import MockerFixture
 
+from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.retained_mode.engine import Engine
+from griptape_nodes.retained_mode.events.artifact_events import (
+    GeneratePreviewRequest,
+    GeneratePreviewResultSuccess,
+    GetArtifactProviderDetailsRequest,
+    GetArtifactProviderDetailsResultSuccess,
+    GetPreviewGeneratorDetailsRequest,
+    GetPreviewGeneratorDetailsResultSuccess,
+    RegisterArtifactProviderRequest,
+    RegisterArtifactProviderResultSuccess,
+)
 from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
 from griptape_nodes.retained_mode.events.os_events import FileIOFailureReason, WriteFileRequest, WriteFileResultFailure
-from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
+from griptape_nodes.retained_mode.events.project_events import MacroPath
+from griptape_nodes.retained_mode.managers.artifact_providers.image._backends import openimageio
+from griptape_nodes.retained_mode.managers.artifact_providers.image._backends.openimageio import (
     EXIF_ORIENTATION_FLIP_HORIZONTAL,
     EXIF_ORIENTATION_FLIP_VERTICAL,
     EXIF_ORIENTATION_NORMAL,
@@ -26,6 +40,9 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_gene
     EXIF_ORIENTATION_ROTATE_180,
     EXIF_ORIENTATION_TRANSPOSE,
     EXIF_ORIENTATION_TRANSVERSE,
+)
+from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
+    OpenImageIOArtifactProvider,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
     OpenImageIOThumbnailGenerator as ThumbnailGenerator,
@@ -38,31 +55,56 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_gene
 class TestThumbnailGeneratorSourceFormats:
     """Discover readable formats from the installed OpenImageIO plugins."""
 
-    def test_source_formats_follow_available_input_plugins(self, mocker: MockerFixture) -> None:
-        ThumbnailGenerator._get_supported_source_formats.cache_clear()
-        mocker.patch.object(
-            oiio,
-            "get_string_attribute",
-            return_value="png:png;openexr:exr,sxr;jpegxl:jxl;null:null,nul;term:term;iff:iff,z;zfile:zfile;future:future",
+    def test_source_formats_follow_reader_availability_per_extension(self, mocker: MockerFixture) -> None:
+        """Keep readable aliases and omit writer-only or unavailable extensions."""
+        openimageio._discover_source_formats.cache_clear()
+        readable_extensions = {"png", "exr", "sxr", "jp2", "psd", "tif", "sgi"}
+        unapproved_extensions = {"bw", "env", "int", "inta", "rgb", "sm", "vsm"}
+        readers = readable_extensions | unapproved_extensions
+        create_input = mocker.patch.object(
+            oiio.ImageInput, "create", side_effect=lambda name: object() if name in readers else None
         )
-        create_input = mocker.patch.object(oiio.ImageInput, "create", side_effect=[object(), object(), None])
-        mocker.patch.object(oiio, "geterror", return_value="No input plugin for jpegxl")
+        create_output = mocker.patch.object(
+            oiio.ImageOutput, "create", side_effect=lambda name: object() if name == "jph" else None
+        )
+        geterror = mocker.patch.object(oiio, "geterror", return_value="No reader for this extension")
 
         try:
             formats = ThumbnailGenerator.get_supported_source_formats()
-            assert formats == {"png", "exr", "sxr"}
-            formats.clear()
-            assert ThumbnailGenerator.get_supported_source_formats() == {"png", "exr", "sxr"}
-            assert create_input.call_args_list == [
-                mocker.call("png"),
-                mocker.call("openexr"),
-                mocker.call("jpegxl"),
-            ]
-        finally:
-            ThumbnailGenerator._get_supported_source_formats.cache_clear()
+            attempted_extensions = [call.args[0] for call in create_input.call_args_list]
+            assert set(attempted_extensions).isdisjoint(unapproved_extensions)
+            assert "jph" in attempted_extensions
+            assert geterror.call_count == len(set(attempted_extensions) - readable_extensions)
 
-    def test_source_formats_exclude_unapproved_plugins(self) -> None:
-        excluded_extensions = {"null", "nul", "term", "iff", "z", "zfile"}
+            provider_formats = OpenImageIOArtifactProvider.get_supported_formats()
+            assert formats == readable_extensions
+            assert provider_formats == readable_extensions
+            formats.clear()
+            provider_formats.clear()
+            assert ThumbnailGenerator.get_supported_source_formats() == readable_extensions
+            assert OpenImageIOArtifactProvider.get_supported_formats() == readable_extensions
+            assert create_input.call_count == len(attempted_extensions)
+            create_output.assert_not_called()
+        finally:
+            openimageio._discover_source_formats.cache_clear()
+
+    def test_source_formats_exclude_non_image_extensions(self) -> None:
+        """Do not claim ambiguous extensions or OpenImageIO pseudo-formats."""
+        excluded_extensions = {
+            "bw",
+            "env",
+            "int",
+            "inta",
+            "rgb",
+            "sm",
+            "vsm",
+            "null",
+            "nul",
+            "term",
+            "iff",
+            "z",
+            "zfile",
+        }
 
         assert ThumbnailGenerator.get_supported_source_formats().isdisjoint(excluded_extensions)
 
@@ -70,6 +112,77 @@ class TestThumbnailGeneratorSourceFormats:
         previous_formats = {"png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "tif", "tga"}
 
         assert previous_formats <= ThumbnailGenerator.get_supported_source_formats()
+
+
+@pytest.mark.asyncio
+async def test_registered_image_provider_previews_exr(engine: Engine, tmp_path: Path) -> None:
+    """The standard preview request accepts EXR and reports matching source formats."""
+    # Given an EXR and the registered OpenImageIO provider.
+    source = tmp_path / "source.exr"
+    spec = oiio.ImageSpec(8, 4, 3, oiio.HALF)
+    spec.x = 1
+    spec.y = 2
+    spec.full_width = 16
+    spec.full_height = 12
+    spec.attribute("oiio:ColorSpace", "lin_rec709_scene")
+    image = oiio.ImageBuf(spec)
+    filled = oiio.ImageBufAlgo.fill(image, (0.25, 0.5, 0.75))
+    assert filled
+    written = image.write(str(source), oiio.HALF, "openexr")
+    assert written
+    registration = await engine.ahandle_request(
+        RegisterArtifactProviderRequest(provider_class=OpenImageIOArtifactProvider)
+    )
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+
+    # When clients query capabilities and request a standard preview.
+    provider = await engine.ahandle_request(GetArtifactProviderDetailsRequest(friendly_name="Image"))
+    generator = await engine.ahandle_request(
+        GetPreviewGeneratorDetailsRequest(
+            provider_friendly_name="Image", preview_generator_friendly_name="Standard Thumbnail Generation"
+        )
+    )
+    result = await engine.ahandle_request(
+        GeneratePreviewRequest(
+            macro_path=MacroPath(ParsedMacro(str(source)), {}),
+            artifact_provider_name="Image",
+            format="png",
+            generate_preview_metadata_json=True,
+        )
+    )
+
+    # Then both details agree and the preview contains a readable PNG.
+    assert isinstance(provider, GetArtifactProviderDetailsResultSuccess)
+    assert isinstance(generator, GetPreviewGeneratorDetailsResultSuccess)
+    assert "exr" in provider.supported_formats
+    assert provider.supported_formats == generator.supported_source_formats
+    assert isinstance(result, GeneratePreviewResultSuccess), result
+    assert isinstance(result.paths_to_preview, str)
+    preview_path = anyio.Path(result.paths_to_preview)
+    content = await preview_path.read_bytes()
+    assert content.startswith(b"\x89PNG\r\n\x1a\n")
+    preview = oiio.ImageBuf(result.paths_to_preview)
+    read = preview.read(force=True)
+    assert read
+
+    sidecar = preview_path.with_name(f"{source.name}.json")
+    sidecar_content = await sidecar.read_text(encoding="utf-8")
+    source_stat = await anyio.Path(source).stat()
+    assert json.loads(sidecar_content)["artifact_metadata"] == {
+        "width": 16,
+        "height": 12,
+        "format": "EXR",
+        "channels": 3,
+        "color_space": "lin_rec709_scene",
+        "file_size": source_stat.st_size,
+    }
+    media_info = OpenImageIOArtifactProvider.get_media_info(str(source))
+    assert (media_info.width, media_info.height, media_info.channels, media_info.color_space) == (
+        16,
+        12,
+        3,
+        "lin_rec709_scene",
+    )
 
 
 class TestThumbnailGeneratorParameterValidation:

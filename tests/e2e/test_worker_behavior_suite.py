@@ -32,9 +32,15 @@ from griptape_nodes.retained_mode.events import converters
 from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
 from griptape_nodes.retained_mode.events.base_events import ResultPayloadFailure
 from griptape_nodes.retained_mode.events.config_events import GetConfigValueRequest
+from griptape_nodes.retained_mode.events.connection_events import (
+    CreateConnectionRequest,
+    CreateConnectionResultSuccess,
+)
 from griptape_nodes.retained_mode.events.execution_events import (
     ExecuteNodeRequest,
     ExecuteNodeResultSuccess,
+    StartFlowRequest,
+    StartFlowResultSuccess,
 )
 from griptape_nodes.retained_mode.events.flow_events import CreateFlowRequest, CreateFlowResultSuccess
 from griptape_nodes.retained_mode.events.library_events import (
@@ -59,6 +65,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from griptape_nodes.exe_types.node_types import BaseNode
+    from griptape_nodes.retained_mode.engine import Engine
 
 
 _CANVAS_FLOW_NAME = "worker_behavior_canvas"
@@ -344,6 +351,62 @@ class TestMultiHopChain:
         end = await _execute("ChainEndNode", "End", in_value=middle.parameter_output_values["out"])
 
         assert end.parameter_output_values["final"] == "start->middle->end"
+
+
+class TestSuccessFailureNodeRoutingInAWorker:
+    """A `SuccessFailureNode` run in a worker must route like one run in-process.
+
+    Regression test: `_execution_succeeded` is a plain attribute, not a parameter, so it never
+    traveled back from the worker's copy. The orchestrator's copy stayed at the pre-run
+    placeholder `validate_before_node_run` leaves it at and always routed down Failed, dead-ending
+    the run whenever only Succeeded was wired.
+    """
+
+    @staticmethod
+    def _wire_segment_to_next(engine: Engine, *, source_parameter_name: str) -> None:
+        _make_in_flow("SucceedsNode", "Segment")
+        _make_in_flow("ChainEndNode", "Next")
+        connect_result = engine.handle_request(
+            CreateConnectionRequest(
+                source_node_name="Segment",
+                source_parameter_name=source_parameter_name,
+                target_node_name="Next",
+                target_parameter_name="exec_in",
+            )
+        )
+        assert isinstance(connect_result, CreateConnectionResultSuccess), connect_result
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("worker")
+    async def test_succeeded_output_wired_runs_the_next_node(self) -> None:
+        """A node that succeeds in a worker must still follow Succeeded, not dead-end on Failed."""
+        engine = current_engine()
+        self._wire_segment_to_next(engine, source_parameter_name="exec_out")
+
+        with engine.context_manager.flow(_CANVAS_FLOW_NAME):
+            run_result = await engine.ahandle_request(
+                StartFlowRequest(flow_name=_CANVAS_FLOW_NAME, flow_node_name="Segment")
+            )
+
+        assert isinstance(run_result, StartFlowResultSuccess), run_result.result_details
+        next_node = engine.node_manager.get_node_by_name("Next")
+        assert next_node.parameter_output_values.get("final") == "->end"
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("worker")
+    async def test_failed_output_wired_does_not_run_the_next_node(self) -> None:
+        """A node that succeeds in a worker must not also follow Failed when only Failed is wired."""
+        engine = current_engine()
+        self._wire_segment_to_next(engine, source_parameter_name="failure")
+
+        with engine.context_manager.flow(_CANVAS_FLOW_NAME):
+            run_result = await engine.ahandle_request(
+                StartFlowRequest(flow_name=_CANVAS_FLOW_NAME, flow_node_name="Segment")
+            )
+
+        assert isinstance(run_result, StartFlowResultSuccess), run_result.result_details
+        next_node = engine.node_manager.get_node_by_name("Next")
+        assert "final" not in next_node.parameter_output_values
 
 
 class TestResultsReportedWithTheSetter:

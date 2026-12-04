@@ -1,6 +1,9 @@
 site_name: Documentation
 site_url: !ENV [READTHEDOCS_CANONICAL_URL, "https://docs.griptapenodes.com/en/stable/"]
 
+hooks:
+  - scripts/library_docs_hook.py
+
 plugins:
   - search
   - mkdocstrings:
@@ -77,26 +80,25 @@ plugins:
         projects/sequences.md: guides/projects/sequences.md
         projects/customization.md: guides/projects/customization.md
         libraries/advanced_media/index.md: libraries/index.md
-        libraries/diffusers/add_latents.md: libraries/index.md
-        libraries/diffusers/configure_controlnet.md: libraries/index.md
-        libraries/diffusers/controlnet_pipeline.md: libraries/index.md
-        libraries/diffusers/create_noise_latents.md: libraries/index.md
-        libraries/diffusers/decode_hdr_latents.md: libraries/index.md
-        libraries/diffusers/decode_media_latent.md: libraries/index.md
-        libraries/diffusers/empty_latents.md: libraries/index.md
-        libraries/diffusers/encode_masked_media_latent.md: libraries/index.md
-        libraries/diffusers/encode_media_latent.md: libraries/index.md
-        libraries/diffusers/generate_media_latents.md: libraries/index.md
-        libraries/diffusers/index.md: libraries/index.md
-        libraries/diffusers/latent_upsampler.md: libraries/index.md
-        libraries/diffusers/latents_composite_mask.md: libraries/index.md
-        libraries/diffusers/load_lora.md: libraries/index.md
-        libraries/diffusers/lora_pipeline.md: libraries/index.md
-        libraries/diffusers/media_gen_conditioning.md: libraries/index.md
-        libraries/diffusers/multiply_latents.md: libraries/index.md
-        libraries/diffusers/pipeline_builder.md: libraries/index.md
-        libraries/diffusers/save_latent_tensor.md: libraries/index.md
-        libraries/diffusers/subtract_latents.md: libraries/index.md
+        libraries/diffusers/add_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/configure_controlnet.md: libraries/diffusers/index.md
+        libraries/diffusers/controlnet_pipeline.md: libraries/diffusers/index.md
+        libraries/diffusers/create_noise_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/decode_hdr_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/decode_media_latent.md: libraries/diffusers/index.md
+        libraries/diffusers/empty_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/encode_masked_media_latent.md: libraries/diffusers/index.md
+        libraries/diffusers/encode_media_latent.md: libraries/diffusers/index.md
+        libraries/diffusers/generate_media_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/latent_upsampler.md: libraries/diffusers/index.md
+        libraries/diffusers/latents_composite_mask.md: libraries/diffusers/index.md
+        libraries/diffusers/load_lora.md: libraries/diffusers/index.md
+        libraries/diffusers/lora_pipeline.md: libraries/diffusers/index.md
+        libraries/diffusers/media_gen_conditioning.md: libraries/diffusers/index.md
+        libraries/diffusers/multiply_latents.md: libraries/diffusers/index.md
+        libraries/diffusers/pipeline_builder.md: libraries/diffusers/index.md
+        libraries/diffusers/save_latent_tensor.md: libraries/diffusers/index.md
+        libraries/diffusers/subtract_latents.md: libraries/diffusers/index.md
         libraries/nuke/index.md: libraries/index.md
         libraries/nuke/nuke_end_flow.md: libraries/index.md
         libraries/nuke/nuke_script.md: libraries/index.md
@@ -245,16 +247,17 @@ plugins:
       full_output: llms-full.txt
       markdown_description: |
         Documentation for the Griptape Nodes engine: scripting (retained mode),
-        the project system, custom node development, and the engine MCP surface. Node and library docs ship with each
-        library, not on this site: see the libraries index for links to each
-        library's docs, or, with an engine running, use the documentation
-        requests described in the for-agents page. Use these files to ground an
-        agent in the engine's actual API rather than scraping rendered HTML or
-        fetching unrenderered raw markdown from `main`.
+        the project system, custom node development, the engine MCP surface, and
+        the docs of the node libraries listed under Node libraries. With an
+        engine running, the documentation requests described in the for-agents
+        page return the docs of the library version that is installed. Use
+        these files to ground an agent in the engine's actual API rather than
+        scraping rendered HTML or fetching unrenderered raw markdown from `main`.
       sections:
         Get started:
           - index.md: Top-level introduction to Griptape Nodes
           - installation.md: Install Griptape Nodes via the Desktop app (recommended), a manual engine install, or license activation
+          - offline_and_proxy_installs.md: Running Griptape Nodes behind an HTTP(S) proxy, with TLS inspection, an internal package index, or no internet access
           - uninstalling.md: Fully remove Griptape Nodes — the Desktop app uninstaller, `gtn self uninstall`, and the workspace, caches, and model downloads left behind
           - architecture.md: Deployment architecture for the Griptape Cloud and on-premises models — components, trust boundaries, and what leaves your network
           - faq.md: Frequently asked questions
@@ -297,6 +300,7 @@ plugins:
         Configuration and libraries:
           - guides/configuration.md: Engine configuration (workspace, secrets, libraries)
           - guides/local_editor.md: Serving the editor from the engine at 127.0.0.1:8126 instead of using the hosted editor
+          - guides/local_pipeline.md: Running every model on your own machine — local editor, Ollama or LM Studio, the Diffusion Library, memory settings, offline mode, and what still needs Griptape Cloud
           - guides/libraries.md: Installing and managing node libraries
           - guides/managed_environment.md: Running the engine inside an environment a studio's own tools prepare (library paths, provisioned by, worker command prefix)
           - guides/run_nodes_on_another_computer.md: Running a library's nodes on another computer's engine (distributed_execution.libraries, advertise_url, requirements, troubleshooting)
@@ -317,6 +321,7 @@ plugins:
         Workflows:
           - guides/variables.md: Workflow variables — scopes, variable nodes, and inline {name} substitution
           - guides/assets.md: Where generated files go, previews and downloads, and uploads
+          - guides/templates.md: Workflow templates — creating workflows from library and personal templates, and saving your own
           - guides/workflow_versions.md: Save As New Version and versioned workflow files
           - guides/publishing.md: Publishing a workflow — lifecycle, dependency bundling, and static-file workarounds
         MCP integration:
@@ -374,6 +379,7 @@ plugins:
           - skills/griptape-nodes-workflows/SKILL.md: Build, run, and inspect workflows through the engine's MCP server
         Node libraries:
           - libraries/index.md: Overview of node libraries (installed by default and installable)
+          - libraries/*/*.md
 
 extra_css:
   - assets/css/extra.css
@@ -434,6 +440,7 @@ nav:
   - Get Started:
       - Overview: index.md
       - Installation: installation.md
+      - Offline and Proxy Installs: offline_and_proxy_installs.md
       - Uninstalling: uninstalling.md
       - Architecture: architecture.md
       - Tutorials:
@@ -480,6 +487,7 @@ nav:
           - Configuration: guides/configuration.md
           - Transports: guides/transports.md
           - Running the Editor Locally: guides/local_editor.md
+          - Running a Fully Local Pipeline: guides/local_pipeline.md
           - Libraries: guides/libraries.md
           - Managed Environment: guides/managed_environment.md
           - Running Nodes on Another Computer: guides/run_nodes_on_another_computer.md
@@ -500,6 +508,7 @@ nav:
       - Workflows:
           - Variables: guides/variables.md
           - Assets & Outputs: guides/assets.md
+          - Templates: guides/templates.md
           - Workflow Versions: guides/workflow_versions.md
           - Publishing: guides/publishing.md
       - MCP:

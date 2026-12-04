@@ -256,6 +256,11 @@ class MacroNeedsWorkflowError(RuntimeError):
         super().__init__(f"it uses {{{builtin_name}}} and the request has no workflow")
 
 
+def _project_id_for(overlay: ProjectOverlayData, project_file_path: Path) -> ProjectID:
+    """The id a project file loads under: its declared id, else its canonical file path."""
+    return overlay.id if overlay.id is not None else str(project_file_path)
+
+
 def _project_selection_failure(project_id: str | None) -> str:
     """Explain why project_info_for_request returned None, in request terms.
 
@@ -770,13 +775,12 @@ class ProjectManager(EngineScoped):
         # Restored on project switch so each project's env is isolated.
         self._applied_env_snapshot: dict[str, str | None] = {}
 
-        # Transient id -> file path index used during boot to resolve id-based
+        # Transient id -> file path index used while loading to resolve id-based
         # parents whose child may load before the parent. Built by
-        # _build_boot_id_index (before the seed and again in _load_registered_projects)
-        # and consulted by _resolve_parent_chain; empty (and ignored) outside boot,
-        # where the live registry suffices. `_boot_id_index_built` guards against
-        # re-reading every overlay when the index is legitimately empty (registered
-        # files exist but none declare an id).
+        # _build_boot_id_index around each loader that needs it and consulted by
+        # _resolve_parent_chain; empty (and ignored) otherwise, where the live
+        # registry suffices. `_boot_id_index_built` guards against re-reading every
+        # overlay when the index is legitimately empty.
         self._boot_id_to_file_path: dict[str, Path] = {}
         self._boot_id_index_built: bool = False
 
@@ -840,7 +844,7 @@ class ProjectManager(EngineScoped):
         # a legacy project with no id falls back to the canonical file path
         # string so it keeps a stable identity without a file rewrite. From here
         # on the id identifies the project and the path is only a locator.
-        project_id = overlay.id if overlay.id is not None else str(project_file_path)
+        project_id = _project_id_for(overlay, project_file_path)
 
         # Fail closed on an id collision: a *different* file already holds this
         # id. Reloading the same file (same id, same path) is a no-op refresh and
@@ -1488,7 +1492,7 @@ class ProjectManager(EngineScoped):
         Async because each loaded entry reports the workspace and libraries root it activates with,
         which walks its parent chain from disk. The id -> path index that walk needs is built ONCE
         here and shared by every entry, so a listing of N projects costs one scan of
-        projects_to_register rather than N.
+        this machine's registered projects rather than N.
         """
         successfully_loaded: list[ProjectTemplateInfo] = []
         failed_to_load: list[ProjectTemplateInfo] = []
@@ -1503,7 +1507,7 @@ class ProjectManager(EngineScoped):
             if info.project_file_path is not None
         }
 
-        id_index = await self._build_unloaded_id_index()
+        id_index = await self._build_id_index()
 
         # Gather successfully loaded templates from _successfully_loaded_project_templates
         for project_id, project_info in self._successfully_loaded_project_templates.items():
@@ -2084,7 +2088,7 @@ class ProjectManager(EngineScoped):
         template_workspace_dir = self._resolve_template_workspace_dir(
             project_info.template.workspace_dir, project_file_path
         )
-        id_index = await self._build_unloaded_id_index()
+        id_index = await self._build_id_index()
         decision = await self._decide_workspace_from_disk(
             project_file_path, project_config, env_config, template_workspace_dir, id_index
         )
@@ -2101,9 +2105,8 @@ class ProjectManager(EngineScoped):
 
         Mirrors what activation's decide_workspace produces, but works for a project absent from
         the live registry. The id is resolved to a file path by an index that prefers the live
-        registry and falls back to a read-only disk scan of projects_to_register (see
-        _build_unloaded_id_index); a legacy id that is itself a canonical project file path is
-        accepted directly. Returns None when the id resolves to no readable project file, matching
+        registry and falls back to a read-only disk scan of this machine's registered projects (see
+        _build_id_index). Returns None when the id resolves to no readable project file, matching
         resolve_provisioning_config_dirs' "nothing to resolve" contract -- and also when the
         project's own workspace_dir is declared but cannot be resolved (a FLAWED project), because
         the fall-through answer would be a location the project never named and activation will
@@ -2115,17 +2118,17 @@ class ProjectManager(EngineScoped):
         template, so it resolves without loading the project. Only branch 4 also differs: the parent
         chain is walked offline from disk (_inherit_workspace_from_parents_offline), reading each
         ancestor's overlay rather than its loaded template, so resolving a parent's workspace never
-        forces that parent to be loaded/enabled. Parents are guaranteed to be registered
-        (projects_to_register), which is what _build_unloaded_id_index relies on to map their ids to
-        paths; they need not be loaded for this to work.
+        forces that parent to be loaded/enabled. Parents are guaranteed to be registered, which is
+        what _build_id_index relies on to map their ids to paths; they need not be loaded for this
+        to work.
 
         The returned path is decide_workspace's selected workspace directory (the workspace-config
         layer source), expanded and resolved the way ConfigManager.set_workspace_override resolves
         it. Consistent with resolve_provisioning_config_dirs, it is the decision dir; it does not
         replay the unpinned branch-3 config-merge re-point the live config merge would apply.
         """
-        id_index = await self._build_unloaded_id_index()
-        project_file_path = self._project_file_path_for_id(project_id, id_index)
+        id_index = await self._build_id_index()
+        project_file_path = id_index.get(project_id)
         if project_file_path is None:
             return None
 
@@ -2242,44 +2245,55 @@ class ProjectManager(EngineScoped):
         """Expand and resolve a decided workspace dir the way ConfigManager.set_workspace_override does."""
         return Path(workspace_dir).expanduser().resolve()
 
-    async def _build_unloaded_id_index(self) -> dict[str, Path]:
-        """Build a read-only project-id -> file-path index spanning loaded and registered projects.
+    async def _registered_project_files(self) -> list[Path]:
+        """This machine's registered project files, canonical, in the order boot loads them.
 
-        Mirrors the boot pre-pass in _load_registered_projects (id -> canonical path), but persists
-        nothing and is safe to call at runtime. The loaded-template registry is seeded first so an
-        already-loaded project resolves without a disk read; projects_to_register entries are then
-        scanned from disk (directories expanded with find_files_recursive, the same way
-        _load_projects_from_directory discovers files) and indexed only when an overlay declares an
-        id. This disk scan is what lets a registered-but-unloaded parent map its id to a path without
-        loading it. Loaded-template entries win over disk-scanned ones for the same id.
+        The seed (project_file, else the workspace default), then projects_to_register files, then
+        the files discovered under its directories. Resolving ids in boot's order is what makes
+        every process on a machine refuse the same file when two declare one id.
         """
-        id_index: dict[str, Path] = {
-            pid: info.project_file_path
-            for pid, info in self._successfully_loaded_project_templates.items()
-            if info.project_file_path is not None
-        }
+        files: list[Path] = []
+        seed_path = self._seed_project_file_path()
+        if seed_path is not None:
+            files.append(canonicalize_for_identity(seed_path))
 
         registered_entries: list[str | dict | PerPlatformProjectPath] = (
             self._config_manager.get_config_value(PROJECTS_TO_REGISTER_KEY, default=[]) or []
         )
         resolved_paths = self._resolve_registered_entry_paths(registered_entries)
         directory_paths = [path for path in resolved_paths if path.is_dir()]
-        file_paths = [path for path in resolved_paths if not path.is_dir()]
-        # Canonicalize directory-discovered files the same way _load_projects_from_directory does, so
-        # their paths collide with registry paths under the path-identity comparisons used downstream.
+        files.extend(path for path in resolved_paths if not path.is_dir())
+        # Canonicalized the way _load_projects_from_directory does, so their paths collide with
+        # registry paths under the path-identity comparisons used downstream.
         for directory in directory_paths:
             discovered = await find_files_recursive(
                 directory, WORKSPACE_PROJECT_FILE, max_depth=self.engine.config_manager.discovery_max_depth
             )
-            file_paths.extend(canonicalize_for_identity(path) for path in discovered)
+            files.extend(canonicalize_for_identity(path) for path in discovered)
 
-        for canonical_path in file_paths:
+        return list(dict.fromkeys(files))
+
+    async def _build_id_index(self) -> dict[ProjectID, Path]:
+        """Map the id of every loaded or registered project on this machine to its file.
+
+        Read-only: persists nothing and records no load status. Loaded projects come first, then
+        `_registered_project_files` in order, and the first file to claim an id keeps it.
+        """
+        id_index: dict[ProjectID, Path] = {
+            pid: info.project_file_path
+            for pid, info in self._successfully_loaded_project_templates.items()
+            if info.project_file_path is not None
+        }
+        loaded_paths = set(id_index.values())
+
+        for canonical_path in await self._registered_project_files():
+            if canonical_path in loaded_paths:
+                continue
             read_load = await self._read_overlay(canonical_path, record_status=False)
             if isinstance(read_load, LoadProjectTemplateResultFailure):
                 continue
             _, overlay = read_load
-            if overlay.id is not None and overlay.id not in id_index:
-                id_index[overlay.id] = canonical_path
+            id_index.setdefault(_project_id_for(overlay, canonical_path), canonical_path)
 
         return id_index
 
@@ -2374,10 +2388,10 @@ class ProjectManager(EngineScoped):
         with an index to hand over and no reason to accept one until one exists.
 
         Args:
-            project_id: Registry key, or a legacy id that is itself a canonical project file path.
+            project_id: Registry key.
         """
-        id_index = await self._build_unloaded_id_index()
-        project_file_path = self._project_file_path_for_id(project_id, id_index)
+        id_index = await self._build_id_index()
+        project_file_path = id_index.get(project_id)
         if project_file_path is None:
             return None
 
@@ -2477,22 +2491,6 @@ class ProjectManager(EngineScoped):
             project_dir, decision.workspace_dir, apply_override=decision.apply_override
         )
         return self._config_manager.default_libraries_root(get_dot_value(merged, LIBRARIES_DIRECTORY_KEY))
-
-    def _project_file_path_for_id(self, project_id: str, id_index: dict[str, Path]) -> Path | None:
-        """Map an opaque project id to its file path for the offline resolvers, or None.
-
-        The id is looked up verbatim in the index (ids must never be parsed as paths), then -- for a
-        legacy project whose id IS its canonical file path string -- accepted directly when that path
-        is a readable file. Returns None when the id resolves to no project file on disk.
-        """
-        indexed_path = id_index.get(project_id)
-        if indexed_path is not None:
-            return indexed_path
-
-        legacy_path_candidate = canonicalize_for_identity(Path(project_id))
-        if not legacy_path_candidate.is_file():
-            return None
-        return legacy_path_candidate
 
     async def _inherit_libraries_dir_from_parents_offline(
         self, project_file_path: Path, id_index: dict[str, Path]
@@ -3600,7 +3598,7 @@ class ProjectManager(EngineScoped):
             or select_project_path(project_info.template.parent_project_path) is not None
         )
         if declares_parent:
-            id_index = await self._build_unloaded_id_index()
+            id_index = await self._build_id_index()
             decision = await self._decide_workspace_from_disk(
                 project_file_path,
                 self._config_manager.project_config,
@@ -3640,42 +3638,41 @@ class ProjectManager(EngineScoped):
         return None
 
     async def ensure_project_loaded(self, project_id: ProjectID) -> bool:
-        """Ensure a project id is present in the in-memory registry, re-deriving if absent.
+        """Load `project_id` from this machine's registered projects if it is not loaded yet.
 
-        A worker boots like an engine and freezes its project registry at boot
-        (`_load_registered_projects` / `_load_workspace_project` run only from
-        `on_app_initialization_complete`). When the orchestrator switches to a project it
-        registered AFTER this worker spawned, the worker's registry lacks that id. This
-        re-reads the shared on-disk config and re-runs registered-project discovery (the
-        same derivation boot uses) so the worker learns projects registered after spawn.
+        A worker adopts its orchestrator's project by id before its own boot has loaded anything,
+        and the project may have been registered after the worker spawned. So this re-reads the
+        shared on-disk config and resolves the id through `_build_id_index`, which covers the same
+        projects boot does. Only the one project is loaded; boot loads the rest later.
 
-        Returns True if the id is present (already, or after re-derivation), False
-        otherwise. SYSTEM_DEFAULTS_KEY is loaded at boot and so is always present.
+        Returns True if the id is loaded (already, or now), False if this machine has no project
+        file for it or it failed to load.
         """
         if project_id in self._successfully_loaded_project_templates:
             return True
         self._config_manager.load_configs()
-        await self._load_registered_projects()
-        if project_id in self._successfully_loaded_project_templates:
-            return True
-        # Registered-project discovery only covers projects_to_register, so a project the
-        # orchestrator holds via the persisted `project_file` -- which is how every install names
-        # its project after any prior activation -- is invisible to it. The id IS the canonical
-        # template path, so when a file exists there, load it with the orchestrator's own loader.
-        candidate = Path(project_id)
-        # Absolute only: the branch's premise is that the id IS the canonical template path. The
-        # id space also holds custom non-path ids, and probing those against this process's CWD
-        # could load an unrelated file that merely shares a relative name.
-        if candidate.is_absolute() and await anyio.Path(candidate).is_file():
-            load_result = await self.on_load_project_template_request(
-                LoadProjectTemplateRequest(project_path=candidate)
-            )
+        id_index = await self._build_id_index()
+        project_file_path = id_index.get(project_id)
+        if project_file_path is None:
+            return False
+        # The load resolves an id-based parent through the boot index. One a loader that is still
+        # running built is borrowed as it is, and left for that loader to clear.
+        owns_boot_index = not self._boot_id_index_built
+        if owns_boot_index:
+            self._boot_id_to_file_path = id_index
+            self._boot_id_index_built = True
+        try:
+            load_result = await self._load_and_cache_project_template(project_file_path, persist_path=False)
             if load_result.failed():
                 logger.error(
-                    "Attempted to load project '%s' by path during re-derivation. Failed with: %s",
+                    "Attempted to load project '%s' from '%s'. Failed with: %s",
                     project_id,
+                    project_file_path,
                     load_result.result_details,
                 )
+        finally:
+            if owns_boot_index:
+                self._clear_boot_id_index()
         return project_id in self._successfully_loaded_project_templates
 
     @property
@@ -4744,12 +4741,12 @@ class ProjectManager(EngineScoped):
         one whose policy denies `<system-defaults>` would otherwise abort at that gate
         before ever reaching the project it is permitted to run.
 
-        A worker boots exactly like an orchestrator: it re-derives the current project
-        from the same shared on-disk config (project_file / workspace default), so it
-        lands on the orchestrator's project for free. The orchestrator persists the
-        SYSTEM_DEFAULTS_KEY sentinel when it deliberately stays on system defaults, so a
-        worker honoring project_file does not "discover" a workspace griptape-nodes-project.yml
-        the orchestrator chose to ignore.
+        A worker has already adopted its orchestrator's project by the time this runs, so it
+        takes the explicit-selection branch. One whose orchestrator is on system defaults
+        derives its project from the same shared on-disk config (project_file / workspace
+        default) instead; the orchestrator persists the SYSTEM_DEFAULTS_KEY sentinel when it
+        deliberately stays on system defaults, so that worker does not "discover" a workspace
+        griptape-nodes-project.yml the orchestrator chose to ignore.
         """
         # If an explicit project was selected before init completed (CLI executor via
         # --project-file-path, or the app orchestrator's ActivateWorkspaceProjectRequest),
@@ -5411,6 +5408,16 @@ class ProjectManager(EngineScoped):
         Returns None if no project file should be loaded (explicit system defaults,
         missing config, file not found).
         """
+        missing_project_path = self._missing_configured_project_file_path()
+        if missing_project_path is not None:
+            logger.warning(
+                "project_file config points to '%s' which does not exist, falling back to workspace default",
+                missing_project_path,
+            )
+        return self._seed_project_file_path()
+
+    def _seed_project_file_path(self) -> Path | None:
+        """The seed project file `_resolve_project_file_path` resolves, without logging."""
         project_file_value = self._config_manager.get_config_value("project_file")
         if project_file_value == SYSTEM_DEFAULTS_KEY:
             return None
@@ -5418,10 +5425,6 @@ class ProjectManager(EngineScoped):
             project_path = Path(project_file_value)
             if project_path.exists():
                 return project_path
-            logger.warning(
-                "project_file config points to '%s' which does not exist, falling back to workspace default",
-                project_path,
-            )
 
         workspace_dir = self._config_manager.workspace_path
         workspace_project_path = workspace_dir / WORKSPACE_PROJECT_FILE
@@ -5528,10 +5531,10 @@ class ProjectManager(EngineScoped):
 
         # Ensure the id -> canonical path index is built so child-before-parent
         # ordering resolves id-based parents (which carry no path) during the load
-        # loop below. on_app_initialization_complete may have already built it
-        # before activating the boot seed; _build_boot_id_index is idempotent and
-        # a no-op when the index is already populated.
-        await self._build_boot_id_index(file_paths)
+        # loops below, directory-discovered files included. on_app_initialization_complete
+        # may have already built it before activating the boot seed; _build_boot_id_index
+        # is idempotent and a no-op when the index is already populated.
+        await self._build_boot_id_index()
 
         try:
             for canonical_path in file_paths:
@@ -5561,36 +5564,20 @@ class ProjectManager(EngineScoped):
             # The index is only meaningful during boot.
             self._clear_boot_id_index()
 
-    async def _build_boot_id_index(self, file_paths: list[Path] | None = None) -> None:
-        """Populate `_boot_id_to_file_path` (id -> canonical path) for registered project files.
+    async def _build_boot_id_index(self) -> None:
+        """Populate `_boot_id_to_file_path` from `_build_id_index` for the loader about to run.
 
-        Lets `_resolve_parent_chain` locate an id-based parent even when the child is
-        loaded before its parent during boot (e.g. the child is the activated seed and
-        its parent is only in projects_to_register). At runtime the live registry serves
-        parent lookups, so this index is boot-only and cleared once each boot loader
-        finishes (see `_clear_boot_id_index`).
+        Lets `_resolve_parent_chain` locate an id-based parent that is registered but not loaded
+        yet (e.g. the child is the activated seed and its parent loads later). Outside a loader the
+        live registry serves parent lookups, so each loader clears this when it finishes (see
+        `_clear_boot_id_index`).
 
-        Idempotent within a build/clear cycle: guarded by `_boot_id_index_built` (not the
-        dict's emptiness) so a legitimately empty index -- registered files exist but none
-        declare an id -- is not rebuilt by re-reading every overlay. `file_paths` defaults
-        to the resolved registered file entries.
+        Idempotent within a build/clear cycle: guarded by `_boot_id_index_built` (not the dict's
+        emptiness) so a legitimately empty index is not rebuilt by re-reading every overlay.
         """
         if self._boot_id_index_built:
             return
-        if file_paths is None:
-            registered_entries: list[str | dict | PerPlatformProjectPath] = (
-                self._config_manager.get_config_value(PROJECTS_TO_REGISTER_KEY, default=[]) or []
-            )
-            resolved_paths = self._resolve_registered_entry_paths(registered_entries)
-            file_paths = [path for path in resolved_paths if not path.is_dir()]
-
-        for canonical_path in file_paths:
-            read_load = await self._read_overlay(canonical_path)
-            if isinstance(read_load, LoadProjectTemplateResultFailure):
-                continue
-            _, overlay = read_load
-            if overlay.id is not None:
-                self._boot_id_to_file_path[overlay.id] = canonical_path
+        self._boot_id_to_file_path = await self._build_id_index()
         self._boot_id_index_built = True
 
     def _clear_boot_id_index(self) -> None:
@@ -5606,8 +5593,10 @@ class ProjectManager(EngineScoped):
         Canonicalizes each active-platform path (expand ~/env vars + absolutize +
         follow symlinks) so different spellings of the same file collide.
         Duplicate canonical paths are de-duplicated so each file is processed once.
+        Skipped entries are not logged: the loaders' own selection reports them once.
         """
-        return self._canonicalize_selected_paths(self._select_registered_entry_paths(registered_entries))
+        selected_paths, _ = self._partition_registered_entries(registered_entries)
+        return self._canonicalize_selected_paths(selected_paths)
 
     def _canonicalize_selected_paths(self, selected_paths: list[str]) -> list[Path]:
         """Canonicalize selected projects_to_register path strings, de-duplicating by canonical path."""
@@ -5626,35 +5615,45 @@ class ProjectManager(EngineScoped):
     ) -> list[str]:
         """Select the active-platform path string of each persisted projects_to_register entry.
 
+        Entries with no path for the active platform, or that fail validation, are skipped with a
+        warning (see `_partition_registered_entries`).
+        """
+        selected, skipped = self._partition_registered_entries(registered_entries)
+        for reason in skipped:
+            logger.warning("%s", reason)
+        return selected
+
+    @staticmethod
+    def _partition_registered_entries(
+        registered_entries: list[str | dict | PerPlatformProjectPath],
+    ) -> tuple[list[str], list[str]]:
+        """Split projects_to_register entries into their active-platform paths and why the rest were skipped.
+
         Coerces raw dicts (from JSON/YAML config) into the per-platform model so
         select_project_path can apply the active-platform key and `default`
-        fallback uniformly. Entries with no path for the active platform, or that
-        fail validation, are skipped with a warning.
+        fallback uniformly. An entry with no path for the active platform, or that
+        fails validation, is skipped.
         """
         selected: list[str] = []
+        skipped: list[str] = []
         for entry in registered_entries:
             if isinstance(entry, dict):
                 try:
                     selectable: str | PerPlatformProjectPath | None = PerPlatformProjectPath.model_validate(entry)
                 except ValidationError as err:
-                    logger.warning(
-                        "Skipping invalid per-platform projects_to_register entry %s: %s",
-                        entry,
-                        err,
-                    )
+                    skipped.append(f"Skipping invalid per-platform projects_to_register entry {entry}: {err}")
                     continue
             else:
                 selectable = entry
             path_str = select_project_path(selectable)
             if path_str is None:
-                logger.warning(
+                skipped.append(
                     "Skipping per-platform projects_to_register entry with no key for the active platform "
-                    "and no `default`: %s",
-                    entry,
+                    f"and no `default`: {entry}"
                 )
                 continue
             selected.append(path_str)
-        return selected
+        return selected, skipped
 
     async def _load_projects_from_directory(self, directory: Path) -> None:
         """Discover and load every project file under a registered directory.

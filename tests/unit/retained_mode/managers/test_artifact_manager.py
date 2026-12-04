@@ -101,6 +101,22 @@ def unsaved_workflow(engine: Engine) -> Generator[None, None, None]:
         yield
 
 
+class TestArtifactManagerProviderForWrite:
+    """Tests for ArtifactManager.provider_for_write."""
+
+    def test_returns_none_for_unknown_extension(self, engine: Engine) -> None:
+        assert engine.artifact_manager.provider_for_write("archive.xyz_unknown") is None
+
+    def test_returns_none_for_empty_extension(self, engine: Engine) -> None:
+        assert engine.artifact_manager.provider_for_write("no_extension_file") is None
+
+    def test_returns_the_image_provider_for_png(self, engine: Engine) -> None:
+        registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+
+        assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+        assert isinstance(engine.artifact_manager.provider_for_write("output.png"), ImageArtifactProvider)
+
+
 class TestArtifactManager:
     """Test ArtifactManager functionality."""
 
@@ -1902,8 +1918,8 @@ class TestProviderRegistrationConfigLogLevels:
         from griptape_nodes.retained_mode.events.config_events import (
             GetConfigCategoryRequest,
         )
-        from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators import (
-            ThumbnailGenerator,
+        from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.pil_thumbnail_generator import (
+            PILThumbnailGenerator,
         )
 
         manager = ArtifactManager(engine=Mock())
@@ -1914,7 +1930,7 @@ class TestProviderRegistrationConfigLogLevels:
             return engine.handle_request(request)
 
         manager.engine.handle_request = capture_requests
-        manager._read_generator_config(ImageArtifactProvider, ThumbnailGenerator)
+        manager._read_generator_config(ImageArtifactProvider, PILThumbnailGenerator)
 
         category_requests = [r for r in captured_requests if isinstance(r, GetConfigCategoryRequest)]
         assert len(category_requests) == 1

@@ -91,7 +91,6 @@ from griptape_nodes.retained_mode.managers.artifact_providers import (
     BaseArtifactPreviewGenerator,
     BaseArtifactProvider,
     BaseGeneratorParameters,
-    ImageArtifactProvider,
     ProviderRegistry,
     StagedWriteInspection,
     VideoArtifactProvider,
@@ -107,8 +106,8 @@ from griptape_nodes.retained_mode.managers.artifact_providers.artifact_schema_mo
     PreviewGeneratorSchema,
     ProviderSchema,
 )
-from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.thumbnail_generator import (
-    THUMBNAIL_BACKEND,
+from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider_selection import (
+    get_image_artifact_provider_class,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.utils import (
     normalize_friendly_name_to_key,
@@ -168,6 +167,7 @@ class PreviewMetadata(BaseModel):
     preview_generator_name: str
     preview_generator_parameters: dict[str, Any]
     artifact_metadata: dict[str, Any] | None = None
+    artifact_metadata_provider_key: str | None = None
 
 
 class PreviewSettings(BaseModel):
@@ -205,7 +205,6 @@ class ArtifactManager(EngineScoped):
         super().__init__(engine)
         # Provider registry for managing artifact providers
         self._registry = ProviderRegistry(engine=engine)
-        self._thumbnail_backend_logged = False
         # Providers each library registered while it loaded, so unloading the library can remove them.
         self._library_provider_classes: dict[str, list[type[BaseArtifactProvider]]] = {}
 
@@ -438,8 +437,8 @@ class ArtifactManager(EngineScoped):
         same format" decision so ``check_write_format_from_bytes``,
         ``check_write_format_from_path``, ``check_read_permission``,
         ``provider_for_write`` and ``artifact_kind_for_path`` don't drift on it.
-        Currently just "first registered class wins" per the provider
-        registry order; ambiguity handling is tracked at
+        The registry puts fallback providers last. Other providers retain
+        registration order. Further ambiguity handling is tracked at
         https://github.com/griptape-ai/griptape-nodes-engine/issues/4027.
         """
         if not fmt:
@@ -467,14 +466,11 @@ class ArtifactManager(EngineScoped):
         # later broadcasts (and later engines) no-op. See utils/ffmpeg_cache.py.
         install_ffmpeg_resolution(self.engine.config_manager.get_config_value("ffmpeg_directory", default=""))
 
-        if not self._thumbnail_backend_logged:
-            logger.info("Standard thumbnail backend: %s", THUMBNAIL_BACKEND)
-            self._thumbnail_backend_logged = True
-
         # Register default providers (order matters: Image, Video, Audio)
         # Generator settings are now registered automatically via _register_provider_settings()
         failures = []
-        for provider_class in [ImageArtifactProvider, VideoArtifactProvider, AudioArtifactProvider]:
+        image_provider_class = get_image_artifact_provider_class()
+        for provider_class in [image_provider_class, VideoArtifactProvider, AudioArtifactProvider]:
             request = RegisterArtifactProviderRequest(provider_class=provider_class)
             result = self.on_handle_register_artifact_provider_request(request)
             if isinstance(result, RegisterArtifactProviderResultFailure):
@@ -488,6 +484,8 @@ class ArtifactManager(EngineScoped):
                 f"Failed due to: {failure_details}"
             )
             raise RuntimeError(error_message)
+
+        logger.info("Standard thumbnail backend: %s", image_provider_class.standard_thumbnail_backend)
 
     @handles(GeneratePreviewRequest)
     async def on_handle_generate_preview_request(  # noqa: PLR0911, C901, PLR0912, PLR0915
@@ -700,6 +698,7 @@ class ArtifactManager(EngineScoped):
                 preview_generator_name=generator_name,
                 preview_generator_parameters=deepcopy(request.preview_generator_parameters),
                 artifact_metadata=_artifact_metadata.model_dump() if _artifact_metadata else None,
+                artifact_metadata_provider_key=provider_class.artifact_metadata_provider_key,
             )
 
             # Step 2: Serialize to JSON
@@ -1019,8 +1018,12 @@ class ArtifactManager(EngineScoped):
         source_mtime = file_info_result.file_entry.modified_time
         source_is_stale = self._is_preview_source_stale(metadata, source_size, source_mtime)
 
-        # Determine if there's any validity issue
-        has_validity_issue = metadata_version_outdated or preview_files_missing or source_is_stale
+        metadata_provider_changed = (
+            metadata.artifact_metadata_provider_key != provider_class.artifact_metadata_provider_key
+        )
+        has_validity_issue = (
+            metadata_version_outdated or metadata_provider_changed or preview_files_missing or source_is_stale
+        )
 
         # Match on policy to determine if regeneration is needed
         should_regenerate_preview = False
@@ -1035,6 +1038,13 @@ class ArtifactManager(EngineScoped):
                                 f"Preview metadata version {metadata.version} is outdated. "
                                 f"Latest version is {PreviewMetadata.LATEST_SCHEMA_VERSION}. "
                                 f"Please regenerate the preview."
+                            )
+                        )
+                    if metadata_provider_changed:
+                        return GetPreviewForArtifactResultFailure(
+                            result_details=(
+                                f"Attempted to get preview for '{source_path}'. "
+                                "The source metadata provider has changed. Please regenerate the preview."
                             )
                         )
                     if preview_files_missing:

@@ -31,7 +31,7 @@ if TYPE_CHECKING:
 
 # Requests, in either direction, as the wire envelope.
 EVENT_REQUEST = "EventRequest"
-# Worker to engine, once, after it has loaded what it serves.
+# Worker to engine, once, after it has loaded what it serves or failed to start.
 WORKER_HELLO = "WorkerHello"
 # Worker to engine: an authorization checkpoint for the engine's policy to decide.
 AUTHORIZATION_CHECKPOINT = "AuthorizationCheckpoint"
@@ -62,7 +62,7 @@ class WireFormatError(ValueError):
 
 @dataclass
 class WorkerHello:
-    """What a worker tells the engine it works for once it has loaded what it serves.
+    """What a worker tells the engine it works for once it has loaded what it serves, or failed to start.
 
     Attributes:
         engine_version: The griptape-nodes-engine version the worker runs.
@@ -70,7 +70,7 @@ class WorkerHello:
         loaded: Whether it loaded every one of them, or for the general-purpose worker, every library.
         libraries: Every library that loaded in the worker, including the ones the libraries it serves
             depend on. Empty for the general-purpose worker, which is no library's worker.
-        failure_reason: Why it did not load, when `loaded` is False.
+        failure_reason: Why it did not load or failed to start, when `loaded` is False.
     """
 
     engine_version: str
