@@ -288,6 +288,19 @@ class ArtifactManager(EngineScoped):
         """
         return self._provider_for_format(Path(file_name).suffix.lstrip(".").lower())
 
+    def artifact_kind_for_path(self, file_path: Path) -> str | None:
+        """The kind of artifact `file_path` holds, judged by its extension, or None when no provider claims it.
+
+        The kind is the claiming provider's friendly name, lowercased: ``"image"``, ``"video"`` or
+        ``"audio"`` for the built-in providers. These are the keys of a project's provenance
+        ``per_artifact_type`` table. When several providers claim the extension, the same one
+        wins as in every other provider lookup here (`_provider_class_for_format`).
+        """
+        provider_class = self._provider_class_for_format(file_path.suffix.lstrip(".").lower())
+        if provider_class is None:
+            return None
+        return provider_class.get_friendly_name().lower()
+
     def get_write_vetting_policy(self, detected_format: str) -> WriteVettingPolicy | None:
         """Return the vetting mode the format's provider needs, or ``None``.
 
@@ -411,12 +424,19 @@ class ArtifactManager(EngineScoped):
         return metadata.model_dump() if metadata else None
 
     def _provider_for_format(self, fmt: str) -> BaseArtifactProvider | None:
-        """Resolve the registered provider that handles ``fmt`` (empty → None).
+        """Resolve the registered provider that handles ``fmt`` (empty → None); see `_provider_class_for_format`."""
+        provider_class = self._provider_class_for_format(fmt)
+        if provider_class is None:
+            return None
+        return self._registry.get_or_create_provider_instance(provider_class)
+
+    def _provider_class_for_format(self, fmt: str) -> type[BaseArtifactProvider] | None:
+        """The registered provider class that handles ``fmt`` (empty → None).
 
         Centralizes the "which class wins when multiple providers claim the
         same format" decision so ``check_write_format_from_bytes``,
-        ``check_write_format_from_path``, ``check_read_permission``, and
-        ``provider_for_write`` don't drift on it.
+        ``check_write_format_from_path``, ``check_read_permission``,
+        ``provider_for_write`` and ``artifact_kind_for_path`` don't drift on it.
         The registry puts fallback providers last. Other providers retain
         registration order. Further ambiguity handling is tracked at
         https://github.com/griptape-ai/griptape-nodes-engine/issues/4027.
@@ -426,7 +446,7 @@ class ArtifactManager(EngineScoped):
         provider_classes = self._registry.get_provider_classes_by_format(fmt)
         if not provider_classes:
             return None
-        return self._registry.get_or_create_provider_instance(provider_classes[0])
+        return provider_classes[0]
 
     async def on_app_initialization_complete(self, _payload: AppInitializationComplete) -> None:
         """Handle app initialization complete event.

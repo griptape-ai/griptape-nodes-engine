@@ -12,6 +12,7 @@ from ruamel.yaml import YAML
 from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.common.project_templates.directory import DirectoryDefinition
 from griptape_nodes.common.project_templates.project_path import PerPlatformProjectPath
+from griptape_nodes.common.project_templates.provenance_settings import ProvenanceSettings
 from griptape_nodes.common.project_templates.situation import SituationTemplate
 from griptape_nodes.common.project_templates.validation import (
     ProjectOverrideAction,
@@ -47,7 +48,7 @@ def build_project_yaml() -> YAML:
 class ProjectTemplate(BaseModel):
     """Complete project template loaded from a `griptape-nodes-project.yml` file."""
 
-    LATEST_SCHEMA_VERSION: ClassVar[str] = "1.0.0"
+    LATEST_SCHEMA_VERSION: ClassVar[str] = "1.1.0"
 
     project_template_schema_version: str = Field(description="Schema version for the project template")
     name: str = Field(description="Name of the project")
@@ -135,6 +136,15 @@ class ProjectTemplate(BaseModel):
         default_factory=dict,
         description="Mapping of file extension (without leading dot) to a macro (plain name or `{...}` template) used to populate the {file_extension_directory} macro variable. This variable is only available inside situation macros (the filename layer, resolved per-file at write time), not in directory or environment path_macros.",
     )
+    provenance: ProvenanceSettings | None = Field(
+        default=None,
+        description=(
+            "Project-level provenance settings: what a record holds for each kind of "
+            "file. When absent, engine defaults apply. Merged atomically like a situation policy: an overlay "
+            "block replaces the base wholesale, an explicit null clears an inherited "
+            "block, and an omitted key inherits the base."
+        ),
+    )
 
     def get_situation(self, situation_name: str) -> SituationTemplate | None:
         """Get a situation by name, returns None if not found."""
@@ -144,7 +154,7 @@ class ProjectTemplate(BaseModel):
         """Get a directory definition by logical name."""
         return self.directories.get(directory_name)
 
-    def to_overlay_yaml(self, base: ProjectTemplate) -> str:  # noqa: C901
+    def to_overlay_yaml(self, base: ProjectTemplate) -> str:  # noqa: C901, PLR0912
         """Export only user customizations relative to a base template as YAML.
 
         Per-item atomicity: if a situation or directory differs from the base
@@ -234,6 +244,12 @@ class ProjectTemplate(BaseModel):
         )
         if file_extension_directories_overlay:
             output["file_extension_directories"] = file_extension_directories_overlay
+
+        # Provenance settings are written as one block: the whole block when it
+        # differs from the parent's, or `null` when this project removed it, so the
+        # saved overlay loads back to the same settings.
+        if self_dump.get("provenance") != base_dump.get("provenance"):
+            output["provenance"] = self_dump.get("provenance")
 
         return self._dump_yaml(output)
 
@@ -573,6 +589,45 @@ class ProjectTemplate(BaseModel):
                 action=action,
             )
 
+        # Provenance settings merge as one block, like a situation's policy:
+        # - no `provenance` key: keep the parent's block
+        # - `provenance: null`: drop the parent's block, so the engine defaults apply
+        # - a block: it replaces the parent's whole block, no field-by-field merge
+        # A block that fails validation is reported and the parent's block is kept,
+        # as for situations and directories.
+        merged_provenance = base.provenance
+        if overlay.clears_provenance:
+            merged_provenance = None
+            validation_info.add_override(
+                category=ProjectOverrideCategory.PROVENANCE,
+                name="provenance",
+                action=ProjectOverrideAction.REMOVED,
+            )
+        elif overlay.provenance is not None:
+            try:
+                merged_provenance = ProvenanceSettings.model_validate(overlay.provenance)
+            except ValidationError as e:
+                for error in e.errors():
+                    error_field_path = ".".join(str(loc) for loc in error["loc"])
+                    if error_field_path:
+                        full_field_path = f"provenance.{error_field_path}"
+                    else:
+                        full_field_path = "provenance"
+                    validation_info.add_error(
+                        field_path=full_field_path,
+                        message=error["msg"],
+                        line_number=overlay.line_info.get_line(full_field_path)
+                        or overlay.line_info.get_line("provenance"),
+                    )
+            else:
+                if base.provenance is not None:
+                    action = ProjectOverrideAction.MODIFIED
+                else:
+                    action = ProjectOverrideAction.ADDED
+                validation_info.add_override(
+                    category=ProjectOverrideCategory.PROVENANCE, name="provenance", action=action
+                )
+
         # Description: overlay value wins; explicit null clears; absent inherits base.
         if overlay.clears_description:
             merged_description = None
@@ -624,6 +679,7 @@ class ProjectTemplate(BaseModel):
             environment=merged_environment,
             variables=merged_variables,
             file_extension_directories=merged_file_extension_directories,
+            provenance=merged_provenance,
             description=merged_description,
         )
 
