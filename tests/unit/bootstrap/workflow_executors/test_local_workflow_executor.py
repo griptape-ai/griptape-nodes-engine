@@ -965,9 +965,7 @@ class TestEnsurePublishTargetLibraryRegistered:
         assert sent_request.file_path == str(manifest_path)
 
     @pytest.mark.asyncio
-    async def test_a_failed_registration_raises_instead_of_running_without_the_library(
-        self, tmp_path: Path
-    ) -> None:
+    async def test_a_failed_registration_raises_instead_of_running_without_the_library(self, tmp_path: Path) -> None:
         """Silently continuing would surface a misleading 'no library by that name' error later."""
         workflow_path = tmp_path / "my_workflow.py"
         workflow_path.touch()
