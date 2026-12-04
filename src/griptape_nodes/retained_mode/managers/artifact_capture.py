@@ -22,7 +22,10 @@ capture runs. A post-write capture that is cancelled removes the file the write 
 capture cancelled partway must clean up any record files it wrote before re-raising.
 
 Which writes reach the hook: one whose request carries `provenance`, and one that carries only
-`file_metadata` (a sidecar request). A write with neither is never captured, and neither is an
+`file_metadata` (a sidecar request), for a file whose extension an artifact provider claims
+(`ArtifactManager.artifact_kind_for_path` returns a kind). A file no provider claims, such as a
+workflow `.py`, can never be in a project's kind-keyed table, so it never reaches the hook. A write
+with neither `provenance` nor `file_metadata` is never captured, and neither is an
 append: appended bytes cannot be taken back, and the media files that get records are never
 appended to. A `File` or `FileDestination` built on a `MacroPath` always sends `file_metadata`, so a
 hook writes its own records with a plain-path `WriteFileRequest` that sets neither.

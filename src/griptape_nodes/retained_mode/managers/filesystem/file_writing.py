@@ -209,8 +209,8 @@ def _provenance_failure(file_path: Path, reason: str, *, outcome: str) -> WriteF
     second time at ERROR.
     """
     msg = (
-        f"Attempted to save '{file_path}'. Failed because provenance recording is on for this file and "
-        f"its provenance record could not be written, so the file was not saved. {outcome} "
+        f"Attempted to save '{file_path}'. Failed because the artifact capture hook could not plan or "
+        f"write this file's provenance record, so the file was not saved. {outcome} "
         f"Record failure: {reason}"
     )
     logger.error(msg)
@@ -472,8 +472,9 @@ class FileWriter(EngineScoped):
 
         None when there is nothing to capture: no hook is installed, the write appends (appended bytes
         cannot be taken back, so appends are never captured), the request carries neither provenance
-        nor sidecar metadata, the text cannot be encoded (the write itself then fails), or the hook's
-        plan records nothing. The write then goes ahead exactly as it would with no hook. When the
+        nor sidecar metadata, no artifact provider claims the file's extension (a project's table is
+        keyed by artifact kind, so such a file can never get a record), the text cannot be encoded
+        (the write itself then fails), or the hook's plan records nothing. The write then goes ahead exactly as it would with no hook. When the
         hook raises while planning, see `_run_plan`.
         """
         file_path = aligned.file_path
@@ -482,6 +483,10 @@ class FileWriter(EngineScoped):
             return None
         provenance = self._provenance_for_capture(request)
         if provenance is None:
+            return None
+        if self.engine.artifact_manager.artifact_kind_for_path(file_path) is None:
+            # Workflow files, sidecars and other unclaimed formats never get a record, so a hook that
+            # fails while planning must not be able to fail their saves.
             return None
         content_bytes = self._content_bytes_for_provenance(content, request.encoding)
         if content_bytes is None:

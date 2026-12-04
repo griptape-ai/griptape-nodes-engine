@@ -1,8 +1,9 @@
 """Tests for the artifact capture hook around WriteFileRequest.
 
 With no hook installed, `WriteFileRequest.provenance` is ignored and saves behave as they would
-without it. With a hook, its plan and capture results sequence around the write, and a save whose
-record can't be planned or written fails without keeping its file.
+without it. With a hook, its plan and capture results sequence around the write of any file an
+artifact provider claims, and a save whose record can't be planned or written fails without
+keeping its file.
 """
 
 import asyncio
@@ -17,6 +18,7 @@ import pytest
 
 from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
 from griptape_nodes.retained_mode.engine import Engine
+from griptape_nodes.retained_mode.events.artifact_events import RegisterArtifactProviderRequest
 from griptape_nodes.retained_mode.events.os_events import (
     ExistingFilePolicy,
     FileIOFailureReason,
@@ -34,6 +36,9 @@ from griptape_nodes.retained_mode.managers.artifact_capture import (
     ArtifactWriteFacts,
     ProvenanceCapturePlan,
     ProvenanceCaptureResult,
+)
+from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import (
+    ImageArtifactProvider,
 )
 from griptape_nodes.retained_mode.managers.filesystem.file_writing import FileWriteAttemptResult
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -133,6 +138,15 @@ def unsaved_workflow(engine: Engine) -> Generator[None, None, None]:
         yield
 
 
+@pytest.fixture(autouse=True)
+def image_provider(engine: Engine) -> None:
+    """Only files an artifact provider claims reach the hook, so these tests save `.png` files."""
+    if engine.artifact_manager.artifact_kind_for_path(Path("a.png")) is None:
+        engine.artifact_manager.on_handle_register_artifact_provider_request(
+            RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider)
+        )
+
+
 @pytest.fixture
 def hook(engine: Engine, tmp_path: Path) -> Generator[_RecordingHook, None, None]:
     """Install a recording hook for the test, and clear it after."""
@@ -167,10 +181,10 @@ class TestNoHook:
             folder = tmp_path / name
             folder.mkdir()
             if prior_exists:
-                (folder / "a.txt").write_text("prior\n")
+                (folder / "a.png").write_text("prior\n")
             result = _write(
                 engine,
-                folder / "a.txt",
+                folder / "a.png",
                 "line\n",
                 existing_file_policy=policy,
                 append=append,
@@ -193,7 +207,7 @@ class TestNoHook:
 
     def test_clearing_the_hook_stops_capture(self, engine: Engine, tmp_path: Path, hook: _RecordingHook) -> None:
         engine.event_manager.set_artifact_capture_hook(None)
-        result = _write(engine, tmp_path / "a.txt", provenance=_provenance())
+        result = _write(engine, tmp_path / "a.png", provenance=_provenance())
         assert isinstance(result, WriteFileResultSuccess)
         assert result.provenance is None
         assert hook.plans == []
@@ -203,7 +217,7 @@ class TestNoHook:
     ) -> None:
         replacement = _RecordingHook(engine=engine, store=tmp_path / "other-store")
         engine.event_manager.set_artifact_capture_hook(replacement)
-        _write(engine, tmp_path / "a.txt", provenance=_provenance())
+        _write(engine, tmp_path / "a.png", provenance=_provenance())
         assert engine.event_manager.artifact_capture_hook is replacement
         assert len(replacement.plans) == 1
         assert hook.plans == []
@@ -213,15 +227,23 @@ class TestWhichWritesReachTheHook:
     def test_request_without_provenance_or_sidecar_never_reaches_the_hook(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
-        result = _write(engine, tmp_path / "a.txt")
+        result = _write(engine, tmp_path / "a.png")
+        assert isinstance(result, WriteFileResultSuccess)
+        assert hook.plans == []
+
+    def test_a_file_no_provider_claims_never_reaches_the_hook(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        situation = SituationMetadata(name="save_workflow", macro="{workflows}/flow.py")
+        result = _write(engine, tmp_path / "flow.py", file_metadata=SidecarContent(situation=situation))
         assert isinstance(result, WriteFileResultSuccess)
         assert hook.plans == []
 
     def test_sidecar_only_request_reaches_the_hook_with_its_situation(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
-        situation = SituationMetadata(name="save_node_output", macro="{outputs}/a.txt")
-        result = _write(engine, tmp_path / "a.txt", file_metadata=SidecarContent(situation=situation))
+        situation = SituationMetadata(name="save_node_output", macro="{outputs}/a.png")
+        result = _write(engine, tmp_path / "a.png", file_metadata=SidecarContent(situation=situation))
         assert isinstance(result, WriteFileResultSuccess)
         assert len(hook.plans) == 1
         assert hook.plans[0].situation == situation
@@ -229,9 +251,9 @@ class TestWhichWritesReachTheHook:
     def test_provenance_without_a_situation_takes_the_sidecars(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
-        situation = SituationMetadata(name="save_node_output", macro="{outputs}/a.txt")
+        situation = SituationMetadata(name="save_node_output", macro="{outputs}/a.png")
         result = _write(
-            engine, tmp_path / "a.txt", provenance=_provenance(), file_metadata=SidecarContent(situation=situation)
+            engine, tmp_path / "a.png", provenance=_provenance(), file_metadata=SidecarContent(situation=situation)
         )
         assert isinstance(result, WriteFileResultSuccess)
         assert hook.plans[0].situation == situation
@@ -239,16 +261,16 @@ class TestWhichWritesReachTheHook:
 
     def test_plan_none_saves_as_without_a_hook(self, engine: Engine, tmp_path: Path, hook: _RecordingHook) -> None:
         hook.plan_none = True
-        result = _write(engine, tmp_path / "a.txt", provenance=_provenance())
+        result = _write(engine, tmp_path / "a.png", provenance=_provenance())
         assert isinstance(result, WriteFileResultSuccess)
         assert result.provenance is None
         assert hook.captures == []
-        assert (tmp_path / "a.txt").read_text() == "new content"
+        assert (tmp_path / "a.png").read_text() == "new content"
 
     def test_hook_receives_the_workflow_the_write_resolves_in(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
-        _write(engine, tmp_path / "a.txt", provenance=_provenance())
+        _write(engine, tmp_path / "a.png", provenance=_provenance())
         assert hook.workflows == [engine.current_workflow()]
 
 
@@ -256,7 +278,7 @@ class TestCapture:
     def test_success_returns_the_details_on_the_result(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
-        result = _write(engine, tmp_path / "a.txt", provenance=_provenance())
+        result = _write(engine, tmp_path / "a.png", provenance=_provenance())
         assert isinstance(result, WriteFileResultSuccess)
         assert result.provenance is not None
         assert Path(result.provenance.record_path).exists()
@@ -266,13 +288,13 @@ class TestCapture:
     def test_capture_names_the_collision_walked_path(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
-        (tmp_path / "a.txt").write_text("taken")
+        (tmp_path / "a.png").write_text("taken")
         result = _write(
-            engine, tmp_path / "a.txt", existing_file_policy=ExistingFilePolicy.CREATE_NEW, provenance=_provenance()
+            engine, tmp_path / "a.png", existing_file_policy=ExistingFilePolicy.CREATE_NEW, provenance=_provenance()
         )
         assert isinstance(result, WriteFileResultSuccess)
         assert hook.captures[0].facts.final_file_path == Path(result.final_file_path)
-        assert Path(result.final_file_path) != tmp_path / "a.txt"
+        assert Path(result.final_file_path) != tmp_path / "a.png"
 
     def test_situation_variables_are_rewritten_for_this_write_only(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
@@ -280,7 +302,7 @@ class TestCapture:
         provenance = ProvenanceContent(
             situation=SituationMetadata(name="save_node_output", variables={"file_extension": "txt"})
         )
-        _write(engine, tmp_path / "a.txt", provenance=provenance)
+        _write(engine, tmp_path / "a.png", provenance=provenance)
         assert hook.captures[0].provenance is not provenance
         assert hook.captures[0].provenance.situation == provenance.situation
 
@@ -308,7 +330,7 @@ class TestRecordFailure:
         failure: str,
         reason: str,
     ) -> None:
-        file_path = tmp_path / "hero.txt"
+        file_path = tmp_path / "hero.png"
         prior = "prior content" if policy is ExistingFilePolicy.OVERWRITE else None
         if prior is not None:
             file_path.write_text(prior)
@@ -352,7 +374,7 @@ class TestRecordFailure:
         """
         hook.capture_error = "record store unavailable"
         with caplog.at_level(logging.ERROR, logger="griptape_nodes"):
-            result = _write(engine, tmp_path / "hero.txt", provenance=_provenance())
+            result = _write(engine, tmp_path / "hero.png", provenance=_provenance())
 
         assert isinstance(result, WriteFileResultFailure)
         logged = [
@@ -365,29 +387,29 @@ class TestRecordFailure:
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook, policy: ExistingFilePolicy
     ) -> None:
         hook.capture_error = "record store unavailable"
-        result = _write(engine, tmp_path / "hero.txt", existing_file_policy=policy, provenance=_provenance())
+        result = _write(engine, tmp_path / "hero.png", existing_file_policy=policy, provenance=_provenance())
         assert isinstance(result, WriteFileResultFailure)
         assert result.failure_reason == FileIOFailureReason.PROVENANCE_WRITE_FAILED
         assert "record store unavailable" in str(result.result_details)
-        assert not (tmp_path / "hero.txt").exists()
+        assert not (tmp_path / "hero.png").exists()
         # Captured after the write: the file was on disk when the hook ran.
         assert hook.captures[0].content_on_disk == b"new content"
 
     def test_an_overwrite_captures_first_and_a_failed_record_leaves_the_prior_file(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
-        (tmp_path / "hero.txt").write_text("prior content")
+        (tmp_path / "hero.png").write_text("prior content")
         hook.capture_error = "record store unavailable"
-        result = _write(engine, tmp_path / "hero.txt", provenance=_provenance())
+        result = _write(engine, tmp_path / "hero.png", provenance=_provenance())
         assert isinstance(result, WriteFileResultFailure)
         assert result.failure_reason == FileIOFailureReason.PROVENANCE_WRITE_FAILED
-        assert (tmp_path / "hero.txt").read_text() == "prior content"
+        assert (tmp_path / "hero.png").read_text() == "prior content"
         assert hook.captures[0].content_on_disk == b"prior content"
 
     def test_failed_overwrite_rolls_back_the_record_captured_before_it(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
-        file_path = tmp_path / "hero.txt"
+        file_path = tmp_path / "hero.png"
         file_path.write_text("prior content")
         disk_full = FileWriteAttemptResult(
             bytes_written=None,
@@ -405,7 +427,7 @@ class TestRecordFailure:
     def test_failed_rollback_still_returns_the_write_failure(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
-        file_path = tmp_path / "hero.txt"
+        file_path = tmp_path / "hero.png"
         file_path.write_text("prior content")
         hook.raise_in_rollback = True
         disk_full = FileWriteAttemptResult(
@@ -424,7 +446,7 @@ class TestCancellation:
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
         hook.cancel_in_capture = True
-        file_path = tmp_path / "hero.txt"
+        file_path = tmp_path / "hero.png"
         request = WriteFileRequest(
             file_path=str(file_path),
             content="new content",
@@ -438,7 +460,7 @@ class TestCancellation:
     def test_an_overwrite_whose_write_task_ends_cancelled_rolls_back_the_record_captured_before_it(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
-        file_path = tmp_path / "hero.txt"
+        file_path = tmp_path / "hero.png"
         file_path.write_text("prior content")
         writer_type = type(engine.os_manager.writer)
         real_write_in_place = writer_type._write_in_place
@@ -467,7 +489,7 @@ class TestCancellation:
     def test_an_overwrite_cancelled_while_its_bytes_land_keeps_its_record(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook, cancels: int
     ) -> None:
-        file_path = tmp_path / "hero.txt"
+        file_path = tmp_path / "hero.png"
         file_path.write_text("prior content")
         request = WriteFileRequest(file_path=str(file_path), content="new content", provenance=_provenance())
 
@@ -485,7 +507,7 @@ class TestCancellation:
     def test_a_new_file_cancelled_while_its_bytes_land_is_removed(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook, policy: ExistingFilePolicy, cancels: int
     ) -> None:
-        file_path = tmp_path / "hero.txt"
+        file_path = tmp_path / "hero.png"
         request = WriteFileRequest(
             file_path=str(file_path), content="new content", existing_file_policy=policy, provenance=_provenance()
         )
@@ -533,7 +555,7 @@ def _cancel_while_writing(
 
 class TestAppend:
     def test_an_append_never_reaches_the_hook(self, engine: Engine, tmp_path: Path, hook: _RecordingHook) -> None:
-        file_path = tmp_path / "log.txt"
+        file_path = tmp_path / "log.png"
         file_path.write_text("line one\n")
         result = _write(engine, file_path, "line two\n", append=True, provenance=_provenance())
         assert isinstance(result, WriteFileResultSuccess)
@@ -553,21 +575,38 @@ class TestHookExceptions:
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
         hook.raise_in_plan = True
-        result = _write(engine, tmp_path / "hero.txt", provenance=_provenance())
+        result = _write(engine, tmp_path / "hero.png", provenance=_provenance())
         assert isinstance(result, WriteFileResultFailure)
         assert result.failure_reason == FileIOFailureReason.PROVENANCE_WRITE_FAILED
         assert "plan exploded" in str(result.result_details)
-        assert not (tmp_path / "hero.txt").exists()
+        assert not (tmp_path / "hero.png").exists()
         assert hook.captures == []
+
+    def test_a_plan_exception_does_not_fail_a_save_no_provider_claims(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        hook.raise_in_plan = True
+        situation = SituationMetadata(name="save_workflow", macro="{workflows}/flow.py")
+        result = _write(engine, tmp_path / "flow.py", file_metadata=SidecarContent(situation=situation))
+        assert isinstance(result, WriteFileResultSuccess)
+        assert (tmp_path / "flow.py").read_text() == "new content"
+
+    def test_a_plan_exception_error_names_the_hook_as_the_cause(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        hook.raise_in_plan = True
+        result = _write(engine, tmp_path / "hero.png", provenance=_provenance())
+        assert isinstance(result, WriteFileResultFailure)
+        assert "could not plan or write" in str(result.result_details)
 
     def test_capture_exception_counts_as_a_failed_capture(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
     ) -> None:
         hook.raise_in_capture = True
         result = _write(
-            engine, tmp_path / "hero.txt", existing_file_policy=ExistingFilePolicy.FAIL, provenance=_provenance()
+            engine, tmp_path / "hero.png", existing_file_policy=ExistingFilePolicy.FAIL, provenance=_provenance()
         )
         assert isinstance(result, WriteFileResultFailure)
         assert result.failure_reason == FileIOFailureReason.PROVENANCE_WRITE_FAILED
         assert "capture exploded" in str(result.result_details)
-        assert not (tmp_path / "hero.txt").exists()
+        assert not (tmp_path / "hero.png").exists()
