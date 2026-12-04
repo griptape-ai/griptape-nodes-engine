@@ -55,7 +55,7 @@ from griptape_nodes.exe_types.core_types import (
 from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_groups import NodeGroupMembershipError, SubflowNodeGroup
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
-from griptape_nodes.exe_types.node_loading import node_loading
+from griptape_nodes.exe_types.node_loading import loading_node_name, node_loading
 from griptape_nodes.exe_types.node_metadata import without_first_size
 from griptape_nodes.exe_types.node_types import (
     ISOLATED_EXECUTION,
@@ -3229,7 +3229,13 @@ class NodeManager(EngineScoped):
         parameter_list.over_limit = {"item_count": item_count, "max_items": max_items}
 
     def refresh_over_limits_fed_by(self, workflow: WorkflowRuntime, source_node: BaseNode) -> None:
-        """Refresh `over_limit` on every list `source_node` is connected to, after its values changed."""
+        """Refresh `over_limit` on every list `source_node` is connected to, after its values changed.
+
+        Not while `source_node` loads: the refresh reads the downstream nodes, which a loading node must
+        leave alone. Their lists are refreshed on the next change instead.
+        """
+        if loading_node_name() == source_node.name:
+            return
         for connection in workflow.flows.connections.get_all_outgoing_connections(source_node):
             self.refresh_over_limit(workflow, connection.target_node, connection.target_parameter)
 
@@ -4375,6 +4381,7 @@ class NodeManager(EngineScoped):
             return self._worker_execution_result(node)
         return ExecuteNodeResultSuccess(
             parameter_output_values=dict(node.parameter_output_values),
+            routing_state=node.routing_state_for_sync(),
             result_details=f"Node '{node_name}' executed successfully.",
         )
 
@@ -4396,6 +4403,7 @@ class NodeManager(EngineScoped):
             parameter_output_values=output_values,
             parameter_values_set_by_run=self._sendable_values_set_by_run(node, set_by_run, output_values),
             outputs_set_by_run=sorted(set_by_run.keys() & output_values.keys()),
+            routing_state=node.routing_state_for_sync(),
             result_details=f"Node '{node.name}' executed successfully.",
         )
 

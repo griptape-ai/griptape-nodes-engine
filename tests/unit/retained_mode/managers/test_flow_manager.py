@@ -19,6 +19,7 @@ from griptape_nodes.exe_types.connections import Connections
 from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, ParameterList, ParameterMode
 from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
+from griptape_nodes.exe_types.node_loading import node_loading
 from griptape_nodes.exe_types.node_types import BaseNode, ControlNode, DataNode, StartNode
 from griptape_nodes.machines.dag_builder import DagNodeCategories
 from griptape_nodes.node_library.advanced_node_library import AdvancedNodeLibrary
@@ -2747,6 +2748,22 @@ class TestConnectingToParameterList:
         assert isinstance(removed, RemoveParameterFromNodeResultSuccess)
         assert self._over_limit(limited) is None
 
+    def test_a_loading_source_leaves_the_lists_it_feeds_alone(self, engine: Engine, flow_name: str) -> None:
+        """A loading node must leave other nodes alone, so the lists it feeds are refreshed on the next change."""
+        limited, _slot_name = self._limited_collector_fed_by_a_growing_list(engine, flow_name)
+        workflow = engine.current_workflow()
+        growing = engine.node_manager.get_node_by_name_in(workflow, "Growing")
+        growing.parameter_output_values["images"] = [
+            ImageUrlArtifact(value=f"https://example.com/{index}.png") for index in range(3)
+        ]
+
+        with node_loading("Growing"):
+            engine.node_manager.refresh_over_limits_fed_by(workflow, growing)
+        assert self._over_limit(limited) is None
+
+        engine.node_manager.refresh_over_limits_fed_by(workflow, growing)
+        assert self._over_limit(limited) == {"item_count": 6, "max_items": 5}
+
     def test_refreshing_twice_leaves_over_limit_the_same(self, engine: Engine, flow_name: str) -> None:
         limited, slot_name = self._limited_collector_fed_by_a_growing_list(engine, flow_name)
         engine.handle_request(SetParameterValueRequest(node_name="Growing", parameter_name="count", value=3))
@@ -2791,10 +2808,13 @@ class TestConnectingToParameterList:
         assert before_the_run is None
         assert self._over_limit(limited) is not None
 
-    def test_a_loaded_workflow_already_over_the_limit_marks_the_list_over_limit(
+    def test_a_loaded_workflow_already_over_the_limit_marks_the_list_over_limit_on_the_first_change(
         self, engine: Engine, flow_name: str
     ) -> None:
-        """A saved workflow makes its connections first, then restores values and saved outputs, as `initial_setup`."""
+        """A saved workflow makes its connections first, then restores values and saved outputs, as `initial_setup`.
+
+        A loading source leaves the lists it feeds alone, so the mark waits for the first change after the load.
+        """
         workflow = engine.current_workflow()
         flow = engine.flow_manager.get_flow_by_name_in(workflow, flow_name)
         for node in (_RecomputingListSource(name="Growing"), _LimitedImageCollector(name="Limited")):
@@ -2834,6 +2854,17 @@ class TestConnectingToParameterList:
                 value=[ImageUrlArtifact(value=f"https://example.com/{n}.png") for n in range(3)],
                 is_output=True,
                 initial_setup=True,
+            )
+        )
+
+        assert self._over_limit(limited) is None
+
+        engine.handle_request(
+            SetParameterValueRequest(
+                node_name="Growing",
+                parameter_name="images",
+                value=[ImageUrlArtifact(value=f"https://example.com/{n}.png") for n in range(3)],
+                is_output=True,
             )
         )
 
