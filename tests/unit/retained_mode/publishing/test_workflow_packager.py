@@ -1757,12 +1757,32 @@ class TestWriteConfig:
         whatever `str()` gives it -- backslash-separated on Windows, which the engine reading
         the bundle cannot resolve.
         """
-        WorkflowPackager.write_config(tmp_path, ["libraries/my_library/griptape_nodes_library.json"])
+        WorkflowPackager("test_workflow").write_config(tmp_path, ["libraries/my_library/griptape_nodes_library.json"])
 
         written = json.loads((tmp_path / "griptape_nodes_config.json").read_text(encoding="utf-8"))
         registered = written["app_events"]["on_app_initialization_complete"]["libraries_to_register"]
 
         assert registered == ["libraries/my_library/griptape_nodes_library.json"]
+
+    @pytest.mark.usefixtures("handle_request_writing_to_disk")
+    def test_publish_target_library_name_is_written_when_set(self, tmp_path: Path) -> None:
+        """A standalone run of the bundle reads its own publish target back out of this file."""
+        packager = WorkflowPackager("test_workflow", publish_target_library_name="My Library")
+
+        packager.write_config(tmp_path, [])
+
+        written = json.loads((tmp_path / "griptape_nodes_config.json").read_text(encoding="utf-8"))
+        assert written["publish_target_library_name"] == "My Library"
+
+    @pytest.mark.usefixtures("handle_request_writing_to_disk")
+    def test_publish_target_library_name_is_absent_when_not_set(self, tmp_path: Path) -> None:
+        """Packaging that isn't for a specific publish target writes no such key at all."""
+        packager = WorkflowPackager("test_workflow")
+
+        packager.write_config(tmp_path, [])
+
+        written = json.loads((tmp_path / "griptape_nodes_config.json").read_text(encoding="utf-8"))
+        assert "publish_target_library_name" not in written
 
 
 class TestFindReservedCollision:
