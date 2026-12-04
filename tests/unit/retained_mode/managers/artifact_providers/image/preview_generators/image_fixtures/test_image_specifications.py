@@ -8,11 +8,16 @@ from pydantic import ValidationError
 from ruamel.yaml.constructor import DuplicateKeyError
 
 from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.image_specifications import (
+    Expectations,
+    ImageSpecification,
     Specification,
     expand_cases,
     load_rounded_specifications,
     load_specifications,
     load_thumbnail_specifications,
+)
+from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.window_data import (
+    window_specification_data,
 )
 
 
@@ -152,3 +157,81 @@ def test_loader_validates_yaml(tmp_path: Path) -> None:
     path.write_text("schema_version: 2\nimages: []\n", encoding="utf-8")
     with pytest.raises(ValidationError):
         load_specifications(path)
+
+
+def test_window_schema_signed_coordinates_and_defaults() -> None:
+    """Window positions are signed, but pixel check positions remain local."""
+    data = window_specification_data()
+    specification = ImageSpecification.model_validate(data)
+    source = specification.source
+    assert source.data_origin.model_dump() == {"x": -3, "y": 5}
+    assert source.data_window.model_dump() == {"x": -3, "y": 5, "width": 4, "height": 2}
+    assert source.resolved_display_window.model_dump() == data["source"]["display_window"]
+    del data["source"]["display_window"]
+    source = ImageSpecification.model_validate(data).source
+    assert source.resolved_display_window == source.data_window
+    del data["source"]["data_origin"]
+    source = ImageSpecification.model_validate(data).source
+    assert source.data_window.model_dump() == {"x": 0, "y": 0, "width": 4, "height": 2}
+    assert source.resolved_display_window == source.data_window
+    with pytest.raises(ValidationError):
+        Expectations.model_validate(
+            {
+                "pixels": {
+                    "checks": [
+                        {"kind": "sample", "position": {"x": -1, "y": 0}, "colour": [0.5], "max_absolute_error": 0}
+                    ]
+                }
+            }
+        )
+
+
+@pytest.mark.parametrize("field", ["data_origin", "display_window"])
+@pytest.mark.parametrize("format_name", ["png", "jpeg", "webp", "tiff", "hdr", "dpx"])
+def test_explicit_windows_require_exr(field: str, format_name: str) -> None:
+    """Even an explicit zero origin is not a portable format control."""
+    data = window_specification_data()
+    data["source"]["channels"] = ["R", "G", "B"]
+    data["source"]["pixels"]["colour"] = [0.5, 0.5, 0.5]
+    del data["source"]["data_origin"]
+    del data["source"]["display_window"]
+    if field == "data_origin":
+        data["source"][field] = {"x": 0, "y": 0}
+    else:
+        data["source"][field] = {"x": 0, "y": 0, "width": 4, "height": 2}
+    data["variants"][0]["format"] = format_name
+    if format_name == "hdr":
+        data["variants"][0]["sample_type"] = "float32"
+    else:
+        data["variants"][0]["sample_type"] = "uint8"
+    with pytest.raises(ValidationError, match="EXR"):
+        ImageSpecification.model_validate(data)
+
+
+@pytest.mark.parametrize("field", ["dimensions", "display_window"])
+@pytest.mark.parametrize("dimension", ["width", "height"])
+@pytest.mark.parametrize("size", [0, -1])
+def test_window_sizes_must_be_positive(field: str, dimension: str, size: int) -> None:
+    """Origins may be negative; sizes may not."""
+    data = window_specification_data()
+    data["source"][field][dimension] = size
+    with pytest.raises(ValidationError, match="greater than 0"):
+        ImageSpecification.model_validate(data)
+
+
+@pytest.mark.parametrize("field", ["data_window", "display_window"])
+def test_window_alone_is_an_expectation(field: str) -> None:
+    """Storage window assertions count as nonempty expectations."""
+    window = {"x": -3, "y": 5, "width": 4, "height": 2}
+    expected = Expectations.model_validate({field: window})
+    assert getattr(expected, field).model_dump() == window
+
+
+@pytest.mark.parametrize("field", ["data_window", "display_window"])
+@pytest.mark.parametrize("dimension", ["width", "height"])
+def test_expected_window_size_must_be_positive(field: str, dimension: str) -> None:
+    """Storage assertions cannot request an empty window."""
+    window = {"x": -3, "y": 5, "width": 4, "height": 2}
+    window[dimension] = 0
+    with pytest.raises(ValidationError, match="greater than 0"):
+        Expectations.model_validate({field: window})
