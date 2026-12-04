@@ -169,8 +169,22 @@ class WorkflowPackager:
         packager.package_to_folder(destination, workflow)
     """
 
-    def __init__(self, workflow_name: str) -> None:
+    def __init__(self, workflow_name: str, *, publish_target_library_name: str | None = None) -> None:
+        """Set up the packager for one workflow, optionally for one specific publish target.
+
+        Args:
+            workflow_name: The workflow being packaged.
+            publish_target_library_name: The library providing the publish target this bundle is
+                for, when that library may own no node the graph places yet (its own Configuration
+                node, which identifies it to `LocalWorkflowExecutor`'s publish-target hooks, is
+                only added to the workflow after a first publish succeeds). A library already
+                referenced by one of the graph's nodes needs no help here; this exists for the
+                opposite case, where the publish target's library is otherwise invisible to the
+                workflow's own `node_libraries_referenced`, and would be silently left out of the
+                bundle.
+        """
         self._workflow_name = workflow_name
+        self._publish_target_library_name = publish_target_library_name
         self._progress: float = 0.0
 
     # -- Progress events --
@@ -228,6 +242,24 @@ class WorkflowPackager:
     ) -> list[LibraryNameAndVersion]:
         """Expand the initial library set to include all transitive library_dependencies."""
         return GriptapeNodes.LibraryManager().dependencies.resolve_transitive_library_deps(initial)
+
+    def _node_libraries_for_packaging(self, workflow: Workflow) -> list[LibraryNameAndVersion]:
+        """The libraries a bundle for this workflow needs.
+
+        Starts from the libraries the workflow's own nodes reference, then adds this packaging's
+        publish target library if it isn't already one of them: a target library whose only node
+        is a Configuration node not yet placed in the graph (see `__init__`) would otherwise never
+        appear here, and every call site that builds the bundle's library set reads from this one
+        method instead of `workflow.metadata.node_libraries_referenced` directly, so none of them
+        can silently reintroduce that gap.
+        """
+        referenced = list(workflow.metadata.node_libraries_referenced)
+        target_name = self._publish_target_library_name
+        if target_name is not None and not any(ref.library_name == target_name for ref in referenced):
+            library_data = LibraryRegistry.get_library(target_name).get_library_data()
+            version = library_data.metadata.library_version if library_data.metadata else "0.0.0"
+            referenced.append(LibraryNameAndVersion(library_name=target_name, library_version=version))
+        return referenced
 
     def copy_libraries(
         self,
@@ -486,7 +518,7 @@ class WorkflowPackager:
             f"griptape-nodes-engine @ git+https://github.com/griptape-ai/griptape-nodes.git@{engine_version}",
         ]
 
-        for library_ref in self._resolve_all_library_deps(workflow.metadata.node_libraries_referenced):
+        for library_ref in self._resolve_all_library_deps(self._node_libraries_for_packaging(workflow)):
             library_data = LibraryRegistry.get_library(library_ref.library_name).get_library_data()
             if library_data.metadata and library_data.metadata.dependencies:
                 pip_deps = library_data.metadata.dependencies.pip_dependencies
@@ -500,7 +532,7 @@ class WorkflowPackager:
     def collect_pip_install_flags(self, workflow: Workflow) -> list[str]:
         """Collect all unique pip install flags from the workflow's referenced libraries."""
         flags: list[str] = []
-        for library_ref in self._resolve_all_library_deps(workflow.metadata.node_libraries_referenced):
+        for library_ref in self._resolve_all_library_deps(self._node_libraries_for_packaging(workflow)):
             library_data = LibraryRegistry.get_library(library_ref.library_name).get_library_data()
             if library_data.metadata and library_data.metadata.dependencies:
                 install_flags = library_data.metadata.dependencies.pip_install_flags
@@ -1280,7 +1312,7 @@ dependencies = [
 
         # Copy libraries (including transitive library dependencies)
         self.emit_progress(15.0, "Copying libraries...")
-        all_libraries = self._resolve_all_library_deps(workflow.metadata.node_libraries_referenced)
+        all_libraries = self._resolve_all_library_deps(self._node_libraries_for_packaging(workflow))
         library_paths = self.copy_libraries(
             node_libraries=all_libraries,
             destination_path=destination / "libraries",
