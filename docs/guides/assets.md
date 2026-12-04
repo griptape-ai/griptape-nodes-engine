@@ -71,8 +71,9 @@ notes and source workflow fields. Retained text uses compression for long values
 PNG text-size limit, and Unicode is preserved. Current workflow metadata replaces matching
 keys; source-only fields remain, so a preview can contain both source and current provenance.
 This setting applies only to PNG source text in PNG thumbnails and is independent of
-`auto_inject_workflow_metadata`. Ordinary PNG saves retain their existing metadata policy. If the
-metadata cannot be added, the thumbnail is still saved and the engine logs a warning.
+`auto_inject_workflow_metadata`. If OpenImageIO can decode the image but its source text is
+damaged, the thumbnail still renders. The engine logs a warning when source text preservation
+is enabled. Ordinary PNG saves retain their existing metadata policy.
 Thumbnail writes replace the previous preview only after encoding and codec verification
 succeed, so a failed write leaves the previous preview available.
 
