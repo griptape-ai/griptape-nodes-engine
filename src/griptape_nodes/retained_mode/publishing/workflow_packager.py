@@ -16,6 +16,7 @@ import posixpath
 import re
 import shutil
 import subprocess
+import tempfile
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -168,8 +169,22 @@ class WorkflowPackager:
         packager.package_to_folder(destination, workflow)
     """
 
-    def __init__(self, workflow_name: str) -> None:
+    def __init__(self, workflow_name: str, *, publish_target_library_name: str | None = None) -> None:
+        """Set up the packager for one workflow, optionally for one specific publish target.
+
+        Args:
+            workflow_name: The workflow being packaged.
+            publish_target_library_name: The library providing the publish target this bundle is
+                for, when that library may own no node the graph places yet (its own Configuration
+                node, which identifies it to `LocalWorkflowExecutor`'s publish-target hooks, is
+                only added to the workflow after a first publish succeeds). A library already
+                referenced by one of the graph's nodes needs no help here; this exists for the
+                opposite case, where the publish target's library is otherwise invisible to the
+                workflow's own `node_libraries_referenced`, and would be silently left out of the
+                bundle.
+        """
         self._workflow_name = workflow_name
+        self._publish_target_library_name = publish_target_library_name
         self._progress: float = 0.0
 
     # -- Progress events --
@@ -228,6 +243,24 @@ class WorkflowPackager:
         """Expand the initial library set to include all transitive library_dependencies."""
         return GriptapeNodes.LibraryManager().dependencies.resolve_transitive_library_deps(initial)
 
+    def _node_libraries_for_packaging(self, workflow: Workflow) -> list[LibraryNameAndVersion]:
+        """The libraries a bundle for this workflow needs.
+
+        Starts from the libraries the workflow's own nodes reference, then adds this packaging's
+        publish target library if it isn't already one of them: a target library whose only node
+        is a Configuration node not yet placed in the graph (see `__init__`) would otherwise never
+        appear here, and every call site that builds the bundle's library set reads from this one
+        method instead of `workflow.metadata.node_libraries_referenced` directly, so none of them
+        can silently reintroduce that gap.
+        """
+        referenced = list(workflow.metadata.node_libraries_referenced)
+        target_name = self._publish_target_library_name
+        if target_name is not None and not any(ref.library_name == target_name for ref in referenced):
+            library_data = LibraryRegistry.get_library(target_name).get_library_data()
+            version = library_data.metadata.library_version if library_data.metadata else "0.0.0"
+            referenced.append(LibraryNameAndVersion(library_name=target_name, library_version=version))
+        return referenced
+
     def copy_libraries(
         self,
         node_libraries: list[LibraryNameAndVersion],
@@ -275,9 +308,14 @@ class WorkflowPackager:
 
     # -- Config writing --
 
-    @staticmethod
-    def write_config(destination: Path, library_paths: list[str]) -> None:
-        """Write griptape_nodes_config.json to the destination."""
+    def write_config(self, destination: Path, library_paths: list[str]) -> None:
+        """Write griptape_nodes_config.json to the destination.
+
+        `publish_target_library_name` is written at the top level when this packaging is for a
+        specific publish target (see `__init__`), so a standalone run of the resulting artifact can
+        read its own publish target back out of its bundle instead of a publisher having to bake it
+        into the entry-point script by hand.
+        """
         config: dict[str, Any] = {
             "workspace_directory": ".",
             "enable_workspace_file_watching": False,
@@ -288,6 +326,8 @@ class WorkflowPackager:
                 }
             },
         }
+        if self._publish_target_library_name is not None:
+            config["publish_target_library_name"] = self._publish_target_library_name
         config_path = destination / "griptape_nodes_config.json"
         result = GriptapeNodes.handle_request(
             WriteFileRequest(file_path=str(config_path), content=json.dumps(config, indent=4), encoding="utf-8")
@@ -485,7 +525,7 @@ class WorkflowPackager:
             f"griptape-nodes-engine @ git+https://github.com/griptape-ai/griptape-nodes.git@{engine_version}",
         ]
 
-        for library_ref in self._resolve_all_library_deps(workflow.metadata.node_libraries_referenced):
+        for library_ref in self._resolve_all_library_deps(self._node_libraries_for_packaging(workflow)):
             library_data = LibraryRegistry.get_library(library_ref.library_name).get_library_data()
             if library_data.metadata and library_data.metadata.dependencies:
                 pip_deps = library_data.metadata.dependencies.pip_dependencies
@@ -499,7 +539,7 @@ class WorkflowPackager:
     def collect_pip_install_flags(self, workflow: Workflow) -> list[str]:
         """Collect all unique pip install flags from the workflow's referenced libraries."""
         flags: list[str] = []
-        for library_ref in self._resolve_all_library_deps(workflow.metadata.node_libraries_referenced):
+        for library_ref in self._resolve_all_library_deps(self._node_libraries_for_packaging(workflow)):
             library_data = LibraryRegistry.get_library(library_ref.library_name).get_library_data()
             if library_data.metadata and library_data.metadata.dependencies:
                 install_flags = library_data.metadata.dependencies.pip_install_flags
@@ -1024,6 +1064,48 @@ dependencies = [
             raise TypeError(msg)
         return True
 
+    def write_templated_file(
+        self,
+        template_path: Path,
+        destination: Path,
+        replacements: dict[str, str],
+    ) -> None:
+        """Read a caller-owned template, substitute placeholder tokens, and write it into a bundle.
+
+        A sibling of `write_download_models_script`, generalized for publishers that bring their
+        own template rather than the engine's bundled `DOWNLOAD_MODELS_TEMPLATE_NAME` one. The
+        caller picks the placeholder tokens; each `(key, value)` in `replacements` is substituted
+        with a plain string replace, same as `write_download_models_script` does with
+        `["REPLACE_DOWNLOAD_COMMANDS"]`.
+
+        Args:
+            template_path: The template file to read.
+            destination: The bundle directory to write into. The output keeps the template's
+                own filename.
+            replacements: Placeholder token -> substitution value.
+        """
+        read_result = GriptapeNodes.handle_request(
+            ReadFileRequest(file_path=str(template_path), workspace_only=False, encoding="utf-8")
+        )
+        if not isinstance(read_result, ReadFileResultSuccess):
+            msg = f"Failed to read template file from '{template_path}'."
+            raise TypeError(msg)
+        template = read_result.content
+        if not isinstance(template, str):
+            msg = f"Expected text content for template file at '{template_path}'."
+            raise TypeError(msg)
+
+        content = template
+        for key, value in replacements.items():
+            content = content.replace(key, value)
+
+        write_result = GriptapeNodes.handle_request(
+            WriteFileRequest(file_path=str(destination / template_path.name), content=content, encoding="utf-8")
+        )
+        if not isinstance(write_result, WriteFileResultSuccess):
+            msg = f"Failed to write templated file to '{destination}'."
+            raise TypeError(msg)
+
     @staticmethod
     def _remove_stale_download_models_script(destination: Path) -> None:
         """Delete a model download script left by an earlier publish of the same bundle."""
@@ -1237,7 +1319,7 @@ dependencies = [
 
         # Copy libraries (including transitive library dependencies)
         self.emit_progress(15.0, "Copying libraries...")
-        all_libraries = self._resolve_all_library_deps(workflow.metadata.node_libraries_referenced)
+        all_libraries = self._resolve_all_library_deps(self._node_libraries_for_packaging(workflow))
         library_paths = self.copy_libraries(
             node_libraries=all_libraries,
             destination_path=destination / "libraries",
@@ -1275,6 +1357,40 @@ dependencies = [
             entrypoint_workflow_path=entrypoint_workflow_path,
             library_paths=tuple(Path(library_path) for library_path in library_paths),
         )
+
+    def package_to_zip(
+        self,
+        destination_zip: Path,
+        workflow: Workflow,
+        additional_reserved_paths: Iterable[Path] | None = None,
+    ) -> PackagedBundle:
+        """Bundle a workflow into a single zip file, for targets that need a single-file artifact.
+
+        Builds the standard folder bundle (see `package_to_folder`) into a temporary directory,
+        then zips that directory's contents into `destination_zip`. The returned `PackagedBundle`
+        is unchanged from `package_to_folder`: its paths are bundle-relative, so they still locate
+        the entrypoint workflow and libraries once the bundle is unzipped.
+
+        Args:
+            destination_zip: Where to write the zip file. Any existing file at this path is
+                overwritten.
+            workflow: The workflow to bundle.
+            additional_reserved_paths: Forwarded to `package_to_folder`.
+
+        Returns:
+            The bundle's contents, as reported by `package_to_folder`.
+        """
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle = self.package_to_folder(Path(temp_dir), workflow, additional_reserved_paths)
+            archive_path = shutil.make_archive(
+                base_name=str(destination_zip.with_suffix("")),
+                format="zip",
+                root_dir=temp_dir,
+            )
+            if Path(archive_path) != destination_zip:
+                Path(archive_path).replace(destination_zip)
+
+        return bundle
 
     # -- Reserved bundle path collisions --
 

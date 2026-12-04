@@ -21,6 +21,8 @@ from griptape_nodes.retained_mode.events.os_events import (
     DeleteFileResultSuccess,
     FileIOFailureReason,
     MakeDirectoryRequest,
+    ReadFileRequest,
+    ReadFileResultSuccess,
     RenameFileRequest,
     RenameFileResultFailure,
     WriteFileResultSuccess,
@@ -120,6 +122,68 @@ class TestResolveAllLibraryDeps:
             packager._resolve_all_library_deps(initial)
 
         assert captured[0] == initial
+
+
+class TestNodeLibrariesForPackaging:
+    """_node_libraries_for_packaging adds a publish target's own library, when it has one.
+
+    A publish target's library may own no node the graph places yet -- its Configuration node is
+    only added after the target's first successful publish -- so `workflow.metadata.
+    node_libraries_referenced` alone would silently leave it out of the bundle (and, consequently,
+    out of every call site this method feeds: `copy_libraries`, `collect_dependencies`,
+    `collect_pip_install_flags`).
+    """
+
+    def test_no_publish_target_library_leaves_referenced_list_unchanged(self) -> None:
+        """A packager with no publish_target_library_name behaves identically to before."""
+        packager = WorkflowPackager("test_workflow")
+        workflow = _make_workflow_mock(["lib-a"])
+
+        result = packager._node_libraries_for_packaging(workflow)
+
+        assert result == workflow.metadata.node_libraries_referenced
+
+    def test_already_referenced_target_library_is_not_duplicated(self) -> None:
+        """The target's library already owns a node in the graph: nothing to add."""
+        packager = WorkflowPackager("test_workflow", publish_target_library_name="lib-a")
+        workflow = _make_workflow_mock(["lib-a"])
+
+        result = packager._node_libraries_for_packaging(workflow)
+
+        assert result == workflow.metadata.node_libraries_referenced
+        assert [ref for ref in result if ref.library_name == "lib-a"] == [
+            LibraryNameAndVersion(library_name="lib-a", library_version="1.0.0")
+        ]
+
+    def test_unreferenced_target_library_is_appended(self) -> None:
+        """The exact gap this exists for: the target's library owns no node in the graph yet."""
+        packager = WorkflowPackager("test_workflow", publish_target_library_name="Test Publish Hooks Library")
+        workflow = _make_workflow_mock(["lib-a"])
+        target_library = _make_library_data_mock()
+        target_library.get_library_data.return_value.metadata.library_version = "0.1.0"
+
+        with patch(
+            "griptape_nodes.retained_mode.publishing.workflow_packager.LibraryRegistry.get_library",
+            return_value=target_library,
+        ):
+            result = packager._node_libraries_for_packaging(workflow)
+
+        assert LibraryNameAndVersion(library_name="Test Publish Hooks Library", library_version="0.1.0") in result
+        assert len(result) == len(workflow.metadata.node_libraries_referenced) + 1
+
+    def test_unreferenced_target_library_with_no_metadata_falls_back_to_zero_version(self) -> None:
+        packager = WorkflowPackager("test_workflow", publish_target_library_name="Test Publish Hooks Library")
+        workflow = _make_workflow_mock([])
+        target_library = MagicMock()
+        target_library.get_library_data.return_value.metadata = None
+
+        with patch(
+            "griptape_nodes.retained_mode.publishing.workflow_packager.LibraryRegistry.get_library",
+            return_value=target_library,
+        ):
+            result = packager._node_libraries_for_packaging(workflow)
+
+        assert LibraryNameAndVersion(library_name="Test Publish Hooks Library", library_version="0.0.0") in result
 
 
 class TestCollectDependencies:
@@ -1306,6 +1370,91 @@ class TestWriteDownloadModelsScript:
         mock_handle.assert_not_called()
 
 
+def _read_and_write_file_via_real_fs(request: MagicMock) -> MagicMock:
+    """Handle a ReadFileRequest or WriteFileRequest by actually touching the filesystem."""
+    if isinstance(request, ReadFileRequest):
+        content = Path(request.file_path).read_text(encoding="utf-8")
+        return MagicMock(spec=ReadFileResultSuccess, content=content)
+    path = Path(request.file_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(request.content, encoding="utf-8")
+    return MagicMock(spec=WriteFileResultSuccess)
+
+
+class TestWriteTemplatedFile:
+    """write_templated_file substitutes caller-chosen placeholder tokens into a caller-owned template."""
+
+    def test_writes_substituted_content_under_the_template_name(self, tmp_path: Path) -> None:
+        """The output lands at destination / template_path.name with replacements applied."""
+        packager = WorkflowPackager("test_workflow")
+        template_path = tmp_path / "source" / "my_template.py"
+        template_path.parent.mkdir(parents=True)
+        template_path.write_text("GREETING = 'REPLACE_GREETING'\n", encoding="utf-8")
+        destination = tmp_path / "bundle"
+        destination.mkdir()
+
+        with patch(
+            "griptape_nodes.retained_mode.publishing.workflow_packager.GriptapeNodes.handle_request",
+            side_effect=_read_and_write_file_via_real_fs,
+        ):
+            packager.write_templated_file(template_path, destination, {"REPLACE_GREETING": "hello"})
+
+        written = destination / "my_template.py"
+        assert written.read_text(encoding="utf-8") == "GREETING = 'hello'\n"
+
+    def test_applies_every_replacement(self, tmp_path: Path) -> None:
+        """Multiple placeholder tokens are all substituted, not just the first."""
+        packager = WorkflowPackager("test_workflow")
+        template_path = tmp_path / "source" / "my_template.py"
+        template_path.parent.mkdir(parents=True)
+        template_path.write_text("A = 'TOKEN_A'\nB = 'TOKEN_B'\n", encoding="utf-8")
+        destination = tmp_path / "bundle"
+        destination.mkdir()
+
+        with patch(
+            "griptape_nodes.retained_mode.publishing.workflow_packager.GriptapeNodes.handle_request",
+            side_effect=_read_and_write_file_via_real_fs,
+        ):
+            packager.write_templated_file(template_path, destination, {"TOKEN_A": "1", "TOKEN_B": "2"})
+
+        written = destination / "my_template.py"
+        assert written.read_text(encoding="utf-8") == "A = '1'\nB = '2'\n"
+
+    def test_raises_when_the_template_cannot_be_read(self, tmp_path: Path) -> None:
+        """A missing or unreadable template fails the publish instead of writing a stray file."""
+        packager = WorkflowPackager("test_workflow")
+
+        with (
+            patch(
+                "griptape_nodes.retained_mode.publishing.workflow_packager.GriptapeNodes.handle_request",
+                return_value=MagicMock(),
+            ),
+            pytest.raises(TypeError),
+        ):
+            packager.write_templated_file(tmp_path / "missing.py", tmp_path, {})
+
+    def test_raises_when_the_write_fails(self, tmp_path: Path) -> None:
+        """A failed write raises instead of leaving the publish believing it succeeded."""
+        packager = WorkflowPackager("test_workflow")
+        template_path = tmp_path / "source" / "my_template.py"
+        template_path.parent.mkdir(parents=True)
+        template_path.write_text("content", encoding="utf-8")
+
+        def read_then_fail_write(request: MagicMock) -> MagicMock:
+            if isinstance(request, ReadFileRequest):
+                return _read_and_write_file_via_real_fs(request)
+            return MagicMock()
+
+        with (
+            patch(
+                "griptape_nodes.retained_mode.publishing.workflow_packager.GriptapeNodes.handle_request",
+                side_effect=read_then_fail_write,
+            ),
+            pytest.raises(TypeError),
+        ):
+            packager.write_templated_file(template_path, tmp_path / "bundle", {})
+
+
 class TestStagedPublish:
     """staged_publish makes a re-publish a clean rewrite, and a failed publish a no-op."""
 
@@ -1608,12 +1757,32 @@ class TestWriteConfig:
         whatever `str()` gives it -- backslash-separated on Windows, which the engine reading
         the bundle cannot resolve.
         """
-        WorkflowPackager.write_config(tmp_path, ["libraries/my_library/griptape_nodes_library.json"])
+        WorkflowPackager("test_workflow").write_config(tmp_path, ["libraries/my_library/griptape_nodes_library.json"])
 
         written = json.loads((tmp_path / "griptape_nodes_config.json").read_text(encoding="utf-8"))
         registered = written["app_events"]["on_app_initialization_complete"]["libraries_to_register"]
 
         assert registered == ["libraries/my_library/griptape_nodes_library.json"]
+
+    @pytest.mark.usefixtures("handle_request_writing_to_disk")
+    def test_publish_target_library_name_is_written_when_set(self, tmp_path: Path) -> None:
+        """A standalone run of the bundle reads its own publish target back out of this file."""
+        packager = WorkflowPackager("test_workflow", publish_target_library_name="My Library")
+
+        packager.write_config(tmp_path, [])
+
+        written = json.loads((tmp_path / "griptape_nodes_config.json").read_text(encoding="utf-8"))
+        assert written["publish_target_library_name"] == "My Library"
+
+    @pytest.mark.usefixtures("handle_request_writing_to_disk")
+    def test_publish_target_library_name_is_absent_when_not_set(self, tmp_path: Path) -> None:
+        """Packaging that isn't for a specific publish target writes no such key at all."""
+        packager = WorkflowPackager("test_workflow")
+
+        packager.write_config(tmp_path, [])
+
+        written = json.loads((tmp_path / "griptape_nodes_config.json").read_text(encoding="utf-8"))
+        assert "publish_target_library_name" not in written
 
 
 class TestFindReservedCollision:
@@ -2048,6 +2217,69 @@ class TestPackageToFolder:
         result = packager.package_to_folder(tmp_path / "bundle", root_workflow)
 
         assert result.library_paths == (Path("libraries/my_library/griptape_nodes_library.json"),)
+
+
+class TestPackageToZip:
+    """package_to_zip builds the same bundle contents as package_to_folder, zipped to one file.
+
+    Reuses `TestPackageToFolder`'s fixtures via composition rather than inheritance, so this
+    class runs only the zip-specific assertions and not every `package_to_folder` collision test
+    under a misleading name.
+    """
+
+    packager = TestPackageToFolder.packager
+    root_workflow = TestPackageToFolder.root_workflow
+    workspace = TestPackageToFolder.workspace
+    stubbed_copy_file = TestPackageToFolder.stubbed_copy_file
+    stubbed_copy_libraries = TestPackageToFolder.stubbed_copy_libraries
+    package_to_folder_stubs = TestPackageToFolder.package_to_folder_stubs
+
+    def test_returns_the_same_bundle_contents_as_package_to_folder(
+        self, tmp_path: Path, packager: WorkflowPackager, root_workflow: Workflow
+    ) -> None:
+        """The report describes the zipped bundle, not the discarded temp folder."""
+        result = packager.package_to_zip(tmp_path / "bundle.zip", root_workflow)
+
+        assert result.entrypoint_workflow_path == Path("root.py")
+        assert not result.entrypoint_workflow_path.is_absolute()
+
+    def test_writes_a_zip_file_containing_the_entrypoint_workflow(
+        self, tmp_path: Path, packager: WorkflowPackager, root_workflow: Workflow
+    ) -> None:
+        """Unzipping the archive finds the workflow at the path package_to_folder reported."""
+        destination_zip = tmp_path / "bundle.zip"
+
+        result = packager.package_to_zip(destination_zip, root_workflow)
+
+        assert destination_zip.exists()
+        extract_dir = tmp_path / "extracted"
+        shutil.unpack_archive(destination_zip, extract_dir, format="zip")
+        assert (extract_dir / result.entrypoint_workflow_path).read_text() == "# the root workflow"
+
+    def test_reports_copied_library_paths(
+        self,
+        tmp_path: Path,
+        packager: WorkflowPackager,
+        root_workflow: Workflow,
+        stubbed_copy_libraries: Mock,
+    ) -> None:
+        """The library paths returned by copy_libraries are included in the report, same as package_to_folder."""
+        stubbed_copy_libraries.return_value = ["libraries/my_library/griptape_nodes_library.json"]
+
+        result = packager.package_to_zip(tmp_path / "bundle.zip", root_workflow)
+
+        assert result.library_paths == (Path("libraries/my_library/griptape_nodes_library.json"),)
+
+    def test_entrypoint_basename_matching_additional_reserved_path_raises(
+        self, tmp_path: Path, packager: WorkflowPackager, stubbed_copy_file: Mock
+    ) -> None:
+        """Reserved-path collisions raise before anything is zipped, same as package_to_folder."""
+        workflow = _make_packageable_workflow("root", "companion.py")
+
+        with pytest.raises(TypeError, match=re.escape("collides with 'companion.py'")):
+            packager.package_to_zip(tmp_path / "bundle.zip", workflow, additional_reserved_paths=[Path("companion.py")])
+
+        stubbed_copy_file.assert_not_called()
 
 
 class TestPackagedBundle:
