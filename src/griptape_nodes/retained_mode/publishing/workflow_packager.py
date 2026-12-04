@@ -429,9 +429,14 @@ class WorkflowPackager:
 
     # -- Config writing --
 
-    @staticmethod
-    def write_config(destination: Path, library_paths: list[str]) -> None:
-        """Write griptape_nodes_config.json to the destination."""
+    def write_config(self, destination: Path, library_paths: list[str]) -> None:
+        """Write griptape_nodes_config.json to the destination.
+
+        `publish_target_library_name` is written at the top level when this packaging is for a
+        specific publish target (see `__init__`), so a standalone run of the resulting artifact can
+        read its own publish target back out of its bundle instead of a publisher having to bake it
+        into the entry-point script by hand.
+        """
         config: dict[str, Any] = {
             "workspace_directory": ".",
             "enable_workspace_file_watching": False,
@@ -442,6 +447,8 @@ class WorkflowPackager:
                 }
             },
         }
+        if self._publish_target_library_name is not None:
+            config["publish_target_library_name"] = self._publish_target_library_name
         config_path = destination / "griptape_nodes_config.json"
         result = GriptapeNodes.handle_request(
             WriteFileRequest(file_path=str(config_path), content=json.dumps(config, indent=4), encoding="utf-8")
