@@ -203,9 +203,10 @@ class _WrittenFile(NamedTuple):
 def _provenance_failure(file_path: Path, reason: str, *, outcome: str) -> WriteFileResultFailure:
     """Fail a save whose provenance record could not be planned or written, and log it at ERROR.
 
-    `outcome` says what happened to the file on disk. The result's details reach whoever asked for
-    the save; the log line is written here too, because a caller can lower the level its failure
-    results are logged at.
+    `outcome` says what happened to the file on disk. The ERROR line is logged once, right here,
+    so a caller that lowers `failure_log_level` still gets the loud warning; the result's own
+    details are carried at DEBUG so the generic post-dispatch logging doesn't log the same line a
+    second time at ERROR.
     """
     msg = (
         f"Attempted to save '{file_path}'. Failed because provenance recording is on for this file and "
@@ -213,7 +214,10 @@ def _provenance_failure(file_path: Path, reason: str, *, outcome: str) -> WriteF
         f"Record failure: {reason}"
     )
     logger.error(msg)
-    return WriteFileResultFailure(failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED, result_details=msg)
+    return WriteFileResultFailure(
+        failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED,
+        result_details=ResultDetails(message=msg, level=logging.DEBUG),
+    )
 
 
 @dataclass

@@ -342,6 +342,24 @@ class TestRecordFailure:
         ]
         assert any(str(file_path) in line and reason in line for line in logged), logged
 
+    def test_a_record_failure_logs_its_error_line_once(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A caller that leaves `failure_log_level` alone still gets exactly one ERROR line.
+
+        The result's own `result_details` carries the same message; if it logged at ERROR too, the
+        line would appear twice for every record failure with no caller around to demote it.
+        """
+        hook.capture_error = "record store unavailable"
+        with caplog.at_level(logging.ERROR, logger="griptape_nodes"):
+            result = _write(engine, tmp_path / "hero.txt", provenance=_provenance())
+
+        assert isinstance(result, WriteFileResultFailure)
+        logged = [
+            r.getMessage() for r in caplog.records if r.levelno == logging.ERROR and "not saved" in r.getMessage()
+        ]
+        assert len(logged) == 1, logged
+
     @pytest.mark.parametrize("policy", [ExistingFilePolicy.FAIL, ExistingFilePolicy.CREATE_NEW])
     def test_a_failed_record_rolls_back_an_exclusive_create(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook, policy: ExistingFilePolicy
