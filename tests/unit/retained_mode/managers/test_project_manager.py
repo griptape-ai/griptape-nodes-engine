@@ -11765,6 +11765,19 @@ class TestEnsureProjectLoaded:
 
         assert await engine.project_manager.ensure_project_loaded("proj-child") is True
 
+    @pytest.mark.asyncio
+    async def test_a_boot_index_another_loader_built_survives_adoption(self, engine: Engine, tmp_path: Path) -> None:
+        """An adoption during a loader's run leaves that loader's index for it to use and clear."""
+        _write_project_with_id(tmp_path / "a" / "griptape-nodes-project.yml", project_id="proj-a")
+        engine.config_manager.set_config_value(PROJECTS_TO_REGISTER_KEY, [str(tmp_path / "a")])
+        pm = engine.project_manager
+        await pm._build_boot_id_index()
+        loaders_index = pm._boot_id_to_file_path
+
+        assert await pm.ensure_project_loaded("proj-a") is True
+        assert pm._boot_id_index_built is True
+        assert pm._boot_id_to_file_path is loaders_index
+
 
 class TestRegisteredDirectoryParentAtBoot:
     """Boot resolves an id-based parent that only a registered directory holds."""
