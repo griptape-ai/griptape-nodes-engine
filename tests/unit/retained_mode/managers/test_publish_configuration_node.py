@@ -68,6 +68,13 @@ class _Start(StartNode):
         pass
 
 
+class _OtherStart(StartNode):
+    """A different target's Start node type, to prove the legacy fallback reads only the matching one."""
+
+    def process(self) -> None:
+        pass
+
+
 class _End(EndNode):
     pass
 
@@ -143,6 +150,7 @@ def workflow(engine: Engine, tmp_path: Path) -> Iterator[WorkflowRuntime]:
     )
     for node_class, display_name in (
         (_Start, "Start"),
+        (_OtherStart, "Other Start"),
         (_End, "End"),
         (_Consumer, "Consumer"),
         (_TargetConfiguration, "Target Configuration"),
@@ -228,7 +236,11 @@ def _configuration_nodes(engine: Engine, workflow: WorkflowRuntime) -> list[Conf
 
 
 def _publisher(
-    handler: Any, get_publish_options: Any = None, *, configuration_node_type: str | None = "_TargetConfiguration"
+    handler: Any,
+    get_publish_options: Any = None,
+    *,
+    configuration_node_type: str | None = "_TargetConfiguration",
+    configuration_node_library_name: str | None = _LIBRARY_NAME,
 ) -> RegisteredEventHandler:
     return RegisteredEventHandler(
         handler=handler,
@@ -240,7 +252,7 @@ def _publisher(
             end_flow_node_library_name=_LIBRARY_NAME,
             get_publish_options=get_publish_options,
             configuration_node_type=configuration_node_type,
-            configuration_node_library_name=_LIBRARY_NAME,
+            configuration_node_library_name=configuration_node_library_name,
         ),
     )
 
@@ -358,6 +370,28 @@ class TestPublishingRemembersTheTargetsSettings:
         assert publisher.received == [{"setting": "legacy"}]
         assert _configuration_nodes(engine, workflow)[0].get_parameter_value("setting") == "migrated"
 
+    def test_legacy_metadata_from_a_different_targets_start_node_is_not_used(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        """Two targets' Start nodes each kept their own `publish_config`.
+
+        Only the one matching this target's `start_flow_node_type` may be read, never the other's.
+        """
+        engine.node_manager.get_node_by_name_in(workflow, "Start").metadata["publish_config"] = {
+            "setting": "this target's"
+        }
+        _create(engine, workflow, "_OtherStart", "Other Start")
+        engine.node_manager.get_node_by_name_in(workflow, "Other Start").metadata["publish_config"] = {
+            "setting": "the other target's"
+        }
+        publisher = _Publisher({"setting": "migrated"})
+        saves = _Saves(engine)
+
+        result = _publish(engine, workflow, _publisher(publisher), saves)
+
+        assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
+        assert publisher.received == [{"setting": "this target's"}]
+
     def test_the_next_publish_is_handed_the_remembered_values_and_reuses_the_node(
         self, engine: Engine, workflow: WorkflowRuntime
     ) -> None:
@@ -383,6 +417,29 @@ class TestPublishingRemembersTheTargetsSettings:
         _publish(engine, workflow, _publisher(publisher), saves)
 
         assert _configuration_nodes(engine, workflow)[0].get_parameter_value("setting") == "first"
+
+    def test_a_target_with_no_declared_library_name_still_reuses_its_node(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        """A target with no `configuration_node_library_name` still reuses its node.
+
+        It resolves to the one library that provides `configuration_node_type`
+        (`_TargetConfiguration` is unique in this test's registry), instead of comparing against the
+        literal `None` the created node's real `metadata["library"]` never equals -- which would add
+        a new node on every publish.
+        """
+        publisher = _Publisher({"setting": "first"}, {"setting": "second"})
+        saves = _Saves(engine)
+        target_with_no_library_name = _publisher(publisher, configuration_node_library_name=None)
+
+        _publish(engine, workflow, target_with_no_library_name, saves)
+        result = _publish(engine, workflow, target_with_no_library_name, saves)
+
+        assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
+        assert publisher.received == [None, {"setting": "first"}]
+        nodes = _configuration_nodes(engine, workflow)
+        assert [node.name for node in nodes] == ["Target Configuration"]
+        assert nodes[0].get_parameter_value("setting") == "second"
 
     def test_a_target_without_a_configuration_node_type_gets_none(
         self, engine: Engine, workflow: WorkflowRuntime
