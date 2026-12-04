@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Buffer
+from dataclasses import dataclass
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple, cast
 
 import OpenImageIO as oiio
+from PIL import Image, ImageCms, features
+from PIL.ExifTags import Base
 
 from griptape_nodes.drivers.image_metadata.png_chunks import read_png_text, rewrite_png_text_bytes
 from griptape_nodes.files.path_utils import canonicalize_for_io
@@ -29,6 +34,23 @@ GRAYSCALE_ALPHA_CHANNELS = 2
 GRAYSCALE_ALPHA_CHANNEL_NAMES = ("Y", "A")
 RGB_CHANNEL_NAMES = ("R", "G", "B")
 RGBA_CHANNEL_NAMES = (*RGB_CHANNEL_NAMES, "A")
+
+_WEBP_EXTENDED_HEADER_SIZE = 30
+_WEBP_ANIMATION_FLAG = 0x02
+_WEBP_EXTENDED_CHUNK_SIZE = 10
+
+
+class _WebPCanvas(NamedTuple):
+    width: int
+    height: int
+
+
+@dataclass(frozen=True)
+class PreparedPreviewColour:
+    """Preview pixels with an optional compatible PNG colour profile."""
+
+    image: oiio.ImageBuf
+    output_profile: bytes | None = None
 
 
 class OpenImageIOPreview:
@@ -77,27 +99,107 @@ class OpenImageIOPreview:
 
     def _read_image(self, source: Path, *, max_source_pixels: int) -> oiio.ImageBuf:
         """Decode the private source file eagerly before rendering."""
+        animated_canvas = self._animated_webp_canvas(source)
+        if animated_canvas is not None:
+            self._check_source_pixel_limit(
+                animated_canvas.width, animated_canvas.height, depth=1, max_source_pixels=max_source_pixels
+            )
+            return self._read_webp_first_frame(source, animated_canvas)
+
         config = oiio.ImageSpec()
         # Prevent OIIO from premultiplying the alpha so we write back what we read.
         config.attribute("oiio:UnassociatedAlpha", 1)
 
         image = oiio.ImageBuf(str(source), 0, 0, config)
         spec = image.spec()
-        source_pixels = spec.width * spec.height * max(1, spec.depth)
-        if source_pixels > max_source_pixels:
-            msg = (
-                f"Attempted to create a preview for '{self.source_file_location}'. Failed due to the image "
-                f"dimensions {spec.width} x {spec.height} containing {source_pixels:,} pixels, exceeding "
-                f"max_thumbnail_source_pixels={max_source_pixels:,}. Increase this setting only if your "
-                "machine has enough memory."
-            )
-            raise OSError(msg)
+        self._check_source_pixel_limit(spec.width, spec.height, depth=spec.depth, max_source_pixels=max_source_pixels)
         if not image.read(force=True):
             reason = image.geterror()
             msg = f"Attempted to load image '{self.source_file_location}'. Failed due to {reason}."
             raise OSError(msg)
 
+        self._normalize_decoded_alpha(image)
         return image
+
+    def _check_source_pixel_limit(self, width: int, height: int, *, depth: int, max_source_pixels: int) -> None:
+        source_pixels = width * height * max(1, depth)
+        if source_pixels > max_source_pixels:
+            msg = (
+                f"Attempted to create a preview for '{self.source_file_location}'. Failed due to the image "
+                f"dimensions {width} x {height} containing {source_pixels:,} pixels, exceeding "
+                f"max_thumbnail_source_pixels={max_source_pixels:,}. Increase this setting only if your "
+                "machine has enough memory."
+            )
+            raise OSError(msg)
+
+    def _read_webp_first_frame(self, source: Path, canvas: _WebPCanvas) -> oiio.ImageBuf:
+        """Decode the composited first frame; OpenImageIO 3.2.2 leaves pixels outside its rectangle uninitialised."""
+        try:
+            frame = Image.open(source, formats=["WEBP"])
+        except (OSError, Image.DecompressionBombError) as error:
+            msg = f"Attempted to load image '{self.source_file_location}'. Failed due to {error}."
+            raise OSError(msg) from error
+
+        with frame:
+            if frame.size != canvas:
+                msg = f"Attempted to load image '{self.source_file_location}'. Failed due to inconsistent WebP canvas dimensions."
+                raise OSError(msg)
+            orientation = frame.getexif().get(Base.Orientation, 1)
+            profile = frame.info.get("icc_profile")
+            channels = len(frame.getbands())
+            try:
+                pixels = frame.tobytes()
+            except (OSError, EOFError) as error:
+                msg = f"Attempted to load image '{self.source_file_location}'. Failed due to {error}."
+                raise OSError(msg) from error
+
+        pixel_buffer = memoryview(pixels).cast("B", (canvas.height, canvas.width, channels))
+        image = self._checked(oiio.ImageBuf(pixel_buffer), "decode")
+        spec = image.specmod()
+        spec.attribute("oiio:ColorSpace", SRGB_COLOUR_SPACE)
+        spec.attribute("Orientation", orientation)
+        if spec.alpha_channel >= 0:
+            spec.attribute("oiio:UnassociatedAlpha", 1)
+        if profile:
+            spec.attribute("ICCProfile", oiio.TypeDesc(f"uint8[{len(profile)}]"), profile)
+        return image
+
+    def _animated_webp_canvas(self, source: Path) -> _WebPCanvas | None:
+        """Identify animated WebP and parse its VP8X canvas before a decoder can allocate it."""
+        with source.open("rb") as stream:
+            header = stream.read(_WEBP_EXTENDED_HEADER_SIZE)
+        if header[:4] != b"RIFF" or header[8:16] != b"WEBPVP8X":
+            return None
+        if not header[20:21] or not header[20] & _WEBP_ANIMATION_FLAG:
+            return None
+        chunk_size = int.from_bytes(header[16:20], "little")
+        if len(header) != _WEBP_EXTENDED_HEADER_SIZE or chunk_size != _WEBP_EXTENDED_CHUNK_SIZE:
+            msg = f"Attempted to load image '{self.source_file_location}'. Failed due to an invalid WebP canvas header."
+            raise OSError(msg)
+        # VP8X stores canvas dimensions as 24-bit little-endian values minus one.
+        width = int.from_bytes(header[24:27], "little") + 1
+        height = int.from_bytes(header[27:30], "little") + 1
+        return _WebPCanvas(width, height)
+
+    def _normalize_decoded_alpha(self, image: oiio.ImageBuf) -> None:
+        """Correct reader-specific alpha metadata before filtering and export."""
+        spec = image.specmod()
+        source_format = image.nativespec().get_string_attribute("oiio:SourceFileFormat")
+        if not -1 <= spec.alpha_channel < spec.nchannels:
+            spec.alpha_channel = -1
+            if source_format == "gif" and spec.channelnames.count("A") == 1:
+                # The palette reader can report an out-of-range alpha index for straight RGBA.
+                spec.alpha_channel = spec.channelnames.index("A")
+                spec.attribute("oiio:UnassociatedAlpha", 1)
+
+        if spec.alpha_channel < 0 or spec.get_int_attribute("oiio:UnassociatedAlpha", -1) != -1:
+            return
+        if source_format in {"bmp", "ico"}:
+            # The bitmap readers copy straight samples without tagging their association.
+            spec.attribute("oiio:UnassociatedAlpha", 1)
+        elif source_format == "dds" and spec.get_string_attribute("compression") in {"DXT2", "DXT4"}:
+            # The DDS reader already divides the colour in these layouts by alpha.
+            spec.attribute("oiio:UnassociatedAlpha", 1)
 
     def _output_pixel_format(self, image: oiio.ImageBuf) -> oiio.BASETYPE:
         if self.preview_format == "png" and image.nativespec().format == oiio.UINT16:
@@ -145,13 +247,20 @@ class OpenImageIOPreview:
         top = max(spec.y, display.ybegin)
         right = min(spec.x + spec.width, display.xend)
         bottom = min(spec.y + spec.height, display.yend)
+        if left >= right or top >= bottom:
+            # Build the fitted blank frame without letting Lanczos sample outside the display window.
+            blank_spec = oiio.ImageSpec(spec)
+            fitted = oiio.ROI(0, width, 0, height, 0, 1, 0, spec.nchannels)
+            blank_spec.roi = fitted
+            blank_spec.roi_full = fitted
+            return self._checked(oiio.ImageBuf(blank_spec, zero=True), "frame")
         has_overscan = (
             spec.x < display.xbegin
             or spec.y < display.ybegin
             or spec.x + spec.width > display.xend
             or spec.y + spec.height > display.yend
         )
-        if has_overscan and left < right and top < bottom:
+        if has_overscan:
             image = self._checked(
                 oiio.ImageBufAlgo.crop(image, oiio.ROI(left, right, top, bottom, 0, 1, 0, spec.nchannels)),
                 "frame",
@@ -193,6 +302,51 @@ class OpenImageIOPreview:
         if spec.alpha_channel < 0 or spec.get_int_attribute("oiio:UnassociatedAlpha", 0) == 1:
             return image
         return self._checked(oiio.ImageBufAlgo.unpremult(image), "unpremultiply")
+
+    def _prepare_profiled_colour(self, image: oiio.ImageBuf) -> PreparedPreviewColour | None:
+        spec = image.spec()
+        raw_profile = spec.getattribute("ICCProfile")
+        if not isinstance(raw_profile, Buffer):
+            return None
+
+        profile = bytes(raw_profile)
+        colour_channels = self._colour_channel_indices(spec)
+        try:
+            transform = self._build_icc_transform(profile, colour_channel_count=len(colour_channels))
+            if self.preview_format != "png":
+                return PreparedPreviewColour(self._convert_icc_to_srgb(image, transform, colour_channels))
+        except ImageCms.PyCMSError as error:
+            logger.warning("Could not use the ICC profile for preview of '%s': %s", self.source_file_location, error)
+            image.specmod().erase_attribute("ICCProfile")
+            return None
+
+        return PreparedPreviewColour(image, output_profile=profile)
+
+    def _convert_icc_to_srgb(
+        self, image: oiio.ImageBuf, transform: ImageCms.ImageCmsTransform, colour_channels: tuple[int, ...]
+    ) -> oiio.ImageBuf:
+        spec = image.spec()
+        names = ("Y",) if transform.input_mode == "L" else RGB_CHANNEL_NAMES
+        colour = self._checked(oiio.ImageBufAlgo.channels(image, colour_channels, names), "select colour channels for")
+        pixels = memoryview(cast("Buffer", colour.get_pixels(oiio.UINT8)))
+        with Image.frombytes(transform.input_mode, (spec.width, spec.height), pixels.tobytes()) as source:
+            converted = ImageCms.applyTransform(source, transform)
+        if converted is None:
+            msg = "the colour profile transform returned no pixels"
+            raise ImageCms.PyCMSError(msg)
+        with converted:
+            rgb_pixels = memoryview(converted.tobytes()).cast("B", (spec.height, spec.width, len(RGB_CHANNEL_NAMES)))
+        rgb = self._checked(oiio.ImageBuf(rgb_pixels), "prepare profile-converted pixels for")
+        if spec.alpha_channel >= 0:
+            alpha = self._checked(oiio.ImageBufAlgo.channels(image, (spec.alpha_channel,), ("A",)), "select alpha for")
+            rgba = self._checked(oiio.ImageBufAlgo.channel_append(rgb, alpha), "restore alpha for")
+        else:
+            rgba = rgb
+        output_spec = rgba.specmod()
+        if spec.alpha_channel >= 0:
+            output_spec.attribute("oiio:UnassociatedAlpha", 1)
+        output_spec.attribute("oiio:ColorSpace", SRGB_COLOUR_SPACE)
+        return rgba
 
     def _convert_to_srgb(self, image: oiio.ImageBuf, *, source_space: str | None) -> oiio.ImageBuf:
         """Convert scene-referred pixels to sRGB, which is what the 8-bit preview formats hold.
@@ -244,6 +398,34 @@ class OpenImageIOPreview:
             msg = f"Attempted to {action} '{self.source_file_location}' for its preview. Failed due to {image.geterror()}."
             raise OSError(msg)
         return image
+
+    @staticmethod
+    def _colour_channel_indices(spec: oiio.ImageSpec) -> tuple[int, ...]:
+        return tuple(index for index in range(spec.nchannels) if index not in {spec.alpha_channel, spec.z_channel})
+
+    @staticmethod
+    def _build_icc_transform(profile: bytes, *, colour_channel_count: int) -> ImageCms.ImageCmsTransform:
+        if not features.check_module("littlecms2"):
+            msg = "the colour profile converter is unavailable"
+            raise ImageCms.PyCMSError(msg)
+        # The ICC header identifies the pixel colour model at bytes 16 through 19.
+        colour_model = profile[16:20]
+        if colour_model == b"GRAY" and colour_channel_count == 1:
+            mode = "L"
+        elif colour_model == b"RGB " and colour_channel_count == len(RGB_CHANNEL_NAMES):
+            mode = "RGB"
+        else:
+            msg = "the profile's colour model does not match the decoded channels"
+            raise ImageCms.PyCMSError(msg)
+        return ImageCms.buildTransform(BytesIO(profile), ImageCms.createProfile("sRGB"), mode, "RGB")
+
+    @staticmethod
+    def _tag_png_profile(image: oiio.ImageBuf, profile: bytes) -> None:
+        spec = image.specmod()
+        # The ICC profile supplies the colour space and transfer curve.
+        spec.erase_attribute("oiio:Gamma")
+        spec.attribute("oiio:ColorSpace", "ICC")
+        spec.attribute("ICCProfile", oiio.TypeDesc(f"uint8[{len(profile)}]"), profile)
 
     @staticmethod
     def _source_colour_space(image: oiio.ImageBuf) -> str | None:

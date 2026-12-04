@@ -15,6 +15,9 @@ from pydantic import ValidationError
 from pytest_mock import MockerFixture
 
 from griptape_nodes.retained_mode.engine import Engine
+from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_rounded_preview_generator import (
+    OpenImageIORoundedPreviewGenerator,
+)
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
     OpenImageIOThumbnailGenerator as ThumbnailGenerator,
 )
@@ -66,8 +69,19 @@ async def test_source_at_or_below_limit_decodes(engine: Engine, tmp_path: Path, 
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("generator_class", "render_method"),
+    [
+        pytest.param(ThumbnailGenerator, "_render_thumbnail", id="thumbnail"),
+        pytest.param(OpenImageIORoundedPreviewGenerator, "_render_rounded_preview", id="rounded"),
+    ],
+)
 async def test_oversized_source_is_refused_before_decode_and_cleans_temp(
-    engine: Engine, tmp_path: Path, mocker: MockerFixture
+    engine: Engine,
+    tmp_path: Path,
+    mocker: MockerFixture,
+    generator_class: type[ThumbnailGenerator] | type[OpenImageIORoundedPreviewGenerator],
+    render_method: str,
 ) -> None:
     """Header rejection prevents eager pixel reads, keeps the preview and removes scratch."""
     # Given a 32-pixel source and a smaller source budget.
@@ -77,9 +91,9 @@ async def test_oversized_source_is_refused_before_decode_and_cleans_temp(
     destination.write_bytes(b"previous")
     engine.config_manager.set_config_value(SETTING, 31)
     eager_read = mocker.spy(oiio.ImageBuf, "read")
-    generator = ThumbnailGenerator(str(source), "png", str(tmp_path), destination.name, {}, engine=engine)
+    generator = generator_class(str(source), "png", str(tmp_path), destination.name, {}, engine=engine)
     decode = mocker.spy(generator, "_read_image")
-    render = mocker.spy(generator, "_render_thumbnail")
+    render = mocker.spy(generator, render_method)
 
     # When the header exceeds the budget, no pixel decoding or rendering occurs.
     with pytest.raises(OSError, match=SETTING) as failure:

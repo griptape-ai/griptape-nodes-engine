@@ -32,6 +32,9 @@ from griptape_nodes.retained_mode.events.project_events import (
 try:
     import OpenImageIO as oiio
 
+    from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_rounded_preview_generator import (
+        OpenImageIORoundedPreviewGenerator,
+    )
     from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
         OpenImageIOThumbnailGenerator,
     )
@@ -57,10 +60,11 @@ def project_temp(engine: Engine, tmp_path: Path) -> Iterator[Path]:
         directory.path_macro = original
 
 
-def _generator(engine: Engine, source: Path, destination: Path) -> OpenImageIOThumbnailGenerator:
-    return OpenImageIOThumbnailGenerator(
-        str(source), "png", str(destination.parent), destination.name, {}, engine=engine
-    )
+def _generator(
+    engine: Engine, source: Path, destination: Path, *, rounded: bool = False
+) -> OpenImageIOThumbnailGenerator | OpenImageIORoundedPreviewGenerator:
+    generator_class = OpenImageIORoundedPreviewGenerator if rounded else OpenImageIOThumbnailGenerator
+    return generator_class(str(source), "png", str(destination.parent), destination.name, {}, engine=engine)
 
 
 @pytest.mark.asyncio
@@ -148,6 +152,7 @@ async def test_temp_resolution_failure_does_not_encode_or_replace_preview(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("failure_stage", ["encode", "read-back"])
+@pytest.mark.parametrize("rounded", [False, True], ids=["thumbnail", "rounded"])
 async def test_failed_temp_operation_cleans_private_directory(  # noqa: PLR0913, PLR0917 - Independent fixtures and failure stages.
     engine: Engine,
     tmp_path: Path,
@@ -155,12 +160,14 @@ async def test_failed_temp_operation_cleans_private_directory(  # noqa: PLR0913,
     image_source: Callable[[str, str], Path],
     mocker: MockerFixture,
     failure_stage: str,
+    *,
+    rounded: bool,
 ) -> None:
     """Encoding and read-back failures remove only their private scratch directory."""
     source = image_source("small_square", "png8")
     destination = tmp_path / "preview.png"
     destination.write_bytes(b"previous")
-    generator = _generator(engine, source, destination)
+    generator = _generator(engine, source, destination, rounded=rounded)
     staged: list[Path] = []
 
     def render(_image: object, path: Path) -> None:
@@ -171,7 +178,8 @@ async def test_failed_temp_operation_cleans_private_directory(  # noqa: PLR0913,
             raise OSError(message)
         path.unlink()
 
-    mocker.patch.object(generator, "_render_thumbnail", side_effect=render)
+    render_method = "_render_rounded_preview" if rounded else "_render_thumbnail"
+    mocker.patch.object(generator, render_method, side_effect=render)
 
     with pytest.raises(OSError, match=r".+") as failure:
         await generator.attempt_generate_preview()
@@ -189,23 +197,29 @@ async def test_failed_temp_operation_cleans_private_directory(  # noqa: PLR0913,
 
 
 @pytest.mark.asyncio
-async def test_cancellation_waits_for_encoding_before_cleaning_temp(
+@pytest.mark.parametrize("rounded", [False, True], ids=["thumbnail", "rounded"])
+async def test_cancellation_waits_for_encoding_before_cleaning_temp(  # noqa: PLR0913 - Fixtures and backend axis.
     engine: Engine,
     tmp_path: Path,
     project_temp: Path,
     image_source: Callable[[str, str], Path],
     mocker: MockerFixture,
+    *,
+    rounded: bool,
 ) -> None:
     """Verify scratch ownership and lifetime across the public generator."""
     # Given an encoder still using its scratch file on a worker thread.
     source = image_source("small_square", "png8")
     destination = tmp_path / "preview.png"
     destination.write_bytes(b"previous")
-    generator = _generator(engine, source, destination)
+    generator = _generator(engine, source, destination, rounded=rounded)
     started = threading.Event()
     release = threading.Event()
     staged: list[Path] = []
-    render_thumbnail = generator._render_thumbnail
+    if isinstance(generator, OpenImageIORoundedPreviewGenerator):
+        original_render = generator._render_rounded_preview
+    else:
+        original_render = generator._render_thumbnail
 
     def render(image: oiio.ImageBuf, path: Path) -> None:
         staged.append(path)
@@ -214,9 +228,10 @@ async def test_cancellation_waits_for_encoding_before_cleaning_temp(
         if not release.wait(timeout=5):
             message = "Encoder was not released"
             raise TimeoutError(message)
-        render_thumbnail(image, path)
+        original_render(image, path)
 
-    mocker.patch.object(generator, "_render_thumbnail", side_effect=render)
+    render_method = "_render_rounded_preview" if rounded else "_render_thumbnail"
+    mocker.patch.object(generator, render_method, side_effect=render)
     operation = asyncio.create_task(generator.attempt_generate_preview())
     try:
         ready = await asyncio.to_thread(started.wait, 5)
@@ -283,15 +298,16 @@ async def test_text_read_result_is_rejected_before_decoding(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("rounded", [False, True], ids=["thumbnail", "rounded"])
 async def test_decode_failure_cleans_temp_and_preserves_original_context(
-    engine: Engine, tmp_path: Path, project_temp: Path, mocker: MockerFixture
+    engine: Engine, tmp_path: Path, project_temp: Path, mocker: MockerFixture, *, rounded: bool
 ) -> None:
     """Decoder ValueError stays a decoder error and private source storage is removed."""
     source = tmp_path / "source.png"
     source.write_bytes(b"invalid image")
     destination = tmp_path / "preview.png"
     destination.write_bytes(b"previous")
-    generator = _generator(engine, source, destination)
+    generator = _generator(engine, source, destination, rounded=rounded)
     decoded_paths: list[Path] = []
 
     def fail_decode(path: Path, *, max_source_pixels: int) -> None:  # noqa: ARG001 - Decoder signature.
