@@ -171,13 +171,11 @@ class WorkflowPublishing(EngineScoped):
     def _with_configuration(
         self, request: _ConfigurableRequest, workflow: WorkflowRuntime | None, event_data: object
     ) -> _ConfigurableRequest:
-        """`request` carrying the target's remembered settings in `workflow`, if any exist yet.
+        """`request` carrying the target's Configuration node's values, if it has one yet.
 
-        Prefers the target's Configuration node. A workflow published before that node existed
-        instead kept its settings on a Start node's ``metadata["publish_config"]``; a publisher
-        reads either shape the same way, through `request.configuration`, and never has to resolve
-        a workflow itself (the facade a plain function would otherwise reach for only works bound to
-        one, which a publish-options or publish callback is not).
+        `request.configuration` means only this. A workflow published before this node existed
+        instead kept its settings on a Start node's metadata; reading that shape back is each
+        library's own concern (it already knows its own Start node type), not this engine's.
 
         `workflow` is None when the request is unbound to any open workflow (see
         `on_get_publish_options_request`); there is then no graph to look a node up in.
@@ -187,9 +185,6 @@ class WorkflowPublishing(EngineScoped):
         configuration_node = self._find_configuration_node(workflow, event_data)
         if configuration_node is not None:
             return replace(request, configuration=_read_configuration(configuration_node))
-        legacy_configuration = self._legacy_publish_config(workflow, event_data)
-        if legacy_configuration is not None:
-            return replace(request, configuration=legacy_configuration)
         return request
 
     async def _store_configuration(
@@ -283,7 +278,7 @@ class WorkflowPublishing(EngineScoped):
         if flow_name is None:
             return None
 
-        library_name = self._configuration_node_library_name(event_data)
+        library_name = event_data.configuration_node_library_name
         nodes = self.engine.flow_manager.get_flow_by_name_in(workflow, flow_name).nodes
         matches = [
             node
@@ -302,48 +297,6 @@ class WorkflowPublishing(EngineScoped):
                 matches[0].name,
             )
         return matches[0]
-
-    def _configuration_node_library_name(self, event_data: PublishWorkflowRegisteredEventData) -> str | None:
-        """`event_data.configuration_node_library_name`, resolved to the one library providing the node type if unset.
-
-        `CreateNodeRequest` resolves an unset library name the same way and stamps the real name
-        onto the created node's ``metadata["library"]``, so comparing against the literal `None`
-        here would never match and `_find_configuration_node` would create a new node on every publish.
-        """
-        if event_data.configuration_node_library_name is not None:
-            return event_data.configuration_node_library_name
-        if event_data.configuration_node_type is None:
-            return None
-        try:
-            library = LibraryRegistry.get_library_for_node_type(event_data.configuration_node_type)
-        except LibraryRegistryError:
-            return None
-        return library.get_library_data().name
-
-    def _legacy_publish_config(
-        self, workflow: WorkflowRuntime, event_data: PublishWorkflowRegisteredEventData
-    ) -> dict[str, Any] | None:
-        """`event_data`'s target's Start node's ``publish_config`` from before Configuration nodes existed, if any.
-
-        Three libraries (Griptape Cloud, Nuke, the standard library's Folder target) kept their
-        settings this way before this node existed, each reading only its own Start node type
-        (Nuke's `NukeStartFlow`, Folder's `StartFlow`). Matching on `event_data.start_flow_node_type`
-        keeps that scoping: a workflow with more than one target's Start node in it only reads the
-        one belonging to the target being published.
-        """
-        flow_name = self._top_level_flow_name(workflow)
-        if flow_name is None:
-            return None
-        nodes = self.engine.flow_manager.get_flow_by_name_in(workflow, flow_name).nodes
-        for node in nodes.values():
-            if not isinstance(node, StartNode):
-                continue
-            if node.metadata.get("node_type") != event_data.start_flow_node_type:
-                continue
-            saved = node.metadata.get("publish_config")
-            if isinstance(saved, dict) and saved:
-                return saved
-        return None
 
     def _configuration_node_position(self, workflow: WorkflowRuntime, flow_name: str) -> dict[str, Any] | None:
         """Metadata placing a new Configuration node below the workflow's Start node, or None to leave it to the editor."""

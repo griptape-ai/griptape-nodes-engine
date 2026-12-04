@@ -4,8 +4,10 @@
   `get_publish_options` and the publisher as `configuration`, adds the node after the first
   successful publish, writes back the `configuration` the publisher returns, and saves the
   workflow. A workflow published before this node existed instead kept its settings on a Start
-  node's metadata; the engine passes those as `configuration` too, so a publisher reads either
-  shape the same way. A run never executes a Configuration node, and copying one is refused. Node
-  library entries can set `hidden_from_library` to keep a node type out of the node library and
-  search. See [Publishing a workflow](docs/guides/publishing.md#for-library-authors).
+  node's metadata; a library falls back to reading that itself when `configuration` is empty. A
+  run never executes a Configuration node, and copying or duplicating one is allowed, with a
+  warning that the copy won't be used for publishing. Node
+  library entries can set `hidden_from_library` to mark a node type as one users should not add
+  from the node library or search; the editor does not filter on it yet, so it currently has no
+  visible effect. See [Publishing a workflow](docs/guides/publishing.md#for-library-authors).
   [#5179](https://github.com/griptape-ai/griptape-nodes-engine/issues/5179)
