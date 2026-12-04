@@ -29,9 +29,9 @@ from griptape_nodes.retained_mode.events.node_events import (
     CreateNodeRequest,
     CreateNodeResultSuccess,
     DuplicateSelectedNodesRequest,
-    DuplicateSelectedNodesResultFailure,
+    DuplicateSelectedNodesResultSuccess,
     SerializeSelectedNodesToCommandsRequest,
-    SerializeSelectedNodesToCommandsResultFailure,
+    SerializeSelectedNodesToCommandsResultSuccess,
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.events.parameter_events import (
@@ -507,8 +507,18 @@ class TestPublishingRemembersTheTargetsSettings:
         assert seen == [{"setting": "legacy"}]
 
 
-class TestAConfigurationNodeCannotBeCopied:
-    def test_copying_a_selection_that_holds_one_is_refused(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+class TestAConfigurationNodeCanBeCopiedWithAWarning:
+    """Refusing the whole selection broke select-all copy and Duplicate on every published workflow.
+
+    A copy's Configuration node is harmless clutter rather than a correctness problem:
+    `_find_configuration_node` already tolerates more than one node for the same target by warning
+    and using the first (the original, since it was always created first), so the next publish
+    still reads from and writes to the original node, not the copy.
+    """
+
+    def test_copying_a_selection_that_holds_one_succeeds_with_a_warning(
+        self, caplog: pytest.LogCaptureFixture, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
         _create(engine, workflow, "_TargetConfiguration", "Target Configuration")
 
         result = _send(
@@ -519,15 +529,22 @@ class TestAConfigurationNodeCannotBeCopied:
             workflow,
         )
 
-        assert isinstance(result, SerializeSelectedNodesToCommandsResultFailure)
-        assert "Target Configuration" in str(result.result_details)
+        assert isinstance(result, SerializeSelectedNodesToCommandsResultSuccess)
+        assert any("Target Configuration" in record.message for record in caplog.records)
 
-    def test_duplicating_one_is_refused(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+    def test_duplicating_one_succeeds_with_a_warning_and_the_original_is_still_found_first(
+        self, caplog: pytest.LogCaptureFixture, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
         _create(engine, workflow, "_TargetConfiguration", "Target Configuration")
+        original = _configuration_nodes(engine, workflow)[0]
 
         result = _send(
             engine, DuplicateSelectedNodesRequest(nodes_to_duplicate=[["Target Configuration", "1"]]), workflow
         )
 
-        assert isinstance(result, DuplicateSelectedNodesResultFailure)
-        assert len(_configuration_nodes(engine, workflow)) == 1
+        assert isinstance(result, DuplicateSelectedNodesResultSuccess)
+        assert any("Target Configuration" in record.message for record in caplog.records)
+        assert len(_configuration_nodes(engine, workflow)) == 2  # noqa: PLR2004
+        event_data = _publisher(MagicMock()).event_data
+        assert isinstance(event_data, PublishWorkflowRegisteredEventData)
+        assert engine.workflow_manager.publishing._find_configuration_node(workflow, event_data) is original
