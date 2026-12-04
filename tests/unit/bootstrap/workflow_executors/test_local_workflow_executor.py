@@ -1013,6 +1013,42 @@ class TestHandleExecutionEventPublishTargetHook:
         assert error is None
         assert executor.output == output
 
+    @pytest.mark.asyncio
+    async def test_a_raising_hook_is_reported_as_the_run_failing(self) -> None:
+        """A post_run_hook that raises must end the run with an error, not hang `arun`'s queue loop."""
+        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
+        executor._publish_target = ("MyTarget", "My Library")
+        flow = MagicMock()
+        flow.nodes = {"Config": _configuration_node("MyTarget", "My Library")}
+
+        async def failing_post_run_hook(output: dict) -> dict:  # noqa: ARG001
+            msg = "boom"
+            raise ValueError(msg)
+
+        event_data = PublishWorkflowRegisteredEventData(
+            start_flow_node_type="Start",
+            start_flow_node_library_name="My Library",
+            end_flow_node_type="End",
+            end_flow_node_library_name="My Library",
+            configuration_node_type="MyTarget",
+            configuration_node_library_name="My Library",
+            library_post_run_hook=failing_post_run_hook,
+        )
+
+        with (
+            patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn,
+            patch.object(executor, "_get_output_for_flow", return_value={"End": {"text": "original"}}),
+        ):
+            mock_gn.FlowManager.return_value.get_flow_by_name.return_value = flow
+            mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {
+                "My Library": _registered_handler(event_data)
+            }
+            is_finished, error = await executor._handle_execution_event(self._resolved_event(), flow_name="flow")
+
+        assert is_finished is True
+        assert isinstance(error, LocalExecutorError)
+        assert isinstance(error.__cause__, ValueError)
+
 
 class TestArunThreadsPublishTarget:
     """arun stores publish_target before preparing the workflow, and never forwards it as a kwarg."""

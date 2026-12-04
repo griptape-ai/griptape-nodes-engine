@@ -756,13 +756,11 @@ class PublishWorkflowRegisteredEventData:
             "logos/my-target.svg" or "https://example.com/logo.png") — not raw image data. When
             None, the GUI uses its default/no icon, preserving today's behavior.
         library_pre_run_hook: Optional async callable that massages a published workflow's input
-            before it's set on the Start node(s), when this target's Configuration node is present
-            and its identity matches the running artifact's `publish_target`. Receives and returns
-            the flow input dict.
+            before it's set on the Start node(s), when the running artifact's `publish_target`
+            matches this target. Receives and returns the flow input dict.
         library_post_run_hook: Optional async callable that massages a published workflow's output
-            after the flow resolves, before it's submitted, when this target's Configuration node
-            is present and its identity matches the running artifact's `publish_target`. Receives
-            and returns the flow output dict.
+            after the flow resolves, before it's submitted, when the running artifact's
+            `publish_target` matches this target. Receives and returns the flow output dict.
     """
 
     start_flow_node_type: str

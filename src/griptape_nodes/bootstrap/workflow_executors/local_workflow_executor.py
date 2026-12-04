@@ -119,13 +119,7 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         self._workflows_to_register = workflows_to_register or []
         self._save_on_failure_path = save_on_failure_path
         self._workflow: WorkflowRuntime | None = None
-        # Accepted here too, not just in `arun`: the codegen-generated `execute_workflow`'s
-        # `**kwargs` splat passes every unrecognized kwarg -- `publish_target` included -- to
-        # BOTH this constructor and `arun` when the caller doesn't supply a pre-built executor,
-        # so a bare `__init__` without this parameter raises TypeError before `arun` ever runs.
-        # `arun` still re-sets it directly, since it's the one method guaranteed to receive it on
-        # every path, including when the caller hands in an already-constructed custom executor
-        # (which never runs through this constructor with these kwargs at all).
+        # codegen's execute_workflow passes the same **kwargs to __init__ and arun.
         self._publish_target: tuple[str, str] | None = publish_target
 
     async def __aenter__(self) -> Self:
@@ -331,7 +325,18 @@ class LocalWorkflowExecutor(WorkflowExecutor):
             output = self._get_output_for_flow(flow_name=flow_name)
             event_data = _find_publish_target_event_data(self._publish_target)
             if event_data is not None and event_data.library_post_run_hook is not None:
-                output = await event_data.library_post_run_hook(output)
+                try:
+                    output = await event_data.library_post_run_hook(output)
+                except Exception as e:
+                    # A raise here leaves this method and hits `arun`'s queue loop's broad
+                    # `except Exception`, which only logs and goes back to `event_queue.get()`.
+                    # Nothing else will ever arrive on the queue for a flow that already
+                    # resolved, so that path hangs the run instead of failing it.
+                    msg = f"The publish target's post-run hook failed: {e}"
+                    logger.exception(msg)
+                    error = LocalExecutorError(msg)
+                    error.__cause__ = e
+                    return True, error
             self._submit_output(output)
             logger.info("Workflow finished!")
             return True, None
@@ -521,11 +526,7 @@ class LocalWorkflowExecutor(WorkflowExecutor):
                 via `_set_storage_backend`. Passing it to the run path has no effect.
             pickle_control_flow_result: Deprecated and ignored.
             publish_target: The (node_type, library_name) identity of this artifact's publish
-                target's Configuration node, if it has one. Declared here rather than on
-                `__init__` because `arun` is the one method guaranteed to receive it on every
-                path: a default executor constructed by the codegen-generated
-                `execute_workflow`'s `**kwargs` splat, or an already-constructed custom one
-                handed to `execute_workflow` directly.
+                target's Configuration node, if it has one.
 
         Returns:
             None
