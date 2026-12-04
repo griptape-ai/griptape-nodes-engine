@@ -200,7 +200,7 @@ class TestHello:
 
         assert reply["accepted"] is False
         assert manager.worker_unavailable_reason(_LIBRARY) == (
-            "its worker process failed to start: the library did not load there."
+            "its worker process could not load it: the library did not load there."
         )
 
 

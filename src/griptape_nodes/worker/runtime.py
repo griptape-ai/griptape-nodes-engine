@@ -426,7 +426,8 @@ async def _serve(side: WorkerSide, library_names: list[str], worker_engine_id: s
         logger.error("%s", e)
         await _say_startup_failed(side, library_names, e.reason)
         return 1
-    except Exception as e:  # Anything else that ends startup is reported to the parent the same way.
+    # The last boundary before the parent hears nothing: whatever else ends startup must still reach it.
+    except Exception as e:
         logger.exception("Attempted to start a library worker process. Failed because of an error")
         await _say_startup_failed(side, library_names, f"{type(e).__name__}: {e}")
         return 1

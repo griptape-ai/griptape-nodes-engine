@@ -658,7 +658,7 @@ class WorkerManager(EngineScoped):
             served = ", ".join(f"'{name}'" for name in hello.library_names) or "every library"
             return f"its worker process reported serving {served} instead."
         if not hello.loaded:
-            return f"its worker process failed to start: {hello.failure_reason}"
+            return f"its worker process could not load it: {hello.failure_reason}"
         return None
 
     def _start_forget_local_worker(self, worker_id: str) -> None:
