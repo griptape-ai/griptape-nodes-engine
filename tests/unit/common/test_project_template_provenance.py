@@ -1,7 +1,5 @@
 """Tests for the project template's provenance settings, store directory and record situation."""
 
-import pytest
-
 from griptape_nodes.common.project_templates import (
     DEFAULT_PROJECT_TEMPLATE,
     ProjectOverrideAction,
@@ -12,14 +10,11 @@ from griptape_nodes.common.project_templates import (
     load_partial_project_template,
 )
 from griptape_nodes.common.project_templates.provenance_settings import (
-    ENGINE_DEFAULT_FAILURE_POLICY,
     ENGINE_DEFAULT_PER_ARTIFACT_TYPE,
     RECORDING_CAPTURE_POLICIES,
     ProvenanceCapturePolicy,
-    ProvenanceFailurePolicy,
     ProvenanceSettings,
     resolve_capture_policy,
-    resolve_failure_policy,
 )
 from griptape_nodes.common.project_templates.situation import BuiltInSituation, SituationFilePolicy
 
@@ -60,12 +55,16 @@ class TestDefaultTemplate:
 
 class TestProvenanceBlockMerge:
     def test_absent_block_inherits_the_base(self) -> None:
-        base = _with_provenance(ProvenanceSettings(default_failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE))
+        base = _with_provenance(
+            ProvenanceSettings(per_artifact_type={"video": ProvenanceCapturePolicy.PRODUCING_NODE_ONLY})
+        )
         merged, _ = _merge('project_template_schema_version: "1.1.0"\nname: "P"\n', base)
         assert merged.provenance == base.provenance
 
     def test_block_replaces_the_base_wholesale(self) -> None:
-        base = _with_provenance(ProvenanceSettings(default_failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE))
+        base = _with_provenance(
+            ProvenanceSettings(per_artifact_type={"video": ProvenanceCapturePolicy.PRODUCING_NODE_ONLY})
+        )
         merged, validation = _merge(
             """
 project_template_schema_version: "1.1.0"
@@ -77,10 +76,8 @@ provenance:
             base,
         )
         assert merged.provenance is not None
-        # Keys are normalized to lowercase, and the failure policy falls back to the engine
-        # default rather than the base block's.
+        # Keys are normalized to lowercase, and the base block's video entry is gone.
         assert merged.provenance.per_artifact_type == {"image": ProvenanceCapturePolicy.PRODUCING_NODE_ONLY}
-        assert merged.provenance.default_failure_policy == ENGINE_DEFAULT_FAILURE_POLICY
         assert any(
             o.category == ProjectOverrideCategory.PROVENANCE and o.action == ProjectOverrideAction.MODIFIED
             for o in validation.overrides
@@ -102,7 +99,8 @@ provenance:
 project_template_schema_version: "1.1.0"
 name: "P"
 provenance:
-  default_failure_policy: inherit_project_policy
+  per_artifact_type:
+    image: every_pixel
 """,
             base,
         )
@@ -126,8 +124,9 @@ provenance:
 
 class TestCaptureLevels:
     def test_recording_levels_list_every_policy_that_writes_a_record(self) -> None:
-        not_levels = {ProvenanceCapturePolicy.INHERIT_PROJECT_POLICY, ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED}
-        assert set(RECORDING_CAPTURE_POLICIES) == set(ProvenanceCapturePolicy) - not_levels
+        assert set(RECORDING_CAPTURE_POLICIES) == set(ProvenanceCapturePolicy) - {
+            ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED
+        }
         assert len(RECORDING_CAPTURE_POLICIES) == len(set(RECORDING_CAPTURE_POLICIES))
 
     def test_recording_levels_run_from_least_to_most_captured(self) -> None:
@@ -138,38 +137,17 @@ class TestCaptureLevels:
 
 
 class TestPolicyResolution:
-    def test_explicit_capture_election_beats_the_table(self) -> None:
-        policy = resolve_capture_policy(ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, None, artifact_kind=None)
-        assert policy == ProvenanceCapturePolicy.PRODUCING_NODE_ONLY
+    def test_uses_the_engine_table_without_a_project_block(self) -> None:
+        assert resolve_capture_policy(None, artifact_kind="image") == ENGINE_DEFAULT_PER_ARTIFACT_TYPE["image"]
 
-    @pytest.mark.parametrize("requested", [None, ProvenanceCapturePolicy.INHERIT_PROJECT_POLICY])
-    def test_inherit_uses_the_engine_table_without_a_project_block(
-        self, requested: ProvenanceCapturePolicy | None
-    ) -> None:
-        assert (
-            resolve_capture_policy(requested, None, artifact_kind="image") == ENGINE_DEFAULT_PER_ARTIFACT_TYPE["image"]
-        )
+    def test_uses_the_project_table(self) -> None:
+        settings = ProvenanceSettings(per_artifact_type={"image": ProvenanceCapturePolicy.PRODUCING_NODE_ONLY})
+        assert resolve_capture_policy(settings, artifact_kind="image") == ProvenanceCapturePolicy.PRODUCING_NODE_ONLY
 
     def test_unclaimed_formats_record_nothing(self) -> None:
-        policy = resolve_capture_policy(None, ProvenanceSettings(), artifact_kind=None)
+        policy = resolve_capture_policy(ProvenanceSettings(), artifact_kind=None)
         assert policy == ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED
 
     def test_kind_missing_from_the_project_table_records_nothing(self) -> None:
         settings = ProvenanceSettings(per_artifact_type={"video": ProvenanceCapturePolicy.PRODUCING_NODE_ONLY})
-        assert (
-            resolve_capture_policy(None, settings, artifact_kind="image")
-            == ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED
-        )
-
-    def test_failure_policy_resolves_request_then_project_then_engine(self) -> None:
-        warn = ProvenanceFailurePolicy.WARN_AND_CONTINUE
-        project = ProvenanceSettings(default_failure_policy=warn)
-        assert resolve_failure_policy(ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE, project) == (
-            ProvenanceFailurePolicy.FAIL_ARTIFACT_SAVE
-        )
-        assert resolve_failure_policy(None, project) == warn
-        assert resolve_failure_policy(None, None) == ENGINE_DEFAULT_FAILURE_POLICY
-
-    def test_table_rejects_inherit_entries(self) -> None:
-        with pytest.raises(ValueError, match="cannot be 'inherit_project_policy'"):
-            ProvenanceSettings(per_artifact_type={"image": ProvenanceCapturePolicy.INHERIT_PROJECT_POLICY})
+        assert resolve_capture_policy(settings, artifact_kind="image") == ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED

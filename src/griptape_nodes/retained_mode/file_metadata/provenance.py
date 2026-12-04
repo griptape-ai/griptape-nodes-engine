@@ -1,9 +1,9 @@
-"""The provenance election a save carries, and the capture outcome its result returns.
+"""The provenance a save carries, and the capture outcome its result returns.
 
 `ProvenanceContent` rides `WriteFileRequest.provenance`; `ProvenanceWriteDetails` rides
-`WriteFileResultSuccess.provenance`. The engine records nothing itself: it hands the election to the
+`WriteFileResultSuccess.provenance`. The engine records nothing itself: it hands the content to the
 artifact capture hook installed with `EventManager.set_artifact_capture_hook`
-(`retained_mode/managers/artifact_capture.py`), and with no hook installed the election is ignored.
+(`retained_mode/managers/artifact_capture.py`), and with no hook installed the content is ignored.
 """
 
 from __future__ import annotations
@@ -12,10 +12,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
-from griptape_nodes.common.project_templates.provenance_settings import (
-    ProvenanceCapturePolicy,
-    ProvenanceFailurePolicy,
-)
+from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
 from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SituationMetadata
 
 
@@ -46,15 +43,13 @@ class ProducingNodeIdentity(BaseModel):
 
 
 class ProvenanceContent(BaseModel):
-    """Caller-supplied provenance election riding a write request.
+    """What the saving code knows about a save, riding a write request for its provenance record.
 
-    See `retained_mode/managers/artifact_capture.py` for which writes reach the capture hook.
+    It names who made the file and in what situation; the project's settings, not the request,
+    decide whether the save is recorded and at what level. See
+    `retained_mode/managers/artifact_capture.py` for which writes reach the capture hook.
     """
 
-    # None is the idiomatic request-side spelling of "inherit the project
-    # policy" (INHERIT_PROJECT_POLICY remains a valid explicit spelling).
-    capture_policy: ProvenanceCapturePolicy | None = None
-    failure_policy: ProvenanceFailurePolicy | None = None
     producing_node: ProducingNodeIdentity | None = Field(
         default=None, description="None means the capture hook infers the node and flags the record as inferred"
     )
@@ -72,4 +67,6 @@ class ProvenanceWriteDetails(BaseModel):
         )
     )
     content_hash: str
-    capture_policy: ProvenanceCapturePolicy = Field(description="The RESOLVED policy; never inherit_project_policy")
+    capture_policy: ProvenanceCapturePolicy = Field(
+        description="The level the record was written at; never no_provenance_recorded"
+    )

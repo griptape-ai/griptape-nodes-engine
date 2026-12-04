@@ -142,17 +142,17 @@ class ProjectFileParameter(ProjectOutputParameter):
     def _destination_from_upstream_spec(
         self, spec: FileDestinationSpec, workflow: "WorkflowRuntime | None"
     ) -> FileDestination:
-        """Rebuild a connected settings node's destination, naming this node in its provenance election.
+        """Rebuild a connected settings node's destination, naming this node in its provenance.
 
         The settings node says where and how to write, not which node is saving, so its spec
         carries no producing node. Without one the save would be recorded under an inferred
-        node, and a save to an absolute path would carry no election at all.
+        node, and a save to an absolute path would carry no provenance at all.
         """
         provenance = spec.provenance
         if provenance is None:
             provenance = ProvenanceContent()
-        elected = provenance.model_copy(update={"producing_node": self._producing_node_identity()})
-        return file_destination_from_spec(dataclasses.replace(spec, provenance=elected), workflow)
+        provenance = provenance.model_copy(update={"producing_node": self._producing_node_identity()})
+        return file_destination_from_spec(dataclasses.replace(spec, provenance=provenance), workflow)
 
     def _producing_node_identity(self) -> ProducingNodeIdentity:
         """Attested identity of the saving node, for the provenance record.

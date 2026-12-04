@@ -313,7 +313,7 @@ class File:
                 (which contains macro variables).
             file_metadata: Optional caller-provided context to include in the sidecar
                 metadata file alongside auto-collected workflow metadata.
-            provenance: Optional provenance election for writes through this file (see
+            provenance: Optional provenance for writes through this file (see
                 ``WriteFileRequest.provenance``).
             workflow: The workflow to resolve macros and send requests in. Defaults to the
                 workflow the calling code is bound to, or none (see the class docstring).
@@ -883,7 +883,7 @@ class FileDestination:
                 Defaults to True.
             file_metadata: Optional caller-provided context to include in the sidecar
                 metadata file alongside auto-collected workflow metadata.
-            provenance: Optional provenance election for writes through this destination; see
+            provenance: Optional provenance for writes through this destination; see
                 ``File``.
             coerce_extension_to_match_bytes: If True (default), the OSManager
                 rewrites the on-disk suffix to match the sniffed bytes when

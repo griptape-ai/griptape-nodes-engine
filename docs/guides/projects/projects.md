@@ -58,7 +58,7 @@ file_extension_directories:
 | `directories`                     | No       | Dict of directory overrides and additions                                                                                                                                                                                                                                                            |
 | `environment`                     | No       | Dict of custom key-value variables                                                                                                                                                                                                                                                                   |
 | `file_extension_directories`      | No       | Extension-to-folder routing; see [File Extension Directories](file_extension_directories.md)                                                                                                                                                                                                         |
-| `provenance`                      | No       | What a provenance record holds for each kind of file, and whether a save fails when its record can't be written; see [Provenance settings](customization.md#provenance-settings)                                                                                                                     |
+| `provenance`                      | No       | What a provenance record holds for each kind of file; see [Provenance settings](customization.md#provenance-settings)                                                                                                                                                                                |
 
 ### Situation fields
 

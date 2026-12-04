@@ -227,7 +227,7 @@ class ProjectFileDestination(FileDestination):
         # The URI keeps its own flag because `file:///renders/out.png` is not is_absolute()
         # on Windows, where a driveless path is current-drive-relative; without it that URI
         # would fall into sub_dirs on Windows only.
-        # No sidecar metadata, and no situation in the provenance election: the situation
+        # No sidecar metadata, and no situation in the provenance: the situation
         # macro + variables won't re-resolve to the actual on-disk location, so recording
         # them would produce a dishonest provenance trail. The record's path, hash and node
         # are still the on-disk truth.

@@ -8,7 +8,6 @@ from unittest import mock
 import pytest
 
 from griptape_nodes.common.macro_parser import ParsedMacro
-from griptape_nodes.common.project_templates.provenance_settings import ProvenanceFailurePolicy
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
@@ -72,14 +71,14 @@ class TestBuildFileFromConnectedSettings:
             _SPEC, provenance=ProvenanceContent(producing_node=_IDENTITY)
         )
 
-    def test_names_this_node_and_keeps_the_settings_nodes_election(self) -> None:
+    def test_names_this_node_and_keeps_the_settings_nodes_situation(self) -> None:
         situation = SituationMetadata(name="save_node_output", macro="{outputs}/{name}.png")
         spec = dataclasses.replace(
             _SPEC,
             file_path="/elsewhere/render.png",
             map_to_project=False,
             file_metadata=SidecarContent(situation=situation),
-            provenance=ProvenanceContent(failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE),
+            provenance=ProvenanceContent(situation=situation),
         )
         param = _make_param(
             destination_events.GetConnectedFileDestinationResultSuccess(destination=spec, result_details="ok")
@@ -87,11 +86,9 @@ class TestBuildFileFromConnectedSettings:
 
         provenance = param.build_file().to_spec().provenance
 
-        assert provenance == ProvenanceContent(
-            failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE, producing_node=_IDENTITY
-        )
+        assert provenance == ProvenanceContent(situation=situation, producing_node=_IDENTITY)
 
-    def test_an_absolute_path_with_no_election_still_carries_one(self) -> None:
+    def test_an_absolute_path_with_no_provenance_still_carries_one(self) -> None:
         situation = SituationMetadata(name="save_node_output", macro="{outputs}/{name}.png")
         spec = dataclasses.replace(
             _SPEC,

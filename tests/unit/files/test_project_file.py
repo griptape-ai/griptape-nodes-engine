@@ -748,9 +748,9 @@ class TestProjectFileDestinationInit:
 
 
 class TestProjectFileDestinationProvenance:
-    """The provenance election a ProjectFileDestination hands each write, beside its sidecar metadata."""
+    """The provenance a ProjectFileDestination hands each write, beside its sidecar metadata."""
 
-    def test_election_carries_the_situation_and_the_producing_node(
+    def test_provenance_carries_the_situation_and_the_producing_node(
         self, save_node_output_situation: SituationTemplate
     ) -> None:
         producing_node = ProducingNodeIdentity(name="SaveImage_1", node_type="SaveImage")
@@ -763,12 +763,10 @@ class TestProjectFileDestinationProvenance:
         provenance = dest._file._provenance
         assert provenance is not None
         assert provenance.producing_node == producing_node
-        # The failure policy is left to the project, unlike a sidecar-only write.
-        assert provenance.failure_policy is None
         assert dest._file._file_metadata is not None
         assert provenance.situation == dest._file._file_metadata.situation
 
-    def test_absolute_filename_elects_capture_without_a_situation(
+    def test_absolute_filename_carries_provenance_without_a_situation(
         self, tmp_path: Path, save_node_output_situation: SituationTemplate
     ) -> None:
         producing_node = ProducingNodeIdentity(name="SaveImage_1", node_type="SaveImage")
@@ -782,7 +780,7 @@ class TestProjectFileDestinationProvenance:
 
         assert dest._file._provenance == ProvenanceContent(producing_node=producing_node)
 
-    def test_spec_round_trip_keeps_the_election(self, save_node_output_situation: SituationTemplate) -> None:
+    def test_spec_round_trip_keeps_the_provenance(self, save_node_output_situation: SituationTemplate) -> None:
         producing_node = ProducingNodeIdentity(name="SaveImage_1", node_type="SaveImage")
         with patch(
             HANDLE_REQUEST_PATH,

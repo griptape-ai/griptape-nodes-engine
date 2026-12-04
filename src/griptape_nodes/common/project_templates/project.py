@@ -139,9 +139,8 @@ class ProjectTemplate(BaseModel):
     provenance: ProvenanceSettings | None = Field(
         default=None,
         description=(
-            "Project-level provenance defaults. Saves whose provenance policies are "
-            "'inherit_project_policy' resolve against this block; when absent, engine "
-            "defaults apply. Merged atomically like a situation policy: an overlay "
+            "Project-level provenance settings: what a record holds for each kind of "
+            "file. When absent, engine defaults apply. Merged atomically like a situation policy: an overlay "
             "block replaces the base wholesale, an explicit null clears an inherited "
             "block, and an omitted key inherits the base."
         ),

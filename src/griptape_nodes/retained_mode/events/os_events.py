@@ -51,7 +51,9 @@ class FileIOFailureReason(StrEnum):
 
     # Content errors
     ENCODING_ERROR = "encoding_error"  # Text encoding/decoding failed
-    PROVENANCE_WRITE_FAILED = "provenance_write_failed"  # Elected provenance record could not be written
+    PROVENANCE_WRITE_FAILED = (
+        "provenance_write_failed"  # Provenance record could not be planned or written, so the file was not saved
+    )
     EXTENSION_MISMATCH = (
         "extension_mismatch"  # Sniffed byte format disagrees with destination suffix and coercion is disabled
     )
@@ -795,10 +797,10 @@ class WriteFileRequest(RequestPayload):
             (default: False). Use when the content already contains metadata to avoid double-injection.
         file_metadata: Optional caller-provided situation and variable context to include in the sidecar
             metadata file.
-        provenance: Optional provenance election for this save: the capture and failure policies and
-            the producing node, handed to the artifact capture hook. With no hook installed it is
-            ignored. See `retained_mode/managers/artifact_capture.py` for which writes reach the hook
-            and how a failed record can fail the save (`PROVENANCE_WRITE_FAILED`).
+        provenance: Optional provenance for this save: the producing node and situation, handed to the
+            artifact capture hook. With no hook installed it is ignored. See
+            `retained_mode/managers/artifact_capture.py` for which writes reach the hook. A save the
+            hook records fails with `PROVENANCE_WRITE_FAILED` when its record can't be written.
         coerce_extension_to_match_bytes: If True (default), when the sniffed format of the bytes disagrees
             with the destination suffix, the on-disk file is renamed to match the sniffed extension and a
             warning is logged. If False, a WriteFileResultFailure with EXTENSION_MISMATCH is returned and
@@ -832,8 +834,7 @@ class WriteFileResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
                         (may differ from requested path if create_new policy used)
         bytes_written: Number of bytes written to the file
         provenance: The provenance record the artifact capture hook wrote for this save; None when no
-                    hook is installed, nothing was elected or recorded, or a record failure was kept
-                    as a warning in `result_details`.
+                    hook is installed or nothing was recorded.
     """
 
     final_file_path: str

@@ -2,32 +2,30 @@
 
 The engine records no provenance itself. An application installs one `ArtifactCaptureHook` with
 `EventManager.set_artifact_capture_hook`, and `FileWriter.on_write_file_request` calls it around each
-write whose request carries a `ProvenanceContent` election or sidecar `file_metadata`. With no hook
-installed the write behaves as if it carried no election.
+write whose request carries `ProvenanceContent` or sidecar `file_metadata`. With no hook installed
+the write behaves as if it carried neither.
 
-Capture is interleaved with the write rather than run after it, because the hook's answer can change
-the write: a failed capture under `fail_artifact_save` stops the save before an overwrite replaces
-the prior file, or removes a file the write just created. The order of calls for one write:
+A save the hook plans a record for never keeps its file without that record: if the record can't
+be planned or written, the save fails with `provenance_write_failed`. Capture is interleaved with
+the write rather than run after it, because a failed capture must stop an overwrite before it
+replaces the prior file, or remove a file the write just created. The order of calls for one write:
 
-1. `plan_capture`, before any bytes move. None records nothing and never fails the save.
-2. `capture_artifact_save`, before the replace for an overwrite under `fail_artifact_save`, and after
-   the write otherwise.
+1. `plan_capture`, before any bytes move. None records nothing; an exception fails the save.
+2. `capture_artifact_save`, before the replace for an overwrite, and after the write otherwise.
 3. `rollback_capture`, when a capture made before the write is followed by a write that fails or
    is cancelled before its bytes land.
 
-A save cancelled during its write (once or repeatedly) waits for the write to finish, then keeps the rule that no record
-outlives its save and no save under `fail_artifact_save` keeps a file without its record: an
-overwrite that landed keeps the record captured for it, and a new file that landed is removed
-before its capture runs (kept without a record under `warn_and_continue`). A post-write capture
-that is cancelled under `fail_artifact_save` removes the file the write created too. A capture
-cancelled partway must clean up any record files it wrote before re-raising.
+A save cancelled during its write (once or repeatedly) waits for the write to finish, then keeps the
+rule that no record outlives its save and no save keeps a file without its record: an overwrite
+that landed keeps the record captured for it, and a new file that landed is removed before its
+capture runs. A post-write capture that is cancelled removes the file the write created too. A
+capture cancelled partway must clean up any record files it wrote before re-raising.
 
 Which writes reach the hook: one whose request carries `provenance`, and one that carries only
-`file_metadata` (a sidecar request), which is offered with both of the project's policies. A write
-with neither is never captured, and neither is an append: appended bytes cannot be taken back, and
-the media files that get records are never appended to. A `File` or `FileDestination` built on a
-`MacroPath` always sends `file_metadata`, so a hook writes its own records with a plain-path
-`WriteFileRequest` that sets neither.
+`file_metadata` (a sidecar request). A write with neither is never captured, and neither is an
+append: appended bytes cannot be taken back, and the media files that get records are never
+appended to. A `File` or `FileDestination` built on a `MacroPath` always sends `file_metadata`, so a
+hook writes its own records with a plain-path `WriteFileRequest` that sets neither.
 
 The hook is installed on one engine's `EventManager`, so it sees only that engine's writes. A library
 worker answers its file writes in its own engine, so saves from nodes running in a worker never reach
@@ -38,9 +36,7 @@ requests with `workflow.ahandle_request`, and move blocking work (hashing a larg
 workflow) off the loop, or the engine serves nothing else while a record is built. Writes can run
 on several loops and threads at once (a node may save from its own threads), so hook methods can be
 called concurrently and any state a hook keeps must be thread-safe. An exception from a hook
-method counts as that step failing; see `FileWriter` for each step. An exception from `plan_capture`
-fails the save only when the request's own election says `fail_artifact_save`; otherwise the save
-goes ahead without a record and its result carries a warning.
+method counts as that step failing; see `FileWriter` for each step.
 """
 
 from __future__ import annotations
@@ -48,10 +44,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
 
-from griptape_nodes.common.project_templates.provenance_settings import (
-    ProvenanceCapturePolicy,
-    ProvenanceFailurePolicy,
-)
+from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -62,36 +55,22 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True)
 class ProvenanceCapturePlan:
-    """The policies resolved for one save before any bytes move.
+    """What the record for one save holds, resolved before any bytes move.
 
-    `capture_policy` is what the record holds; `failure_policy` decides whether a failed capture
-    fails the save. Both are resolved: a plan that would record nothing is None instead, so
-    `capture_policy` is never `inherit_project_policy` or `no_provenance_recorded`, and
-    `failure_policy` is never `inherit_project_policy`.
+    A plan that would record nothing is None instead, so `capture_policy` is never
+    `no_provenance_recorded`.
 
     Raises:
-        ValueError: If either policy is one a resolved plan never holds.
+        ValueError: If `capture_policy` is `no_provenance_recorded`.
     """
 
     capture_policy: ProvenanceCapturePolicy
-    failure_policy: ProvenanceFailurePolicy
 
     def __post_init__(self) -> None:
-        unresolved_capture = {
-            ProvenanceCapturePolicy.INHERIT_PROJECT_POLICY,
-            ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED,
-        }
-        if self.capture_policy in unresolved_capture:
+        if self.capture_policy == ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED:
             msg = (
                 f"Attempted to build a provenance capture plan. Failed because capture_policy is "
-                f"'{self.capture_policy}'; a plan holds a resolved policy, and a save that records nothing "
-                f"plans None."
-            )
-            raise ValueError(msg)
-        if self.failure_policy == ProvenanceFailurePolicy.INHERIT_PROJECT_POLICY:
-            msg = (
-                f"Attempted to build a provenance capture plan. Failed because failure_policy is "
-                f"'{self.failure_policy}'; resolve it against the project before planning."
+                f"'{self.capture_policy}'; a save that records nothing plans None."
             )
             raise ValueError(msg)
 
@@ -117,8 +96,7 @@ class ProvenanceCaptureResult:
     Exactly one of three shapes:
     - skipped: `details` and `error_message` are both None (nothing recorded, not a failure)
     - success: `details` is set
-    - failure: `error_message` is set, artist-readable; the plan's failure policy decides what the
-      write does with it
+    - failure: `error_message` is set, artist-readable; the write fails and quotes it
     """
 
     details: ProvenanceWriteDetails | None = None
@@ -139,7 +117,7 @@ class ArtifactCaptureHook(Protocol):
     async def plan_capture(
         self, provenance: ProvenanceContent, artifact_path: Path, workflow: WorkflowRuntime | None
     ) -> ProvenanceCapturePlan | None:
-        """Resolve the policies for a save to `artifact_path`, or None to record nothing for it."""
+        """Resolve what the record for a save to `artifact_path` holds, or None to record nothing for it."""
         raise NotImplementedError
 
     async def capture_artifact_save(

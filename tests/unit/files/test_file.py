@@ -9,7 +9,6 @@ import pytest
 from PIL import Image
 
 from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
-from griptape_nodes.common.project_templates.provenance_settings import ProvenanceFailurePolicy
 from griptape_nodes.files.drivers.static_server_file_driver import StaticServerFileDriver
 from griptape_nodes.files.file import (
     File,
@@ -32,7 +31,7 @@ from griptape_nodes.retained_mode.events.project_events import (
     MacroPath,
     PathResolutionFailureReason,
 )
-from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProvenanceContent
 
 HANDLE_REQUEST_PATH = "griptape_nodes.files.workflow_requests.GriptapeNodes.handle_request"
 AHANDLE_REQUEST_PATH = "griptape_nodes.files.workflow_requests.GriptapeNodes.ahandle_request"
@@ -1026,7 +1025,7 @@ class TestFileBuildFileMetadata:
         assert request.file_metadata is metadata
 
     def test_provenance_passed_through_write_bytes(self) -> None:
-        provenance = ProvenanceContent(failure_policy=ProvenanceFailurePolicy.WARN_AND_CONTINUE)
+        provenance = ProvenanceContent(producing_node=ProducingNodeIdentity(name="SaveText_1", node_type="SaveText"))
         success_result = WriteFileResultSuccess(
             result_details="OK",
             final_file_path="/workspace/output.txt",

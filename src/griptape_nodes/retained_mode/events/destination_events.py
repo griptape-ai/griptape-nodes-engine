@@ -30,7 +30,7 @@ class FileDestinationSpec:
     Args:
         map_to_project: True for a ``ProjectFileDestination``, which maps each written path
             back to its project macro form.
-        provenance: The provenance election each write through the destination carries; see
+        provenance: The provenance each write through the destination carries; see
             ``WriteFileRequest.provenance``.
     """
 
