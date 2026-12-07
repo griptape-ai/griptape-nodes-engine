@@ -4,7 +4,7 @@
 
     Artifact provenance is included with the Professional and Enterprise plans, and is on by default. On other plans, files save exactly as before and no records are written.
 
-    On Professional, you choose what each project records from the **Provenance** card in **Manage Projects**. On Enterprise, an organization admin limits it for the whole organization from the Permission Editor; see [Limiting provenance](#limiting-provenance).
+    On Professional, you choose what each project records. On Enterprise, an organization admin limits it for the whole organization. See [Choosing what gets recorded](#choosing-what-gets-recorded).
 
 When a node saves an image, video or audio file, Griptape Nodes writes a **provenance record** for it in the workspace's provenance folder: a small YAML file that says which node made the file, with which settings, from which other files, and in which workflow. Records are never edited or overwritten, so a file's records are a history of every save that produced it.
 
@@ -217,15 +217,26 @@ Each record is saved at one of three levels, which decide how much it holds:
 
 By default, images, video and audio are recorded at **Full workflow**.
 
-A project can set the level for each kind of file, and an admin can cap it for the whole organization. A save uses the lower of the two.
+How to choose the level depends on your plan; see [Choosing what gets recorded](#choosing-what-gets-recorded).
 
-## Choosing what a project records
+## Choosing what gets recorded
 
-On the Professional plan, the **Provenance** card in **Manage Projects** sets the level for images, video and audio in the project you're editing; see [Provenance](projects/gui_guide.md#provenance) in the Projects GUI guide. The card is not shown on other plans.
+Professional and Enterprise set provenance in different places:
+
+|                | Professional                                   | Enterprise                                                                  |
+| -------------- | ---------------------------------------------- | --------------------------------------------------------------------------- |
+| Who sets it    | Anyone who edits the project                   | An organization admin                                                       |
+| Where          | The **Provenance** card in **Manage Projects** | The **Provenance** rows of the Permission Editor                            |
+| What it covers | The project you're editing                     | Every license key the template reaches, or only the projects it's scoped to |
+| What it can do | Set each kind of file to any level             | Lower the level for each kind of file; it can't raise it                    |
+
+### Professional: per project
+
+The **Provenance** card in **Manage Projects** sets the level for images, video and audio in the project you're editing; see [Provenance](projects/gui_guide.md#provenance) in the Projects GUI guide.
 
 ![The Provenance card in Manage Projects, with Images at Producing node only, Video at Full workflow and Audio at Off](../assets/img/projects/projects-gui-provenance.png)
 
-You can also set the level for each kind of file in the project template's `provenance` block, using the project file values from [Capture levels](#capture-levels). The card writes this same block. On plans that don't include provenance, the block has no effect.
+The card saves to the `provenance` block of the project file, which you can also edit by hand, using the project file values from [Capture levels](#capture-levels):
 
 ```yaml
 provenance:
@@ -236,7 +247,15 @@ provenance:
 
 Here images record at **Full workflow**, video at **Producing node only**, and audio, left out of the table, records nothing. A project with no `provenance` block uses the [defaults](#capture-levels). [Provenance settings](projects/customization.md#provenance-settings) in the customization guide has the details.
 
-A project can't go above an admin's cap: when an admin has capped a level, asking for more in the project has no effect.
+### Enterprise: for the whole organization
+
+An admin sets each kind of file to **Full workflow**, **Producing node only** or **Off** from the **Provenance** rows of the [Permission Editor](../enterprise/admin_dashboard.md#provenance), or with a `forbid` on the `RecordArtifactProvenance` checkpoint in a [Raw Cedar](../enterprise/cedar_policies.md#limit-provenance-records) template.
+
+![The Provenance category of the Permission Editor, with image provenance at Producing node only, and video and audio at Full workflow](../assets/img/enterprise/admin_dashboard-permission_editor-provenance.png)
+
+The **Provenance** card isn't shown on Enterprise, so artists can't change provenance from **Manage Projects**. A project file's `provenance` block still applies, but only to record less: a save uses the lower of the project's level and the admin's, so asking for more in the project has no effect.
+
+A limit can only lower what is recorded. The plan decides whether provenance is available, so no template can turn it on for a plan that doesn't include it.
 
 ## When a record can't be written
 
@@ -266,11 +285,3 @@ A project whose `project_template_schema_version` starts with `0.` gets no recor
     ```
 
     Records then work the same as in a 1.x project, including `sources`.
-
-## Limiting provenance
-
-On the Enterprise plan, admins limit provenance for the organization's license keys from the **Provenance** rows of the [Permission Editor](../enterprise/admin_dashboard.md#provenance), or with a `forbid` on the `RecordArtifactProvenance` checkpoint in a [Raw Cedar](../enterprise/cedar_policies.md#limit-provenance-records) template. Each kind of file can be set to **Full workflow**, **Producing node only** or **Off**, the [capture levels](#capture-levels) above.
-
-![The Provenance category of the Permission Editor, with image provenance at Producing node only, and video and audio at Full workflow](../assets/img/enterprise/admin_dashboard-permission_editor-provenance.png)
-
-A limit can only lower what is recorded. The plan decides whether provenance is available, so no template can turn it on for a plan that doesn't include it.
