@@ -118,6 +118,14 @@ class TestRenderNodeTypes:
             "    - Blur: Blurs",
         ]
 
+    def test_header_names_each_requests_library_field(self) -> None:
+        # The chat carried DescribeNodeTypeRequest's `library` over to CreateNodeRequest, which only
+        # takes `specific_library_name`, and the whole batch failed to construct.
+        header = _render_node_types({"L": {"T": _metadata("c", "d")}}).splitlines()[0]
+
+        assert "DescribeNodeTypeRequest takes it as `library`" in header
+        assert "CreateNodeRequest as `specific_library_name`" in header
+
     def test_long_description_is_cut(self) -> None:
         libraries = {"L": {"Wordy": _metadata("c", "word " * 100)}}
 

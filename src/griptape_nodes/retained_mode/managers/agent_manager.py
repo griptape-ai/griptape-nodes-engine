@@ -342,7 +342,13 @@ def _render_node_types(libraries: Mapping[str, Mapping[str, NodeMetadata]]) -> s
 
     Categories keep the order their first node type was registered in.
     """
-    lines = ["Node types. These are all the node types you can create; use these exact type and library names."]
+    lines = [
+        (
+            "Node types. These are all the node types you can create; use these exact type and library names. "
+            "Requests name the library differently: DescribeNodeTypeRequest takes it as `library`, "
+            "CreateNodeRequest as `specific_library_name`. Don't send one request's field to the other."
+        )
+    ]
     for library_name, node_metadata in libraries.items():
         lines.append(f"Library '{library_name}':")
         by_category: dict[str, list[str]] = {}
