@@ -270,6 +270,16 @@ it has already packaged the bundle. So a bundle's node still carries whatever
 the *previous* publish remembered (or the node's unset defaults, on the first
 publish), never the values the publish that produced that bundle returned.
 
+A bundle packages the whole saved workflow, so if a workflow has been published
+to more than one target, every target's Configuration node is in the graph, not
+just yours. The engine blanks every other target's node back to its parameters'
+default values before saving and packaging, and restores the real values once
+your publisher is done — so a target that remembers something sensitive (a
+deployed id, a host, a key) never ships inside a different target's bundle.
+This only ever touches the saved file for the moment of packaging: the
+workflow a user keeps editing, and every other target's own next publish, see
+the real values throughout.
+
 **Finding the workflow inside the bundle.** `package_to_folder` returns a
 `PackagedBundle` telling you where it put things. Every path on it is relative to
 the folder you packaged into. Use `entrypoint_workflow_path` — the workflow your

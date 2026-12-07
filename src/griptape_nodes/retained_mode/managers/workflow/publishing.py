@@ -34,6 +34,8 @@ from griptape_nodes.retained_mode.events.workflow_events import (
 from griptape_nodes.retained_mode.request_handlers import handles
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from griptape_nodes.exe_types.node_types import BaseNode
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.base_events import ResultPayload
@@ -152,13 +154,10 @@ class WorkflowPublishing(EngineScoped):
             publish_request = self._with_configuration(publish_request, workflow, event_data)
             await self._ensure_configuration_node_exists(workflow, event_data)
 
-            # Save the workflow before publishing to ensure the latest changes in memory -- including
-            # the Configuration node just ensured above -- are included. Unsaved (registry-only)
-            # workflows cannot be published because publish emits a file reference to the
-            # engine-registered workflow; the user must choose a save name first.
-            await workflow.ahandle_request(SaveWorkflowRequest(file_name=workflow_file_name))
+            result = await self._save_and_publish(
+                workflow, workflow_file_name, event_data, publishing_handler.handler, publish_request
+            )
 
-            result = await asyncio.to_thread(publishing_handler.handler, publish_request)
             if isinstance(result, PublishWorkflowResultSuccess):
                 await self._store_configuration(workflow, event_data, result, workflow_file_name)
             if isinstance(result, PublishWorkflowResultSuccess) and not result.skip_published_workflow_registration:
@@ -170,6 +169,31 @@ class WorkflowPublishing(EngineScoped):
             details = f"Failed to publish workflow '{workflow_name}': {e!s}"
             logger.exception(details)
             return PublishWorkflowResultFailure(exception=e, result_details=details)
+
+    async def _save_and_publish(
+        self,
+        workflow: WorkflowRuntime,
+        workflow_file_name: str,
+        event_data: object,
+        handler: Callable[[PublishWorkflowRequest], Any],
+        publish_request: PublishWorkflowRequest,
+    ) -> Any:
+        """Save `workflow` with every other target's Configuration node blanked, call `handler`, then restore.
+
+        The blanked values must reach `handler`'s own save -- the one right below -- since that's
+        the save whose file the publisher packages. Restoring happens whether `handler` succeeds,
+        fails, or raises, so this publish is the only one that ever sees the other targets' settings
+        missing; the workflow a user keeps editing, and every other target's next publish, see them
+        exactly as before.
+        """
+        other_node_snapshots = await self._scrub_other_configuration_nodes(workflow, event_data)
+        try:
+            await workflow.ahandle_request(SaveWorkflowRequest(file_name=workflow_file_name))
+            return await asyncio.to_thread(handler, publish_request)
+        finally:
+            if other_node_snapshots:
+                await self._restore_other_configuration_nodes(workflow, other_node_snapshots)
+                await workflow.ahandle_request(SaveWorkflowRequest(file_name=workflow_file_name))
 
     def _with_configuration(
         self, request: _ConfigurableRequest, workflow: WorkflowRuntime | None, event_data: object
@@ -210,6 +234,62 @@ class WorkflowPublishing(EngineScoped):
         if self._find_configuration_node(workflow, event_data) is not None:
             return
         await self._create_configuration_node(workflow, event_data)
+
+    async def _scrub_other_configuration_nodes(
+        self, workflow: WorkflowRuntime, event_data: object
+    ) -> dict[str, dict[str, Any]]:
+        """Blank every other target's Configuration node's PROPERTY values before this publish saves and packages.
+
+        A bundle ships the entire saved graph, so without this, every other target's remembered
+        settings -- including anything sensitive one of them stores, like a deployed id -- would ship
+        inside every artifact, not just that target's own. Blanking values instead of deleting the
+        node leaves its identity, position, and any connection wired to its OUTPUT parameters
+        untouched; only its own PROPERTY parameters change, and only for the duration of this publish.
+
+        Returns:
+            Each affected node's name mapped to its original values, for
+            `_restore_other_configuration_nodes` to write back once this publish is done.
+        """
+        if not isinstance(event_data, PublishWorkflowRegisteredEventData):
+            return {}
+        snapshots: dict[str, dict[str, Any]] = {}
+        for node in self._other_configuration_nodes(workflow, event_data):
+            snapshots[node.name] = _read_configuration(node)
+            for parameter in node.parameters:
+                if ParameterMode.PROPERTY not in parameter.allowed_modes:
+                    continue
+                set_result = await workflow.ahandle_request(
+                    SetParameterValueRequest(
+                        node_name=node.name, parameter_name=parameter.name, value=parameter.default_value
+                    )
+                )
+                if not isinstance(set_result, SetParameterValueResultSuccess):
+                    logger.error(
+                        "Attempted to blank '%s' on '%s' before publishing, so it wouldn't ship in this target's "
+                        "bundle. Failed because: %s",
+                        parameter.name,
+                        node.name,
+                        set_result.result_details,
+                    )
+        return snapshots
+
+    async def _restore_other_configuration_nodes(
+        self, workflow: WorkflowRuntime, snapshots: dict[str, dict[str, Any]]
+    ) -> None:
+        """Write back the values `_scrub_other_configuration_nodes` blanked, regardless of how publishing went."""
+        for node_name, values in snapshots.items():
+            for parameter_name, value in values.items():
+                set_result = await workflow.ahandle_request(
+                    SetParameterValueRequest(node_name=node_name, parameter_name=parameter_name, value=value)
+                )
+                if not isinstance(set_result, SetParameterValueResultSuccess):
+                    logger.error(
+                        "Attempted to restore '%s' on '%s' after publishing. Failed because: %s. "
+                        "This value is lost; it must be set again by hand.",
+                        parameter_name,
+                        node_name,
+                        set_result.result_details,
+                    )
 
     async def _store_configuration(
         self,
@@ -291,6 +371,14 @@ class WorkflowPublishing(EngineScoped):
             return None
         return create_result.node_name
 
+    def _configuration_nodes(self, workflow: WorkflowRuntime) -> list[ConfigurationNode]:
+        """Every Configuration node in `workflow`'s top-level flow, for any target."""
+        flow_name = self._top_level_flow_name(workflow)
+        if flow_name is None:
+            return []
+        nodes = self.engine.flow_manager.get_flow_by_name_in(workflow, flow_name).nodes
+        return [node for node in nodes.values() if isinstance(node, ConfigurationNode)]
+
     def _find_configuration_node(
         self, workflow: WorkflowRuntime, event_data: PublishWorkflowRegisteredEventData
     ) -> ConfigurationNode | None:
@@ -298,18 +386,11 @@ class WorkflowPublishing(EngineScoped):
         node_type = event_data.configuration_node_type
         if node_type is None:
             return None
-        flow_name = self._top_level_flow_name(workflow)
-        if flow_name is None:
-            return None
-
         library_name = event_data.configuration_node_library_name
-        nodes = self.engine.flow_manager.get_flow_by_name_in(workflow, flow_name).nodes
         matches = [
             node
-            for node in nodes.values()
-            if isinstance(node, ConfigurationNode)
-            and node.metadata.get("node_type") == node_type
-            and node.metadata.get("library") == library_name
+            for node in self._configuration_nodes(workflow)
+            if node.metadata.get("node_type") == node_type and node.metadata.get("library") == library_name
         ]
         if not matches:
             return None
@@ -321,6 +402,18 @@ class WorkflowPublishing(EngineScoped):
                 matches[0].name,
             )
         return matches[0]
+
+    def _other_configuration_nodes(
+        self, workflow: WorkflowRuntime, event_data: PublishWorkflowRegisteredEventData
+    ) -> list[ConfigurationNode]:
+        """Every Configuration node in `workflow`'s top-level flow that isn't this target's own."""
+        node_type = event_data.configuration_node_type
+        library_name = event_data.configuration_node_library_name
+        return [
+            node
+            for node in self._configuration_nodes(workflow)
+            if not (node.metadata.get("node_type") == node_type and node.metadata.get("library") == library_name)
+        ]
 
     def _configuration_node_position(self, workflow: WorkflowRuntime, flow_name: str) -> dict[str, Any] | None:
         """Metadata placing a new Configuration node below the workflow's Start node, or None to leave it to the editor."""
