@@ -216,15 +216,9 @@ A project can't go above an admin's cap: when an admin has capped a level, askin
 
 ## When a record can't be written
 
-A file that should get a record isn't saved without it. If its record can't be written, the save fails. That happens when the provenance folder is on a full or read-only drive, or when a **Full workflow** record can't copy the workflow, for example because the file was saved outside a workflow:
+If Griptape Nodes can't write a file's record, it doesn't save the file either. The node fails, and its error says why the record couldn't be written, for example because the drive holding the provenance folder is full or read-only. A file being saved over keeps its previous contents.
 
-- The node fails, and its error popover says the file was not saved because its provenance record could not be written, followed by the reason.
-- A new file is not created, and a file being saved over keeps its previous contents.
-- The engine log has an ERROR entry naming the file and the reason.
-
-Fix the cause and run the node again. Saving a workflow never fails this way, because workflow files don't get records.
-
-The one exception is a save cut off partway, when Griptape Nodes quits or crashes in the middle of writing the file: that file can be left without a record.
+Fix the problem and run the node again.
 
 ## Settings left out of the preview
 
