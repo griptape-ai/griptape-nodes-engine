@@ -114,7 +114,7 @@ The file a node is about to save, checked before any bytes are written.
 | `capture_policy` | string | Always. The capture level being checked: `producing_node_only` or `full_workflow_snapshot`. |
 | `artifact_type`  | string | Every save Griptape Nodes checks. The schema marks it optional, so guard it with `has`.     |
 
-`artifact_type` is the kind of file in lowercase: `image`, `video` or `audio`, or the name of a kind a node library adds. The kind comes from whichever handler claims the file's extension, so an image format such as EXR is `image` wherever Griptape Nodes reads it as an image.
+`artifact_type` is the kind of file: `image`, `video` or `audio`.
 
 ## Entity hierarchy
 

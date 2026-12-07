@@ -370,7 +370,7 @@ These rows can only lower what is recorded, never raise it:
 - **Limits add up.** When several templates reach the same license key, the lowest choice for each kind of file wins: **Producing node only** in one template and **Off** in another means **Off**.
 - **A project can lower it further.** A project's own [provenance settings](../guides/projects/customization.md#provenance-settings) can record less than these rows allow, but never more.
 
-Setting all three rows to **Off** stops records for images, video and audio. A kind of file that a node library adds has no row; to turn provenance off for every kind, use the Raw Cedar `forbid` in [Limit provenance records](cedar_policies.md#limit-provenance-records). A **Project-scoped** template limits provenance only while the engine works in that project or a project that inherits from it.
+Setting all three rows to **Off** stops provenance records. A **Project-scoped** template limits provenance only while the engine works in that project or a project that inherits from it.
 
 A save whose record is limited still saves its file. Only the record is smaller, or missing.
 
