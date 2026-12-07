@@ -12,7 +12,9 @@ An organization admin can record less than the license allows, or turn records o
 
 ## What gets a record
 
-Only images, video and audio get records. Other files a node saves, and the workflow files you save, never do.
+Only files of a kind that Griptape Nodes recognizes as an artifact get records: images, video and audio, plus any kind an installed node library adds, such as a library that handles EXR images. Other files a node saves, and the workflow files you save, never do.
+
+Images, video and audio are recorded by default. A kind a library adds is recorded only if the project asks for it; see [Choosing what a project records](#choosing-what-a-project-records).
 
 Each save gets its own record, so saving over a file adds a new record next to the old ones rather than replacing them.
 
@@ -193,9 +195,9 @@ How much a record holds is its capture level, `capture_policy`:
 | `full_workflow_snapshot` | Everything above, plus the whole workflow.                                                                                              |
 | `no_provenance_recorded` | No record is written.                                                                                                                   |
 
-By default, images, video and audio are all recorded at `full_workflow_snapshot`.
+By default, images, video and audio are all recorded at `full_workflow_snapshot`, and kinds that libraries add are not recorded.
 
-A project can ask for a lower level for each kind of file, and an admin can cap the level for the whole organization. A save records at the lowest level either one sets.
+A project can set the level for each kind of file, and an admin can cap the level for the whole organization. A save records at the lowest level either one sets.
 
 ## Choosing what a project records
 
@@ -208,9 +210,9 @@ provenance:
     video: producing_node_only
 ```
 
-Here images record the whole workflow, video records only the node, and audio, left out of the table, records nothing. A project with no `provenance` block records a full workflow snapshot for every kind. [Provenance settings](projects/customization.md#provenance-settings) in the customization guide has the details.
+Here images record the whole workflow, video records only the node, and audio, left out of the table, records nothing. A project with no `provenance` block records a full workflow snapshot for images, video and audio. To record a kind a node library adds, add it to the table under its name in lowercase, such as `exr: producing_node_only`. [Provenance settings](projects/customization.md#provenance-settings) in the customization guide has the details.
 
-A project can only lower what is recorded: when an admin has capped a level, asking for more in the project has no effect.
+A project can't go above an admin's cap: when an admin has capped a level, asking for more in the project has no effect.
 
 ## When a record can't be written
 
@@ -218,7 +220,7 @@ A file that should get a record is never saved without it. If its record can't b
 
 - The node fails, and its error popover says the file was not saved because its provenance record could not be written, followed by the reason.
 - A new file is not created, and a file being saved over keeps its previous contents.
-- The engine log has one ERROR line naming the file and the reason.
+- The engine log has an ERROR entry naming the file and the reason.
 
 Fix the cause and run the node again. Saving a workflow never fails this way, because workflow files don't get records.
 
@@ -238,7 +240,7 @@ Some saves don't get records yet, even with provenance on. The files save normal
 
 To get records in a 0.x project, either:
 
-- **Move it to template schema 1.x**, the current default. This also moves `outputs`, `inputs` and the other project directories into the folder of the workflow being run; see [Directories](projects/directories.md).
+- **Move it to template schema 1.x**, the current default, with the "Upgrade schema" action in **Manage Projects**; see [Upgrading across a major](projects/projects.md#upgrading-across-a-major). This also moves `outputs`, `inputs` and the other project directories into the folder of the workflow being run; see [Directories](projects/directories.md).
 
 - **Add the provenance folder and save rule** to its project file, which keeps everything else where it is:
 

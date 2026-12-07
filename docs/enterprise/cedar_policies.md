@@ -46,17 +46,17 @@ The builder produces these Cedar patterns:
 
 Each action below identifies an operation that the engine gates. The result of a denial depends on the checkpoint.
 
-| Action                               | Fires when                                                                          | Resource     | A denial looks like                                                                                             |
-| ------------------------------------ | ----------------------------------------------------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------- |
-| `Action::"LoadLibrary"`              | A library loads past its metadata stage.                                            | `Library`    | The library is marked unusable, with the reason on its error icon.                                              |
-| `Action::"InstantiateNode"`          | A node is created.                                                                  | `NodeType`   | An Error Proxy node in place of the real one. Denied node types are also listed on the library ahead of time.   |
-| `Action::"LoadProject"`              | A project template is read.                                                         | `Project`    | The project fails to load.                                                                                      |
-| `Action::"ActivateProject"`          | A project becomes the current one.                                                  | `Project`    | The switch fails and the current project stays put.                                                             |
-| `Action::"OfferModel"`               | A model picker is built.                                                            | `Model`      | The model is filtered out of the picker.                                                                        |
-| `Action::"InvokeModel"`              | A node calls a model.                                                               | `Model`      | The invocation fails.                                                                                           |
-| `Action::"ReadVideoCodec"`           | Video is about to be read, and when a picker is built.                              | `VideoCodec` | The read is refused, or the codec is filtered out.                                                              |
-| `Action::"WriteVideoCodec"`          | Video is about to be written, and when a picker is built.                           | `VideoCodec` | The write is refused, or the codec is filtered out.                                                             |
-| `Action::"RecordArtifactProvenance"` | A node is about to save an image, video or audio file, once for each capture level. | `Artifact`   | The file's provenance record holds less, or isn't written. The file still saves. See [Provenance](#provenance). |
+| Action                               | Fires when                                                                                | Resource     | A denial looks like                                                                                             |
+| ------------------------------------ | ----------------------------------------------------------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------- |
+| `Action::"LoadLibrary"`              | A library loads past its metadata stage.                                                  | `Library`    | The library is marked unusable, with the reason on its error icon.                                              |
+| `Action::"InstantiateNode"`          | A node is created.                                                                        | `NodeType`   | An Error Proxy node in place of the real one. Denied node types are also listed on the library ahead of time.   |
+| `Action::"LoadProject"`              | A project template is read.                                                               | `Project`    | The project fails to load.                                                                                      |
+| `Action::"ActivateProject"`          | A project becomes the current one.                                                        | `Project`    | The switch fails and the current project stays put.                                                             |
+| `Action::"OfferModel"`               | A model picker is built.                                                                  | `Model`      | The model is filtered out of the picker.                                                                        |
+| `Action::"InvokeModel"`              | A node calls a model.                                                                     | `Model`      | The invocation fails.                                                                                           |
+| `Action::"ReadVideoCodec"`           | Video is about to be read, and when a picker is built.                                    | `VideoCodec` | The read is refused, or the codec is filtered out.                                                              |
+| `Action::"WriteVideoCodec"`          | Video is about to be written, and when a picker is built.                                 | `VideoCodec` | The write is refused, or the codec is filtered out.                                                             |
+| `Action::"RecordArtifactProvenance"` | A node is about to save an image, video, audio or other artifact, once per capture level. | `Artifact`   | The file's provenance record holds less, or isn't written. The file still saves. See [Provenance](#provenance). |
 
 ## Resource attributes
 
@@ -112,7 +112,9 @@ The file a node is about to save, checked before any bytes are written.
 | Attribute        | Type   | Present when                                                                                |
 | ---------------- | ------ | ------------------------------------------------------------------------------------------- |
 | `capture_policy` | string | Always. The capture level being checked: `producing_node_only` or `full_workflow_snapshot`. |
-| `artifact_type`  | string | The kind of file: `image`, `video` or `audio`. Guard it with `has`.                         |
+| `artifact_type`  | string | The file's kind is known. Always, for the saves the engine checks; guard it with `has`.     |
+
+`artifact_type` is the kind of file in lowercase: `image`, `video` or `audio`, or a kind an installed node library adds, such as `exr`.
 
 ## Entity hierarchy
 
@@ -190,7 +192,7 @@ With only the first permit, the Shot 42 check succeeds, but the Studio Defaults 
 
 `RecordArtifactProvenance` decides how much an [artifact provenance](../guides/provenance.md) record holds. It follows different rules from the other checkpoints, because Griptape grants provenance and your templates can only limit it:
 
-- **Your permits grant nothing.** Provenance is on when the license includes it (Professional, Enterprise and Internal). A `permit` in your templates doesn't turn it on for a license that doesn't.
+- **Your permits grant nothing.** Provenance is on when the license includes it; see [Who gets records](../guides/provenance.md#who-gets-records). A `permit` in your templates doesn't turn it on for a license that doesn't.
 - **Leaving it out doesn't turn it off.** Default deny doesn't apply to this action. A Production template with no permit for `RecordArtifactProvenance` leaves provenance as the license sets it, so you never need to permit it.
 - **A `forbid` limits it.** A matching `forbid` refuses that level, as for any other checkpoint.
 
