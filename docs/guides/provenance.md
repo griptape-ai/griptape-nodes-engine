@@ -1,14 +1,12 @@
 # Artifact Provenance
 
+!!! note "Which plans include it"
+
+    Artifact provenance is included with the Professional, Enterprise and Internal plans, and is on by default. On other plans, files save exactly as before and no records are written. An organization admin can record less, or turn records off; see [Limiting provenance](#limiting-provenance).
+
 Every time a node saves an image, video or audio file, Griptape Nodes can write a **provenance record** beside it: a small YAML file that says which node made the file, with which settings, from which other files, and in which workflow. Records are never edited or overwritten, so a file's records are a history of every save that produced it.
 
 Records answer questions like "what prompt and seed made this frame?", "which source image did this edit start from?" and "give me back the workflow that rendered this shot."
-
-## Who gets records
-
-Artifact provenance is part of the **Professional**, **Enterprise** and **Internal** licenses. With one of these, records are on by default. With any other license, or none, files save exactly as before and no records are written.
-
-An organization admin can record less than the license allows, or turn records off. See [Limiting provenance](#limiting-provenance) below.
 
 ## What gets a record
 
@@ -157,7 +155,7 @@ This record is for an image made by an **Edit Image** node that blurred an earli
 | Field                   | What it tells you                                                                                                                                                                                                                                                                                           |
 | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `record_id`, `saved_at` | Which save this is, and when it happened (UTC).                                                                                                                                                                                                                                                             |
-| `capture_policy`        | How much the record holds; see [Capture levels](#capture-levels).                                                                                                                                                                                                                                           |
+| `capture_policy`        | How much the record holds, as the project file value of its [capture level](#capture-levels).                                                                                                                                                                                                               |
 | `summary_line`          | One line naming the node, its library, the workflow and the saved file.                                                                                                                                                                                                                                     |
 | `artifact`              | The saved file: where it landed, its project path (such as `{outputs}/...`, which works on any machine with the same project), its name, size and content hash.                                                                                                                                             |
 | `producing_node`        | The node that saved the file, its type, and the library and version it came from. `identity_source` is `explicit` when the node named itself, or `inferred_resolving_node` when the save didn't say and the record names the node that was running; that guess can be wrong when several nodes run at once. |
@@ -166,7 +164,7 @@ This record is for an image made by an **Edit Image** node that blurred an earli
 | `workflow`              | The workflow the node ran in, with its creation and modification dates. Missing when the workflow had never been saved.                                                                                                                                                                                     |
 | `situation`             | The save rule the file went through, and the values it filled in.                                                                                                                                                                                                                                           |
 | `sources`               | The files this one was made from; see below.                                                                                                                                                                                                                                                                |
-| `payload`               | The node, serialized so it can be rebuilt exactly, and at `full_workflow_snapshot` the whole workflow.                                                                                                                                                                                                      |
+| `payload`               | A copy of the node that can be pasted back into a workflow, and at **Full workflow** a copy of the whole workflow.                                                                                                                                                                                          |
 
 ### Sources and lineage
 
@@ -181,27 +179,27 @@ A `record_id` of `null` is a break in the chain: the source has no record, for e
 The `payload` block is the exact state of what made the file:
 
 - `serialized_node`: the producing node with every parameter value, in the same form Griptape Nodes uses to copy and paste a node. It is left out only if the node can't be serialized, and the engine log then has an error naming the node.
-- `serialized_workflow`: the whole workflow as the text of a workflow `.py` file (`workflow_file_content`), with its hash. Present only at `full_workflow_snapshot`.
+- `serialized_workflow`: the whole workflow as the text of a workflow `.py` file (`workflow_file_content`), with its hash. Present only at **Full workflow**.
 
-A full workflow snapshot makes the record at least as large as the workflow file it holds.
+At **Full workflow**, a record is at least as large as the workflow file it holds.
 
 ## Capture levels
 
-How much a record holds is its capture level, `capture_policy`:
+Each record is saved at one of three levels, which decide how much it holds:
 
-| Level                    | The record holds                                                                                                                        |
-| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `producing_node_only`    | The saved file, the node that made it with its settings, and the files it was made from, plus the node serialized so it can be rebuilt. |
-| `full_workflow_snapshot` | Everything above, plus the whole workflow.                                                                                              |
-| `no_provenance_recorded` | No record is written.                                                                                                                   |
+| Level                   | Project file value       | The record holds                                                                                                                                         |
+| ----------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Full workflow**       | `full_workflow_snapshot` | Everything in **Producing node only**, plus a copy of the whole workflow.                                                                                |
+| **Producing node only** | `producing_node_only`    | The saved file, the node that made it and its settings, and the files it was made from, plus a copy of the node that can be pasted back into a workflow. |
+| **Off**                 | `no_provenance_recorded` | No record is written.                                                                                                                                    |
 
-By default, images, video and audio are all recorded at `full_workflow_snapshot`, and kinds that libraries add are not recorded.
+By default, images, video and audio are recorded at **Full workflow**. Kinds of file that node libraries add aren't recorded unless the project asks for them.
 
-A project can set the level for each kind of file, and an admin can cap the level for the whole organization. A save records at the lowest level either one sets.
+A project can set the level for each kind of file, and an admin can cap it for the whole organization. A save uses the lower of the two.
 
 ## Choosing what a project records
 
-Set the level for each kind of file in the project template's `provenance` block:
+Set the level for each kind of file in the project template's `provenance` block, using the project file values from [Capture levels](#capture-levels):
 
 ```yaml
 provenance:
@@ -210,7 +208,7 @@ provenance:
     video: producing_node_only
 ```
 
-Here images record the whole workflow, video records only the node, and audio, left out of the table, records nothing. A project with no `provenance` block uses the [defaults](#capture-levels). To record a kind a node library adds, add it to the table under its name in lowercase, such as `exr: producing_node_only`. [Provenance settings](projects/customization.md#provenance-settings) in the customization guide has the details.
+Here images record at **Full workflow**, video at **Producing node only**, and audio, left out of the table, records nothing. A project with no `provenance` block uses the [defaults](#capture-levels). To record a kind a node library adds, add it to the table under its name in lowercase, such as `exr: producing_node_only`. [Provenance settings](projects/customization.md#provenance-settings) in the customization guide has the details.
 
 A project can't go above an admin's cap: when an admin has capped a level, asking for more in the project has no effect.
 
@@ -263,6 +261,6 @@ To get records in a 0.x project, either:
 
 ## Limiting provenance
 
-Admins limit provenance for the organization's license keys from the **Provenance** rows of the [Permission Editor](../enterprise/admin_dashboard.md#provenance), or with a `forbid` on the `RecordArtifactProvenance` checkpoint in a [Raw Cedar](../enterprise/cedar_policies.md#limit-provenance-records) template. Each kind of file can record the whole workflow, only the producing node, or nothing.
+Admins limit provenance for the organization's license keys from the **Provenance** rows of the [Permission Editor](../enterprise/admin_dashboard.md#provenance), or with a `forbid` on the `RecordArtifactProvenance` checkpoint in a [Raw Cedar](../enterprise/cedar_policies.md#limit-provenance-records) template. Each kind of file can be set to **Full workflow**, **Producing node only** or **Off**, the [capture levels](#capture-levels) above.
 
-A limit can only lower what is recorded. The license decides whether provenance is available, so no template can turn it on for a license that doesn't include it.
+A limit can only lower what is recorded. The plan decides whether provenance is available, so no template can turn it on for a plan that doesn't include it.

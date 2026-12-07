@@ -351,7 +351,11 @@ When a template conflicts with another template or access group for the same lic
 
 #### Provenance
 
-With a license that includes [artifact provenance](../guides/provenance.md), every image, video and audio file a node saves gets a provenance record holding the whole workflow. The **Provenance** rows let you record less. There is one row for each kind of file (**Record image provenance**, **Record video provenance** and **Record audio provenance**), and each has three choices:
+!!! note "Which plans include it"
+
+    The **Provenance** rows appear on every plan, but they change something only on plans that include [artifact provenance](../guides/provenance.md): Professional, Enterprise and Internal. On other plans no records are written, whatever the rows say.
+
+With a plan that includes [artifact provenance](../guides/provenance.md), every image, video and audio file a node saves gets a provenance record holding the whole workflow. The **Provenance** rows let you record less. There is one row for each kind of file (**Record image provenance**, **Record video provenance** and **Record audio provenance**), and each has three choices:
 
 - **Full workflow:** record the node that made each file, with its settings and the files it was made from, plus the whole workflow. This is what the license records, and the row adds nothing to the template.
 - **Producing node only:** record the node, its settings and the files it was made from, but not the workflow.
@@ -361,7 +365,7 @@ With a license that includes [artifact provenance](../guides/provenance.md), eve
 
 These rows can only lower what is recorded, never raise it:
 
-- **There is no Allow.** Provenance comes with the license, and no template can turn it on for a license that doesn't include it.
+- **There is no Allow.** Provenance comes with the plan, and no template can turn it on for a plan that doesn't include it.
 - **The posture doesn't turn it off.** A **Production (Deny All)** template leaves provenance as the license sets it. Set the rows to **Off** to stop recording.
 - **Limits add up.** When several templates reach the same license key, the lowest choice for each kind of file wins: **Producing node only** in one template and **Off** in another means **Off**.
 - **A project can lower it further.** A project's own [provenance settings](../guides/projects/customization.md#provenance-settings) can record less than these rows allow, but never more.
