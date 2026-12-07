@@ -193,7 +193,7 @@ With only the first permit, the Shot 42 check succeeds, but the Studio Defaults 
 `RecordArtifactProvenance` decides how much an [artifact provenance](../guides/provenance.md) record holds. It follows different rules from the other checkpoints, because Griptape grants provenance and your templates can only limit it:
 
 - **Your permits grant nothing.** Provenance is on when the plan includes it; see [Artifact Provenance](../guides/provenance.md). A `permit` in your templates doesn't turn it on for a plan that doesn't.
-- **Leaving it out doesn't turn it off.** Default deny doesn't apply to this action. A Production template with no permit for `RecordArtifactProvenance` leaves provenance as the license sets it, so you never need to permit it.
+- **Leaving it out doesn't turn it off.** Default deny doesn't apply to this action. A Production template with no permit for `RecordArtifactProvenance` leaves provenance as the plan sets it, so you never need to permit it.
 - **A `forbid` limits it.** A matching `forbid` refuses that level, as for any other checkpoint.
 
 For each save, the engine checks the action once per level, starting at `producing_node_only` and going up to the level the project asks for (`full_workflow_snapshot` by default), with the level in `resource.capture_policy` and the kind of file in `resource.artifact_type`. It stops at the first level refused and records at the level below it. A refused level therefore also blocks every level above it: forbidding `producing_node_only` records nothing, even where `full_workflow_snapshot` is not forbidden.
