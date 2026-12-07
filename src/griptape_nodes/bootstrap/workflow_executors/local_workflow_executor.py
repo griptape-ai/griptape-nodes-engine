@@ -25,10 +25,6 @@ from griptape_nodes.retained_mode.events.flow_events import (
     SerializeFlowToCommandsRequest,
     SerializeFlowToCommandsResultSuccess,
 )
-from griptape_nodes.retained_mode.events.library_events import (
-    RegisterLibraryFromFileRequest,
-    RegisterLibraryFromFileResultFailure,
-)
 from griptape_nodes.retained_mode.events.parameter_events import SetParameterValueRequest
 from griptape_nodes.retained_mode.events.project_events import (
     ActivateWorkspaceProjectRequest,
@@ -87,10 +83,7 @@ def _find_publish_target_event_data(
     `LibraryManager.on_register_event_handler`), so the library's name alone already uniquely
     identifies a publish target -- no Configuration node is needed to key on, and nothing about a
     Configuration node's own type name can ever go stale here. Nothing further needs confirming
-    against the running flow: a target's first publish packages the artifact before its
-    Configuration node is created (`WorkflowPublishing.on_publish_workflow_request` calls the
-    publisher before `_store_configuration`), so that artifact's own graph has no such node yet,
-    and requiring one here would silently skip every target's first run.
+    against the running flow.
     """
     if publish_target is None:
         return None
@@ -114,29 +107,6 @@ def _missing_publish_target_message(publish_target: str) -> str:
         "library by that name is registered in this run. The library may not be registered, or it may "
         "have been renamed since this artifact was published."
     )
-
-
-def _find_bundled_library_json(bundle_root: Path, library_name: str) -> Path | None:
-    """The `griptape_nodes_library.json` under `bundle_root/libraries/*/` declaring `library_name`.
-
-    `WorkflowPackager` always copies every library it bundles (including a publish target's own,
-    when the publisher names it via `publish_target_library_name`) under `bundle_root/libraries/`,
-    one directory per library, each holding that library's own `griptape_nodes_library.json`. This
-    walks that same layout to find the one declaring `library_name`, rather than assuming a path:
-    the directory name is the library's *repo* name, which has no fixed relationship to the
-    library's own declared `name`.
-    """
-    libraries_dir = bundle_root / "libraries"
-    if not libraries_dir.is_dir():
-        return None
-    for manifest_path in libraries_dir.glob("*/griptape_nodes_library.json"):
-        try:
-            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if manifest.get("name") == library_name:
-            return manifest_path
-    return None
 
 
 def _read_bundled_publish_target(bundle_root: Path) -> str | None:
@@ -316,40 +286,6 @@ class LocalWorkflowExecutor(WorkflowExecutor):
             return
         bundle_root = Path(self._workflows_to_register[0]).resolve().parent  # noqa: ASYNC240
         self._publish_target = _read_bundled_publish_target(bundle_root)
-
-    async def _ensure_publish_target_library_registered(self) -> None:
-        """Register this run's publish target's own library, if it isn't loaded yet.
-
-        A standalone run always builds with `skip_library_loading=True` (see `codegen.py`), so it
-        never reads `griptape_nodes_config.json`'s `libraries_to_register` -- only the workflow
-        module's own, save-time `RegisterLibraryFromFileRequest` calls run. A workflow's first
-        publish to a target packages it before that target's Configuration node exists, so at that
-        time nothing in the workflow references the target's library and the generated module
-        never learns to register it. Every other run (the live editor, a re-publish once the node
-        exists) already has the library loaded by the time this runs, so this is a no-op there; it
-        only does anything for a standalone run of a target's first-ever publish.
-
-        Raises:
-            LocalExecutorError: Registration failed. Letting the run continue would surface a
-                misleading "no library by that name is registered" error later instead of this one.
-        """
-        if self._publish_target is None:
-            return
-        if _find_publish_target_event_data(self._publish_target) is not None:
-            return
-        if not self._workflows_to_register:
-            return
-        bundle_root = Path(self._workflows_to_register[0]).resolve().parent  # noqa: ASYNC240
-        manifest_path = _find_bundled_library_json(bundle_root, self._publish_target)
-        if manifest_path is None:
-            return
-        result = await GriptapeNodes.ahandle_request(RegisterLibraryFromFileRequest(file_path=str(manifest_path)))
-        if isinstance(result, RegisterLibraryFromFileResultFailure):
-            msg = (
-                f"Attempted to register publish target library '{self._publish_target}' from "
-                f"'{manifest_path}'. Failed due to {result.result_details}."
-            )
-            raise LocalExecutorError(msg)
 
     async def _set_input_for_flow(self, flow_name: str, flow_input: dict[str, dict]) -> None:
         event_data = _find_publish_target_event_data(self._publish_target)
@@ -661,7 +597,6 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         if publish_target is not _PUBLISH_TARGET_NOT_GIVEN:
             self._publish_target = publish_target
         await self._resolve_publish_target()
-        await self._ensure_publish_target_library_registered()
 
         flow_name = await self.aprepare_workflow_for_run(
             flow_input=flow_input,

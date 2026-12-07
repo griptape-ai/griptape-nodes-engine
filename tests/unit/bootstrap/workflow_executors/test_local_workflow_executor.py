@@ -14,7 +14,6 @@ from griptape_nodes.bootstrap.workflow_executors.local_workflow_executor import 
     STORAGE_BACKEND_ENV_VAR,
     LocalExecutorError,
     LocalWorkflowExecutor,
-    _find_bundled_library_json,
     _find_publish_target_event_data,
     _read_bundled_publish_target,
 )
@@ -32,7 +31,6 @@ from griptape_nodes.retained_mode.events.flow_events import (
     GetTopLevelFlowRequest,
     SerializeFlowToCommandsRequest,
 )
-from griptape_nodes.retained_mode.events.library_events import RegisterLibraryFromFileResultFailure
 from griptape_nodes.retained_mode.events.project_events import (
     ActivateWorkspaceProjectRequest,
     ActivateWorkspaceProjectResultFailure,
@@ -739,48 +737,6 @@ class TestFindPublishTargetEventData:
         assert result is event_data_b
 
 
-class TestFindBundledLibraryJson:
-    """_find_bundled_library_json locates a bundled library's manifest by its declared name.
-
-    `WorkflowPackager.copy_libraries` names each library's directory after its *repo*, which has
-    no fixed relationship to the library's own declared `name` -- so this has to read each
-    manifest rather than guess a path from the target's library name.
-    """
-
-    def test_returns_none_when_no_libraries_directory(self, tmp_path: Path) -> None:
-        result = _find_bundled_library_json(tmp_path, "My Library")
-
-        assert result is None
-
-    def test_returns_none_when_no_manifest_matches(self, tmp_path: Path) -> None:
-        other = tmp_path / "libraries" / "some-other-repo"
-        other.mkdir(parents=True)
-        (other / "griptape_nodes_library.json").write_text('{"name": "Some Other Library"}', encoding="utf-8")
-
-        result = _find_bundled_library_json(tmp_path, "My Library")
-
-        assert result is None
-
-    def test_finds_the_manifest_declaring_the_target_library(self, tmp_path: Path) -> None:
-        repo_dir = tmp_path / "libraries" / "my-library-repo"
-        repo_dir.mkdir(parents=True)
-        manifest_path = repo_dir / "griptape_nodes_library.json"
-        manifest_path.write_text('{"name": "My Library"}', encoding="utf-8")
-
-        result = _find_bundled_library_json(tmp_path, "My Library")
-
-        assert result == manifest_path
-
-    def test_skips_a_malformed_manifest_rather_than_raising(self, tmp_path: Path) -> None:
-        broken = tmp_path / "libraries" / "broken-repo"
-        broken.mkdir(parents=True)
-        (broken / "griptape_nodes_library.json").write_text("not json", encoding="utf-8")
-
-        result = _find_bundled_library_json(tmp_path, "My Library")
-
-        assert result is None
-
-
 class TestReadBundledPublishTarget:
     """_read_bundled_publish_target reads back what WorkflowPackager.write_config wrote.
 
@@ -864,127 +820,6 @@ class TestResolvePublishTarget:
         await executor._resolve_publish_target()
 
         assert executor._publish_target == "Bundled Library"
-
-
-class TestEnsurePublishTargetLibraryRegistered:
-    """_ensure_publish_target_library_registered registers a first-publish target's own library.
-
-    A standalone run always builds with `skip_library_loading=True`, so it never reads
-    `griptape_nodes_config.json` -- a target's first publish packages the artifact before its
-    Configuration node exists, so the workflow module's own save-time `RegisterLibraryFromFileRequest`
-    calls never learn to register that target's library either. This is the one place that fills
-    that gap, by looking in the bundle's own `libraries/` directory `WorkflowPackager` always writes.
-    """
-
-    @pytest.mark.asyncio
-    async def test_no_publish_target_does_nothing(self) -> None:
-        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
-        executor._publish_target = None
-        executor._workflows_to_register = []
-
-        with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
-            await executor._ensure_publish_target_library_registered()
-
-        mock_gn.LibraryManager.assert_not_called()
-        mock_gn.ahandle_request.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_already_registered_target_does_nothing(self) -> None:
-        """The normal case: the library is already loaded (live editor, or a re-publish)."""
-        event_data = PublishWorkflowRegisteredEventData(
-            start_flow_node_type="Start",
-            start_flow_node_library_name="My Library",
-            end_flow_node_type="End",
-            end_flow_node_library_name="My Library",
-            configuration_node_type="MyTarget",
-            configuration_node_library_name="My Library",
-        )
-        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
-        executor._publish_target = "My Library"
-        executor._workflows_to_register = ["/some/bundle/workflow.py"]
-
-        with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
-            mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {
-                "My Library": _registered_handler(event_data)
-            }
-            await executor._ensure_publish_target_library_registered()
-
-        mock_gn.ahandle_request.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_no_workflows_to_register_does_nothing(self) -> None:
-        """Nothing to derive a bundle root from: behaves identically to before (no regression)."""
-        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
-        executor._publish_target = "My Library"
-        executor._workflows_to_register = []
-
-        with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
-            mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {}
-            await executor._ensure_publish_target_library_registered()
-
-        mock_gn.ahandle_request.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_no_bundled_manifest_matches_does_nothing(self, tmp_path: Path) -> None:
-        """Not a bundled run (or the packager wasn't told the target's library): no manifest to find."""
-        workflow_path = tmp_path / "my_workflow.py"
-        workflow_path.touch()
-        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
-        executor._publish_target = "My Library"
-        executor._workflows_to_register = [str(workflow_path)]
-
-        with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
-            mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {}
-            await executor._ensure_publish_target_library_registered()
-
-        mock_gn.ahandle_request.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_registers_the_bundled_manifest_matching_the_target(self, tmp_path: Path) -> None:
-        """The exact gap this exists for: a first publish, found via the bundle's own `libraries/`."""
-        workflow_path = tmp_path / "my_workflow.py"
-        workflow_path.touch()
-        repo_dir = tmp_path / "libraries" / "my-library-repo"
-        repo_dir.mkdir(parents=True)
-        manifest_path = repo_dir / "griptape_nodes_library.json"
-        manifest_path.write_text('{"name": "My Library"}', encoding="utf-8")
-
-        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
-        executor._publish_target = "My Library"
-        executor._workflows_to_register = [str(workflow_path)]
-
-        with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
-            mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {}
-            mock_gn.ahandle_request = AsyncMock()
-            await executor._ensure_publish_target_library_registered()
-
-        mock_gn.ahandle_request.assert_awaited_once()
-        await_args = mock_gn.ahandle_request.await_args
-        assert await_args is not None
-        sent_request = await_args.args[0]
-        assert sent_request.file_path == str(manifest_path)
-
-    @pytest.mark.asyncio
-    async def test_a_failed_registration_raises_instead_of_running_without_the_library(self, tmp_path: Path) -> None:
-        """Silently continuing would surface a misleading 'no library by that name' error later."""
-        workflow_path = tmp_path / "my_workflow.py"
-        workflow_path.touch()
-        repo_dir = tmp_path / "libraries" / "my-library-repo"
-        repo_dir.mkdir(parents=True)
-        manifest_path = repo_dir / "griptape_nodes_library.json"
-        manifest_path.write_text('{"name": "My Library"}', encoding="utf-8")
-
-        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
-        executor._publish_target = "My Library"
-        executor._workflows_to_register = [str(workflow_path)]
-
-        with patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn:
-            mock_gn.LibraryManager.return_value.get_registered_event_handlers.return_value = {}
-            mock_gn.ahandle_request = AsyncMock(
-                return_value=RegisterLibraryFromFileResultFailure(result_details="library JSON is invalid")
-            )
-            with pytest.raises(LocalExecutorError, match="My Library"):
-                await executor._ensure_publish_target_library_registered()
 
 
 class TestSetInputForFlowPublishTargetHook:
