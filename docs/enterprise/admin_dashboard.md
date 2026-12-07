@@ -363,14 +363,14 @@ With a plan that includes [artifact provenance](../guides/provenance.md), each i
 
 ![The Provenance category with image provenance set to Producing node only, and video and audio at Full workflow](../assets/img/enterprise/admin_dashboard-permission_editor-provenance.png)
 
-These rows can only lower what is recorded, never raise it:
+These rows start from **Full workflow** and can only lower it:
 
 - **There is no Allow.** Provenance comes with the plan, and no template can turn it on for a plan that doesn't include it.
 - **The posture doesn't turn it off.** A **Production (Deny All)** template leaves provenance as the plan sets it. Set the rows to **Off** to stop recording.
 - **Limits add up.** When several templates reach the same license key, the lowest choice for each kind of file wins: **Producing node only** in one template and **Off** in another means **Off**.
-- **A project can lower it further.** A project's own [provenance settings](../guides/projects/customization.md#provenance-settings) can record less than these rows allow, but never more.
+- **Projects can't change it.** Once any row is below **Full workflow**, the projects' own [provenance settings](../guides/projects/customization.md#provenance-settings) are ignored, and every kind of file starts at **Full workflow**. A project with nowhere to put records, such as one on a 0.x template, then can't save files that need one. With every row at **Full workflow**, the template adds nothing and each project's settings apply.
 
-Setting all three rows to **Off** stops provenance records. A **Project-scoped** template limits provenance only while the engine works in that project or a project that inherits from it.
+Setting all three rows to **Off** stops provenance records. A **Project-scoped** template limits provenance only while the engine works in that project or a project that inherits from it. Its rows still stop every project's own settings from applying, so a project outside its scope records at **Full workflow**.
 
 A save whose record is limited still saves its file. Only the record is smaller, or missing.
 

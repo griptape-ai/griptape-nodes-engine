@@ -4,7 +4,7 @@
 
     Artifact provenance is included with the Professional and Enterprise plans, and is on by default. On other plans, files save exactly as before and no records are written.
 
-    On Professional, you choose what each project records. On Enterprise, an organization admin limits it for the whole organization. See [Choosing what gets recorded](#choosing-what-gets-recorded).
+    On Professional, you choose what each project records. On Enterprise, an organization admin sets it for the whole organization, and once they do, projects can't change it. See [Choosing what gets recorded](#choosing-what-gets-recorded).
 
 When a node saves an image, video or audio file, Griptape Nodes writes a **provenance record** for it in the workspace's provenance folder: a small YAML file that says which node made the file, with which settings, from which other files, and in which workflow. Records are never edited or overwritten, so a file's records are a history of every save that produced it.
 
@@ -228,7 +228,7 @@ Professional and Enterprise set provenance in different places:
 | Who sets it    | Anyone who edits the project                   | An organization admin                                                       |
 | Where          | The **Provenance** card in **Manage Projects** | The **Provenance** rows of the Permission Editor                            |
 | What it covers | The project you're editing                     | Every license key the template reaches, or only the projects it's scoped to |
-| What it can do | Set each kind of file to any level             | Lower the level for each kind of file; it can't raise it                    |
+| What it can do | Set each kind of file to any level             | Set each kind of file to any level, which projects can't change             |
 
 ### Professional: per project
 
@@ -253,9 +253,11 @@ An admin sets each kind of file to **Full workflow**, **Producing node only** or
 
 ![The Provenance category of the Permission Editor, with image provenance at Producing node only, and video and audio at Full workflow](../assets/img/enterprise/admin_dashboard-permission_editor-provenance.png)
 
-The **Provenance** card isn't shown on Enterprise, so artists can't change provenance from **Manage Projects**. A project file's `provenance` block still applies, but only to record less: a save uses the lower of the project's level and the admin's, so asking for more in the project has no effect.
+The **Provenance** card isn't shown on Enterprise, so artists can't change provenance from **Manage Projects**. Once an admin sets any **Provenance** row below **Full workflow**, or a Raw Cedar template names `RecordArtifactProvenance`, the `provenance` block in project files is ignored too: every kind of file starts at **Full workflow**, and the admin's choices lower it. Until then, each project's `provenance` block applies, as on Professional.
 
-A limit can only lower what is recorded. The plan decides whether provenance is available, so no template can turn it on for a plan that doesn't include it.
+A project with nowhere to put records, such as one on a [0.x template](#projects-on-a-0x-template), then can't save a file that needs a record: the node fails and says why.
+
+The plan decides whether provenance is available, so no template can turn it on for a plan that doesn't include it.
 
 ## When a record can't be written
 
@@ -265,7 +267,7 @@ Fix the problem and run the node again.
 
 ## Projects on a 0.x template
 
-A project whose `project_template_schema_version` starts with `0.` gets no records. The 0.x defaults have no provenance folder and no save rule for records, so its files save normally without them. To get records in a 0.x project, either:
+A project whose `project_template_schema_version` starts with `0.` gets no records. The 0.x defaults have no provenance folder and no save rule for records, so its files save normally without them. On Enterprise, once an admin sets provenance, its saves that need a record fail instead (see [Enterprise: for the whole organization](#enterprise-for-the-whole-organization)). To get records in a 0.x project, either:
 
 - **Move it to template schema 1.x**, the current default, with the "Upgrade schema" action in **Manage Projects**; see [Upgrading across a major](projects/projects.md#upgrading-across-a-major). This also moves `outputs`, `inputs` and the other project directories into the folder of the workflow being run; see [Directories](projects/directories.md).
 
