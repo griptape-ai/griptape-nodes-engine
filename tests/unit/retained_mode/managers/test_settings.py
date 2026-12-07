@@ -222,3 +222,42 @@ class TestDistributedExecutionMaxWorkers:
         settings = DistributedExecutionSettings.model_validate({"max_workers": value})
 
         assert settings.max_workers == value
+
+
+def test_pixel_budget_default_matches_pillow_refusal() -> None:
+    """The default is twice Pillow's historic MAX_IMAGE_PIXELS value."""
+    assert Settings().max_thumbnail_source_pixels == 178956970  # noqa: PLR2004 - Historical Pillow refusal threshold.
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_pixel_budget_rejects_nonpositive_values(value: int) -> None:
+    """The limit cannot be accidentally disabled with a nonpositive value."""
+    with pytest.raises(ValidationError, match="greater than 0"):
+        Settings.model_validate({"max_thumbnail_source_pixels": value})
+
+
+def test_pixel_budget_loads_environment() -> None:
+    """An environment override uses the positive integer setting."""
+    settings = Settings.model_validate({"max_thumbnail_source_pixels": "32"}, context={FROM_ENV_CONTEXT: True})
+    assert settings.max_thumbnail_source_pixels == 32  # noqa: PLR2004 - Literal fixture boundary.
+
+
+def test_preservation_setting_defaults_off() -> None:
+    """Existing configs discard source PNG text without opting in."""
+    assert Settings().preserve_source_metadata_in_thumbnails is False
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_preservation_setting_accepts_boolean(*, enabled: bool) -> None:
+    """The preservation option accepts explicit booleans."""
+    settings = Settings.model_validate({"preserve_source_metadata_in_thumbnails": enabled})
+    assert settings.preserve_source_metadata_in_thumbnails is enabled
+
+
+@pytest.mark.parametrize(("value", "expected"), [("true", True), ("false", False)])
+def test_preservation_setting_loads_environment(value: str, *, expected: bool) -> None:
+    """Environment configuration uses the same boolean setting."""
+    settings = Settings.model_validate(
+        {"preserve_source_metadata_in_thumbnails": value}, context={FROM_ENV_CONTEXT: True}
+    )
+    assert settings.preserve_source_metadata_in_thumbnails is expected

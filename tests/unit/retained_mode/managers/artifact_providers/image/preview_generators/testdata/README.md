@@ -1,4 +1,28 @@
-# Thumbnail contract fixtures
+# Image preview contract fixtures
+
+## Rounded preview contracts
+
+`rounded_preview_*.yaml` documents declare `generate_rounded_preview` cases for the
+rounded contract runner. A case names one `source` image and `variant` by ID, then
+specifies the output expectations and optional `corner_radius_percent` (0 to 10,
+default 2). A document can add `images` for inputs specific to rounded previews.
+Both runners use the same input generator and decoded output assertions.
+
+- `rounded_preview_corner_mask.yaml`: corner clipping, intact edges and radii that
+    evaluate to zero.
+- `rounded_preview_source_alpha.yaml`: opaque, translucent and transparent regions,
+    plus grayscale-alpha expansion.
+- `rounded_preview_jpeg_compositing.yaml`: white matte and interior alpha blending.
+- `rounded_preview_geometry.yaml`: asymmetric orientation bounds and cropped EXR placement.
+- `rounded_preview_png_precision_and_metadata.yaml`: 16-bit PNG storage, workflow
+    metadata and source text exclusion.
+
+Rounded cases derive expected pixels from the source colour, stored alpha and fitted
+geometry. PNG allows only storage quantisation where applicable. Lossy format
+expectations allow codec rounding and chroma artefacts, with separate samples for
+interior colour and corners. Thumbnail case IDs and expectations are unchanged.
+
+## Standard thumbnail contracts
 
 Declarative thumbnail tests: procedural inputs and expected encoded outputs.
 Pydantic validates each YAML file using [`image_specifications.py`](../image_fixtures/image_specifications.py).
@@ -125,8 +149,9 @@ for a complete example. YAML aliases refer to anchors in the same file.
 1. Add a case selecting input IDs, bounds, output formats and explicit expected results. New files
     named `thumbnail_*.yaml` are collected in filename order.
 1. Justify pixel values and tolerances independently of the production thumbnail generator.
-1. Run [`test_openimageio_thumbnail_contracts.py`](../test_openimageio_thumbnail_contracts.py)
-    with `pytest -k 'image/variant/case/format'`.
+1. Run the owning generator suite: [`test_openimageio_thumbnail_generator.py`](../test_openimageio_thumbnail_generator.py)
+    for standard thumbnails or [`test_openimageio_rounded_preview_generator.py`](../test_openimageio_rounded_preview_generator.py)
+    for rounded previews. Use `pytest -k 'image/variant/case/format'` to select a case.
 
 Inputs are generated lazily once per worker in pytest temporary directories.
 Collection generates no files. Stored dimensions, depth and channel count are verified.

@@ -866,11 +866,16 @@ class ExecuteDagState(State):
             context.task_to_node[node_task] = node_reference
             node_reference.task_reference = node_task
 
-            # Send an event that this is a current data node:
-
+            # Send an event that this is a current data node. A loop start node runs as its end node,
+            # so the end node gets its own event: the editor clears a node's previous error on it.
             await context.engine.event_manager.aput_event(
                 context.workflow.execution_event(CurrentDataNodeEvent(node_name=node))
             )
+            dispatched_node_name = node_reference.node_reference.name
+            if dispatched_node_name != node:
+                await context.engine.event_manager.aput_event(
+                    context.workflow.execution_event(CurrentDataNodeEvent(node_name=dispatched_node_name))
+                )
 
         # Wait for a running node to finish, or for work to be injected into this run -
         # whichever comes first. asyncio.wait snapshots its awaitable set, so without a
