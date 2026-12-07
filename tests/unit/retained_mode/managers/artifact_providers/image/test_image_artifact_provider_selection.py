@@ -1,4 +1,4 @@
-"""Test that the built-in image provider selects the standard thumbnail backend."""
+"""Test that the built-in image provider selects both preview generators."""
 
 import builtins
 import os
@@ -47,9 +47,13 @@ class BlockOpenImageIO(importlib.abc.MetaPathFinder):
 if sys.argv[2] == "Pillow":
     sys.meta_path.insert(0, BlockOpenImageIO())
 
+from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
-from griptape_nodes.retained_mode.events.artifact_events import ListArtifactProvidersRequest, ListArtifactProvidersResultSuccess
+from griptape_nodes.retained_mode.events.artifact_events import (
+    GeneratePreviewRequest, GeneratePreviewResultSuccess, ListArtifactProvidersRequest, ListArtifactProvidersResultSuccess,
+)
+from griptape_nodes.retained_mode.events.project_events import MacroPath
 
 async def main():
     engine = Engine()
@@ -77,12 +81,14 @@ async def main():
         from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import ImageArtifactProvider
         from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.pil_thumbnail_generator import PILThumbnailGenerator
         assert type(provider) is ImageArtifactProvider
-        assert PILThumbnailGenerator in provider.get_default_preview_generators()
+        from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.pil_rounded_preview_generator import PILRoundedPreviewGenerator
+        assert provider.get_default_preview_generators() == [PILThumbnailGenerator, PILRoundedPreviewGenerator]
     else:
         from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import OpenImageIOArtifactProvider
         from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import OpenImageIOThumbnailGenerator
         assert type(provider) is OpenImageIOArtifactProvider
-        assert OpenImageIOThumbnailGenerator in provider.get_default_preview_generators()
+        from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_rounded_preview_generator import OpenImageIORoundedPreviewGenerator
+        assert provider.get_default_preview_generators() == [OpenImageIOThumbnailGenerator, OpenImageIORoundedPreviewGenerator]
 
     root = Path(sys.argv[1])
     source = root / "source.png"
@@ -92,6 +98,24 @@ async def main():
     filename = await provider.attempt_generate_preview(generator_name, str(source), "png", str(root), "preview.png", {})
     content = (root / filename).read_bytes()
     assert content.startswith(b"\\x89PNG")
+
+    rounded_source = root / "rounded-source.png"
+    with Image.new("RGBA", (64, 64), (255, 0, 0, 128)) as image:
+        image.save(rounded_source)
+    rounded = await engine.ahandle_request(GeneratePreviewRequest(
+        macro_path=MacroPath(ParsedMacro(str(rounded_source)), {}),
+        artifact_provider_name="Image",
+        preview_generator_name="Rounded Image Preview Generation",
+        preview_generator_parameters={"corner_radius_percent": 10},
+        format="png",
+    ))
+    assert isinstance(rounded, GeneratePreviewResultSuccess), rounded
+    assert isinstance(rounded.paths_to_preview, str)
+    with Image.open(rounded.paths_to_preview) as preview:
+        corner = preview.getpixel((0, 0))
+        middle = preview.getpixel((32, 32))
+    assert corner[3] == 0
+    assert middle[3] == (255 if sys.argv[2] == "Pillow" else 128)
 
     corrupt = root / "corrupt.png"
     corrupt.write_bytes(b"\\x89PNG\\r\\n\\x1a\\ncorrupt")

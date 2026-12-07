@@ -1,4 +1,4 @@
-"""Image artifact provider with OpenImageIO standard thumbnails."""
+"""Image artifact provider with OpenImageIO previews and source metadata."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image._backends im
 from griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider import (
     BaseImageArtifactProvider,
 )
+from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_rounded_preview_generator import (
+    OpenImageIORoundedPreviewGenerator,
+)
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
     OpenImageIOThumbnailGenerator,
-)
-from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.pil_rounded_preview_generator import (
-    PILRoundedPreviewGenerator,
 )
 
 if TYPE_CHECKING:
@@ -25,7 +25,7 @@ if TYPE_CHECKING:
 
 
 class OpenImageIOArtifactProvider(BaseImageArtifactProvider):
-    """Use OpenImageIO for standard thumbnails and source metadata."""
+    """Use OpenImageIO for standard thumbnails, rounded previews and source metadata."""
 
     standard_thumbnail_backend: ClassVar[str] = "OpenImageIO"
     artifact_metadata_provider_key: ClassVar[str | None] = "openimageio"
@@ -47,4 +47,4 @@ class OpenImageIOArtifactProvider(BaseImageArtifactProvider):
 
     @classmethod
     def get_default_preview_generators(cls) -> list[type[BaseArtifactPreviewGenerator]]:
-        return [OpenImageIOThumbnailGenerator, PILRoundedPreviewGenerator]
+        return [OpenImageIOThumbnailGenerator, OpenImageIORoundedPreviewGenerator]

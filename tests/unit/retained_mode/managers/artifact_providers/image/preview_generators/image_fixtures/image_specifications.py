@@ -357,13 +357,86 @@ class ExpandedCase:
         return f"{self.image.id}/{self.variant.id}/{self.case.id}/{self.output.format}"
 
 
-def load_specifications(path: Path) -> Specification:
-    """Load specifications."""
+class RoundedParameters(Parameters):
+    corner_radius_percent: FiniteFloat = Field(default=2.0, ge=0.0, le=10.0)
+
+
+class RoundedCase(Model):
+    id: Identifier
+    operation: Literal["generate_rounded_preview"]
+    source: Identifier
+    variant: Identifier
+    parameters: RoundedParameters = Field(default_factory=RoundedParameters)
+    workflow_name: str | None = None
+    thumbnail_text_setting: bool = False
+    outputs: list[Output] = Field(min_length=1)
+
+    @model_validator(mode="after")
+    def validate_outputs(self) -> Self:
+        formats = {output.format for output in self.outputs}
+        if len(formats) != len(self.outputs) or "jpeg" in formats:
+            msg = "Rounded output formats must be unique and one of png, jpg, webp"
+            raise ValueError(msg)
+        return self
+
+
+class RoundedDocument(Model):
+    schema_version: Literal[1]
+    images: list[ImageSpecification] = Field(default_factory=list)
+    cases: list[RoundedCase] = Field(min_length=1)
+
+
+@dataclass(frozen=True)
+class ExpandedRoundedCase:
+    case: RoundedCase
+    output: Output
+
+    @property
+    def id(self) -> str:
+        return f"{self.case.source}/{self.case.variant}/{self.case.id}/{self.output.format}"
+
+
+@dataclass(frozen=True)
+class RoundedSpecification:
+    sources: Specification
+    cases: list[RoundedCase]
+
+    def expand_cases(self) -> list[ExpandedRoundedCase]:
+        return [ExpandedRoundedCase(case, output) for case in self.cases for output in case.outputs]
+
+
+def _load_yaml(path: Path) -> object:
     yaml = YAML(typ="safe")
     yaml.allow_duplicate_keys = False
     with path.open(encoding="utf-8") as stream:
-        data = yaml.load(stream)
-    return Specification.model_validate(data)
+        return yaml.load(stream)
+
+
+def load_specifications(path: Path) -> Specification:
+    """Load specifications."""
+    return Specification.model_validate(_load_yaml(path))
+
+
+def load_rounded_specifications(paths: list[Path], thumbnails: Specification) -> RoundedSpecification:
+    """Load rounded cases and validate references to shared and rounded-only sources."""
+    documents = [RoundedDocument.model_validate(_load_yaml(path)) for path in paths]
+    sources = Specification(
+        schema_version=1,
+        images=[*thumbnails.images, *(image for document in documents for image in document.images)],
+    )
+    variants = {image.id: {variant.id for variant in image.variants} for image in sources.images}
+    cases = [case for document in documents for case in document.cases]
+    if len({case.id for case in cases}) != len(cases):
+        msg = "Rounded case identifiers must be unique"
+        raise ValueError(msg)
+    for case in cases:
+        if case.source not in variants:
+            msg = f"Unknown rounded preview source '{case.source}' for '{case.id}'"
+            raise ValueError(msg)
+        if case.variant not in variants[case.source]:
+            msg = f"Unknown rounded preview variant '{case.variant}' for '{case.id}'"
+            raise ValueError(msg)
+    return RoundedSpecification(sources, cases)
 
 
 def load_thumbnail_specifications() -> Specification:

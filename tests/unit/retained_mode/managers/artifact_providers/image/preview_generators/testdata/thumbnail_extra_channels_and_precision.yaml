@@ -1,5 +1,95 @@
 schema_version: 1
 images:
+  - id: rgb_with_depth
+    source:
+      dimensions: {width: 32, height: 16}
+      channels: [R, G, B, Z]
+      pixels: {pattern: solid, colour: [1, 0, 0, 0.25]}
+    variants:
+      - {id: exr, format: exr, sample_type: float16}
+    cases:
+      - id: depth_is_not_alpha
+        operation: generate_thumbnail
+        inputs: [exr]
+        parameters: {max_width: 16, max_height: 16}
+        outputs:
+          - format: png
+            expect:
+              dimensions: {width: 16, height: 8}
+              channels: [R, G, B]
+              pixels:
+                checks:
+                  - {kind: all_pixels, colour: [1, 0, 0], max_absolute_error: 1e-06}
+          - format: webp
+            expect:
+              dimensions: {width: 16, height: 8}
+              channels: [R, G, B]
+              pixels:
+                checks:
+                  # Allow three 8-bit levels for lossy WebP colour.
+                  - {kind: all_pixels, colour: [1, 0, 0], max_absolute_error: 0.01176480588235294}
+  - id: rgba_with_depth
+    source:
+      dimensions: {width: 32, height: 16}
+      channels: [R, G, B, A, Z]
+      pixels: {pattern: solid, colour: [1, 0, 0, 0.5, 0.25]}
+      alpha_association: straight
+    variants:
+      - {id: exr, format: exr, sample_type: float16}
+    cases:
+      - id: keep_alpha_drop_depth
+        operation: generate_thumbnail
+        inputs: [exr]
+        parameters: {max_width: 16, max_height: 16}
+        outputs:
+          - format: png
+            expect:
+              dimensions: {width: 16, height: 8}
+              channels: [R, G, B, A]
+              pixels:
+                checks:
+                  - {kind: all_pixels, colour: [1, 0, 0, 0.5019607843137255], max_absolute_error: 1e-06}
+          - format: webp
+            expect:
+              dimensions: {width: 16, height: 8}
+              channels: [R, G, B, A]
+              pixels:
+                checks:
+                  # Allow three 8-bit levels for lossy WebP colour.
+                  - {kind: all_pixels, colour: [1, 0, 0, 0.5019607843137255], max_absolute_error: 0.01176480588235294}
+  - id: late_alpha_with_extra_channel
+    source:
+      dimensions: {width: 32, height: 16}
+      channels: [R, G, B, Z, A]
+      pixels: {pattern: solid, colour: [1, 0, 0, 0.25, 0.5019607843137255]}
+      alpha_association: straight
+    variants:
+      - id: tiff8
+        format: tiff
+        sample_type: uint8
+        expect:
+          channels: [R, G, B, channel3, A]
+    cases:
+      - id: use_declared_alpha
+        operation: generate_thumbnail
+        inputs: [tiff8]
+        parameters: {max_width: 16, max_height: 16}
+        outputs:
+          - format: png
+            expect:
+              dimensions: {width: 16, height: 8}
+              channels: [R, G, B, A]
+              pixels:
+                checks:
+                  - {kind: all_pixels, colour: [1, 0, 0, 0.5019607843137255], max_absolute_error: 1e-06}
+          - format: webp
+            expect:
+              dimensions: {width: 16, height: 8}
+              channels: [R, G, B, A]
+              pixels:
+                checks:
+                  # Allow three 8-bit levels for lossy WebP colour.
+                  - {kind: all_pixels, colour: [1, 0, 0, 0.5019607843137255], max_absolute_error: 0.01176480588235294}
   - id: multichannel_5
     source:
       dimensions:
