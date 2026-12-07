@@ -10,9 +10,9 @@ import pytest
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
     _collect_workflow_info,
-    _parameter_values_of,
     collect_sidecar_provenance,
     collect_workflow_metadata,
+    parameter_values_for_metadata,
 )
 
 
@@ -71,7 +71,7 @@ class TestCollectWorkflowInfo:
 class TestParameterValuesOf:
     def test_returns_none_when_there_is_no_node(self, caplog: pytest.LogCaptureFixture) -> None:
         with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
-            result = _parameter_values_of("missing_node", None)
+            result = parameter_values_for_metadata("missing_node", None)
 
         assert result is None
         assert "missing_node" in caplog.text
@@ -87,7 +87,7 @@ class TestParameterValuesOf:
         node.parameters = [p1, p2]
         node._get_raw_parameter_value.side_effect = values.get
 
-        result = _parameter_values_of("my_node", node)
+        result = parameter_values_for_metadata("my_node", node)
 
         assert result is not None
         assert result.values == {"prompt": "hello", "model": "gpt-4"}
@@ -104,7 +104,7 @@ class TestParameterValuesOf:
         node.parameters = [pub, priv]
         node._get_raw_parameter_value.side_effect = values.get
 
-        result = _parameter_values_of("my_node", node)
+        result = parameter_values_for_metadata("my_node", node)
 
         assert result is not None
         assert "password" not in result.values
@@ -120,7 +120,7 @@ class TestParameterValuesOf:
         node.parameters = [p]
         node._get_raw_parameter_value.return_value = None
 
-        result = _parameter_values_of("my_node", node)
+        result = parameter_values_for_metadata("my_node", node)
 
         assert result is not None
         assert result.values == {}
@@ -135,7 +135,7 @@ class TestParameterValuesOf:
         node.parameters = [p]
         node._get_raw_parameter_value.return_value = "some_value"
 
-        result = _parameter_values_of("my_node", node)
+        result = parameter_values_for_metadata("my_node", node)
 
         assert result is not None
         assert result.values == {}
@@ -152,7 +152,7 @@ class TestParameterValuesOf:
         node.parameters = [p1, p2, p3]
         node._get_raw_parameter_value.side_effect = values.get
 
-        result = _parameter_values_of("my_node", node)
+        result = parameter_values_for_metadata("my_node", node)
 
         assert result is not None
         assert set(result.omitted) == {"api_password", "db_password"}
