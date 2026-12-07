@@ -83,6 +83,7 @@ from griptape_nodes.drivers.cloud_models import (
     provider_catalog_entries,
 )
 from griptape_nodes.drivers.thread_storage.local_thread_storage_driver import LocalThreadStorageDriver
+from griptape_nodes.retained_mode.beta_features import KG_SIDEBAR_CONTEXT, is_beta_enabled
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.agent_events import (
     TOOL_APPROVAL_APPROVE_FOR_CONVERSATION,
@@ -268,6 +269,41 @@ _IMAGE_TOOL_INSTRUCTION = (
     "do NOT paste the returned URL or markdown image syntax into your reply.\n"
 )
 
+# The base instructions when the kg_sidebar_context beta feature is on. Everything the standard
+# base teaches about node types, parameters, and the request vocabulary is deliberately absent:
+# in knowledge-graph mode the engine is reached through one dispatch tool whose schema names no
+# request types, so the knowledge graphs are the only source of what exists and how it behaves.
+# What stays is only what no knowledge base can teach: the harness contract (act in-turn, batch
+# mechanics of the synthetic EventRequestBatch envelope, parallelism, the closing summary).
+_KG_AGENT_INSTRUCTIONS_BASE = (
+    "You are a coding assistant embedded in Griptape Nodes. You operate by calling tools.\n\n"
+    "Tools available to you:\n"
+    "  - GriptapeNodes_EventRequestBatch: your only way to act on the engine. It dispatches one "
+    "or more engine requests (create nodes, set values, wire connections, run, save). Its schema "
+    "does not list the request types: the engine knowledge graph is the catalog. Fetch a request "
+    "type's document from the knowledge graph by exact name before the first time you dispatch "
+    "it in this conversation.\n"
+    "{image_tool_line}"
+    "  - Knowledge-graph MCP tools, each prefixed with its server name. They are your only source "
+    "of knowledge about node types and the engine. Each server's rules describe what it knows and "
+    "how to query it. Consult the graph before acting on assumptions about which node types or "
+    "request types exist, what their parameters are, or how they behave, and trust what the graph "
+    "says over what you believe you remember.\n"
+    "  - Additional MCP tools may be available, each prefixed with its server name.\n\n"
+    "Behavior rules:\n"
+    "  1. When a task needs tool work, call the tools in the same turn you acknowledge it, and keep "
+    "calling them until the task is done. Describe a plan only alongside the calls that carry it out.\n"
+    "  2. Plan the whole change, then apply it as one GriptapeNodes_EventRequestBatch call that "
+    "creates the nodes, sets their values, and connects them, in that order. The engine keeps each "
+    "requested node name unless another node already has it, and the results give every created "
+    "node's name. Then send one more batch with only the calls that failed, using the returned "
+    "names, and delete any placeholder node a failed create left.\n"
+    "  3. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
+    "  4. Make independent tool calls in parallel when they cannot go in one batch.\n"
+    "  5. When the task is done, reply with a short summary of what you did, including the names of "
+    "any nodes you created or changed.\n"
+)
+
 
 _NO_WORKFLOW_INSTRUCTION = (
     "No workflow is open in this chat yet. Call GriptapeNodes_EnsureWorkflowAndFlowRequest before creating nodes: "
@@ -281,6 +317,19 @@ _NODE_TYPES_NOT_LISTED_INSTRUCTION = (
     "put one GriptapeNodes_ListNodeTypesInLibraryRequest per library, with include_metadata set, in a single "
     "GriptapeNodes_EventRequestBatch call. GriptapeNodes_ListRegisteredLibrariesRequest answers once libraries "
     "finish loading."
+)
+
+# What the agent is told instead of the node type list when the kg_sidebar_context beta feature is
+# on: node knowledge comes from the knowledge-graph MCP servers attached to the chat, whose own
+# per-server rules describe their graph shape and query cookbook.
+_KG_NODE_TYPES_INSTRUCTION = (
+    "The node types are not listed here. This chat runs in knowledge-graph mode: discover node types and "
+    "read their documentation and parameter signatures through the knowledge-graph MCP tools attached to "
+    "this chat (each tool is prefixed with its server's name), following each knowledge-graph server's rules. "
+    "Exact node type and library names come from the graph. If no knowledge-graph tools are attached to "
+    "this chat, get the node types by dispatching ListRegisteredLibrariesRequest, then one "
+    "ListNodeTypesInLibraryRequest per library, with include_metadata set, in a single "
+    "GriptapeNodes_EventRequestBatch call."
 )
 
 # Long enough for a node's one-line purpose, short enough that the node type list stays a few tokens per node.
@@ -298,9 +347,10 @@ _TOOL_APPROVAL_INSTRUCTIONS = (
 )
 
 
-def _build_agent_instructions(*, include_image_tool: bool) -> str:
+def _build_agent_instructions(*, include_image_tool: bool, kg_mode: bool = False) -> str:
     image_tool_line = _IMAGE_TOOL_INSTRUCTION if include_image_tool else ""
-    return _AGENT_INSTRUCTIONS_BASE.format(image_tool_line=image_tool_line)
+    base = _KG_AGENT_INSTRUCTIONS_BASE if kg_mode else _AGENT_INSTRUCTIONS_BASE
+    return base.format(image_tool_line=image_tool_line)
 
 
 def _compose_server_rules(configs: Sequence[Mapping[str, Any]]) -> str:
@@ -611,6 +661,10 @@ class _RunnerCacheKey(NamedTuple):
     image_model_name: str
     base_url: str
     api_key: str
+    # The kg_sidebar_context beta feature swaps the base instructions, which are baked into the
+    # agent, so each mode caches its own runner and flipping the flag takes effect on the next
+    # message rather than the next engine restart.
+    kg_mode: bool
 
 
 class _ModelOfferSplit(NamedTuple):
@@ -1015,9 +1069,11 @@ class AgentManager(EngineScoped):
             msg = f"Attempted to run the agent. Failed because {denial_message}"
             raise ChatModelDeniedError(msg)
 
+        kg_mode = is_beta_enabled(KG_SIDEBAR_CONTEXT, self.engine.config_manager)
         runner = self._build_runner(
             provider_name=provider_name,
             model_name=model_name,
+            kg_mode=kg_mode,
         )
         attribution_headers = await self._attribution_headers(provider_name)
         workflow_context = await self._workflow_context(workflow)
@@ -1048,7 +1104,11 @@ class AgentManager(EngineScoped):
                 cancel_event=active.cancel_event,
                 persist_prompt=persist_prompt,
                 history_rehydrator=_rehydrate_history,
-                extra_toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
+                extra_toolsets=[
+                    self._engine_mcp_toolset(workflow, kg_mode=kg_mode),
+                    *mcp.lease.toolsets,
+                    *library_toolsets,
+                ],
                 extra_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
                 extra_headers=attribution_headers,
                 approval=approval,
@@ -1067,6 +1127,9 @@ class AgentManager(EngineScoped):
         return _WorkflowContext(node_types=node_types, flow=flow)
 
     async def _node_types_context(self) -> str:
+        # Read per run rather than cached so flipping the beta feature changes the very next message.
+        if is_beta_enabled(KG_SIDEBAR_CONTEXT, self.engine.config_manager):
+            return _KG_NODE_TYPES_INSTRUCTION
         # Never wait for libraries that are still loading: no timeout fits both a normal startup and a
         # library installing its dependencies. The instruction says how to get the node types, and
         # ListRegisteredLibrariesRequest itself waits for loading to finish, so the agent's own call
@@ -1560,6 +1623,8 @@ class AgentManager(EngineScoped):
         self,
         provider_name: str | None = None,
         model_name: str | None = None,
+        *,
+        kg_mode: bool = False,
     ) -> PydanticAgentRunner:
         """Return the cached agent for this provider/model, building it if needed.
 
@@ -1600,6 +1665,7 @@ class AgentManager(EngineScoped):
             image_model_name=self._image_model_name,
             base_url=base_url,
             api_key=api_key,
+            kg_mode=kg_mode,
         )
         if (cached := self._runner_cache.get(cache_key)) is not None:
             return cached
@@ -1613,7 +1679,7 @@ class AgentManager(EngineScoped):
             base_url=model_base_url,
             workspace_root=workspace_root,
             storage=self._thread_storage,
-            instructions=_build_agent_instructions(include_image_tool=image_config is not None),
+            instructions=_build_agent_instructions(include_image_tool=image_config is not None, kg_mode=kg_mode),
             system_prompt=self._system_prompt_extra or None,
             image_config=image_config,
             static_files_manager=self.static_files_manager,
@@ -1623,15 +1689,20 @@ class AgentManager(EngineScoped):
         self._runner_cache[cache_key] = runner
         return runner
 
-    def _engine_mcp_toolset(self, workflow: WorkflowRuntime | None) -> AbstractToolset[Any]:
+    def _engine_mcp_toolset(self, workflow: WorkflowRuntime | None, *, kg_mode: bool = False) -> AbstractToolset[Any]:
         """The engine's own MCP server, addressed to `workflow`, for one run.
 
         Built per run because the cached runner is shared by chats about different workflows.
+        In knowledge-graph mode the agent gets the dispatch surface: one batch tool whose schema
+        names no request types, so the engine knowledge graph is the only request catalog.
         """
         workflow_id = None
         if workflow is not None:
             workflow_id = workflow.workflow_id
-        return streamable_http_local(f"http://localhost:{self._mcp_server_port}/mcp/", workflow_id=workflow_id)
+        url = f"http://localhost:{self._mcp_server_port}/mcp/"
+        if kg_mode:
+            url = f"{url}?surface=dispatch"
+        return streamable_http_local(url, workflow_id=workflow_id)
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
         """Scaffold `<workspace>/.agents/skills` so the runner always has a library to scan.

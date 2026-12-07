@@ -26,6 +26,7 @@ from griptape_nodes.retained_mode.events.flow_events import (
 from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest, CreateNodeResultSuccess
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.managers.agent_manager import (
+    _KG_NODE_TYPES_INSTRUCTION,
     _MAX_NODE_DESCRIPTION_LENGTH,
     _NO_FLOW_INSTRUCTION,
     _NO_WORKFLOW_INSTRUCTION,
@@ -216,6 +217,22 @@ class TestWorkflowContext:
 
         assert context.node_types == _NODE_TYPES_NOT_LISTED_INSTRUCTION
         assert "answers once libraries finish loading" in context.node_types
+
+    @pytest.mark.asyncio
+    async def test_kg_mode_replaces_the_node_type_list_and_flipping_it_off_restores_it(
+        self, engine: Engine, chat_manager: AgentManager
+    ) -> None:
+        engine.config_manager.set_config_value("beta_features.kg_sidebar_context", value=True)
+
+        context = await chat_manager._workflow_context(None)
+
+        assert context.node_types == _KG_NODE_TYPES_INSTRUCTION
+        assert _LIBRARY_NAME not in context.node_types
+
+        # The context is read fresh every run, so turning the feature off changes the very next message.
+        engine.config_manager.set_config_value("beta_features.kg_sidebar_context", value=False)
+
+        assert f"Library '{_LIBRARY_NAME}':" in (await chat_manager._workflow_context(None)).node_types
 
     @pytest.mark.asyncio
     async def test_node_types_are_listed_once_libraries_have_loaded(

@@ -118,7 +118,7 @@ def _manager_on(
     manager._active_provider_name = "griptape_cloud"
     monkeypatch.setattr(manager, "_build_runner", lambda *_a, **_k: runner)
     # The runner's agent already carries the stand-in for the engine's MCP server.
-    monkeypatch.setattr(manager, "_engine_mcp_toolset", lambda _workflow: FunctionToolset())
+    monkeypatch.setattr(manager, "_engine_mcp_toolset", lambda _workflow, **_kw: FunctionToolset())
     monkeypatch.setattr(_AGENT_MANAGER_MODULE + "._compose_prompt", _plain_prompt)
     manager._engine = SimpleNamespace(  # type: ignore[assignment]
         event_manager=SimpleNamespace(put_event=lambda _e: None),
@@ -130,6 +130,8 @@ def _manager_on(
         only_open_workflow_or_none=lambda: None,
         # These tests are about the approval round trip, not policy: always allow.
         access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
+        # `_run_turn` reads the kg_sidebar_context beta feature; no value set means default.
+        config_manager=SimpleNamespace(get_config_value=lambda *_a, **_kw: None),
     )
     return manager
 
@@ -142,7 +144,7 @@ class TestRunWorkflow:
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
         addressed: list[WorkflowRuntime | None] = []
 
-        def engine_toolset(workflow: WorkflowRuntime | None) -> FunctionToolset:
+        def engine_toolset(workflow: WorkflowRuntime | None, **_kw: object) -> FunctionToolset:
             addressed.append(workflow)
             return FunctionToolset()
 

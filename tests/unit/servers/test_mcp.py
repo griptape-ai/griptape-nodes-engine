@@ -145,6 +145,15 @@ class TestEventRequestBatchInputSchema:
         assert schema["required"] == ["requests"]
         assert schema["properties"]["requests"]["minItems"] == 1
 
+    def test_dispatch_surface_schema_names_no_request_types(self) -> None:
+        """On the knowledge-graph dispatch surface the vocabulary must come from the graph."""
+        schema = _event_request_batch_input_schema(None)
+
+        request_type_schema = schema["properties"]["requests"]["items"]["properties"]["request_type"]
+        assert "enum" not in request_type_schema
+        assert "knowledge graph" in request_type_schema["description"]
+        assert schema["required"] == ["requests"]
+
 
 class TestBuildBatchPairs:
     def test_builds_pairs_for_valid_inner_requests(self) -> None:
@@ -388,6 +397,21 @@ class TestListTools:
         result = await list_tools(_NO_CONTEXT, None)
 
         assert all(tool.input_schema.get("type") == "object" for tool in result.tools)
+
+    @pytest.mark.asyncio
+    async def test_dispatch_surface_advertises_only_the_batch_envelope_without_vocabulary(self) -> None:
+        """The knowledge-graph dispatch surface must not leak the request catalog through tools."""
+        result = await list_tools(_context_for("/mcp/", b"surface=dispatch"), None)
+
+        assert [tool.name for tool in result.tools] == [EVENT_REQUEST_BATCH_TOOL_NAME]
+        batch_tool = result.tools[0]
+        assert batch_tool.description is not None
+        assert "knowledge graph" in batch_tool.description
+        request_type_schema = batch_tool.input_schema["properties"]["requests"]["items"]["properties"]["request_type"]
+        assert "enum" not in request_type_schema
+        # No supported request name may appear anywhere in the advertised surface.
+        advertised = json.dumps([[tool.name, tool.description, tool.input_schema] for tool in result.tools])
+        assert all(name not in advertised for name in SUPPORTED_REQUEST_EVENTS)
 
 
 class TestCallTool:
@@ -634,6 +658,17 @@ class TestToolSelectionForRequest:
 
         assert selection.include_engine_tools is True
         assert selection.library_slugs == ()
+        assert selection.dispatch_only is False
+
+    def test_dispatch_surface_query_selects_dispatch_only(self) -> None:
+        selection = _tool_selection_for_request(_context_for("/mcp/", b"surface=dispatch").request)
+
+        assert selection.dispatch_only is True
+
+    def test_other_surface_values_do_not_select_dispatch(self) -> None:
+        selection = _tool_selection_for_request(_context_for("/mcp/", b"surface=everything").request)
+
+        assert selection.dispatch_only is False
 
 
 @pytest.mark.usefixtures("probe_library")

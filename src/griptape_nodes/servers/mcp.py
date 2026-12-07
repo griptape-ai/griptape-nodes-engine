@@ -225,6 +225,9 @@ class _ToolSelection:
     include_engine_tools: bool
     # In the order the client listed them, which decides who wins a name clash between libraries.
     library_slugs: tuple[str, ...]
+    # The knowledge-graph dispatch surface (?surface=dispatch): only the batch envelope is
+    # advertised, with no request-type vocabulary in its schema. Dispatch validation is unchanged.
+    dispatch_only: bool = False
 
 
 # Synthetic MCP tool name for the batch envelope. Not a request payload (and so not a member of
@@ -247,6 +250,30 @@ EVENT_REQUEST_BATCH_DESCRIPTION = (
     "    single tool call ({ok, details, ...payload fields}). Failures appear as\n"
     "    {ok: false, details: ...} in their slot rather than aborting the rest of the batch.\n"
 )
+EVENT_REQUEST_BATCH_DISPATCH_DESCRIPTION = (
+    "Send one or more engine requests in a single round trip and gather their responses.\n\n"
+    "This is the only engine tool on this surface. Its schema deliberately does not list the\n"
+    "request types: the catalog of request types, their fields, and their semantics is the\n"
+    "engine knowledge graph. Fetch a request's document by exact name from the knowledge graph\n"
+    "before the first time you dispatch it. A dispatch that names a request type the engine\n"
+    "does not expose fails with a message saying so; treat that type as read-only knowledge.\n\n"
+    "Args:\n"
+    "    requests: ordered list of inner calls. Each entry is\n"
+    "        {request_type: <exact request type name>, request: <that request's argument object>}.\n"
+    "    timeout_ms: overall timeout for the whole batch in milliseconds. Defaults to\n"
+    "        30000 ms per inner request, capped at 300000 ms.\n\n"
+    "Returns:\n"
+    "    list of trimmed responses in submission order. Each entry has the shape\n"
+    "    {ok, details, ...payload fields}. Failures appear as {ok: false, details: ...} in their\n"
+    "    slot rather than aborting the rest of the batch.\n"
+)
+
+# Query parameter selecting the knowledge-graph dispatch surface: the endpoint serves only the
+# batch envelope, with no request-type vocabulary in its schema, so a client learns the engine's
+# request catalog from the knowledge graph rather than from tool definitions.
+SURFACE_QUERY_PARAM = "surface"
+DISPATCH_SURFACE = "dispatch"
+
 # Timeout applied to a single (non-batch) tool call.
 _SINGLE_REQUEST_TIMEOUT_MS = 30000
 # Per-inner-request timeout used when the caller does not pass timeout_ms. Mirrors the timeout the
@@ -344,14 +371,31 @@ def _trim_response(result: dict) -> dict:
     return trimmed
 
 
-def _event_request_batch_input_schema(tool_names: list[str]) -> dict[str, Any]:
+def _event_request_batch_input_schema(tool_names: list[str] | None) -> dict[str, Any]:
     """JSON schema for the synthetic EventRequestBatch tool.
 
     The `request` payload of each inner entry is left as a free-form object because JSON Schema
     cannot easily express "validate this against the dataclass selected by request_type"; the
     server-side handler validates each payload by instantiating the matching RequestPayload
     class, mirroring the single-request dispatch path.
+
+    ``tool_names`` is None on the knowledge-graph dispatch surface: the request types are then
+    deliberately absent from the schema, so a client learns the vocabulary from the knowledge
+    graph instead of the tool definition. Validation at dispatch time is unchanged.
     """
+    request_type_schema: dict[str, Any] = {
+        "type": "string",
+        "description": (
+            "Exact name of an engine request type (PascalCase, ending in 'Request'). The catalog "
+            "of request types lives in the engine knowledge graph."
+        ),
+    }
+    if tool_names is not None:
+        request_type_schema = {
+            "type": "string",
+            "enum": tool_names,
+            "description": "Name of one of the supported single-request tools (e.g. CreateNodeRequest).",
+        }
     return {
         "type": "object",
         "properties": {
@@ -361,11 +405,7 @@ def _event_request_batch_input_schema(tool_names: list[str]) -> dict[str, Any]:
                 "items": {
                     "type": "object",
                     "properties": {
-                        "request_type": {
-                            "type": "string",
-                            "enum": tool_names,
-                            "description": "Name of one of the supported single-request tools (e.g. CreateNodeRequest).",
-                        },
+                        "request_type": request_type_schema,
                         "request": {
                             "type": "object",
                             "description": "Argument object that tool would accept individually.",
@@ -581,9 +621,19 @@ async def _dispatch_to_engine(
 async def list_tools(ctx: ServerRequestContext[Any], _params: PaginatedRequestParams | None) -> ListToolsResult:
     """Advertise one tool per request the endpoint serves, plus the synthetic batch envelope.
 
+    On the knowledge-graph dispatch surface (?surface=dispatch), the batch envelope is the only
+    tool, and its schema carries no request-type names: the engine knowledge graph is the catalog.
+
     A failure to work out the endpoint's tools is raised as an MCPError, so the client sees its
     message rather than a generic internal error.
     """
+    if _tool_selection_for_request(ctx.request).dispatch_only:
+        dispatch_tool = Tool(
+            name=EVENT_REQUEST_BATCH_TOOL_NAME,
+            description=EVENT_REQUEST_BATCH_DISPATCH_DESCRIPTION,
+            input_schema=_event_request_batch_input_schema(None),
+        )
+        return ListToolsResult(tools=[dispatch_tool])
     try:
         tools = await _tools_for_request(ctx)
     except ValueError as exc:
@@ -723,7 +773,8 @@ def _tool_selection_for_request(request: object) -> _ToolSelection:
     requested = request.query_params.get(LIBRARIES_QUERY_PARAM, "")
     stripped = (slug.strip() for slug in requested.split(","))
     slugs = tuple(dict.fromkeys(slug for slug in stripped if slug))
-    return _ToolSelection(include_engine_tools=True, library_slugs=slugs)
+    dispatch_only = request.query_params.get(SURFACE_QUERY_PARAM, "") == DISPATCH_SURFACE
+    return _ToolSelection(include_engine_tools=True, library_slugs=slugs, dispatch_only=dispatch_only)
 
 
 def list_library_mcp_tools() -> list[LibraryMCPTools]:

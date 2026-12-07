@@ -354,3 +354,17 @@ ISOLATED_EXECUTION_IN_WORKER = register_beta_feature(
         remove_by=date(2027, 4, 1),
     )
 )
+
+KG_SIDEBAR_CONTEXT = register_beta_feature(
+    BetaFeature(
+        id="kg_sidebar_context",
+        name="Knowledge-graph assistant context",
+        description=(
+            "The chat assistant learns about node types from the knowledge-graph MCP servers attached to "
+            "the chat instead of a node list built into its instructions. Attach the knowledge-graph "
+            "servers in the chat's MCP server picker when this is on."
+        ),
+        owner="@SavagePencil",
+        remove_by=date(2027, 5, 31),
+    )
+)

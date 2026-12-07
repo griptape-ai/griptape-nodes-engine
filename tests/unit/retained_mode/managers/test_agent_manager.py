@@ -236,6 +236,19 @@ class TestBuildAgentInstructions:
         result = _build_agent_instructions(include_image_tool=True)
         assert "generate_image" in result
 
+    def test_kg_mode_strips_node_knowledge_and_defers_to_the_graph(self) -> None:
+        result = _build_agent_instructions(include_image_tool=True, kg_mode=True)
+
+        # The harness contract stays: actuation tools, batch mechanics, the image tool.
+        assert "GriptapeNodes_EventRequestBatch" in result
+        assert "generate_image" in result
+        assert "knowledge-graph" in result.lower()
+        # The node-knowledge heuristics are gone; in this mode they come from the graph.
+        assert "node types and the current flow given below" not in result
+        assert "AddParameterToNodeRequest" not in result
+        assert "DescribeNodeTypeRequest" not in result
+        assert "DescribeImage" not in result
+
 
 class TestComposeServerRules:
     """Per-MCP-server `rules` become run-level instructions, not dropped."""
@@ -889,7 +902,8 @@ class TestCreateAgentProvider:
         assert any(p.name == "home-ollama" for p in providers_manager._providers)
 
     def test_create_clears_runner_cache(self, providers_manager: AgentManager) -> None:
-        providers_manager._runner_cache[_RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "")] = object()  # type: ignore[assignment]
+        key = _RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "", kg_mode=False)
+        providers_manager._runner_cache[key] = object()  # type: ignore[assignment]
 
         providers_manager.on_handle_create_agent_provider_request(
             CreateAgentProviderRequest(provider=CreateProviderPayload(name="new", type="ollama"))
@@ -1058,7 +1072,8 @@ class TestUpdateAgentProvider:
         assert "renamed" not in names
 
     def test_update_clears_runner_cache(self, providers_manager: AgentManager) -> None:
-        providers_manager._runner_cache[_RunnerCacheKey("ollama", "llama3.2", "img", "http://x", "")] = object()  # type: ignore[assignment]
+        key = _RunnerCacheKey("ollama", "llama3.2", "img", "http://x", "", kg_mode=False)
+        providers_manager._runner_cache[key] = object()  # type: ignore[assignment]
 
         providers_manager.on_handle_update_agent_provider_request(
             UpdateAgentProviderRequest(name="my-ollama", provider=UpdateProviderPayload(model="gemma2"))
@@ -1222,7 +1237,8 @@ class TestDeleteAgentProvider:
         assert not any(p.name == "my-ollama" for p in providers_manager._providers)
 
     def test_delete_clears_runner_cache(self, providers_manager: AgentManager) -> None:
-        providers_manager._runner_cache[_RunnerCacheKey("ollama", "llama3.2", "img", "http://x", "")] = object()  # type: ignore[assignment]
+        key = _RunnerCacheKey("ollama", "llama3.2", "img", "http://x", "", kg_mode=False)
+        providers_manager._runner_cache[key] = object()  # type: ignore[assignment]
 
         providers_manager.on_handle_delete_agent_provider_request(DeleteAgentProviderRequest(name="my-ollama"))
 
@@ -1554,7 +1570,8 @@ class TestConfigureAgentActiveProvider:
         assert providers_manager._active_provider_name == "griptape_cloud"
 
     def test_switching_active_provider_clears_runner_cache(self, providers_manager: AgentManager) -> None:
-        providers_manager._runner_cache[_RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "")] = object()  # type: ignore[assignment]
+        key = _RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "", kg_mode=False)
+        providers_manager._runner_cache[key] = object()  # type: ignore[assignment]
 
         providers_manager.on_handle_configure_agent_request(ConfigureAgentRequest(active_provider="my-ollama"))
 
@@ -1562,7 +1579,7 @@ class TestConfigureAgentActiveProvider:
 
     def test_switching_to_same_active_provider_does_not_clear_cache(self, providers_manager: AgentManager) -> None:
         sentinel = object()
-        key = _RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "")
+        key = _RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "", kg_mode=False)
         providers_manager._runner_cache[key] = sentinel  # type: ignore[assignment]
 
         # Switching to the already-active provider should not count as a change.
@@ -2026,6 +2043,8 @@ class TestRunAgentInvokeGate:
             library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
             only_open_workflow_or_none=lambda: None,
             access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: denial_message),
+            # `_run_turn` reads the kg_sidebar_context beta feature; no value set means default.
+            config_manager=SimpleNamespace(get_config_value=lambda *_a, **_kw: None),
         )
         return manager, build_runner_mock
 
@@ -2143,6 +2162,8 @@ class TestRunAgentResultPayloadContract:
             only_open_workflow_or_none=lambda: None,
             # These tests are about the payload shape, not policy: always allow.
             access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
+            # `_run_turn` reads the kg_sidebar_context beta feature; no value set means default.
+            config_manager=SimpleNamespace(get_config_value=lambda *_a, **_kw: None),
         )
         return manager
 
