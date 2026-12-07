@@ -353,7 +353,7 @@ When a template conflicts with another template or access group for the same lic
 
 !!! note "Which plans include it"
 
-    The **Provenance** rows appear on every plan, but they change something only on plans that include [artifact provenance](../guides/provenance.md): Professional, Enterprise and Internal. On other plans no records are written, whatever the rows say.
+    The **Provenance** rows are for the Enterprise and Internal plans, which can create and edit permission templates. Professional includes [artifact provenance](../guides/provenance.md) too, but sets it per project from the **Provenance** card in **Manage Projects**; see [Provenance](../guides/projects/gui_guide.md#provenance).
 
 With a plan that includes [artifact provenance](../guides/provenance.md), every image, video and audio file a node saves gets a provenance record holding the whole workflow. The **Provenance** rows let you record less. There is one row for each kind of file (**Record image provenance**, **Record video provenance** and **Record audio provenance**), and each has three choices:
 
@@ -361,7 +361,7 @@ With a plan that includes [artifact provenance](../guides/provenance.md), every 
 - **Producing node only:** record the node, its settings and the files it was made from, but not the workflow.
 - **Off:** record nothing for this kind of file.
 
-<!-- screenshot (#6519): the Permission Editor's Provenance category with its three rows, one set to Producing node only. Add once the rows ship. -->
+![The Provenance category with image provenance set to Producing node only, and video and audio at Full workflow](../assets/img/enterprise/admin_dashboard-permission_editor-provenance.png)
 
 These rows can only lower what is recorded, never raise it:
 

@@ -2,7 +2,9 @@
 
 !!! note "Which plans include it"
 
-    Artifact provenance is included with the Professional, Enterprise and Internal plans, and is on by default. On other plans, files save exactly as before and no records are written. An organization admin can record less, or turn records off; see [Limiting provenance](#limiting-provenance).
+    Artifact provenance is included with the Professional, Enterprise and Internal plans, and is on by default. On other plans, files save exactly as before and no records are written.
+
+    On Professional, you choose what each project records from the **Provenance** card in **Manage Projects**. On Enterprise and Internal, an organization admin limits it for the whole organization from the Permission Editor; see [Limiting provenance](#limiting-provenance).
 
 Every time a node saves an image, video or audio file, Griptape Nodes can write a **provenance record** beside it: a small YAML file that says which node made the file, with which settings, from which other files, and in which workflow. Records are never edited or overwritten, so a file's records are a history of every save that produced it.
 
@@ -10,9 +12,7 @@ Records answer questions like "what prompt and seed made this frame?", "which so
 
 ## What gets a record
 
-Only files of a kind that Griptape Nodes recognizes as an artifact get records: images, video and audio, plus any kind an installed node library adds, such as a library that handles EXR images. Other files a node saves, and the workflow files you save, never do.
-
-A kind a library adds is recorded only if the project asks for it; see [Capture levels](#capture-levels) for what is recorded by default.
+Griptape Nodes decides whether a saved file gets a record from its file extension. Images, video and audio are recorded by default. A node library can add another kind of file, such as EXR images, and that kind is recorded only if the project lists it; see [Capture levels](#capture-levels). Every other file a node saves, such as a text file, gets no record, and neither do the workflow files you save.
 
 Each save gets its own record, so saving over a file adds a new record next to the old ones rather than replacing them.
 
@@ -199,7 +199,9 @@ A project can set the level for each kind of file, and an admin can cap it for t
 
 ## Choosing what a project records
 
-Set the level for each kind of file in the project template's `provenance` block, using the project file values from [Capture levels](#capture-levels):
+On the Professional plan, the **Provenance** card in **Manage Projects** sets the level for images, video and audio in the project you're editing; see [Provenance](projects/gui_guide.md#provenance) in the Projects GUI guide. The card is not shown on other plans.
+
+On any plan, you can also set the level for each kind of file in the project template's `provenance` block, using the project file values from [Capture levels](#capture-levels). The card writes this same block:
 
 ```yaml
 provenance:
@@ -261,6 +263,6 @@ To get records in a 0.x project, either:
 
 ## Limiting provenance
 
-Admins limit provenance for the organization's license keys from the **Provenance** rows of the [Permission Editor](../enterprise/admin_dashboard.md#provenance), or with a `forbid` on the `RecordArtifactProvenance` checkpoint in a [Raw Cedar](../enterprise/cedar_policies.md#limit-provenance-records) template. Each kind of file can be set to **Full workflow**, **Producing node only** or **Off**, the [capture levels](#capture-levels) above.
+On the Enterprise and Internal plans, admins limit provenance for the organization's license keys from the **Provenance** rows of the [Permission Editor](../enterprise/admin_dashboard.md#provenance), or with a `forbid` on the `RecordArtifactProvenance` checkpoint in a [Raw Cedar](../enterprise/cedar_policies.md#limit-provenance-records) template. Each kind of file can be set to **Full workflow**, **Producing node only** or **Off**, the [capture levels](#capture-levels) above.
 
 A limit can only lower what is recorded. The plan decides whether provenance is available, so no template can turn it on for a plan that doesn't include it.
