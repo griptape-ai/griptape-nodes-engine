@@ -190,25 +190,31 @@ def _decompress_text(value: bytes) -> bytes:
     return decoded
 
 
-def rewrite_png_text_bytes(data: bytes, metadata: dict[str, str]) -> bytes:
+def rewrite_png_text_bytes(data: bytes, metadata: dict[str, str], *, discard_existing: bool = False) -> bytes:
     """Replace PNG text chunks without decoding or re-encoding the image bytes.
 
-    Unrelated text and all non-text chunks stay byte-for-byte unchanged. Keys follow the
-    PNG keyword rules; invalid or incomplete PNG data raises OSError.
-    Empty metadata returns the original bytes without parsing them.
+    Non-text chunks stay byte-for-byte unchanged. Unrelated text stays unchanged unless
+    discard_existing is set. Keys follow the PNG keyword rules; invalid or incomplete
+    PNG data raises OSError.
     """
-    if not metadata:
+    if not metadata and not discard_existing:
         return data
 
     new_chunks = [_text_chunk(key, value) for key, value in metadata.items()]
     replaced_keys = {key.encode("latin-1") for key in metadata}
     with BytesIO(data) as source, BytesIO() as target:
-        _stream_with_text(source, target, new_chunks, replaced_keys, "image data")
+        _stream_with_text(source, target, new_chunks, replaced_keys, "image data", discard_existing=discard_existing)
         return target.getvalue()
 
 
-def _stream_with_text(
-    source: BinaryIO, target: BinaryIO, new_chunks: list[bytes], replaced_keys: set[bytes], file_name: str
+def _stream_with_text(  # noqa: PLR0913 - Chunk streams and replacement policy.
+    source: BinaryIO,
+    target: BinaryIO,
+    new_chunks: list[bytes],
+    replaced_keys: set[bytes],
+    file_name: str,
+    *,
+    discard_existing: bool,
 ) -> None:
     if source.read(len(PNG_SIGNATURE)) != PNG_SIGNATURE:
         msg = f"Attempted to embed metadata in '{file_name}'. Failed because the file is not a PNG."
@@ -227,7 +233,7 @@ def _stream_with_text(
             body = source.read(length + _CRC_SIZE)
             if len(body) < length + _CRC_SIZE:
                 _raise_incomplete(file_name)
-            if _keyword(body[:length]) not in replaced_keys:
+            if not discard_existing and _keyword(body[:length]) not in replaced_keys:
                 target.write(header)
                 target.write(body)
         else:

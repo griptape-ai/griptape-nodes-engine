@@ -662,6 +662,54 @@ class RenameParameterResultFailure(ResultPayloadFailure):
 
 @dataclass
 @PayloadRegistry.register
+class RenameParameterGroupRequest(RequestPayload):
+    """Rename a group of parameters on a node.
+
+    Use when: A user renames a group they added to a node, such as on Start Flow.
+    Only groups the user added can be renamed.
+
+    Args:
+        group_name: Current name of the group
+        new_group_name: New name for the group
+        node_name: Name of the node containing the group (None for current context)
+
+    Results: RenameParameterGroupResultSuccess (with old and new names) | RenameParameterGroupResultFailure
+    """
+
+    group_name: str
+    new_group_name: str
+    # If node name is None, use the Current Context
+    node_name: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
+class RenameParameterGroupResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess):
+    """Group renamed successfully. Its children now belong to the new name.
+
+    Args:
+        old_group_name: Previous group name
+        new_group_name: New group name
+        node_name: Name of the node containing the group
+    """
+
+    old_group_name: str
+    new_group_name: str
+    node_name: str
+
+
+@dataclass
+@PayloadRegistry.register
+class RenameParameterGroupResultFailure(ResultPayloadFailure):
+    """Group rename failed.
+
+    Common causes: node not found or locked, group not found, group not added by the user,
+    name already in use, invalid new name.
+    """
+
+
+@dataclass
+@PayloadRegistry.register
 class GetConnectionsForParameterRequest(RequestPayload, GraphAccessMixin):
     """Get connections for a specific parameter on a node.
 
@@ -780,6 +828,77 @@ class ReorderParameterListItemResultFailure(ResultPayloadFailure):
 
     Common causes: node not found, parameter list not found, invalid indices,
     from_index equals to_index, index out of range.
+    """
+
+
+@dataclass
+@PayloadRegistry.register
+class MoveElementToPositionRequest(RequestPayload):
+    """Move a parameter or group to a new position on a node, and optionally into another group.
+
+    Use when: User drags a parameter or group to a new place on a node, such as reordering the
+    parameters added to Start Flow, or moves a parameter from one group to another. The element
+    keeps its connections and value. A saved workflow rebuilds the user-added elements in their
+    current order and groups, as if they had been added that way. Only elements added to the node
+    can move, and one can't go ahead of an element the node builds itself, because the node
+    rebuilds its own elements first when a workflow loads.
+
+    Say where it goes with at most one of `position`, `before_element_name`, or
+    `after_element_name`. With none, the element goes last in its container. Naming a neighbor is the safest for a client that shows only some of a
+    node's elements, because a node also holds elements the editor never shows (`exec_in`,
+    `exec_out`, other control parameters, and any a user hid), and `position` counts them all. The
+    result lists every element, hidden ones included, in their new order. A hidden element keeps
+    its place in that list, so showing it again later leaves it where it was. The element ends up
+    in the neighbor's container, which a destination, if given, must match. With no neighbor and no
+    destination, the element stays in the container it is in. Items in a ParameterList move with
+    ReorderParameterListItemRequest.
+
+    Args:
+        element_name: Name of the parameter or group to move
+        position: Index (0-based) among the elements in the container the element ends up in, hidden
+            ones included. A position past the end means the last place. A negative position is
+            refused. Leave it unset, along with the two names, to put the element last.
+        before_element_name: Put the element right before this parameter or group
+        after_element_name: Put the element right after this parameter or group
+        node_name: Name of the node containing the element (None for current context)
+        destination_group_name: Name of the group to move the element into (None or an empty
+            string to stay in its current container)
+        to_top_level: Move the element to the top level of the node. Do not combine with
+            destination_group_name.
+
+    Results: MoveElementToPositionResultSuccess (with the new order of the container the element is in) | MoveElementToPositionResultFailure (node, element, group or neighbor not found, more than one of position and the neighbors given, element built in to the node, element placed ahead of a built-in one, element not in a group or at the top level, negative position, group moved into itself)
+    """
+
+    element_name: str
+    position: int | None = None
+    before_element_name: str | None = None
+    after_element_name: str | None = None
+    node_name: str | None = None
+    destination_group_name: str | None = None
+    to_top_level: bool = False
+
+
+@dataclass
+@PayloadRegistry.register
+class MoveElementToPositionResultSuccess(WorkflowAlteredReportedMixin, ResultPayloadSuccess):
+    """Element moved successfully.
+
+    `altered_workflow_state` is False when the element was already at the position.
+
+    Args:
+        element_names: Names of the elements in the container the element is in, itself included, in their new order
+    """
+
+    element_names: list[str]
+
+
+@dataclass
+@PayloadRegistry.register
+class MoveElementToPositionResultFailure(ResultPayloadFailure):
+    """Element move failed.
+
+    Common causes: node not found, node locked, element not found, element is inside a
+    ParameterList or another parameter rather than a group or the top level, position out of range.
     """
 
 
