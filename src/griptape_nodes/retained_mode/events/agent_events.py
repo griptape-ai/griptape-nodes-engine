@@ -787,6 +787,13 @@ class ListAgentModelsResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess
             ``requires_api_key`` (bool convenience field),
             ``default_base_url`` (str or None), ``has_model_list`` (bool),
             ``default_model`` (str).
+        default_prompt_model: The prompt-model ID a chat should start on when the
+            user hasn't picked one. Always one of `prompt_models`: the engine's
+            default chat model when policy offers it, otherwise the first offered
+            model, or "" when none is offered. Additive field.
+        recommended_prompt_models: Maps a recommended prompt-model ID to a
+            one-line note for the model picker. Only models in `prompt_models`
+            appear. Additive field.
     """
 
     prompt_models: list[str] = field(default_factory=list)
@@ -795,6 +802,8 @@ class ListAgentModelsResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess
     denied_image_models: dict[str, str] = field(default_factory=dict)
     deprecated_models: dict[str, str] = field(default_factory=dict)
     providers: list[ProviderCatalogEntry] = field(default_factory=list)
+    default_prompt_model: str = ""
+    recommended_prompt_models: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

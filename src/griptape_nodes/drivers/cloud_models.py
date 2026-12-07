@@ -50,7 +50,9 @@ _OPENAI_ARGS = {"stream": True}
 # `_build_engine_model_catalog`), matched to the key `griptape-nodes-library-standard`
 # declares for the same `provider_model_id` (`name`, below). `provider` is the
 # vendor that serves the call (`anthropic`, `openai`, ...), never
-# `griptape_cloud`. Only `name`, `icon`, `args`, and `vision` are read by
+# `griptape_cloud`. `recommended_for`, when present, is a one-line note the chat
+# sidebar's model picker shows to recommend the model (see RECOMMENDED_CHAT_MODELS).
+# Only `name`, `icon`, `args`, and `vision` are read by
 # griptape-nodes-library-standard.
 MODEL_CHOICES_ARGS = [
     # Anthropic
@@ -108,6 +110,7 @@ MODEL_CHOICES_ARGS = [
         "display_name": "Claude Haiku 5.5",
         "family": "Claude 5",
         "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
+        "recommended_for": "Fast and low cost. Recommended for building and editing workflows.",
     },
     {
         "name": "claude-haiku-4-5",
@@ -447,6 +450,11 @@ MODEL_CHOICES_ARGS = [
 MODEL_CHOICES: list[str] = [str(model["name"]) for model in MODEL_CHOICES_ARGS]
 # The Griptape Cloud chat model a new chat sidebar provider starts on.
 DEFAULT_CHAT_MODEL = "claude-haiku-5-5"
+# Chat models the model picker marks as recommended, mapped to the note it shows.
+# Catalog order is kept; MODEL_CHOICES[0] is also standard-library nodes' default.
+RECOMMENDED_CHAT_MODELS: dict[str, str] = {
+    str(model["name"]): str(model["recommended_for"]) for model in MODEL_CHOICES_ARGS if model.get("recommended_for")
+}
 VISION_MODEL_CHOICES: list[str] = [str(model["name"]) for model in MODEL_CHOICES_ARGS if model.get("vision")]
 
 
