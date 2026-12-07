@@ -2468,6 +2468,9 @@ class NodeManager(EngineScoped):
             details = f"Attempted to remove ParameterGroup '{request.group_name}' from Node '{node_name}'. Failed because the ParameterGroup was not added by the user."
             return RemoveParameterGroupFromNodeResultFailure(result_details=details)
 
+        if request.keep_children:
+            return self._remove_group_keeping_children(node, node_name, group)
+
         built_in_names = [
             child.name
             for child in group.find_elements_by_type(Parameter)
@@ -2573,6 +2576,33 @@ class NodeManager(EngineScoped):
         details = f"Successfully removed Element '{element.name}' from Node '{node_name}'."
         result = RemoveParameterFromNodeResultSuccess(result_details=details)
         return result
+
+    @staticmethod
+    def _remove_group_keeping_children(node: BaseNode, node_name: str, group: ParameterGroup) -> ResultPayload:
+        """Remove ``group`` and move its children into the container holding it, in their order, where the group sat.
+
+        Children move by identity, so one sharing a name with another element on the node is still the one moved.
+        """
+        # A node whose library did not load saves its parameters from the requests that built them, which
+        # still name the group, so the move would not survive a save.
+        if isinstance(node, ErrorProxyNode):
+            details = f"Attempted to remove ParameterGroup '{group.name}' from Node '{node_name}' and keep its children. Failed because the Node's library '{node.original_library_name}' did not load."
+            return RemoveParameterGroupFromNodeResultFailure(result_details=details)
+
+        container = group._parent
+        if container is None:
+            details = f"Attempted to remove ParameterGroup '{group.name}' from Node '{node_name}' and keep its children. Failed because the ParameterGroup is not in a container."
+            return RemoveParameterGroupFromNodeResultFailure(result_details=details)
+
+        position = container.children.index(group)
+        for offset, child in enumerate(list(group.children)):
+            group.move_child_to_container(child, container, position + offset)
+        node.remove_node_element(group)
+
+        destination = "the top level" if container is node.root_ui_element else f"ParameterGroup '{container.name}'"
+        return RemoveParameterGroupFromNodeResultSuccess(
+            result_details=f"Successfully removed ParameterGroup '{group.name}' from Node '{node_name}' and moved its children to {destination}."
+        )
 
     def _remove_group_from_node(
         self, workflow: WorkflowRuntime, node: BaseNode, node_name: str, group: ParameterGroup

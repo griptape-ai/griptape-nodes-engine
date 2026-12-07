@@ -2,13 +2,19 @@
 
 A parameter added to a node can take a name a group already uses. Deleting the group must not take
 that parameter, or its connections and value, with it, and deleting the parameter must not take the
-group.
+group. With keep_children, the group's children move to the group's container instead of going with it.
 """
 
 import pytest
 
-from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, ParameterList, ParameterMode
-from griptape_nodes.exe_types.node_types import BaseNode
+from griptape_nodes.exe_types.core_types import (
+    Parameter,
+    ParameterGroup,
+    ParameterList,
+    ParameterMessage,
+    ParameterMode,
+)
+from griptape_nodes.exe_types.node_types import BaseNode, ErrorProxyNode
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.connection_events import (
     CreateConnectionRequest,
@@ -198,6 +204,120 @@ class TestRemoveParameterGroupFromNode:
 
         assert isinstance(result, RemoveParameterGroupFromNodeResultFailure)
         assert node.get_element_by_name_and_type("shared", ParameterGroup) is not None
+
+
+class TestRemoveParameterGroupKeepingChildren:
+    def test_moves_children_into_the_enclosing_group(self, engine: Engine, node: BaseNode) -> None:
+        node.set_parameter_value("inner", "inner value")
+
+        result = engine.handle_request(
+            RemoveParameterGroupFromNodeRequest(node_name="Node", group_name="shared", keep_children=True)
+        )
+
+        assert isinstance(result, RemoveParameterGroupFromNodeResultSuccess), result.result_details
+        assert node.get_element_by_name_and_type("shared", ParameterGroup) is None
+        outer = node.get_element_by_name_and_type("outer", ParameterGroup)
+        assert isinstance(outer, ParameterGroup)
+        assert [child.name for child in outer.children] == ["inner"]
+        assert node.get_parameter_value("inner") == "inner value"
+        assert node.get_parameter_by_name("shared") is not None
+        assert _connected_targets(engine) == ["shared", "inner"]
+
+    def test_moves_children_of_a_top_level_group_to_its_place_at_the_top_level(
+        self, engine: Engine, node: BaseNode
+    ) -> None:
+        _add_group(engine, "last")
+        _add_parameter(engine, "after_shared", parent_element_name="outer")
+        root_names_before = [child.name for child in node.root_ui_element.children]
+
+        result = engine.handle_request(
+            RemoveParameterGroupFromNodeRequest(node_name="Node", group_name="outer", keep_children=True)
+        )
+
+        assert isinstance(result, RemoveParameterGroupFromNodeResultSuccess), result.result_details
+        position = root_names_before.index("outer")
+        expected = [*root_names_before[:position], "shared", "after_shared", *root_names_before[position + 1 :]]
+        assert [child.name for child in node.root_ui_element.children] == expected
+        shared = node.get_element_by_name_and_type("shared", ParameterGroup)
+        assert isinstance(shared, ParameterGroup)
+        assert [child.name for child in shared.children] == ["inner"]
+        assert _connected_targets(engine) == ["shared", "inner"]
+
+    def test_keeps_a_parameter_the_user_did_not_add(self, engine: Engine, node: BaseNode) -> None:
+        group = node.get_element_by_name_and_type("shared", ParameterGroup)
+        assert isinstance(group, ParameterGroup)
+        group.add_child(Parameter(name="built_in", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY}))
+
+        result = engine.handle_request(
+            RemoveParameterGroupFromNodeRequest(node_name="Node", group_name="shared", keep_children=True)
+        )
+
+        assert isinstance(result, RemoveParameterGroupFromNodeResultSuccess), result.result_details
+        outer = node.get_element_by_name_and_type("outer", ParameterGroup)
+        assert isinstance(outer, ParameterGroup)
+        assert [child.name for child in outer.children] == ["inner", "built_in"]
+
+    def test_moved_parameter_records_its_new_group(self, engine: Engine, node: BaseNode) -> None:
+        engine.handle_request(
+            RemoveParameterGroupFromNodeRequest(node_name="Node", group_name="shared", keep_children=True)
+        )
+
+        inner = node.get_parameter_by_name("inner")
+        assert inner is not None
+        assert inner.parent_group_name == "outer"
+        assert inner.parent_element_name == "outer"
+
+    def test_moves_a_list_with_its_items_and_a_message(self, engine: Engine, node: BaseNode) -> None:
+        group = node.get_element_by_name_and_type("shared", ParameterGroup)
+        assert isinstance(group, ParameterGroup)
+        group.add_child(
+            ParameterList(
+                name="items", input_types=["str"], tooltip="", allowed_modes={ParameterMode.INPUT}, user_defined=True
+            )
+        )
+        added = engine.handle_request(AddParameterToNodeRequest(node_name="Node", parent_container_name="items"))
+        assert isinstance(added, AddParameterToNodeResultSuccess), added.result_details
+        group.add_child(ParameterMessage(name="note", variant="info", value="hello"))
+
+        result = engine.handle_request(
+            RemoveParameterGroupFromNodeRequest(node_name="Node", group_name="shared", keep_children=True)
+        )
+
+        assert isinstance(result, RemoveParameterGroupFromNodeResultSuccess), result.result_details
+        outer = node.get_element_by_name_and_type("outer", ParameterGroup)
+        assert isinstance(outer, ParameterGroup)
+        assert [child.name for child in outer.children] == ["inner", "items", "note"]
+        items = node.get_parameter_by_name("items")
+        assert isinstance(items, ParameterList)
+        assert [item.name for item in items.get_child_parameters()] == [added.parameter_name]
+
+    def test_refuses_a_node_whose_library_did_not_load(self, engine: Engine, flow_name: str) -> None:
+        proxy = _add(
+            engine,
+            ErrorProxyNode(
+                name="Node", original_node_type="Missing", original_library_name="Missing Library", failure_reason=""
+            ),
+            flow_name,
+        )
+        with ParameterGroup(name="grp", user_defined=True) as group:
+            Parameter(name="kept", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY}, user_defined=True)
+        proxy.add_node_element(group)
+
+        result = engine.handle_request(
+            RemoveParameterGroupFromNodeRequest(node_name="Node", group_name="grp", keep_children=True)
+        )
+
+        assert isinstance(result, RemoveParameterGroupFromNodeResultFailure)
+        assert "Missing Library" in str(result.result_details)
+        assert proxy.get_element_by_name_and_type("grp", ParameterGroup) is not None
+
+    def test_still_refuses_a_group_the_node_built(self, engine: Engine, node: BaseNode) -> None:
+        result = engine.handle_request(
+            RemoveParameterGroupFromNodeRequest(node_name="Node", group_name="built_in_group", keep_children=True)
+        )
+
+        assert isinstance(result, RemoveParameterGroupFromNodeResultFailure)
+        assert node.get_element_by_name_and_type("built_in_group", ParameterGroup) is not None
 
 
 class TestRemoveParameterFromNodeWithGroup:

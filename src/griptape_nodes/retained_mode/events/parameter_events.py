@@ -205,15 +205,20 @@ class AddParameterGroupToNodeResultFailure(ResultPayloadFailure):
 @dataclass
 @PayloadRegistry.register
 class RemoveParameterGroupFromNodeRequest(RequestPayload, GraphAccessMixin):
-    """Remove a group the user added to a node, along with every parameter inside it.
+    """Remove a group the user added to a node, and either remove what it holds or keep it.
 
     Use when: A user deletes a group they added, such as on Start Flow. Only groups are
     looked up, so a parameter elsewhere on the node with the same name is left alone.
-    Each parameter's connections and value are cleaned up as RemoveParameterFromNodeRequest does.
+    By default every parameter inside the group goes too, with its connections and value cleaned
+    up as RemoveParameterFromNodeRequest does. With `keep_children`, the group's direct children
+    (parameters, nested groups, and messages) move into the group's own container, at the place the
+    group held and in the same order, keeping their connections and values.
 
     Args:
         group_name: Name of the group to remove
         node_name: Name of the node containing the group (None for current context)
+        keep_children: Move the group's children into the container that holds the group (the group
+            it is nested in, or the top level of the node) instead of removing them
 
     Results: RemoveParameterGroupFromNodeResultSuccess | RemoveParameterGroupFromNodeResultFailure
     """
@@ -221,18 +226,19 @@ class RemoveParameterGroupFromNodeRequest(RequestPayload, GraphAccessMixin):
     group_name: str
     # If node name is None, use the Current Context
     node_name: str | None = None
+    keep_children: bool = False
 
 
 @dataclass
 @PayloadRegistry.register
 class RemoveParameterGroupFromNodeResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess):
-    """Group removed successfully, with its parameters, their connections, and their values."""
+    """Group removed successfully. Its children were removed with it, or moved to its container with `keep_children`."""
 
 
 @dataclass
 @PayloadRegistry.register
 class RemoveParameterGroupFromNodeResultFailure(ResultPayloadFailure):
-    """Group removal failed. Common causes: node not found or locked, group not found, group not added by the user."""
+    """Group removal failed. Common causes: node not found or locked, group not found, group not added by the user, group holding parameters not added by the user (without `keep_children`), node library not loaded (with `keep_children`)."""
 
 
 @dataclass
