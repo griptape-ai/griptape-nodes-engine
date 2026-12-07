@@ -345,8 +345,32 @@ class TestPublishingRemembersTheTargetsSettings:
         nodes = _configuration_nodes(engine, workflow)
         assert [node.name for node in nodes] == ["Target Configuration"]
         assert nodes[0].get_parameter_value("setting") == "first"
-        # Saved before publishing, then again once the node holds what the publisher returned.
-        assert saves.configuration_nodes_at_save == [[], ["Target Configuration"]]
+        # Created and saved before publishing, so the publisher's own bundle already has it; saved
+        # again once it holds what the publisher returned.
+        assert saves.configuration_nodes_at_save == [["Target Configuration"], ["Target Configuration"]]
+
+    def test_the_node_exists_before_the_publisher_runs_even_on_the_first_publish(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        """The publisher packages what's on disk when it runs, so the node must already be in the graph by then.
+
+        Created only afterward, a target's first bundle would carry neither the node nor its library.
+        """
+        seen_before_publish: list[list[str]] = []
+
+        def handler(_request: PublishWorkflowRequest) -> PublishWorkflowResultSuccess:
+            seen_before_publish.append([node.name for node in _configuration_nodes(engine, workflow)])
+            return PublishWorkflowResultSuccess(
+                published_workflow_file_path="",
+                skip_published_workflow_registration=True,
+                configuration={"setting": "first"},
+                result_details="published",
+            )
+
+        result = _publish(engine, workflow, _publisher(handler), _Saves(engine))
+
+        assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
+        assert seen_before_publish == [["Target Configuration"]]
 
     def test_the_next_publish_is_handed_the_remembered_values_and_reuses_the_node(
         self, engine: Engine, workflow: WorkflowRuntime

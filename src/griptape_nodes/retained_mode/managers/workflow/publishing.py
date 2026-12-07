@@ -126,9 +126,6 @@ class WorkflowPublishing(EngineScoped):
                 msg = f"No publishing handler found for '{publisher_name}' in request type '{type(request).__name__}'."
                 raise ValueError(msg)  # noqa: TRY301
 
-            # Save the workflow before publishing to ensure the latest changes in memory are included.
-            # Unsaved (registry-only) workflows cannot be published because publish emits a file
-            # reference to the engine-registered workflow; the user must choose a save name first.
             workflow_file_name = workflow_name
             saved = self.engine.workflow_registry.find_by_name(workflow_name)
             if saved is None:
@@ -150,10 +147,16 @@ class WorkflowPublishing(EngineScoped):
                     msg = f"Cannot publish unsaved workflow '{workflow_name}'. Save the workflow before publishing."
                     raise ValueError(msg)  # noqa: TRY301
                 workflow_file_name = derive_registry_key(saved.file_path)
-            await workflow.ahandle_request(SaveWorkflowRequest(file_name=workflow_file_name))
 
             event_data = publishing_handler.event_data
             publish_request = self._with_configuration(publish_request, workflow, event_data)
+            await self._ensure_configuration_node_exists(workflow, event_data)
+
+            # Save the workflow before publishing to ensure the latest changes in memory -- including
+            # the Configuration node just ensured above -- are included. Unsaved (registry-only)
+            # workflows cannot be published because publish emits a file reference to the
+            # engine-registered workflow; the user must choose a save name first.
+            await workflow.ahandle_request(SaveWorkflowRequest(file_name=workflow_file_name))
 
             result = await asyncio.to_thread(publishing_handler.handler, publish_request)
             if isinstance(result, PublishWorkflowResultSuccess):
@@ -186,6 +189,27 @@ class WorkflowPublishing(EngineScoped):
         if configuration_node is not None:
             return replace(request, configuration=_read_configuration(configuration_node))
         return request
+
+    async def _ensure_configuration_node_exists(self, workflow: WorkflowRuntime, event_data: object) -> None:
+        """Create the target's Configuration node now, if it has none yet, before this publish saves and packages.
+
+        The publisher packages whatever this publish's save just wrote, so a node created only
+        afterward -- as `_store_configuration` used to do exclusively, on every target's first
+        publish -- leaves that first bundle with neither the node nor the library providing it. That
+        gap is what forced `WorkflowPackager`'s `publish_target_library_name` parameter and
+        `LocalWorkflowExecutor`'s matching bundle-config and run-time library registration. Creating
+        the node here means every bundle, including the first, already references both through the
+        normal node-reference path. `_create_configuration_node` already logs its own warning if
+        this fails; the node's values are filled in by `_store_configuration` after the publisher
+        returns, same as before.
+        """
+        if not isinstance(event_data, PublishWorkflowRegisteredEventData):
+            return
+        if event_data.configuration_node_type is None:
+            return
+        if self._find_configuration_node(workflow, event_data) is not None:
+            return
+        await self._create_configuration_node(workflow, event_data)
 
     async def _store_configuration(
         self,

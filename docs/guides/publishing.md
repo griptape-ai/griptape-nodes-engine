@@ -242,9 +242,12 @@ The engine then does the rest:
 - Your `get_publish_options` callback and your publish handler receive the
     node's values as `request.configuration`, or `None` before the first
     publish. Pre-fill the dialog and pick up saved state from it.
+- Before your publish handler runs, the engine adds the node to the workflow if
+    it isn't there yet and saves the workflow, so your handler's own bundle
+    already references the node and the library that provides it.
 - Return the values to remember as `PublishWorkflowResultSuccess.configuration`.
-    After a successful publish the engine adds the node to the workflow if it
-    isn't there yet, writes those values into it, and saves the workflow.
+    After a successful publish the engine writes those values into the node and
+    saves the workflow again.
 
 If your target previously remembered settings on the Start Flow node's metadata
 instead, keep reading that yourself as a fallback when `request.configuration`
@@ -259,12 +262,13 @@ Copying or duplicating a Configuration node is allowed, with a warning that the
 copy won't be used for publishing; the original node stays the one the next
 publish reads from and writes to.
 
-The engine writes the Configuration node's values back, and saves the
-workflow, only after your publisher returns a result — which is after it has
-already packaged the bundle. So a bundle never carries the values from the
-publish that produced it: the first bundle for a target has no Configuration
-node at all, and every bundle after that carries whatever the *previous*
-publish remembered, not the current one's.
+The node (and its library) is in every bundle, including the first, because the
+engine creates it before handing the workflow to your publisher. Its *values*
+are a different story: the engine only writes back what your publisher returns,
+and saves the workflow, after your publisher returns a result — which is after
+it has already packaged the bundle. So a bundle's node still carries whatever
+the *previous* publish remembered (or the node's unset defaults, on the first
+publish), never the values the publish that produced that bundle returned.
 
 **Finding the workflow inside the bundle.** `package_to_folder` returns a
 `PackagedBundle` telling you where it put things. Every path on it is relative to
