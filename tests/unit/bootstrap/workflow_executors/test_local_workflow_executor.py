@@ -811,12 +811,12 @@ class TestReadBundledPublishTarget:
 
         assert result == "My Library"
 
-    def test_returns_none_for_a_malformed_config_rather_than_raising(self, tmp_path: Path) -> None:
+    def test_raises_for_a_malformed_config_rather_than_silently_skipping_hooks(self, tmp_path: Path) -> None:
+        """A present-but-broken config is not the same as a run with no bundled target."""
         (tmp_path / "griptape_nodes_config.json").write_text("not json", encoding="utf-8")
 
-        result = _read_bundled_publish_target(tmp_path)
-
-        assert result is None
+        with pytest.raises(LocalExecutorError):
+            _read_bundled_publish_target(tmp_path)
 
 
 class TestResolvePublishTarget:

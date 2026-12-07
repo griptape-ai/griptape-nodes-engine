@@ -146,14 +146,20 @@ def _read_bundled_publish_target(bundle_root: Path) -> str | None:
     knows the identity at publish time (a publisher names it via `publish_target_library_name`),
     so it writes it into the bundle's own config once instead of every publisher's own
     entry-point script template baking it in by hand.
+
+    Raises:
+        LocalExecutorError: The bundle has a `griptape_nodes_config.json` but it couldn't be read
+            or parsed. A missing file is a run with no bundled target, not an error; a present but
+            broken one means the run would otherwise silently skip this target's hooks.
     """
     config_path = bundle_root / "griptape_nodes_config.json"
     if not config_path.is_file():
         return None
     try:
         config = json.loads(config_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+    except (OSError, json.JSONDecodeError) as e:
+        msg = f"Attempted to read this bundle's publish target from '{config_path}'. Failed because: {e}"
+        raise LocalExecutorError(msg) from e
     library_name = config.get("publish_target_library_name")
     return library_name if isinstance(library_name, str) else None
 
