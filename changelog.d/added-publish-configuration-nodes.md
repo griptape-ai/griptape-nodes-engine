@@ -1,8 +1,8 @@
 - Node libraries can give a publish target a Configuration node that remembers its publish settings.
   A library subclasses `ConfigurationNode` and names it with `configuration_node_type` in
   `PublishWorkflowRegisteredEventData`. The engine passes the node's values to
-  `get_publish_options` and the publisher as `configuration`, adds the node after the first
-  successful publish, writes back the `configuration` the publisher returns, and saves the
+  `get_publish_options` and the publisher as `configuration`, adds the node before publishing if
+  it isn't there yet, writes back the `configuration` the publisher returns, and saves the
   workflow. A workflow published before this node existed instead kept its settings on a Start
   node's metadata; a library falls back to reading that itself when `configuration` is empty. A
   run never executes a Configuration node, and copying or duplicating one is allowed, with a
