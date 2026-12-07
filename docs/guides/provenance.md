@@ -1,0 +1,264 @@
+# Artifact Provenance
+
+Every time a node saves an image, video or audio file, Griptape Nodes can write a **provenance record** beside it: a small YAML file that says which node made the file, with which settings, from which other files, and in which workflow. Records are never edited or overwritten, so a file's records are a history of every save that produced it.
+
+Records answer questions like "what prompt and seed made this frame?", "which source image did this edit start from?" and "give me back the workflow that rendered this shot."
+
+## Who gets records
+
+Artifact provenance is part of the **Professional**, **Enterprise** and **Internal** licenses. With one of these, records are on by default. With any other license, or none, files save exactly as before and no records are written.
+
+An organization admin can record less than the license allows, or turn records off. See [Limiting provenance](#limiting-provenance) below.
+
+## What gets a record
+
+Only images, video and audio get records. Other files a node saves, and the workflow files you save, never do.
+
+Each save gets its own record, so saving over a file adds a new record next to the old ones rather than replacing them.
+
+## Where records go
+
+Records go in the `griptape-nodes-provenance` folder at the root of your workspace. One folder holds the records for every workflow and project in the workspace, so a file's history stays together when you use **Save As** or move between workflows.
+
+Inside it are two folders that find the same records two ways:
+
+- **`by-path`** mirrors where each saved file lives. The records for `{workspace_dir}/outputs/images/hero_v001.png` are in `griptape-nodes-provenance/by-path/outputs/images/hero_v001.png/`, one `.yaml` file per save. Files saved outside the workspace go under `by-path/_outside_workspace/`, followed by their drive or volume (for example `_outside_workspace/C/renders/...` on Windows or `_outside_workspace/Volumes/Shared/...` on macOS).
+- **`by-hash`** files each record under the saved file's content hash. A file you moved or renamed outside Griptape Nodes, without changing its bytes, still finds its record here.
+
+```
+griptape-nodes-provenance/
+├── by-path/
+│   └── outputs/
+│       └── images/
+│           └── edited_image_v001.png/
+│               └── 20261204T213618436196Z-8fe19291.yaml    ← the record
+└── by-hash/
+    └── d1/
+        └── d14a1e49765787d6e1f4179188dd901b4dfc990228f9253acaa1d1d4202fd810/
+            └── 20261204T213618436196Z-8fe19291.yaml        ← points to the record
+```
+
+A record's file name is its **record id**: the time of the save (UTC, to the microsecond) followed by a random suffix. Sorting a folder's records by name sorts them by time, so the last one is the latest save.
+
+The location comes from your project: the `griptape-nodes-provenance` [directory](projects/directories.md) and the [`save_artifact_provenance`](projects/situations.md#save_artifact_provenance) situation. A project can point them somewhere else, for example `{project_dir}/griptape-nodes-provenance` to keep a store per project.
+
+## Finding the record for a file
+
+**By path.** Open `griptape-nodes-provenance/by-path/`, then follow the saved file's path inside your workspace, down to a folder named after the file itself. Each `.yaml` file in that folder is one save of the file; the last one by name is the most recent.
+
+**By content**, for a file that was moved, renamed or copied:
+
+1. Compute the file's BLAKE2b-256 hash. With Python 3:
+
+    ```bash
+    python3 -c "import hashlib, sys; print(hashlib.blake2b(open(sys.argv[1], 'rb').read(), digest_size=32).hexdigest())" path/to/file.png
+    ```
+
+    On Linux, `b2sum -l 256 path/to/file.png` prints the same hash.
+
+1. Open `griptape-nodes-provenance/by-hash/<first two characters of the hash>/<the whole hash>/`.
+
+1. Each `.yaml` file there is a pointer. Its `record` field is the record's path inside `griptape-nodes-provenance`:
+
+    ```yaml
+    "schema_version": "1.0.0"
+    "record": "by-path/outputs/images/edited_image_v001.png/20261204T213618436196Z-8fe19291.yaml"
+    "artifact_path": "{outputs}/images/edited_image_v001.png"
+    ```
+
+If the folder doesn't exist, the file's current bytes were never saved by a node that recorded provenance: it was edited after it was saved, or it came from somewhere else.
+
+## What a record holds
+
+This record is for an image made by an **Edit Image** node that blurred an earlier image. Paths on the capturing machine are shortened to `{workspace_dir}`, and the payload is cut short:
+
+```yaml
+# Griptape Nodes artifact provenance record (schema 1.0.0).
+# One immutable record per save event; never edited or overwritten.
+# The 'payload' block is the ONLY faithful representation of node/workflow state.
+# Everything else is identity, lineage, and display-level context.
+"schema_version": "1.0.0"
+"record_id": "20261204T213618436196Z-8fe19291"
+"saved_at": "2026-12-04T21:36:18.440024+00:00"
+"capture_policy": "producing_node_only"
+"relationship": "produced"
+"engine_version": "v0.114.0"
+"summary_line": "Edit Image [EditImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — output_file='edited_image.png' → {outputs}/images/edited_image_v001.png"
+
+# The saved file's identity: final on-disk truth for this save event.
+"artifact":
+  "path_at_save": "{workspace_dir}/outputs/images/edited_image_v001.png"
+  "macro_path": "{outputs}/images/edited_image_v001.png"
+  "file_name": "edited_image_v001.png"
+  "content_hash": "blake2b-256:d14a1e49765787d6e1f4179188dd901b4dfc990228f9253acaa1d1d4202fd810"
+  "size_bytes": 2866
+
+# Which node performed the save; identity_source says attested vs inferred.
+"producing_node":
+  "name": "Edit Image"
+  "node_type": "EditImage"
+  "library_name": "Provenance Demo"
+  "library_version": "0.1.0"
+  "identity_source": "explicit"
+
+# LOSSY display-only projection of parameter values. Do not rehydrate from this;
+# the payload block is the truth. exclude_from_metadata parameters are omitted
+# here (and named in parameters_omitted) but present in the payload, when the
+# payload holds the node.
+"parameters_preview":
+  "image":
+    "$type": "griptape.artifacts.image_url_artifact:ImageUrlArtifact"
+    "type": "ImageUrlArtifact"
+    "id": "b1499552829b4094b518639998c3f854"
+    "reference":
+    "meta": {}
+    "name": "b1499552829b4094b518639998c3f854"
+    "value": "{outputs}/images/made_image_v001.png"
+  "blur_radius": 3.0
+  "output_file": "edited_image.png"
+
+# Workflow context at save time; absent means the workflow was never saved.
+"workflow":
+  "name": "provenance_demo_workflow"
+  "flow_name": "ControlFlow_1"
+  "created": "2026-11-30T12:00:00+00:00"
+  "modified": "2026-11-30T12:00:00+00:00"
+  "engine_version_created_with": "0.114.0"
+"situation":
+  "name": "save_node_output"
+  "macro": "{outputs}/{file_extension_directory?:/}{sub_dirs?:/}{file_name_base}_v{###}.{file_extension}"
+  "policy":
+    "on_collision": "create_new"
+    "create_dirs": true
+  "variables":
+    "file_name_base": "edited_image"
+    "file_extension": "png"
+    "node_name": "Edit Image"
+
+# Lineage: one entry per artifact this save was made from. record_id null =
+# chain break (the source has no record). content_hash is the source AS CONSUMED.
+"sources":
+- "path_at_use": "{workspace_dir}/outputs/images/made_image_v001.png"
+  "macro_path": "{outputs}/images/made_image_v001.png"
+  "parameter_name": "image"
+  "record_id": "20261204T213618168134Z-dd0a9a9e"
+  "content_hash": "blake2b-256:6047963322315c41541387bea2b2ccb8037569d6f6527c48ffb35b2785b24d93"
+  "matches_latest_record": true
+  "summary": "Make Image [MakeImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — output_file='made_image.png' → {outputs}/images/made_image_v001.png"
+
+# Engine-deserializable truth; each field explains itself below.
+"payload":
+  "serialized_node":
+    # ... the Edit Image node and its parameter values, about 130 more lines
+```
+
+| Field                   | What it tells you                                                                                                                                                             |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `record_id`, `saved_at` | Which save this is, and when it happened (UTC).                                                                                                                               |
+| `capture_policy`        | How much the record holds; see [Capture levels](#capture-levels).                                                                                                             |
+| `summary_line`          | One line naming the node, its library, the workflow and the saved file.                                                                                                       |
+| `artifact`              | The saved file: where it landed, its project path (such as `{outputs}/...`, which works on any machine with the same project), its name, size and content hash.               |
+| `producing_node`        | The node that saved the file, its type, and the library and version it came from.                                                                                             |
+| `parameters_preview`    | The node's settings at save time, such as the prompt, model, seed or blur radius, in a form that is easy to read. It is for reading only: the payload holds the exact values. |
+| `parameters_omitted`    | Settings left out of the preview; see [Settings left out of the preview](#settings-left-out-of-the-preview). Missing when nothing was left out.                               |
+| `workflow`              | The workflow the node ran in, with its creation and modification dates. Missing when the workflow had never been saved.                                                       |
+| `situation`             | The save rule the file went through, and the values it filled in.                                                                                                             |
+| `sources`               | The files this one was made from; see below.                                                                                                                                  |
+| `payload`               | The node, serialized so it can be rebuilt exactly, and at `full_workflow_snapshot` the whole workflow.                                                                        |
+
+### Sources and lineage
+
+`sources` has one entry for each file the node read to make this one, such as the image a node edited or the clip it extended. Each entry gives the parameter the file came in on, its path and its content hash as the node read it.
+
+When the source file has a record of its own, `record_id` names it and `summary` copies its summary line, so you can follow a file back through every step that made it: open the source's records (in the folder for its `macro_path` or `path_at_use`) and repeat. `matches_latest_record` is `false` when the source file changed after its latest record, so the record describes an earlier version of it.
+
+A `record_id` of `null` is a break in the chain: the source has no record, for example a file you imported or one saved before provenance was on. Its path and hash are still recorded.
+
+### The payload
+
+The `payload` block is the exact state of what made the file:
+
+- `serialized_node`: the producing node with every parameter value, in the same form Griptape Nodes uses to copy and paste a node. Present in every record.
+- `serialized_workflow`: the whole workflow as the text of a workflow `.py` file (`workflow_file_content`), with its hash. Present only at `full_workflow_snapshot`.
+
+A full workflow snapshot makes the record at least as large as the workflow file it holds.
+
+## Capture levels
+
+How much a record holds is its capture level, `capture_policy`:
+
+| Level                    | The record holds                                                                                                                        |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `producing_node_only`    | The saved file, the node that made it with its settings, and the files it was made from, plus the node serialized so it can be rebuilt. |
+| `full_workflow_snapshot` | Everything above, plus the whole workflow.                                                                                              |
+| `no_provenance_recorded` | No record is written.                                                                                                                   |
+
+By default, images, video and audio are all recorded at `full_workflow_snapshot`.
+
+A project can ask for a lower level for each kind of file, and an admin can cap the level for the whole organization. A save records at the lowest level either one sets.
+
+## Choosing what a project records
+
+Set the level for each kind of file in the project template's `provenance` block:
+
+```yaml
+provenance:
+  per_artifact_type:
+    image: full_workflow_snapshot
+    video: producing_node_only
+```
+
+Here images record the whole workflow, video records only the node, and audio, left out of the table, records nothing. A project with no `provenance` block records a full workflow snapshot for every kind. [Provenance settings](projects/customization.md#provenance-settings) in the customization guide has the details.
+
+A project can only lower what is recorded: when an admin has capped a level, asking for more in the project has no effect.
+
+## When a record can't be written
+
+A file that should get a record is never saved without it. If its record can't be written, for example because the provenance folder is on a full or read-only drive, the save fails:
+
+- The node fails, and its error popover says the file was not saved because its provenance record could not be written, followed by the reason.
+- A new file is not created, and a file being saved over keeps its previous contents.
+- The engine log has one ERROR line naming the file and the reason.
+
+Fix the cause and run the node again. Saving a workflow never fails this way, because workflow files don't get records.
+
+## Settings left out of the preview
+
+A node library can mark a parameter `exclude_from_metadata`. Its value is left out of the record's `parameters_preview`, and its name is listed in `parameters_omitted` so you can see it was left out.
+
+The value is still in the record's `payload`, in the serialized node and the workflow snapshot, because the payload has to rebuild the node exactly. This matches saved workflow files, which keep these values too; see [#6507](https://github.com/griptape-ai/griptape-nodes-engine/issues/6507). Keep passwords and API keys in the **API Keys & Secrets** settings (**Settings** → **All Settings**), not in parameter values.
+
+## What isn't recorded yet
+
+Some saves don't get records yet, even with provenance on. The files save normally.
+
+- **Nodes running in a library worker.** Files saved by nodes from a library that runs in its own worker process are not recorded.
+- **Image sequences.** Frames saved through an image sequence output are not recorded.
+- **Projects on a 0.x template.** A project file whose `project_template_schema_version` starts with `0.` uses the older defaults, which have no provenance folder or save rule, so nothing is recorded.
+
+To get records in a 0.x project, either:
+
+- **Move it to template schema 1.x**, the current default. This also moves `outputs`, `inputs` and the other project directories into the folder of the workflow being run; see [Directories](projects/directories.md).
+
+- **Add the provenance folder and save rule** to its project file, which keeps everything else where it is:
+
+    ```yaml
+    directories:
+      griptape-nodes-provenance:
+        path_macro: "{workspace_dir}/griptape-nodes-provenance"
+
+    situations:
+      save_artifact_provenance:
+        macro: "{griptape-nodes-provenance}/by-path/{drive_volume_mount?:/}{source_relative_path?:/}{source_file_name}/{provenance_record_id}.yaml"
+        policy:
+          on_collision: fail
+          create_dirs: true
+    ```
+
+    Records then work the same as in a 1.x project, including `sources`.
+
+## Limiting provenance
+
+Admins limit provenance for the organization's license keys from the **Provenance** rows of the [Permission Editor](../enterprise/admin_dashboard.md#provenance), or with a `forbid` on the `RecordArtifactProvenance` checkpoint in a [Raw Cedar](../enterprise/cedar_policies.md#limit-provenance-records) template. Each kind of file can record the whole workflow, only the producing node, or nothing.
+
+A limit can only lower what is recorded. The license decides whether provenance is available, so no template can turn it on for a license that doesn't include it.
