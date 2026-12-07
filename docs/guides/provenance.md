@@ -267,23 +267,4 @@ Fix the problem and run the node again.
 
 ## Projects on a 0.x template
 
-A project whose `project_template_schema_version` starts with `0.` gets no records. The 0.x defaults have no provenance folder and no save rule for records, so its files save normally without them. On Enterprise, once an admin sets provenance, its saves that need a record fail instead (see [Enterprise: for the whole organization](#enterprise-for-the-whole-organization)). To get records in a 0.x project, either:
-
-- **Move it to template schema 1.x**, the current default, with the "Upgrade schema" action in **Manage Projects**; see [Upgrading across a major](projects/projects.md#upgrading-across-a-major). This also moves `outputs`, `inputs` and the other project directories into the folder of the workflow being run; see [Directories](projects/directories.md).
-
-- **Add the provenance folder and save rule** to its project file, which keeps everything else where it is:
-
-    ```yaml
-    directories:
-      griptape-nodes-provenance:
-        path_macro: "{workspace_dir}/griptape-nodes-provenance"
-
-    situations:
-      save_artifact_provenance:
-        macro: "{griptape-nodes-provenance}/by-path/{drive_volume_mount?:/}{source_relative_path?:/}{source_file_name}/{provenance_record_id}.yaml"
-        policy:
-          on_collision: fail
-          create_dirs: true
-    ```
-
-    Records then work the same as in a 1.x project, including `sources`.
+A project whose `project_template_schema_version` starts with `0.` gets no records. The 0.x defaults have no provenance folder and no save rule for records, so its files save normally without them. On Enterprise, once an admin sets provenance, its saves that need a record fail instead (see [Enterprise: for the whole organization](#enterprise-for-the-whole-organization)). To get records, upgrade the project to template schema 1.x, the current default, with the "Upgrade schema" action in **Manage Projects**; see [Upgrading across a major](projects/projects.md#upgrading-across-a-major). Upgrading also moves `outputs`, `inputs` and the other project directories into the folder of the workflow being run; see [Directories](projects/directories.md).
