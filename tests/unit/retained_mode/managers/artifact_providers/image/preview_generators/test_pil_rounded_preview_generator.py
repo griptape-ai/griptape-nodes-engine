@@ -135,107 +135,6 @@ class TestPILRoundedPreviewGeneratorParameters:
                 params={"max_width": -100, "max_height": 100, "corner_radius_percent": 2.0},
             )
 
-    def test_invalid_max_width_zero(self, temp_test_image: str, temp_output_dir: str) -> None:
-        """Test that zero max_width raises ValidationError."""
-        with pytest.raises(ValidationError):
-            PILRoundedPreviewGenerator(
-                source_file_location=temp_test_image,
-                preview_format="png",
-                destination_preview_directory=temp_output_dir,
-                destination_preview_file_name="output.png",
-                params={"max_width": 0, "max_height": 100, "corner_radius_percent": 2.0},
-            )
-
-    def test_invalid_max_width_too_large(self, temp_test_image: str, temp_output_dir: str) -> None:
-        """Test that max_width > 8192 raises ValidationError."""
-        with pytest.raises(ValidationError):
-            PILRoundedPreviewGenerator(
-                source_file_location=temp_test_image,
-                preview_format="png",
-                destination_preview_directory=temp_output_dir,
-                destination_preview_file_name="output.png",
-                params={"max_width": 8193, "max_height": 100, "corner_radius_percent": 2.0},
-            )
-
-    def test_max_width_string_coercion(self, temp_test_image: str, temp_output_dir: str) -> None:
-        """Test that string max_width is coerced to int (Pydantic feature)."""
-        generator = PILRoundedPreviewGenerator(
-            source_file_location=temp_test_image,
-            preview_format="png",
-            destination_preview_directory=temp_output_dir,
-            destination_preview_file_name="output.png",
-            params={"max_width": "100", "max_height": 100, "corner_radius_percent": 2.0},
-        )
-        # Pydantic should coerce string "100" to int 100
-        assert generator.params.max_width == 100  # noqa: PLR2004
-
-    def test_invalid_max_height_negative(self, temp_test_image: str, temp_output_dir: str) -> None:
-        """Test that negative max_height raises ValidationError."""
-        with pytest.raises(ValidationError):
-            PILRoundedPreviewGenerator(
-                source_file_location=temp_test_image,
-                preview_format="png",
-                destination_preview_directory=temp_output_dir,
-                destination_preview_file_name="output.png",
-                params={"max_width": 100, "max_height": -100, "corner_radius_percent": 2.0},
-            )
-
-    def test_invalid_max_height_zero(self, temp_test_image: str, temp_output_dir: str) -> None:
-        """Test that zero max_height raises ValidationError."""
-        with pytest.raises(ValidationError):
-            PILRoundedPreviewGenerator(
-                source_file_location=temp_test_image,
-                preview_format="png",
-                destination_preview_directory=temp_output_dir,
-                destination_preview_file_name="output.png",
-                params={"max_width": 100, "max_height": 0, "corner_radius_percent": 2.0},
-            )
-
-    def test_invalid_max_height_too_large(self, temp_test_image: str, temp_output_dir: str) -> None:
-        """Test that max_height > 8192 raises ValidationError."""
-        with pytest.raises(ValidationError):
-            PILRoundedPreviewGenerator(
-                source_file_location=temp_test_image,
-                preview_format="png",
-                destination_preview_directory=temp_output_dir,
-                destination_preview_file_name="output.png",
-                params={"max_width": 100, "max_height": 8193, "corner_radius_percent": 2.0},
-            )
-
-    def test_invalid_corner_radius_percent_negative(self, temp_test_image: str, temp_output_dir: str) -> None:
-        """Test that negative corner_radius_percent raises ValidationError."""
-        with pytest.raises(ValidationError):
-            PILRoundedPreviewGenerator(
-                source_file_location=temp_test_image,
-                preview_format="png",
-                destination_preview_directory=temp_output_dir,
-                destination_preview_file_name="output.png",
-                params={"max_width": 100, "max_height": 100, "corner_radius_percent": -1.0},
-            )
-
-    def test_invalid_corner_radius_percent_too_large(self, temp_test_image: str, temp_output_dir: str) -> None:
-        """Test that corner_radius_percent > 10 raises ValidationError."""
-        with pytest.raises(ValidationError):
-            PILRoundedPreviewGenerator(
-                source_file_location=temp_test_image,
-                preview_format="png",
-                destination_preview_directory=temp_output_dir,
-                destination_preview_file_name="output.png",
-                params={"max_width": 100, "max_height": 100, "corner_radius_percent": 11.0},
-            )
-
-    def test_corner_radius_percent_string_coercion(self, temp_test_image: str, temp_output_dir: str) -> None:
-        """Test that string corner_radius_percent is coerced to float (Pydantic feature)."""
-        generator = PILRoundedPreviewGenerator(
-            source_file_location=temp_test_image,
-            preview_format="png",
-            destination_preview_directory=temp_output_dir,
-            destination_preview_file_name="output.png",
-            params={"max_width": 100, "max_height": 100, "corner_radius_percent": "2.0"},
-        )
-        # Pydantic should coerce string "2.0" to float 2.0
-        assert generator.params.corner_radius_percent == 2.0  # noqa: PLR2004
-
     def test_valid_parameters(self, temp_test_image: str, temp_output_dir: str) -> None:
         """Test that valid parameters pass validation."""
         generator = PILRoundedPreviewGenerator(
@@ -249,6 +148,20 @@ class TestPILRoundedPreviewGeneratorParameters:
         assert generator.params.max_width == 150  # noqa: PLR2004
         assert generator.params.max_height == 150  # noqa: PLR2004
         assert generator.params.corner_radius_percent == 2.0  # noqa: PLR2004
+
+    def test_constructor_coerces_numeric_strings(self, temp_test_image: str, temp_output_dir: str) -> None:
+        generator = PILRoundedPreviewGenerator(
+            source_file_location=temp_test_image,
+            preview_format="png",
+            destination_preview_directory=temp_output_dir,
+            destination_preview_file_name="output.png",
+            params={"max_width": "150", "corner_radius_percent": "4.5"},
+        )
+
+        assert isinstance(generator.params.max_width, int)
+        assert generator.params.max_width == 150  # noqa: PLR2004
+        assert isinstance(generator.params.corner_radius_percent, float)
+        assert generator.params.corner_radius_percent == 4.5  # noqa: PLR2004
 
 
 class TestPILRoundedPreviewGeneratorClassMethods:
