@@ -43,6 +43,7 @@ from griptape_nodes.retained_mode.events.workflow_events import (
     GetPublishOptionsResultSuccess,
     PublishWorkflowRegisteredEventData,
     PublishWorkflowRequest,
+    PublishWorkflowResultFailure,
     PublishWorkflowResultSuccess,
     SaveWorkflowRequest,
     SaveWorkflowResultSuccess,
@@ -102,6 +103,22 @@ class _TargetConfiguration(ConfigurationNode):
         type(self).process_calls += 1
 
 
+class _OtherTargetConfiguration(ConfigurationNode):
+    """A different target's Configuration node, with its own remembered (possibly sensitive) setting."""
+
+    def __init__(self, name: str, metadata: dict | None = None) -> None:
+        super().__init__(name, metadata)
+        self.add_parameter(
+            Parameter(
+                name="secret",
+                tooltip="A remembered publish setting for a different target",
+                type="str",
+                default_value="",
+                allowed_modes={ParameterMode.PROPERTY},
+            )
+        )
+
+
 class _Consumer(ControlNode):
     """Records the value it was handed each time it runs."""
 
@@ -146,6 +163,7 @@ def workflow(engine: Engine, tmp_path: Path) -> Iterator[WorkflowRuntime]:
         (_End, "End"),
         (_Consumer, "Consumer"),
         (_TargetConfiguration, "Target Configuration"),
+        (_OtherTargetConfiguration, "Other Target Configuration"),
     ):
         library.register_new_node_type(
             node_class, NodeMetadata(category="test", description="d", display_name=display_name)
@@ -467,6 +485,77 @@ class TestPublishingRemembersTheTargetsSettings:
 
         assert isinstance(result, GetPublishOptionsResultSuccess), result.result_details
         assert seen == [None]
+
+
+class TestPublishingScrubsOtherTargetsConfigurationNodes:
+    """A bundle ships the whole saved graph, so another target's Configuration node rides along too.
+
+    Its values -- not just its presence -- must not reach a bundle for a different target: blanked
+    while this publish saves and packages, restored once it's done, whether it succeeds or not.
+    """
+
+    def test_another_targets_node_is_blanked_while_the_publisher_runs(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        _create(engine, workflow, "_OtherTargetConfiguration", "Other Configuration")
+        _set(engine, workflow, "Other Configuration", "secret", "do-not-ship-me")
+        seen_secret_during_publish: list[str] = []
+
+        def handler(_request: PublishWorkflowRequest) -> PublishWorkflowResultSuccess:
+            other = engine.node_manager.get_node_by_name_in(workflow, "Other Configuration")
+            seen_secret_during_publish.append(other.get_parameter_value("secret"))
+            return PublishWorkflowResultSuccess(
+                published_workflow_file_path="",
+                skip_published_workflow_registration=True,
+                configuration={"setting": "first"},
+                result_details="published",
+            )
+
+        result = _publish(engine, workflow, _publisher(handler), _Saves(engine))
+
+        assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
+        assert seen_secret_during_publish == [""]
+
+    def test_another_targets_node_is_restored_after_a_successful_publish(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        _create(engine, workflow, "_OtherTargetConfiguration", "Other Configuration")
+        _set(engine, workflow, "Other Configuration", "secret", "do-not-ship-me")
+
+        result = _publish(engine, workflow, _publisher(_Publisher({"setting": "first"})), _Saves(engine))
+
+        assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
+        other = engine.node_manager.get_node_by_name_in(workflow, "Other Configuration")
+        assert other.get_parameter_value("secret") == "do-not-ship-me"
+
+    def test_another_targets_node_is_restored_even_when_the_publisher_fails(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        """The restore must not depend on the publish succeeding."""
+        _create(engine, workflow, "_OtherTargetConfiguration", "Other Configuration")
+        _set(engine, workflow, "Other Configuration", "secret", "do-not-ship-me")
+
+        def handler(_request: PublishWorkflowRequest) -> PublishWorkflowResultSuccess:
+            msg = "the publisher blew up"
+            raise RuntimeError(msg)
+
+        result = _publish(engine, workflow, _publisher(handler), _Saves(engine))
+
+        assert isinstance(result, PublishWorkflowResultFailure), result.result_details
+        other = engine.node_manager.get_node_by_name_in(workflow, "Other Configuration")
+        assert other.get_parameter_value("secret") == "do-not-ship-me"
+
+    def test_a_workflow_with_no_other_targets_configuration_node_is_unaffected(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        """No other target's node exists, so there's nothing to blank or restore, or extra save."""
+        saves = _Saves(engine)
+
+        result = _publish(engine, workflow, _publisher(_Publisher({"setting": "first"})), saves)
+
+        assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
+        # Unchanged from #6325: the create-before-publish save, then the store-returned-values save.
+        assert saves.configuration_nodes_at_save == [["Target Configuration"], ["Target Configuration"]]
 
 
 class TestAConfigurationNodeCanBeCopiedWithAWarning:
