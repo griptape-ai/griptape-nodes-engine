@@ -684,7 +684,7 @@ PROVIDER_CATALOG = ModelCatalogSidebarProperty(
             notes="Calls the Anthropic API directly with your own Anthropic API key.",
             default_base_url=ANTHROPIC_DEFAULT_BASE_URL,
             has_model_list=False,
-            default_model="claude-haiku-5-5",
+            default_model="",
         ),
         ProviderID.CUSTOM: SidebarModelProvider(
             display_name="Custom (OpenAI-compatible)",
