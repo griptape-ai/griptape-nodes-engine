@@ -885,6 +885,16 @@ class TestResolveChatModel:
         assert direct == via_cloud
         assert direct.provider_id == "anthropic"
 
+    def test_anthropic_snapshot_id_resolves_to_its_alias_entry(self) -> None:
+        """The Models API lists dated snapshots; a family or model-id rule must still gate them."""
+        from griptape_nodes.retained_mode.managers.access_manager import AccessManager
+
+        snapshot = AccessManager.resolve_chat_model(connection_id="anthropic", model_name="claude-haiku-4-5-20251001")
+        alias = AccessManager.resolve_chat_model(connection_id="griptape_cloud", model_name="claude-haiku-4-5")
+        assert snapshot is not None
+        assert snapshot == alias
+        assert snapshot.model_families == ["Claude 4"]
+
     def test_anthropic_model_outside_the_catalog_gets_a_derived_id(self) -> None:
         from griptape_nodes.retained_mode.managers.access_manager import AccessManager
 
