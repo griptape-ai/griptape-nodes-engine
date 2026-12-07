@@ -256,6 +256,9 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     RemoveParameterFromNodeRequest,
     RemoveParameterFromNodeResultFailure,
     RemoveParameterFromNodeResultSuccess,
+    RemoveParameterGroupFromNodeRequest,
+    RemoveParameterGroupFromNodeResultFailure,
+    RemoveParameterGroupFromNodeResultSuccess,
     RenameParameterGroupRequest,
     RenameParameterGroupResultFailure,
     RenameParameterGroupResultSuccess,
@@ -2391,7 +2394,7 @@ class NodeManager(EngineScoped):
         )
 
     @handles(RemoveParameterFromNodeRequest)
-    def on_remove_parameter_from_node_request(  # noqa: C901, PLR0911, PLR0912, PLR0915
+    def on_remove_parameter_from_node_request(
         self, request: RemoveParameterFromNodeRequest, workflow: WorkflowRuntime
     ) -> ResultPayload:
         node_name = request.node_name
@@ -2422,35 +2425,86 @@ class NodeManager(EngineScoped):
 
             result = RemoveParameterFromNodeResultFailure(result_details=details)
             return result
-        # Does the Element actually exist on the Node?
-        element = node.get_element_by_name_and_type(request.parameter_name)
+        # Does the Element actually exist on the Node? A Parameter wins over another element with the same name.
+        element = node.get_parameter_by_name(request.parameter_name)
+        if element is None:
+            element = node.get_element_by_name_and_type(request.parameter_name)
         if element is None:
             details = f"Attempted to remove Element '{request.parameter_name}' from Node '{node_name}'. Failed because it didn't have an Element with that name on it."
 
             result = RemoveParameterFromNodeResultFailure(result_details=details)
             return result
 
+        return self._remove_element_from_node(workflow, node, node_name, element)
+
+    @handles(RemoveParameterGroupFromNodeRequest)
+    def on_remove_parameter_group_from_node_request(  # noqa: PLR0911
+        self, request: RemoveParameterGroupFromNodeRequest, workflow: WorkflowRuntime
+    ) -> ResultPayload:
+        node_name = request.node_name
+        if node_name is None:
+            if not workflow.context.has_current_node():
+                details = f"Attempted to remove ParameterGroup '{request.group_name}' from the Current Context. Failed because the Current Context was empty."
+                return RemoveParameterGroupFromNodeResultFailure(result_details=details)
+            node = workflow.context.get_current_node()
+            node_name = node.name
+        else:
+            try:
+                node = self.get_node_by_name_in(workflow, node_name)
+            except ValueError as err:
+                details = f"Attempted to remove ParameterGroup '{request.group_name}' from Node '{node_name}'. Failed because the Node could not be found. Error: {err}"
+                return RemoveParameterGroupFromNodeResultFailure(result_details=details)
+
+        if node.lock:
+            details = f"Attempted to remove ParameterGroup '{request.group_name}' from Node '{node_name}'. Failed because the Node is locked."
+            return RemoveParameterGroupFromNodeResultFailure(result_details=details)
+
+        group = node.get_element_by_name_and_type(request.group_name, ParameterGroup)
+        if not isinstance(group, ParameterGroup):
+            details = f"Attempted to remove ParameterGroup '{request.group_name}' from Node '{node_name}'. Failed because no such ParameterGroup was found."
+            return RemoveParameterGroupFromNodeResultFailure(result_details=details)
+
+        if not group.user_defined:
+            details = f"Attempted to remove ParameterGroup '{request.group_name}' from Node '{node_name}'. Failed because the ParameterGroup was not added by the user."
+            return RemoveParameterGroupFromNodeResultFailure(result_details=details)
+
+        built_in_names = [
+            child.name
+            for child in group.find_elements_by_type(Parameter)
+            if child.parent_container_name is None and not child.user_defined
+        ]
+        if built_in_names:
+            details = f"Attempted to remove ParameterGroup '{request.group_name}' from Node '{node_name}'. Failed because it holds parameters that were not added by the user: {', '.join(built_in_names)}."
+            return RemoveParameterGroupFromNodeResultFailure(result_details=details)
+
+        self._remove_group_from_node(workflow, node, node_name, group)
+
+        return RemoveParameterGroupFromNodeResultSuccess(
+            result_details=f"Successfully removed ParameterGroup '{request.group_name}' and all its children from Node '{node_name}'."
+        )
+
+    def _remove_element_from_node(  # noqa: C901, PLR0912
+        self, workflow: WorkflowRuntime, node: BaseNode, node_name: str, element: BaseNodeElement
+    ) -> ResultPayload:
         # If it's a ParameterGroup, we need to remove all the Parameters inside it.
         if isinstance(element, ParameterGroup):
-            for child in element.find_elements_by_type(Parameter):
-                workflow.handle_request(RemoveParameterFromNodeRequest(child.name, node_name))
-            node.remove_node_element(element)
+            self._remove_group_from_node(workflow, node, node_name, element)
 
             return RemoveParameterFromNodeResultSuccess(
-                result_details=f"Successfully removed parameter group '{request.parameter_name}' and all its children from node '{node_name}'."
+                result_details=f"Successfully removed parameter group '{element.name}' and all its children from node '{node_name}'."
             )
 
         if isinstance(element, ParameterMessage):
             node.remove_node_element(element)
 
             return RemoveParameterFromNodeResultSuccess(
-                result_details=f"Successfully removed parameter message '{request.parameter_name}' from node '{node_name}'."
+                result_details=f"Successfully removed parameter message '{element.name}' from node '{node_name}'."
             )
 
         # No tricky stuff, users!
         # if user_defined doesn't exist, or is false, then it's not user-defined
         if not getattr(element, "user_defined", False):
-            details = f"Attempted to remove Element '{request.parameter_name}' from Node '{node_name}'. Failed because the Element was not user-defined (i.e., critical to the Node implementation). Only user-defined Elements can be removed from a Node."
+            details = f"Attempted to remove Element '{element.name}' from Node '{node_name}'. Failed because the Element was not user-defined (i.e., critical to the Node implementation). Only user-defined Elements can be removed from a Node."
 
             result = RemoveParameterFromNodeResultFailure(result_details=details)
             return result
@@ -2458,7 +2512,7 @@ class NodeManager(EngineScoped):
         if isinstance(element, Parameter) and element.parent_container_name is not None:
             container = node.get_parameter_by_name(element.parent_container_name)
             if isinstance(container, ParameterList) and container.driven_by is not None:
-                details = f"Attempted to remove item '{request.parameter_name}' from list '{container.name}' in node '{node_name}'. Failed because the list follows the items of '{container.driven_by}', so remove the item there."
+                details = f"Attempted to remove item '{element.name}' from list '{container.name}' in node '{node_name}'. Failed because the list follows the items of '{container.driven_by}', so remove the item there."
                 return RemoveParameterFromNodeResultFailure(result_details=details)
 
         # Get all the connections to/from this Parameter.
@@ -2466,7 +2520,7 @@ class NodeManager(EngineScoped):
             list_node_connections_request = ListConnectionsForNodeRequest(node_name=node_name)
             list_connections_result = workflow.handle_request(list_node_connections_request)
             if not isinstance(list_connections_result, ListConnectionsForNodeResultSuccess):
-                details = f"Attempted to remove Parameter '{request.parameter_name}' from Node '{node_name}'. Failed because we were unable to get a list of Connections for the Parameter's Node."
+                details = f"Attempted to remove Parameter '{element.name}' from Node '{node_name}'. Failed because we were unable to get a list of Connections for the Parameter's Node."
 
                 result = RemoveParameterFromNodeResultFailure(result_details=details)
                 return result
@@ -2475,7 +2529,7 @@ class NodeManager(EngineScoped):
 
             # Destroy all the incoming Connections to this PARAMETER
             for incoming_connection in list_connections_result.incoming_connections:
-                if incoming_connection.target_parameter_name == request.parameter_name:
+                if incoming_connection.target_parameter_name == element.name:
                     delete_request = DeleteConnectionRequest(
                         source_node_name=incoming_connection.source_node_name,
                         source_parameter_name=incoming_connection.source_parameter_name,
@@ -2484,13 +2538,13 @@ class NodeManager(EngineScoped):
                     )
                     delete_result = workflow.handle_request(delete_request)
                     if isinstance(delete_result, DeleteConnectionResultFailure):
-                        details = f"Attempted to remove Parameter '{request.parameter_name}' from Node '{node_name}'. Failed because we were unable to delete a Connection for that Parameter."
+                        details = f"Attempted to remove Parameter '{element.name}' from Node '{node_name}'. Failed because we were unable to delete a Connection for that Parameter."
 
                         result = RemoveParameterFromNodeResultFailure(result_details=details)
 
             # Destroy all the outgoing Connections from this PARAMETER
             for outgoing_connection in list_connections_result.outgoing_connections:
-                if outgoing_connection.source_parameter_name == request.parameter_name:
+                if outgoing_connection.source_parameter_name == element.name:
                     delete_request = DeleteConnectionRequest(
                         source_node_name=node_name,
                         source_parameter_name=outgoing_connection.source_parameter_name,
@@ -2499,31 +2553,40 @@ class NodeManager(EngineScoped):
                     )
                     delete_result = workflow.handle_request(delete_request)
                     if isinstance(delete_result, DeleteConnectionResultFailure):
-                        details = f"Attempted to remove Parameter '{request.parameter_name}' from Node '{node_name}'. Failed because we were unable to delete a Connection for that Parameter."
+                        details = f"Attempted to remove Parameter '{element.name}' from Node '{node_name}'. Failed because we were unable to delete a Connection for that Parameter."
 
                         result = RemoveParameterFromNodeResultFailure(result_details=details)
 
         # Delete the Element itself.
-        if element is not None:
-            output_snapshot = dict(node.parameter_output_values)
-            with sanctioned_parameter_mutation():
-                node.remove_parameter_element(element)
-            if isinstance(element, Parameter) and element.parent_container_name is not None:
-                # The list lost an item, so what reads it has to run again.
-                workflow.flows.connections.unresolve_future_nodes(node)
-                self.refresh_over_limit(workflow, node, element)
-                # The node may rebuild its outputs from the shorter list. Send them on, so a node they
-                # feed holds them, and counts them, before it runs.
-                self._propagate_changed_outputs(workflow, node, output_snapshot)
-                self.refresh_over_limits_fed_by(workflow, node)
-        else:
-            details = f"Attempted to remove Element '{request.parameter_name}' from Node '{node_name}'. Failed because element didn't exist."
+        output_snapshot = dict(node.parameter_output_values)
+        with sanctioned_parameter_mutation():
+            node.remove_parameter_element(element)
+        if isinstance(element, Parameter) and element.parent_container_name is not None:
+            # The list lost an item, so what reads it has to run again.
+            workflow.flows.connections.unresolve_future_nodes(node)
+            self.refresh_over_limit(workflow, node, element)
+            # The node may rebuild its outputs from the shorter list. Send them on, so a node they
+            # feed holds them, and counts them, before it runs.
+            self._propagate_changed_outputs(workflow, node, output_snapshot)
+            self.refresh_over_limits_fed_by(workflow, node)
 
-            result = RemoveParameterFromNodeResultFailure(result_details=details)
-
-        details = f"Successfully removed Element '{request.parameter_name}' from Node '{node_name}'."
+        details = f"Successfully removed Element '{element.name}' from Node '{node_name}'."
         result = RemoveParameterFromNodeResultSuccess(result_details=details)
         return result
+
+    def _remove_group_from_node(
+        self, workflow: WorkflowRuntime, node: BaseNode, node_name: str, group: ParameterGroup
+    ) -> None:
+        """Remove ``group`` and the Parameters inside it, passing each child by identity rather than name.
+
+        A child that shares its name with another element on the node is still the one removed. A list's
+        items leave with the list, so an item already detached from the node is skipped.
+        """
+        for child in group.find_elements_by_type(Parameter):
+            if node.root_ui_element.find_element_by_id(child.element_id) is not child:
+                continue
+            self._remove_element_from_node(workflow, node, node_name, child)
+        node.remove_node_element(group)
 
     @handles(GetParameterDetailsRequest)
     def on_get_parameter_details_request(

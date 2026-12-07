@@ -204,6 +204,39 @@ class AddParameterGroupToNodeResultFailure(ResultPayloadFailure):
 
 @dataclass
 @PayloadRegistry.register
+class RemoveParameterGroupFromNodeRequest(RequestPayload, GraphAccessMixin):
+    """Remove a group the user added to a node, along with every parameter inside it.
+
+    Use when: A user deletes a group they added, such as on Start Flow. Only groups are
+    looked up, so a parameter elsewhere on the node with the same name is left alone.
+    Each parameter's connections and value are cleaned up as RemoveParameterFromNodeRequest does.
+
+    Args:
+        group_name: Name of the group to remove
+        node_name: Name of the node containing the group (None for current context)
+
+    Results: RemoveParameterGroupFromNodeResultSuccess | RemoveParameterGroupFromNodeResultFailure
+    """
+
+    group_name: str
+    # If node name is None, use the Current Context
+    node_name: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
+class RemoveParameterGroupFromNodeResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess):
+    """Group removed successfully, with its parameters, their connections, and their values."""
+
+
+@dataclass
+@PayloadRegistry.register
+class RemoveParameterGroupFromNodeResultFailure(ResultPayloadFailure):
+    """Group removal failed. Common causes: node not found or locked, group not found, group not added by the user."""
+
+
+@dataclass
+@PayloadRegistry.register
 class AlterParameterGroupDetailsRequest(RequestPayload):
     """Alter the details and configuration of a ParameterGroup.
 
