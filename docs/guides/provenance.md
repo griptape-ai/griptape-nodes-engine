@@ -31,11 +31,11 @@ griptape-nodes-provenance/
 │   └── outputs/
 │       └── images/
 │           └── edited_image_v001.png/
-│               └── 20261204T213618436196Z-8fe19291.yaml    ← the record
+│               └── 20261204T211852892729Z-c82241b9.yaml    ← the record
 └── by-hash/
-    └── d1/
-        └── d14a1e49765787d6e1f4179188dd901b4dfc990228f9253acaa1d1d4202fd810/
-            └── 20261204T213618436196Z-8fe19291.yaml        ← points to the record
+    └── 34/
+        └── 347faebaf4a414f369760669e98d3a78af9bc3c873c51df17f836fef2418ab72/
+            └── 20261204T211852892729Z-c82241b9.yaml        ← points to the record
 ```
 
 A record's file name is its **record id**: the time of the save (UTC, to the microsecond) followed by a random suffix. Sorting a folder's records by name sorts them by time, so the last one is the latest save.
@@ -62,7 +62,7 @@ The location comes from your project: the `griptape-nodes-provenance` [directory
 
     ```yaml
     "schema_version": "1.0.0"
-    "record": "by-path/outputs/images/edited_image_v001.png/20261204T213618436196Z-8fe19291.yaml"
+    "record": "by-path/outputs/images/edited_image_v001.png/20261204T211852892729Z-c82241b9.yaml"
     "artifact_path": "{outputs}/images/edited_image_v001.png"
     ```
 
@@ -70,7 +70,7 @@ If the folder doesn't exist, no record in this provenance folder matches the fil
 
 ## What a record holds
 
-This record is for an image made by an **Edit Image** node that blurred an earlier image. Paths on the capturing machine are shortened to `{workspace_dir}`, and the payload is cut short:
+This record is for an image saved at **Full workflow**, the default. In its workflow, a **Make Image** node paints a square and an **Edit Image** node blurs it; the record is for the blurred image. Paths on the capturing machine are shortened to `{workspace_dir}`, and the payload is cut short where it says `...`:
 
 ```yaml
 # Griptape Nodes artifact provenance record (schema 1.0.0).
@@ -78,9 +78,9 @@ This record is for an image made by an **Edit Image** node that blurred an earli
 # The 'payload' block is the ONLY faithful representation of node/workflow state.
 # Everything else is identity, lineage, and display-level context.
 "schema_version": "1.0.0"
-"record_id": "20261204T213618436196Z-8fe19291"
-"saved_at": "2026-12-04T21:36:18.440024+00:00"
-"capture_policy": "producing_node_only"
+"record_id": "20261204T211852892729Z-c82241b9"
+"saved_at": "2026-12-04T21:18:52.897205+00:00"
+"capture_policy": "full_workflow_snapshot"
 "relationship": "produced"
 "engine_version": "v0.114.0"
 "summary_line": "Edit Image [EditImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — output_file='edited_image.png' → {outputs}/images/edited_image_v001.png"
@@ -90,8 +90,8 @@ This record is for an image made by an **Edit Image** node that blurred an earli
   "path_at_save": "{workspace_dir}/outputs/images/edited_image_v001.png"
   "macro_path": "{outputs}/images/edited_image_v001.png"
   "file_name": "edited_image_v001.png"
-  "content_hash": "blake2b-256:d14a1e49765787d6e1f4179188dd901b4dfc990228f9253acaa1d1d4202fd810"
-  "size_bytes": 2866
+  "content_hash": "blake2b-256:347faebaf4a414f369760669e98d3a78af9bc3c873c51df17f836fef2418ab72"
+  "size_bytes": 2914
 
 # Which node performed the save; identity_source says attested vs inferred.
 "producing_node":
@@ -109,10 +109,10 @@ This record is for an image made by an **Edit Image** node that blurred an earli
   "image":
     "$type": "griptape.artifacts.image_url_artifact:ImageUrlArtifact"
     "type": "ImageUrlArtifact"
-    "id": "b1499552829b4094b518639998c3f854"
+    "id": "7aaad6ffbde4410fae20d03b53a74c3c"
     "reference":
     "meta": {}
-    "name": "b1499552829b4094b518639998c3f854"
+    "name": "7aaad6ffbde4410fae20d03b53a74c3c"
     "value": "{outputs}/images/made_image_v001.png"
   "blur_radius": 3.0
   "output_file": "edited_image.png"
@@ -141,15 +141,37 @@ This record is for an image made by an **Edit Image** node that blurred an earli
 - "path_at_use": "{workspace_dir}/outputs/images/made_image_v001.png"
   "macro_path": "{outputs}/images/made_image_v001.png"
   "parameter_name": "image"
-  "record_id": "20261204T213618168134Z-dd0a9a9e"
-  "content_hash": "blake2b-256:6047963322315c41541387bea2b2ccb8037569d6f6527c48ffb35b2785b24d93"
+  "record_id": "20261204T211852415168Z-07f6a497"
+  "content_hash": "blake2b-256:92db4156480e1518d59a126efd89c980ca9b698a1b5060eaf2e6c4f40e2ddedd"
   "matches_latest_record": true
   "summary": "Make Image [MakeImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — output_file='made_image.png' → {outputs}/images/made_image_v001.png"
 
 # Engine-deserializable truth; each field explains itself below.
 "payload":
   "serialized_node":
-    # ... the Edit Image node and its parameter values, about 130 more lines
+    # ... the Edit Image node and its parameter values, about 120 lines
+# The ENTIRE workflow as a runnable .py workflow file's text.
+# Extract workflow_file_content to disk and any Griptape Nodes engine loads it.
+  "serialized_workflow":
+    "workflow_file_content": |
+      # /// script
+      # [tool.griptape-nodes]
+      # name = "provenance_demo_workflow"
+      # engine_version_created_with = "0.114.0"
+      # node_libraries_referenced = [["Provenance Demo", "0.1.0"]]
+      # ...
+      # ///
+
+      async def build_workflow() -> None:
+          ...
+          with GriptapeNodes.ContextManager().flow(GriptapeNodes.ContextManager().get_current_flow().flow_name):
+              node1_name = (await GriptapeNodes.ahandle_request(CreateNodeRequest(node_type='MakeImage', specific_library_name='Provenance Demo', node_name='Make Image', ...))).node_name
+              node2_name = (await GriptapeNodes.ahandle_request(CreateNodeRequest(node_type='EditImage', specific_library_name='Provenance Demo', node_name='Edit Image', ...))).node_name
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node1_name, source_parameter_name='image', target_node_name=node2_name, target_parameter_name='image', initial_setup=True))
+              with GriptapeNodes.ContextManager().node(node2_name):
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='blur_radius', node_name=node2_name, value=decode_value(top_level_unique_values_dict['a416ea84421fa7e1351582da48235bac']), initial_setup=True, is_output=False))
+              ...
+    "workflow_file_hash": "blake2b-256:fa00655de56cf2eeab6a52ed276427682105d59c9a3fcbcd0af3578e80d7cfbb"
 ```
 
 | Field                   | What it tells you                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -201,6 +223,8 @@ A project can set the level for each kind of file, and an admin can cap it for t
 
 On the Professional plan, the **Provenance** card in **Manage Projects** sets the level for images, video and audio in the project you're editing; see [Provenance](projects/gui_guide.md#provenance) in the Projects GUI guide. The card is not shown on other plans.
 
+![The Provenance card in Manage Projects, with Images at Producing node only, Video at Full workflow and Audio at Off](../assets/img/projects/projects-gui-provenance.png)
+
 You can also set the level for each kind of file in the project template's `provenance` block, using the project file values from [Capture levels](#capture-levels). The card writes this same block. On plans that don't include provenance, the block has no effect.
 
 ```yaml
@@ -246,5 +270,7 @@ A project whose `project_template_schema_version` starts with `0.` gets no recor
 ## Limiting provenance
 
 On the Enterprise plan, admins limit provenance for the organization's license keys from the **Provenance** rows of the [Permission Editor](../enterprise/admin_dashboard.md#provenance), or with a `forbid` on the `RecordArtifactProvenance` checkpoint in a [Raw Cedar](../enterprise/cedar_policies.md#limit-provenance-records) template. Each kind of file can be set to **Full workflow**, **Producing node only** or **Off**, the [capture levels](#capture-levels) above.
+
+![The Provenance category of the Permission Editor, with image provenance at Producing node only, and video and audio at Full workflow](../assets/img/enterprise/admin_dashboard-permission_editor-provenance.png)
 
 A limit can only lower what is recorded. The plan decides whether provenance is available, so no template can turn it on for a plan that doesn't include it.
