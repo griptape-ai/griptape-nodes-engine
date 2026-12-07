@@ -7,6 +7,8 @@ behavior across a per-candidate loop, and failure paths.
 
 from __future__ import annotations
 
+import re
+
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -894,6 +896,26 @@ class TestResolveChatModel:
         assert snapshot is not None
         assert snapshot == alias
         assert snapshot.model_families == ["Claude 4"]
+
+    def test_anthropic_snapshot_resolves_through_a_renamed_catalog_entry(self) -> None:
+        """Sonnet 4.5's catalog name is `claude-4-5-sonnet`, not the API alias `claude-sonnet-4-5`."""
+        from griptape_nodes.retained_mode.managers.access_manager import AccessManager
+
+        snapshot = AccessManager.resolve_chat_model(connection_id="anthropic", model_name="claude-sonnet-4-5-20250929")
+        catalog = AccessManager.resolve_chat_model(connection_id="griptape_cloud", model_name="claude-4-5-sonnet")
+        assert snapshot is not None
+        assert snapshot == catalog
+
+    def test_every_anthropic_catalog_name_is_an_api_alias_or_mapped(self) -> None:
+        """A catalog name outside Anthropic's `claude-<tier>-<version>` scheme needs an alias entry."""
+        from griptape_nodes.drivers.cloud_models import ENGINE_MODEL_CATALOG
+        from griptape_nodes.retained_mode.managers.access_manager import ANTHROPIC_ALIAS_TO_CATALOG_NAME
+
+        api_alias = re.compile(r"^claude-(opus|sonnet|haiku)-\d+(-\d+)?$")
+        mapped = set(ANTHROPIC_ALIAS_TO_CATALOG_NAME.values())
+        names = [model.provider_model_id for model in ENGINE_MODEL_CATALOG.providers["anthropic"].models.values()]
+        unmapped = [name for name in names if name and not api_alias.match(name) and name not in mapped]
+        assert unmapped == []
 
     def test_anthropic_model_outside_the_catalog_gets_a_derived_id(self) -> None:
         from griptape_nodes.retained_mode.managers.access_manager import AccessManager

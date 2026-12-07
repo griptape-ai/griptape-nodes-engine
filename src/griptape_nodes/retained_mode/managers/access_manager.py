@@ -135,6 +135,12 @@ def build_derived_model_id(provider_id: str, model_name: str) -> str:
 # catalog names their alias (`claude-haiku-4-5`).
 _ANTHROPIC_SNAPSHOT_DATE_SUFFIX = re.compile(r"-\d{8}$")
 
+# Anthropic API aliases whose catalog entry is named differently. Every other
+# Anthropic catalog name is already the API alias; a test enforces that.
+ANTHROPIC_ALIAS_TO_CATALOG_NAME: dict[str, str] = {
+    "claude-sonnet-4-5": "claude-4-5-sonnet",
+}
+
 _ENGINE_CATALOG_BY_PROVIDER_MODEL_ID: dict[str, ResolvedModel] = {
     resolved.model.provider_model_id: resolved
     for resolved in iter_catalog_models(ENGINE_MODEL_CATALOG)
@@ -416,7 +422,8 @@ class AccessManager(EngineScoped):
             resolved = _ENGINE_CATALOG_BY_PROVIDER_MODEL_ID.get(model_name)
             if resolved is None:
                 alias = _ANTHROPIC_SNAPSHOT_DATE_SUFFIX.sub("", model_name)
-                resolved = _ENGINE_CATALOG_BY_PROVIDER_MODEL_ID.get(alias)
+                catalog_name = ANTHROPIC_ALIAS_TO_CATALOG_NAME.get(alias, alias)
+                resolved = _ENGINE_CATALOG_BY_PROVIDER_MODEL_ID.get(catalog_name)
             if resolved is not None and resolved.provider_id == ProviderID.ANTHROPIC:
                 families = [resolved.model.family] if resolved.model.family else None
                 return ChatModelResolution(
