@@ -386,12 +386,16 @@ class AccessManager(EngineScoped):
         """Resolve one sidebar model name to the id/provider/family an `OfferModel` checkpoint gates on.
 
         `connection_id` is the sidebar's connection type (`griptape_cloud`,
-        `ollama`, `lmstudio`, `custom`). A Griptape Cloud model name resolves
+        `ollama`, `lmstudio`, `anthropic`, `custom`). A Griptape Cloud model name resolves
         through the engine catalog's `provider_model_id` index to its vendor
         provider and family -- the same catalog key a node's own dropdown would
         resolve to, so a rule written for nodes also gates the same model in
         chat. A deprecated name resolves to its own entry, never its
-        replacement's, because the stored name is what runs. Every other connection has no fixed
+        replacement's, because the stored name is what runs. An `anthropic`
+        connection resolves through the same index, so a rule scoped to the
+        `anthropic` provider or a Claude family gates a direct Anthropic key
+        exactly as it gates Claude through Griptape Cloud; a name the catalog
+        doesn't carry gets a derived id under `anthropic`. Every other connection has no fixed
         catalog entries, so its model gets a derived id under its own provider
         (`custom` maps to `custom_endpoint`), with no family.
 
@@ -402,6 +406,13 @@ class AccessManager(EngineScoped):
                 carry no provider or family and so escape every provider- and
                 family-scoped deny rule.
         """
+        if connection_id == ProviderID.ANTHROPIC:
+            resolved = _ENGINE_CATALOG_BY_PROVIDER_MODEL_ID.get(model_name)
+            if resolved is not None and resolved.provider_id == ProviderID.ANTHROPIC:
+                families = [resolved.model.family] if resolved.model.family else None
+                return ChatModelResolution(
+                    model_id=resolved.model_id, provider_id=resolved.provider_id, model_families=families
+                )
         if connection_id != ProviderID.GRIPTAPE_CLOUD:
             provider_id = CUSTOM_ENDPOINT_PROVIDER_ID if connection_id == ProviderID.CUSTOM else connection_id
             return ChatModelResolution(

@@ -875,6 +875,33 @@ class TestResolveChatModel:
         assert resolved.model_id == "lmstudio/some-local-model"
         assert resolved.provider_id == "lmstudio"
 
+    def test_anthropic_model_resolves_to_the_same_catalog_key_as_griptape_cloud(self) -> None:
+        """An Anthropic-scoped rule gates a direct Anthropic key exactly as it gates Claude through Cloud."""
+        from griptape_nodes.retained_mode.managers.access_manager import AccessManager
+
+        direct = AccessManager.resolve_chat_model(connection_id="anthropic", model_name="claude-haiku-5-5")
+        via_cloud = AccessManager.resolve_chat_model(connection_id="griptape_cloud", model_name="claude-haiku-5-5")
+        assert direct is not None
+        assert direct == via_cloud
+        assert direct.provider_id == "anthropic"
+
+    def test_anthropic_model_outside_the_catalog_gets_a_derived_id(self) -> None:
+        from griptape_nodes.retained_mode.managers.access_manager import AccessManager
+
+        resolved = AccessManager.resolve_chat_model(connection_id="anthropic", model_name="claude-3-haiku-20240307")
+        assert resolved is not None
+        assert resolved.model_id == "anthropic/claude-3-haiku-20240307"
+        assert resolved.provider_id == "anthropic"
+        assert resolved.model_families is None
+
+    def test_anthropic_connection_never_resolves_to_another_vendors_entry(self) -> None:
+        from griptape_nodes.retained_mode.managers.access_manager import AccessManager
+
+        resolved = AccessManager.resolve_chat_model(connection_id="anthropic", model_name="gpt-5")
+        assert resolved is not None
+        assert resolved.model_id == "anthropic/gpt-5"
+        assert resolved.provider_id == "anthropic"
+
     def test_custom_connection_maps_to_custom_endpoint_provider(self) -> None:
         from griptape_nodes.retained_mode.managers.access_manager import AccessManager
 

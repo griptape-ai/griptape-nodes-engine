@@ -31,6 +31,7 @@ class ProviderID(StrEnum):
     GRIPTAPE_CLOUD = "griptape_cloud"
     OLLAMA = "ollama"
     LMSTUDIO = "lmstudio"
+    ANTHROPIC = "anthropic"
     CUSTOM = "custom"
 
 
@@ -640,6 +641,7 @@ O_SERIES_MODELS: set[str] = set()
 
 OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434/v1"
 LM_STUDIO_DEFAULT_BASE_URL = "http://localhost:1234/v1"
+ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
 
 # Source of truth for the sidebar's provider catalog. These ids are the
 # sidebar's connection types (how the chat UI talks to a provider), which is a
@@ -674,6 +676,15 @@ PROVIDER_CATALOG = ModelCatalogSidebarProperty(
             default_base_url=LM_STUDIO_DEFAULT_BASE_URL,
             has_model_list=False,
             default_model="",
+        ),
+        ProviderID.ANTHROPIC: SidebarModelProvider(
+            display_name="Anthropic",
+            terms_url="https://www.anthropic.com/legal/commercial-terms",
+            key_support=KeySupport.REQUIRES_CUSTOMER_KEY,
+            notes="Calls the Anthropic API directly with your own Anthropic API key.",
+            default_base_url=ANTHROPIC_DEFAULT_BASE_URL,
+            has_model_list=False,
+            default_model="claude-haiku-5-5",
         ),
         ProviderID.CUSTOM: SidebarModelProvider(
             display_name="Custom (OpenAI-compatible)",

@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 from urllib.parse import urlsplit
 
+import anthropic
 import httpx2
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
@@ -490,6 +491,30 @@ def _cloud_http_status_of(exc: BaseException, cloud_host: str) -> int | None:
             return current.status_code
         current = current.__cause__
     return None
+
+
+async def _list_openai_compatible_models(base_url: str, api_key: str | None) -> list[str]:
+    """Return the sorted model ids an OpenAI-compatible ``GET {base_url}/models`` lists."""
+    headers: dict[str, str] = {}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+
+    async with httpx2.AsyncClient(timeout=5.0) as client:
+        response = await client.get(f"{base_url}/models", headers=headers)
+        response.raise_for_status()
+
+    data = response.json()
+    return sorted(entry["id"] for entry in data.get("data", []) if "id" in entry)
+
+
+async def _list_anthropic_models(base_url: str, api_key: str | None) -> list[str]:
+    """Return the sorted ids of the active models the Anthropic Models API lists for this key."""
+    # Without a key the SDK would read `ANTHROPIC_API_KEY` from the environment.
+    if not api_key:
+        msg = "an Anthropic API key is required to list models."
+        raise ValueError(msg)
+    async with anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url, timeout=5.0, max_retries=0) as client:
+        return sorted([model.id async for model in client.models.list(lifecycle=["active"])])
 
 
 def _friendly_list_models_error(exc: Exception, base_url: str | None) -> str | None:
@@ -1487,6 +1512,7 @@ class AgentManager(EngineScoped):
 
     @handles(ListProviderModelsRequest)
     async def on_handle_list_provider_models_request(self, request: ListProviderModelsRequest) -> ResultPayload:
+        base_url = request.base_url.rstrip("/")
         try:
             if request.provider == ProviderID.GRIPTAPE_CLOUD:
                 return ListProviderModelsResultSuccess(
@@ -1494,35 +1520,28 @@ class AgentManager(EngineScoped):
                     result_details="Griptape Cloud model list retrieved.",
                 )
 
-            base_url = request.base_url.rstrip("/")
             if not base_url:
                 return ListProviderModelsResultFailure(
                     result_details="Attempted to list provider models. Failed because base_url is required for non-Griptape-Cloud providers."
                 )
 
-            headers: dict[str, str] = {}
-            if request.api_key:
-                headers["Authorization"] = f"Bearer {request.api_key}"
-
-            async with httpx2.AsyncClient(timeout=5.0) as client:
-                response = await client.get(f"{base_url}/models", headers=headers)
-                response.raise_for_status()
-
-            data = response.json()
-            models = sorted(entry["id"] for entry in data.get("data", []) if "id" in entry)
-            # Derived ids (see `AccessManager.resolve_chat_model`): this provider has no
-            # fixed catalog, so a discovered model is gated on its provider alone.
+            if request.provider == ProviderID.ANTHROPIC:
+                models = await _list_anthropic_models(base_url, request.api_key)
+            else:
+                models = await _list_openai_compatible_models(base_url, request.api_key)
+            # See `AccessManager.resolve_chat_model` for the policy id each
+            # connection's discovered model names resolve to.
             allowed_models = self._offer_split(models, connection_id=request.provider).allowed
             return ListProviderModelsResultSuccess(
                 models=allowed_models,
                 result_details=f"Retrieved {len(allowed_models)} models from {base_url}.",
             )
-        except (httpx2.HTTPStatusError, httpx2.RequestError, ValueError) as e:
+        except (httpx2.HTTPStatusError, httpx2.RequestError, anthropic.AnthropicError, ValueError) as e:
             # Keep the raw exception in the logs for debugging, but surface a
             # message the user can act on when the provider is simply offline.
-            logger.warning("Attempted to list models from '%s'. Failed with: %s", request.base_url, e)
-            friendly = _friendly_list_models_error(e, request.base_url)
-            details = friendly or f"Attempted to list models from '{request.base_url}'. Failed with: {e}"
+            logger.warning("Attempted to list models from '%s'. Failed with: %s", base_url, e)
+            friendly = _friendly_list_models_error(e, base_url)
+            details = friendly or f"Attempted to list models from '{base_url}'. Failed with: {e}"
             return ListProviderModelsResultFailure(result_details=details)
 
     @handles(GetConversationMemoryRequest)
