@@ -48,8 +48,8 @@ From Desktop 0.32.0, unless it routes traffic through an Admin Server, the app s
 and API requests through `HTTPS_PROXY` too, in place of the operating system's proxy settings,
 including any PAC file. Hosts those settings reached directly, such as an
 [Admin Server](enterprise/admin_server.md) on your internal network, must then be in `NO_PROXY`, or
-the requests go to your proxy, which often refuses them with a `403`. List the host itself
-(`admin-server.example.com`) or its domain with a leading dot (`.example.com`).
+the requests go to your proxy, which may refuse them, often with a `403`. List the host itself
+(`admin-server.example.com`) or its domain (`.example.com`), which covers every host under it.
 
 `git` reads the same variables. To give it its own proxy instead, use
 `git config --global http.proxy http://proxy.example.com:8080`.
