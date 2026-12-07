@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from argparse import ArgumentParser
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest  # type: ignore[reportMissingImports]
@@ -14,6 +14,7 @@ from griptape_nodes.bootstrap.workflow_executors.local_workflow_executor import 
     STORAGE_BACKEND_ENV_VAR,
     LocalExecutorError,
     LocalWorkflowExecutor,
+    _find_bundle_root,
     _find_publish_target_event_data,
     _read_bundled_publish_target,
 )
@@ -775,28 +776,49 @@ class TestReadBundledPublishTarget:
             _read_bundled_publish_target(tmp_path)
 
 
+class TestFindBundleRoot:
+    """_find_bundle_root searches upward from the registered workflow file for the bundle root."""
+
+    def test_returns_none_when_no_ancestor_has_a_config(self, tmp_path: Path) -> None:
+        result = _find_bundle_root(tmp_path / "workflow_dir")
+
+        assert result is None
+
+    def test_returns_start_when_the_config_is_right_there(self, tmp_path: Path) -> None:
+        """The normal case: `WorkflowPackager` wrote the entrypoint and the config as siblings."""
+        (tmp_path / "griptape_nodes_config.json").write_text("{}", encoding="utf-8")
+
+        result = _find_bundle_root(tmp_path)
+
+        assert result == tmp_path
+
+    def test_finds_the_config_one_level_above_start(self, tmp_path: Path) -> None:
+        """A publisher nesting the entrypoint deeper than `WorkflowPackager` does is still found."""
+        (tmp_path / "griptape_nodes_config.json").write_text("{}", encoding="utf-8")
+        nested = tmp_path / "nested"
+        nested.mkdir()
+
+        result = _find_bundle_root(nested)
+
+        assert result == tmp_path
+
+    def test_does_not_search_below_start(self, tmp_path: Path) -> None:
+        """A config only in a subdirectory of `start` is not the bundle root for `start`."""
+        nested = tmp_path / "nested"
+        nested.mkdir()
+        (nested / "griptape_nodes_config.json").write_text("{}", encoding="utf-8")
+
+        result = _find_bundle_root(tmp_path)
+
+        assert result is None
+
+
 class TestResolvePublishTarget:
-    """_resolve_publish_target fills in publish_target from the bundle's own config, as a last resort."""
-
-    @pytest.mark.asyncio
-    async def test_an_already_given_publish_target_is_kept(self, tmp_path: Path) -> None:
-        """Explicit beats bundled: __init__ or arun already gave a value, so nothing is read."""
-        (tmp_path / "griptape_nodes_config.json").write_text(
-            '{"publish_target_library_name": "Bundled Library"}', encoding="utf-8"
-        )
-        workflow_path = tmp_path / "my_workflow.py"
-        workflow_path.touch()
-        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
-        executor._publish_target = "Given Library"
-        executor._workflows_to_register = [str(workflow_path)]
-
-        await executor._resolve_publish_target()
-
-        assert executor._publish_target == "Given Library"
+    """_resolve_publish_target fills in publish_target from the bundle's own config, the only source."""
 
     @pytest.mark.asyncio
     async def test_no_workflows_to_register_leaves_it_none(self) -> None:
-        """Nothing to derive a bundle root from: behaves identically to before (no regression)."""
+        """Nothing to derive a bundle root from: not a bundled run."""
         executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
         executor._publish_target = None
         executor._workflows_to_register = []
@@ -806,12 +828,31 @@ class TestResolvePublishTarget:
         assert executor._publish_target is None
 
     @pytest.mark.asyncio
-    async def test_reads_the_bundled_publish_target_when_none_was_given(self, tmp_path: Path) -> None:
-        """The exact gap this exists for: a run script that never passed publish_target at all."""
+    async def test_reads_the_bundled_publish_target(self, tmp_path: Path) -> None:
         (tmp_path / "griptape_nodes_config.json").write_text(
             '{"publish_target_library_name": "Bundled Library"}', encoding="utf-8"
         )
         workflow_path = tmp_path / "my_workflow.py"
+        workflow_path.touch()
+        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
+        executor._publish_target = None
+        executor._workflows_to_register = [str(workflow_path)]
+
+        await executor._resolve_publish_target()
+
+        assert executor._publish_target == "Bundled Library"
+
+    @pytest.mark.asyncio
+    async def test_reads_the_bundled_publish_target_when_nested_deeper_than_the_workflow_file(
+        self, tmp_path: Path
+    ) -> None:
+        """The search, not just the common one-level case, reaches the config."""
+        (tmp_path / "griptape_nodes_config.json").write_text(
+            '{"publish_target_library_name": "Bundled Library"}', encoding="utf-8"
+        )
+        nested = tmp_path / "nested"
+        nested.mkdir()
+        workflow_path = nested / "my_workflow.py"
         workflow_path.touch()
         executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
         executor._publish_target = None
@@ -1121,150 +1162,3 @@ class TestHandleExecutionEventPublishTargetHook:
         assert is_finished is True
         assert isinstance(error, LocalExecutorError)
         assert "My Library" in str(error)
-
-
-class TestArunThreadsPublishTarget:
-    """arun stores publish_target before preparing the workflow, and never forwards it as a kwarg."""
-
-    @pytest.mark.asyncio
-    async def test_publish_target_is_stored_before_prepare_is_called(self) -> None:
-        """_set_input_for_flow (called from aprepare_workflow_for_run) must see the new target."""
-        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
-        executor._workflows_to_register = []
-        seen_during_prepare: list[str | None] = []
-
-        async def fake_prepare(flow_input: Any, **kwargs: Any) -> str:  # noqa: ARG001
-            seen_during_prepare.append(executor._publish_target)
-            return "flow-name"
-
-        mock_start_result = MagicMock()
-        mock_start_result.failed.return_value = True  # short-circuit before the event loop
-
-        with (
-            patch.object(executor, "aprepare_workflow_for_run", new=fake_prepare),
-            patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn,
-        ):
-            mock_gn.ahandle_request = AsyncMock(return_value=mock_start_result)
-
-            with pytest.raises(LocalExecutorError, match="Failed to start flow"):
-                await executor.arun(flow_input={}, publish_target="My Library")
-
-        assert seen_during_prepare == ["My Library"]
-
-    @pytest.mark.asyncio
-    async def test_publish_target_is_not_forwarded_into_kwargs(self) -> None:
-        """publish_target is a named parameter of arun, so it must never reach aprepare's **kwargs."""
-        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
-        executor._workflows_to_register = []
-        mock_prepare = AsyncMock(return_value="flow-name")
-        mock_start_result = MagicMock()
-        mock_start_result.failed.return_value = True
-
-        with (
-            patch.object(executor, "aprepare_workflow_for_run", new=mock_prepare),
-            patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn,
-        ):
-            mock_gn.ahandle_request = AsyncMock(return_value=mock_start_result)
-
-            with pytest.raises(LocalExecutorError, match="Failed to start flow"):
-                await executor.arun(flow_input={}, publish_target="My Library")
-
-        await_args = mock_prepare.await_args
-        assert await_args is not None
-        assert "publish_target" not in await_args.kwargs
-        assert executor._publish_target == "My Library"
-
-
-class TestArunDoesNotClearAConstructorGivenPublishTarget:
-    """arun only overwrites _publish_target when its own publish_target argument is given.
-
-    Codegen's execute_workflow passes the same **kwargs to both LocalWorkflowExecutor(**kwargs) and
-    executor.arun(**kwargs), so a caller who only sets publish_target on the executor directly (not
-    through execute_workflow's kwargs) must not have arun silently clear it back to None.
-    """
-
-    @staticmethod
-    def _executor(publish_target: str | None) -> LocalWorkflowExecutor:
-        executor = LocalWorkflowExecutor.__new__(LocalWorkflowExecutor)
-        executor._publish_target = publish_target
-        executor._workflows_to_register = []
-        return executor
-
-    @pytest.mark.asyncio
-    async def test_arun_with_no_publish_target_argument_keeps_the_constructors_target(self) -> None:
-        executor = self._executor("My Library")
-        mock_prepare = AsyncMock(return_value="flow-name")
-        mock_start_result = MagicMock()
-        mock_start_result.failed.return_value = True
-
-        with (
-            patch.object(executor, "aprepare_workflow_for_run", new=mock_prepare),
-            patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn,
-        ):
-            mock_gn.ahandle_request = AsyncMock(return_value=mock_start_result)
-
-            with pytest.raises(LocalExecutorError, match="Failed to start flow"):
-                await executor.arun(flow_input={})
-
-        assert executor._publish_target == "My Library"
-
-    @pytest.mark.asyncio
-    async def test_arun_with_its_own_publish_target_argument_overwrites_the_constructors_target(self) -> None:
-        executor = self._executor("Old Library")
-        mock_prepare = AsyncMock(return_value="flow-name")
-        mock_start_result = MagicMock()
-        mock_start_result.failed.return_value = True
-
-        with (
-            patch.object(executor, "aprepare_workflow_for_run", new=mock_prepare),
-            patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn,
-        ):
-            mock_gn.ahandle_request = AsyncMock(return_value=mock_start_result)
-
-            with pytest.raises(LocalExecutorError, match="Failed to start flow"):
-                await executor.arun(flow_input={}, publish_target="New Library")
-
-        assert executor._publish_target == "New Library"
-
-    @pytest.mark.asyncio
-    async def test_arun_with_explicit_none_clears_the_constructors_target(self) -> None:
-        """Explicitly passing publish_target=None is a real choice, distinct from leaving it out."""
-        executor = self._executor("Old Library")
-        mock_prepare = AsyncMock(return_value="flow-name")
-        mock_start_result = MagicMock()
-        mock_start_result.failed.return_value = True
-
-        with (
-            patch.object(executor, "aprepare_workflow_for_run", new=mock_prepare),
-            patch(f"{MODULE_PATH}.GriptapeNodes") as mock_gn,
-        ):
-            mock_gn.ahandle_request = AsyncMock(return_value=mock_start_result)
-
-            with pytest.raises(LocalExecutorError, match="Failed to start flow"):
-                await executor.arun(flow_input={}, publish_target=None)
-
-        assert executor._publish_target is None
-
-
-class TestInitAcceptsPublishTarget:
-    """__init__ accepts publish_target too, not just arun.
-
-    Codegen's generated `execute_workflow(input, *, workflow_executor=None, **kwargs)` passes
-    every unrecognized kwarg -- `publish_target` included -- to BOTH `LocalWorkflowExecutor(**kwargs)`
-    and `executor.arun(**kwargs)` when the caller doesn't supply a pre-built executor. Without this
-    parameter on `__init__`, that default path raised TypeError at construction, before `arun` ever
-    ran, so `execute_workflow(input=..., publish_target=(...))` with no explicit `workflow_executor`
-    never actually worked.
-    """
-
-    def test_init_does_not_raise_with_publish_target(self) -> None:
-        """The default-executor path codegen takes must not crash before arun runs."""
-        executor = LocalWorkflowExecutor(publish_target="My Library")
-
-        assert executor._publish_target == "My Library"
-
-    def test_init_defaults_publish_target_to_none(self) -> None:
-        """Every other existing caller of LocalWorkflowExecutor() must see no behavior change."""
-        executor = LocalWorkflowExecutor()
-
-        assert executor._publish_target is None

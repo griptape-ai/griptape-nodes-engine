@@ -63,12 +63,6 @@ logger = logging.getLogger(__name__)
 
 STORAGE_BACKEND_ENV_VAR = f"{ENV_VAR_PREFIX}STORAGE_BACKEND"
 
-# Distinguishes "arun's publish_target was not given" from "given as None": codegen's
-# execute_workflow only passes publish_target through **kwargs when the published script set it,
-# so arun must not clear a publish_target already given to __init__ just because a caller left
-# its own argument out.
-_PUBLISH_TARGET_NOT_GIVEN = object()
-
 
 class LocalExecutorError(Exception):
     """Exception raised during local workflow execution."""
@@ -109,6 +103,21 @@ def _missing_publish_target_message(publish_target: str) -> str:
     )
 
 
+def _find_bundle_root(start: Path) -> Path | None:
+    """The nearest directory at or above `start` holding `griptape_nodes_config.json`, or None.
+
+    `WorkflowPackager.package_to_folder` always writes the entrypoint workflow file and
+    `griptape_nodes_config.json` as siblings at the bundle root, so `start` (the registered
+    workflow file's own directory) is normally the answer immediately. Searching upward instead
+    of assuming exactly that one level means a publisher that nests the entrypoint deeper still
+    resolves correctly, rather than this run silently acting as if it weren't bundled at all.
+    """
+    for candidate in (start, *start.parents):
+        if (candidate / "griptape_nodes_config.json").is_file():
+            return candidate
+    return None
+
+
 def _read_bundled_publish_target(bundle_root: Path) -> str | None:
     """The `publish_target_library_name` `WorkflowPackager.write_config` wrote into this bundle, if any.
 
@@ -144,7 +153,6 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         workflows_to_register: list[str] | None = None,
         save_on_failure_path: str | None = None,
         pickle_control_flow_result: bool = False,  # noqa: ARG002 deprecated and ignored
-        publish_target: str | None = None,
     ):
         super().__init__()
         # None keeps the configured storage backend.
@@ -155,8 +163,8 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         self._workflows_to_register = workflows_to_register or []
         self._save_on_failure_path = save_on_failure_path
         self._workflow: WorkflowRuntime | None = None
-        # codegen's execute_workflow passes the same **kwargs to __init__ and arun.
-        self._publish_target: str | None = publish_target
+        # Resolved in `arun`, from the bundle's own config -- see `_resolve_publish_target`.
+        self._publish_target: str | None = None
 
     async def __aenter__(self) -> Self:
         """Async context manager entry: initialize queue and broadcast app initialization."""
@@ -273,18 +281,19 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         self.output = output
 
     async def _resolve_publish_target(self) -> None:
-        """Fill in `self._publish_target` from the bundle's own config, when nothing else gave one.
+        """Fill in `self._publish_target` from the bundle's own config, the only source there is.
 
         A published run's entry-point script never has to pass `publish_target` itself:
         `WorkflowPackager.write_config` already wrote the identity into the bundle's own
-        `griptape_nodes_config.json` at publish time. This only fills the gap when neither
-        `__init__` nor `arun` was given one explicitly -- either of those stays authoritative.
+        `griptape_nodes_config.json` at publish time, found by searching upward from the
+        registered workflow file (see `_find_bundle_root`).
         """
-        if self._publish_target is not None:
-            return
         if not self._workflows_to_register:
             return
-        bundle_root = Path(self._workflows_to_register[0]).resolve().parent  # noqa: ASYNC240
+        workflow_dir = Path(self._workflows_to_register[0]).resolve().parent  # noqa: ASYNC240
+        bundle_root = _find_bundle_root(workflow_dir)
+        if bundle_root is None:
+            return
         self._publish_target = _read_bundled_publish_target(bundle_root)
 
     async def _set_input_for_flow(self, flow_name: str, flow_input: dict[str, dict]) -> None:
@@ -571,7 +580,6 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         storage_backend: StorageBackend | None = None,  # noqa: ARG002
         *,
         pickle_control_flow_result: bool | None = None,  # noqa: ARG002 deprecated and ignored
-        publish_target: str | None = _PUBLISH_TARGET_NOT_GIVEN,  # type: ignore[assignment]
         **kwargs: Any,
     ) -> None:
         """Executes a local workflow.
@@ -586,16 +594,10 @@ class LocalWorkflowExecutor(WorkflowExecutor):
                 but ignored here: the storage backend is applied once at construction
                 via `_set_storage_backend`. Passing it to the run path has no effect.
             pickle_control_flow_result: Deprecated and ignored.
-            publish_target: The name of the library providing this artifact's publish target, if
-                it has one. Left unset, a publish_target already given to __init__ is kept rather
-                than cleared, and if neither gave one, it is read back from the bundle's own
-                config (see `_resolve_publish_target`).
 
         Returns:
             None
         """
-        if publish_target is not _PUBLISH_TARGET_NOT_GIVEN:
-            self._publish_target = publish_target
         await self._resolve_publish_target()
 
         flow_name = await self.aprepare_workflow_for_run(
