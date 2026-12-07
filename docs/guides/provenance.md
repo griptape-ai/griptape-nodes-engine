@@ -12,7 +12,7 @@ Records answer questions like "what prompt and seed made this frame?", "which so
 
 ## What gets a record
 
-Griptape Nodes decides whether a saved file gets a record from its file extension. Images, video and audio are recorded by default. A node library can add another kind of file, such as EXR images, and that kind is recorded only if the project lists it; see [Capture levels](#capture-levels). Every other file a node saves, such as a text file, gets no record, and neither do the workflow files you save. A node that writes a file some other way than through Griptape Nodes' own file saving gets no record for it either.
+Griptape Nodes decides whether a saved file gets a record from its file extension. Images, video and audio are recorded by default. A node library can add another kind of file, which is recorded only if the project lists it by the name the library gives it; see [Choosing what a project records](#choosing-what-a-project-records). Every other file a node saves, such as a text file, gets no record, and neither do the workflow files you save. A node that writes a file some other way than through Griptape Nodes' own file saving gets no record for it either.
 
 Each save gets its own record, so saving over a file adds a new record next to the old ones rather than replacing them.
 
@@ -210,7 +210,7 @@ provenance:
     video: producing_node_only
 ```
 
-Here images record at **Full workflow**, video at **Producing node only**, and audio, left out of the table, records nothing. A project with no `provenance` block uses the [defaults](#capture-levels). To record a kind a node library adds, add it to the table under its name in lowercase, such as `exr: producing_node_only`. [Provenance settings](projects/customization.md#provenance-settings) in the customization guide has the details.
+Here images record at **Full workflow**, video at **Producing node only**, and audio, left out of the table, records nothing. A project with no `provenance` block uses the [defaults](#capture-levels). To record a kind a node library adds, add it to the table under the name the library gives it, in lowercase. [Provenance settings](projects/customization.md#provenance-settings) in the customization guide has the details.
 
 A project can't go above an admin's cap: when an admin has capped a level, asking for more in the project has no effect.
 

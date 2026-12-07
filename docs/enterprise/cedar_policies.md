@@ -31,7 +31,7 @@ The builder produces these Cedar patterns:
 
 !!! warning "Default deny and hard blocks"
 
-    Cedar denies an operation unless at least one statement permits it. A policy set containing only `forbid` statements therefore denies every operation, not just the ones those statements match. To build a blocklist, pair the forbids with a catch-all permit:
+    Cedar denies an operation unless at least one statement permits it. A policy set containing only `forbid` statements therefore denies every operation except `RecordArtifactProvenance` (see [Provenance](#provenance)), not just the ones those statements match. To build a blocklist, pair the forbids with a catch-all permit:
 
     ```cedar
     permit(principal, action, resource);
@@ -46,17 +46,17 @@ The builder produces these Cedar patterns:
 
 Each action below identifies an operation that the engine gates. The result of a denial depends on the checkpoint.
 
-| Action                               | Fires when                                                                                | Resource     | A denial looks like                                                                                             |
-| ------------------------------------ | ----------------------------------------------------------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------- |
-| `Action::"LoadLibrary"`              | A library loads past its metadata stage.                                                  | `Library`    | The library is marked unusable, with the reason on its error icon.                                              |
-| `Action::"InstantiateNode"`          | A node is created.                                                                        | `NodeType`   | An Error Proxy node in place of the real one. Denied node types are also listed on the library ahead of time.   |
-| `Action::"LoadProject"`              | A project template is read.                                                               | `Project`    | The project fails to load.                                                                                      |
-| `Action::"ActivateProject"`          | A project becomes the current one.                                                        | `Project`    | The switch fails and the current project stays put.                                                             |
-| `Action::"OfferModel"`               | A model picker is built.                                                                  | `Model`      | The model is filtered out of the picker.                                                                        |
-| `Action::"InvokeModel"`              | A node calls a model.                                                                     | `Model`      | The invocation fails.                                                                                           |
-| `Action::"ReadVideoCodec"`           | Video is about to be read, and when a picker is built.                                    | `VideoCodec` | The read is refused, or the codec is filtered out.                                                              |
-| `Action::"WriteVideoCodec"`          | Video is about to be written, and when a picker is built.                                 | `VideoCodec` | The write is refused, or the codec is filtered out.                                                             |
-| `Action::"RecordArtifactProvenance"` | A node is about to save an image, video, audio or other artifact, once per capture level. | `Artifact`   | The file's provenance record holds less, or isn't written. The file still saves. See [Provenance](#provenance). |
+| Action                               | Fires when                                                                                                      | Resource     | A denial looks like                                                                                             |
+| ------------------------------------ | --------------------------------------------------------------------------------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------- |
+| `Action::"LoadLibrary"`              | A library loads past its metadata stage.                                                                        | `Library`    | The library is marked unusable, with the reason on its error icon.                                              |
+| `Action::"InstantiateNode"`          | A node is created.                                                                                              | `NodeType`   | An Error Proxy node in place of the real one. Denied node types are also listed on the library ahead of time.   |
+| `Action::"LoadProject"`              | A project template is read.                                                                                     | `Project`    | The project fails to load.                                                                                      |
+| `Action::"ActivateProject"`          | A project becomes the current one.                                                                              | `Project`    | The switch fails and the current project stays put.                                                             |
+| `Action::"OfferModel"`               | A model picker is built.                                                                                        | `Model`      | The model is filtered out of the picker.                                                                        |
+| `Action::"InvokeModel"`              | A node calls a model.                                                                                           | `Model`      | The invocation fails.                                                                                           |
+| `Action::"ReadVideoCodec"`           | Video is about to be read, and when a picker is built.                                                          | `VideoCodec` | The read is refused, or the codec is filtered out.                                                              |
+| `Action::"WriteVideoCodec"`          | Video is about to be written, and when a picker is built.                                                       | `VideoCodec` | The write is refused, or the codec is filtered out.                                                             |
+| `Action::"RecordArtifactProvenance"` | A node is about to save a file whose kind the project records, once for each capture level up to the project's. | `Artifact`   | The file's provenance record holds less, or isn't written. The file still saves. See [Provenance](#provenance). |
 
 ## Resource attributes
 
@@ -112,9 +112,9 @@ The file a node is about to save, checked before any bytes are written.
 | Attribute        | Type   | Present when                                                                                |
 | ---------------- | ------ | ------------------------------------------------------------------------------------------- |
 | `capture_policy` | string | Always. The capture level being checked: `producing_node_only` or `full_workflow_snapshot`. |
-| `artifact_type`  | string | The file's kind is known. Always, for the saves the engine checks; guard it with `has`.     |
+| `artifact_type`  | string | Every save Griptape Nodes checks. The schema marks it optional, so guard it with `has`.     |
 
-`artifact_type` is the kind of file in lowercase: `image`, `video` or `audio`, or a kind an installed node library adds, such as `exr`.
+`artifact_type` is the kind of file in lowercase: `image`, `video` or `audio`, or the name of a kind a node library adds. The kind comes from whichever handler claims the file's extension, so an image format such as EXR is `image` wherever Griptape Nodes reads it as an image.
 
 ## Entity hierarchy
 
@@ -194,9 +194,10 @@ With only the first permit, the Shot 42 check succeeds, but the Studio Defaults 
 
 - **Your permits grant nothing.** Provenance is on when the plan includes it; see [Artifact Provenance](../guides/provenance.md). A `permit` in your templates doesn't turn it on for a plan that doesn't.
 - **Leaving it out doesn't turn it off.** Default deny doesn't apply to this action. A Production template with no permit for `RecordArtifactProvenance` leaves provenance as the plan sets it, so you never need to permit it.
+- **An error turns it off.** A check that fails to evaluate refuses the level. A statement that applies to every action and reads a resource attribute without `has`, such as `resource.id`, which an `Artifact` doesn't have, fails on every provenance check, so nothing is recorded. Name the actions such a statement is for, or guard the attribute with `has`.
 - **A `forbid` limits it.** A matching `forbid` refuses that level, as for any other checkpoint.
 
-For each save, the engine checks the action once per level, starting at `producing_node_only` and going up to the level the project asks for (`full_workflow_snapshot` by default), with the level in `resource.capture_policy` and the kind of file in `resource.artifact_type`. It stops at the first level refused and records at the level below it. A refused level therefore also blocks every level above it: forbidding `producing_node_only` records nothing, even where `full_workflow_snapshot` is not forbidden.
+For each save, Griptape Nodes checks the action once per level, starting at `producing_node_only` and going up to the level the project asks for (`full_workflow_snapshot` by default), with the level in `resource.capture_policy` and the kind of file in `resource.artifact_type`. It stops at the first level refused and records at the level below it. A refused level therefore also blocks every level above it: forbidding `producing_node_only` records nothing, even where `full_workflow_snapshot` is not forbidden.
 
 | Your `forbid` matches                                     | The record holds                      |
 | --------------------------------------------------------- | ------------------------------------- |
