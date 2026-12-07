@@ -355,7 +355,7 @@ When a template conflicts with another template or access group for the same lic
 
     The **Provenance** rows are for the Enterprise plan, which can create and edit permission templates. Professional includes [artifact provenance](../guides/provenance.md) too, but sets it per project from the **Provenance** card in **Manage Projects**; see [Provenance](../guides/projects/gui_guide.md#provenance).
 
-With a plan that includes [artifact provenance](../guides/provenance.md), each image, video and audio file a node saves gets a provenance record that, by default, holds the whole workflow; [What gets a record](../guides/provenance.md#what-gets-a-record) lists the exceptions. The **Provenance** rows let you record less. There is one row for each kind of file (**Record image provenance**, **Record video provenance** and **Record audio provenance**), and each has three choices:
+With a plan that includes [artifact provenance](../guides/provenance.md), each image, video and audio file a node saves through Griptape Nodes gets a provenance record that, by default, holds the whole workflow (see [What gets a record](../guides/provenance.md#what-gets-a-record)). The **Provenance** rows let you record less. There is one row for each kind of file (**Record image provenance**, **Record video provenance** and **Record audio provenance**), and each has three choices:
 
 - **Full workflow:** record the node that made each file, with its settings and the files it was made from, plus the whole workflow. This leaves the record as the plan and the project set it, and adds nothing to the template.
 - **Producing node only:** record the node, its settings and the files it was made from, but not the workflow.
