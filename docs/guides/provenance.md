@@ -2,9 +2,9 @@
 
 !!! note "Which plans include it"
 
-    Artifact provenance is included with the Professional, Enterprise and Internal plans, and is on by default. On other plans, files save exactly as before and no records are written.
+    Artifact provenance is included with the Professional and Enterprise plans, and is on by default. On other plans, files save exactly as before and no records are written.
 
-    On Professional, you choose what each project records from the **Provenance** card in **Manage Projects**. On Enterprise and Internal, an organization admin limits it for the whole organization from the Permission Editor; see [Limiting provenance](#limiting-provenance).
+    On Professional, you choose what each project records from the **Provenance** card in **Manage Projects**. On Enterprise, an organization admin limits it for the whole organization from the Permission Editor; see [Limiting provenance](#limiting-provenance).
 
 When a node saves an image, video or audio file, Griptape Nodes writes a **provenance record** for it in the workspace's provenance folder: a small YAML file that says which node made the file, with which settings, from which other files, and in which workflow. Records are never edited or overwritten, so a file's records are a history of every save that produced it.
 
@@ -160,7 +160,7 @@ This record is for an image made by an **Edit Image** node that blurred an earli
 | `artifact`              | The saved file: where it landed, its project path (such as `{outputs}/...`, which works on any machine with the same project), its name, size and content hash. `extension_coerced_from` appears when Griptape Nodes changed the file's extension to match its contents, and holds the extension the node asked for.                                                                                                                                          |
 | `producing_node`        | The node that saved the file, its type, and the library and version it came from. `identity_source` is `explicit` when the node named itself, or `inferred_resolving_node` when the save didn't say and the record names the node that was running; that guess can be wrong when several nodes run at once, and it has no library or version. Missing when no node could be identified; the record then has no preview, no `sources` and no copy of the node. |
 | `parameters_preview`    | The node's settings at save time, such as the prompt, model, seed or blur radius, in a form that is easy to read. It is for reading only: the payload holds the exact values.                                                                                                                                                                                                                                                                                 |
-| `parameters_omitted`    | Settings left out of the preview; see [Settings left out of the preview](#settings-left-out-of-the-preview). Missing when nothing was left out.                                                                                                                                                                                                                                                                                                               |
+| `parameters_omitted`    | The names of settings the node's library keeps out of the preview. Missing when nothing was left out.                                                                                                                                                                                                                                                                                                                                                         |
 | `workflow`              | The workflow the node ran in, with its creation and modification dates. Missing when the workflow had never been saved, or the file was saved outside a workflow.                                                                                                                                                                                                                                                                                             |
 | `situation`             | The save rule the file went through, and the values it filled in.                                                                                                                                                                                                                                                                                                                                                                                             |
 | `sources`               | The files this one was made from; see below.                                                                                                                                                                                                                                                                                                                                                                                                                  |
@@ -220,22 +220,9 @@ If Griptape Nodes can't write a file's record, it doesn't save the file either. 
 
 Fix the problem and run the node again.
 
-## Settings left out of the preview
+## Projects on a 0.x template
 
-A node library can mark a parameter `exclude_from_metadata`. Its value is left out of the record's `parameters_preview`, and its name is listed in `parameters_omitted` so you can see it was left out.
-
-The value is still in the record's `payload`, in the serialized node and the workflow snapshot, because the payload has to rebuild the node exactly. This matches saved workflow files, which keep these values too; see [#6507](https://github.com/griptape-ai/griptape-nodes-engine/issues/6507). Keep passwords and API keys in the **API Keys & Secrets** settings (**Settings** → **All Settings**), not in parameter values.
-
-## What isn't recorded yet
-
-Some saves don't get records yet, even with provenance on. The files save normally.
-
-- **Nodes running in a library worker.** Files saved by nodes from a library that runs in its own worker process are not recorded.
-- **Image sequences.** Frames saved through an image sequence output are not recorded.
-- **Files in the system temporary folder.** Files a node saves to the operating system's temporary folder, outside the workspace, are scratch files and get no record.
-- **Projects on a 0.x template.** A project file whose `project_template_schema_version` starts with `0.` uses the older defaults, which have no provenance folder or save rule, so nothing is recorded.
-
-To get records in a 0.x project, either:
+A project whose `project_template_schema_version` starts with `0.` gets no records. The 0.x defaults have no provenance folder and no save rule for records, so its files save normally without them. To get records in a 0.x project, either:
 
 - **Move it to template schema 1.x**, the current default, with the "Upgrade schema" action in **Manage Projects**; see [Upgrading across a major](projects/projects.md#upgrading-across-a-major). This also moves `outputs`, `inputs` and the other project directories into the folder of the workflow being run; see [Directories](projects/directories.md).
 
@@ -258,6 +245,6 @@ To get records in a 0.x project, either:
 
 ## Limiting provenance
 
-On the Enterprise and Internal plans, admins limit provenance for the organization's license keys from the **Provenance** rows of the [Permission Editor](../enterprise/admin_dashboard.md#provenance), or with a `forbid` on the `RecordArtifactProvenance` checkpoint in a [Raw Cedar](../enterprise/cedar_policies.md#limit-provenance-records) template. Each kind of file can be set to **Full workflow**, **Producing node only** or **Off**, the [capture levels](#capture-levels) above.
+On the Enterprise plan, admins limit provenance for the organization's license keys from the **Provenance** rows of the [Permission Editor](../enterprise/admin_dashboard.md#provenance), or with a `forbid` on the `RecordArtifactProvenance` checkpoint in a [Raw Cedar](../enterprise/cedar_policies.md#limit-provenance-records) template. Each kind of file can be set to **Full workflow**, **Producing node only** or **Off**, the [capture levels](#capture-levels) above.
 
 A limit can only lower what is recorded. The plan decides whether provenance is available, so no template can turn it on for a plan that doesn't include it.

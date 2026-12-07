@@ -353,7 +353,7 @@ When a template conflicts with another template or access group for the same lic
 
 !!! note "Which plans include it"
 
-    The **Provenance** rows are for the Enterprise and Internal plans, which can create and edit permission templates. Professional includes [artifact provenance](../guides/provenance.md) too, but sets it per project from the **Provenance** card in **Manage Projects**; see [Provenance](../guides/projects/gui_guide.md#provenance).
+    The **Provenance** rows are for the Enterprise plan, which can create and edit permission templates. Professional includes [artifact provenance](../guides/provenance.md) too, but sets it per project from the **Provenance** card in **Manage Projects**; see [Provenance](../guides/projects/gui_guide.md#provenance).
 
 With a plan that includes [artifact provenance](../guides/provenance.md), each image, video and audio file a node saves gets a provenance record that, by default, holds the whole workflow; [What gets a record](../guides/provenance.md#what-gets-a-record) lists the exceptions. The **Provenance** rows let you record less. There is one row for each kind of file (**Record image provenance**, **Record video provenance** and **Record audio provenance**), and each has three choices:
 

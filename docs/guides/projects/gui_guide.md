@@ -141,7 +141,7 @@ For the full reference, see [Environment & Builtin Variables](environment.md).
 
 !!! note "Which plans include it"
 
-    The **Provenance** card appears only on the Professional plan, with engine 0.116.0 or later. On Enterprise and Internal, an organization admin sets provenance in the [Permission Editor](../../enterprise/admin_dashboard.md#provenance) instead.
+    The **Provenance** card appears only on the Professional plan, with engine 0.116.0 or later. On Enterprise, an organization admin sets provenance in the [Permission Editor](../../enterprise/admin_dashboard.md#provenance) instead.
 
 **Provenance** sets what each image, video and audio file saved in this project records about how it was made. Each kind of file has its own row with three choices, and hovering a choice shows what it records:
 
