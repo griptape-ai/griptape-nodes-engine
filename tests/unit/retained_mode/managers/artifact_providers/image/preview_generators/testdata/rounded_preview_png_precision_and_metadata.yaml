@@ -1,0 +1,30 @@
+schema_version: 1
+cases:
+  - id: workflow_metadata_preserves_precision
+    operation: generate_rounded_preview
+    source: precision
+    variant: png16
+    parameters: {corner_radius_percent: 10}
+    workflow_name: current_workflow
+    outputs:
+      - format: png
+        expect:
+          sample_type: uint16
+          channels: [R, G, B, A]
+          metadata:
+            equals: {gtn_workflow_name: 'unsaved:00000000000000000000000000000000'}
+          pixels:
+            checks:
+              # One 16-bit quantisation level.
+              - {kind: sample, position: {x: 0, y: 0}, colour: [0.2501, 0.5001, 0.7501, 0], max_absolute_error: 1.526e-5}
+              - {kind: sample, position: {x: 32, y: 16}, colour: [0.2501, 0.5001, 0.7501, 1], max_absolute_error: 1.526e-5}
+  - id: discards_source_png_text
+    operation: generate_rounded_preview
+    source: metadata
+    variant: png8
+    thumbnail_text_setting: true
+    outputs:
+      - format: png
+        expect:
+          metadata:
+            absent: [artist_note, gtn_workflow_name]

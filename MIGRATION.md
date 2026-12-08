@@ -2,11 +2,15 @@
 
 ## Thumbnail generator imports
 
-Use `ThumbnailGenerator` and `ThumbnailParameters` from `preview_generators.thumbnail_generator`
-for automatic backend selection. `PILThumbnailGenerator` remains available in
-`preview_generators.pil_thumbnail_generator` for callers that explicitly require Pillow.
-Replace imports of `PILThumbnailParameters` with the shared `ThumbnailParameters`. Both modules live under
-`griptape_nodes.retained_mode.managers.artifact_providers.image`.
+Startup registers the built-in `Image` provider with the standard thumbnail backend for the
+installed engine. Use `GeneratePreviewRequest` or `GeneratePreviewFromDefaultsRequest` with
+`Image` for automatic selection.
+
+For direct generator calls, import `PILThumbnailGenerator` from
+`preview_generators.pil_thumbnail_generator` or `OpenImageIOThumbnailGenerator` from
+`preview_generators.openimageio_thumbnail_generator`. Replace imports of
+`PILThumbnailParameters` with `ThumbnailParameters` from `preview_generators.thumbnail_parameters`.
+These modules live under `griptape_nodes.retained_mode.managers.artifact_providers.image`.
 
 The generator's friendly name remains "Standard Thumbnail Generation", so existing preview
 settings keep the same configuration key. OpenImageIO is optional: install
@@ -416,7 +420,7 @@ All diffusion pipeline nodes have been replaced with the **Diffusion Pipeline Bu
 
 **Replacement:** Use `Diffusion Pipeline Builder` + `Generate Image (Diffusion Pipeline)` nodes
 
-**Documentation:** https://docs.griptapenodes.com/en/stable/nodes/advanced_media_library/diffusion_pipelines/
+**Documentation:** https://github.com/griptape-ai/griptape-nodes-library-advanced-media/blob/main/docs/nodes/diffusion/DiffusionPipelineBuilderNode.md
 
 **[See migration details ↓](#for-diffusion-pipeline-nodes)**
 
@@ -553,7 +557,7 @@ The Grayscale Image and Gaussian Blur Image replacement nodes have equivalent fu
 1. Replace each with a combination of:
     - **Diffusion Pipeline Builder** node (configure your model and settings)
     - **Generate Image (Diffusion Pipeline)** node (run the generation)
-1. Refer to the [Diffusion Pipeline documentation](https://docs.griptapenodes.com/en/stable/nodes/advanced_media_library/diffusion_pipelines/) for detailed examples
+1. Refer to the [Diffusion Pipeline documentation](https://github.com/griptape-ai/griptape-nodes-library-advanced-media/blob/main/docs/nodes/diffusion/DiffusionPipelineBuilderNode.md) for detailed examples
 1. The new system offers more flexibility with:
     - Composable pipeline components
     - Reusable pipeline configurations

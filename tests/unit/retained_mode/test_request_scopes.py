@@ -44,7 +44,11 @@ from griptape_nodes.retained_mode.events.generic_events import (
 from griptape_nodes.retained_mode.events.library_events import ListRegisteredLibrariesRequest
 from griptape_nodes.retained_mode.events.model_events import DeclareModelInvocationRequest
 from griptape_nodes.retained_mode.events.object_events import RenameObjectRequest
-from griptape_nodes.retained_mode.events.project_events import GetCurrentProjectRequest, ListProjectTemplatesRequest
+from griptape_nodes.retained_mode.events.project_events import (
+    GetCurrentProjectRequest,
+    ListMediaVariablesRequest,
+    ListProjectTemplatesRequest,
+)
 from griptape_nodes.retained_mode.events.variable_events import (
     CreateVariableRequest,
     CreateVariableResultSuccess,
@@ -404,6 +408,7 @@ _HOST_READS: list[Callable[[], RequestPayload]] = [
     ListBetaFeaturesRequest,
     GetCurrentProjectRequest,
     ListProjectTemplatesRequest,
+    ListMediaVariablesRequest,
     # Reports on the engine, and has to work when the editor's id is stale.
     CollectDiagnosticsRequest,
 ]

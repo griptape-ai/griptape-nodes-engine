@@ -118,7 +118,7 @@ Each `Sequence` carries:
 
 A few cases are deliberately excluded:
 
-- **Negative numbers**: files like `render.-0005.exr` are filtered out at scan time. The dropped count is reported on the resulting sequence.
+- **Negative numbers and frame ranges**: a hyphen is always part of the file name, so `render.-0005.exr` is number 5 of the `render.-####.exr` sequence, not frame -5 of `render.####.exr`.
 - **Sequence tokens in directory components**: patterns like `render/####/beauty.exr` aren't matched. Put the number in the filename.
 - **Multi-token patterns**: templates with more than one sequence token (e.g. `v##_f####.exr`, `render.##.##.exr`) are rejected at scan time with a clear error. Use a single token per pattern.
 - **Time codes**: not yet supported.

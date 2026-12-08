@@ -40,6 +40,7 @@ _CLAUDE_ARGS = {"stream": True, "structured_output_strategy": "tool", "max_token
 _DEEPSEEK_R1_ARGS = {"stream": False, "structured_output_strategy": "tool", "top_p": None}
 _DEEPSEEK_V3_ARGS = {"stream": True, "structured_output_strategy": "tool"}
 _LLAMA_ARGS = {"stream": True, "structured_output_strategy": "tool"}
+_ERGO_ARGS = {"stream": True, "structured_output_strategy": "tool"}
 _GEMINI_ARGS = {"stream": True}
 _OPENAI_ARGS = {"stream": True}
 
@@ -385,29 +386,18 @@ MODEL_CHOICES_ARGS = [
         "family": "GPT",
         "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
     },
-    {
-        "name": "o3-mini",
-        "icon": "logos/openai.svg",
-        "args": _OPENAI_ARGS,
-        "vision": False,
-        "key": "gtc_o3_mini",
-        "provider": "openai",
-        "display_name": "o3 mini",
-        "family": "o-series",
-        "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
-    },
-    {
-        "name": "o1",
-        "icon": "logos/openai.svg",
-        "args": _OPENAI_ARGS,
-        "vision": False,
-        "key": "gtc_o1",
-        "provider": "openai",
-        "display_name": "o1",
-        "family": "o-series",
-        "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
-    },
     # Other
+    {
+        "name": "ergo-1-0",
+        "icon": "logos/aws.svg",
+        "args": _ERGO_ARGS,
+        "vision": False,
+        "key": "gtc_ergo_1_0",
+        "provider": "amazon",
+        "display_name": "Amazon Ergo 1.0",
+        "family": "Ergo",
+        "key_support": KeySupport.REQUIRES_GRIPTAPE_KEY,
+    },
     {
         "name": "deepseek-v3",
         "icon": "logos/deepseek.svg",
@@ -455,6 +445,8 @@ MODEL_CHOICES_ARGS = [
 ]
 
 MODEL_CHOICES: list[str] = [str(model["name"]) for model in MODEL_CHOICES_ARGS]
+# The Griptape Cloud chat model a new chat sidebar provider starts on.
+DEFAULT_CHAT_MODEL = "claude-haiku-5-5"
 VISION_MODEL_CHOICES: list[str] = [str(model["name"]) for model in MODEL_CHOICES_ARGS if model.get("vision")]
 
 
@@ -502,8 +494,7 @@ A model whose preset carries no settings-relevant keys is absent rather than
 mapped to an empty dict, so "unknown model" and "nothing to apply" collapse into
 one case. A ``None`` in a preset means "don't send this field" — today only
 ``deepseek.r1-v1``'s ``top_p`` — which omitting it already achieves, so those are
-filtered out too. (The o-series also rejects ``top_p``, but its preset simply
-never sets it; see :data:`O_SERIES_MODELS`.)
+filtered out too.
 
 Resolves to the Claude models today, since they are the only entries whose
 presets carry a ``ModelSettings`` key. Every other catalog model has no preset
@@ -569,10 +560,12 @@ DEPRECATED_MODELS = {
     "amazon.titan-text-premier-v1": "claude-sonnet-5",
     # Azure OpenAI
     "gpt-4.5-preview": "gpt-4.1",
-    "o1-mini": "o3-mini",
+    "o1-mini": "gpt-5-mini",
     # OpenAI
     "gpt-5.2-chat": "gpt-5.2",
+    "o1": "gpt-5",
     "o3": "gpt-5",
+    "o3-mini": "gpt-5-mini",
     "o4-mini": "gpt-5-mini",
     # Google
     "gemini-2.0-flash": "gemini-2.5-flash",
@@ -640,9 +633,9 @@ DEPRECATED_MODEL_CATALOG_ARGS = [
 ]
 
 
-# Model IDs whose backend does not accept top_p (the OpenAI o-series).
-# Kept in sync with the o-entries in MODEL_CHOICES_ARGS.
-O_SERIES_MODELS = {"o1", "o3-mini"}
+# Model IDs whose backend does not accept top_p (the OpenAI o-series). Empty since
+# Griptape Cloud retired them; kept because griptape-nodes-library-standard imports it.
+O_SERIES_MODELS: set[str] = set()
 
 
 OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434/v1"
@@ -662,7 +655,7 @@ PROVIDER_CATALOG = ModelCatalogSidebarProperty(
             key_support=KeySupport.REQUIRES_GRIPTAPE_KEY,
             default_base_url=None,
             has_model_list=True,
-            default_model=MODEL_CHOICES[0] if MODEL_CHOICES else "gpt-4o",
+            default_model=DEFAULT_CHAT_MODEL,
         ),
         ProviderID.OLLAMA: SidebarModelProvider(
             display_name="Ollama (local)",
@@ -738,6 +731,7 @@ _VENDOR_PROVIDER_DISPLAY_NAMES: dict[str, str] = {
     "openai": "OpenAI",
     "deepseek": "DeepSeek",
     "meta": "Meta",
+    "amazon": "Amazon",
 }
 
 # The catalog provider a `custom` connection's models resolve under. `custom` stays

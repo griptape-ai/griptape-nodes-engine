@@ -97,6 +97,7 @@ from griptape_nodes.retained_mode.events.parameter_events import (
 )
 from griptape_nodes.retained_mode.events.project_events import (
     GetCurrentProjectRequest,
+    ListMediaVariablesRequest,
     ListProjectTemplatesRequest,
     LoadProjectTemplateRequest,
     LoadProjectTemplateResultSuccess,
@@ -665,6 +666,7 @@ _NO_ID_REQUESTS: list[tuple[str, Callable[[], RequestPayload]]] = [
     ("ListBetaFeaturesRequest", ListBetaFeaturesRequest),
     ("GetCurrentProjectRequest", GetCurrentProjectRequest),
     ("ListProjectTemplatesRequest", ListProjectTemplatesRequest),
+    ("ListMediaVariablesRequest", ListMediaVariablesRequest),
     ("ResolveMacroPathRequest {workspace_dir}", lambda: _resolve("{workspace_dir}/x.png")),
     ("ResolveMacroPathRequest {workflow_dir}", lambda: _resolve("{workflow_dir}/x.png")),
     ("GetWorkflowContextRequest", GetWorkflowContextRequest),

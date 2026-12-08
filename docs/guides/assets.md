@@ -55,7 +55,7 @@ OpenImageIO copies them into a private subdirectory of the project's `temp` dire
 decoding and encoding; Pillow decodes and encodes in memory. Source and preview scratch files are removed after rendering, and the preview bytes
 are saved through the engine's normal file-write operation.
 
-Standard thumbnails check the stored source dimensions before decoding pixels.
+Standard thumbnails and OpenImageIO rounded previews check the stored source dimensions before decoding pixels.
 `max_thumbnail_source_pixels` defaults to `178956970`, matching the previous Pillow refusal
 threshold. The setting can lower the limit for either backend. Pillow also enforces its own
 pixel ceiling, so raising this setting above that ceiling requires OpenImageIO. Install
@@ -70,9 +70,10 @@ Set `preserve_source_metadata_in_thumbnails` to `true` to keep source text, incl
 notes and source workflow fields. Retained text uses compression for long values within the
 PNG text-size limit, and Unicode is preserved. Current workflow metadata replaces matching
 keys; source-only fields remain, so a preview can contain both source and current provenance.
-This setting applies only to PNG source text in PNG thumbnails and is independent of
-`auto_inject_workflow_metadata`. Ordinary PNG saves retain their existing metadata policy. If the
-metadata cannot be added, the thumbnail is still saved and the engine logs a warning.
+This setting applies only to PNG source text in standard PNG thumbnails and is independent of
+`auto_inject_workflow_metadata`. If OpenImageIO can decode the image but its source text is
+damaged, the thumbnail still renders. The engine logs a warning when source text preservation
+is enabled. Ordinary PNG saves retain their existing metadata policy.
 Thumbnail writes replace the previous preview only after encoding and codec verification
 succeed, so a failed write leaves the previous preview available.
 
@@ -81,29 +82,73 @@ transparent pixels do not add dark or coloured fringes to visible edges.
 
 Grayscale images also get WebP and JPEG previews. WebP retains grayscale transparency;
 JPEG removes transparency after restoring straight colour, without compositing onto a new
-background. PNG retains grayscale channels and transparency. For images
-with more than four channels, PNG and WebP previews use the first four as red, green, blue
-and alpha. JPEG previews use the first three as red, green and blue. Extra channels remain
-in the original file.
+background. PNG retains grayscale channels and transparency. OpenImageIO uses the declared
+alpha channel for opacity and omits depth when colour channels are present. Extra channels
+remain in the original file.
 
-### Generator-level format support
+<a id="generator-level-format-support"></a>
 
-With the OpenImageIO backend, node library authors using `ThumbnailGenerator` directly can use
-source extensions from an
-explicit image-plugin allowlist, filtered for installed OpenImageIO input plugins. This includes
-formats such as OpenEXR, Radiance HDR and DPX when their readers are installed.
+### Standard thumbnail source formats
 
-The built-in Image provider and engine preview requests still accept PNG, JPEG, GIF, BMP,
-WebP, TIFF and TGA. The additional generator formats are not yet available through
-`GeneratePreviewRequest` or `GeneratePreviewFromDefaultsRequest`. Provider registration,
-metadata inspection, permission checks and project-directory routing will be addressed in
-follow-up work under [#6180](https://github.com/griptape-ai/griptape-nodes-engine/issues/6180).
+With OpenImageIO installed, `GeneratePreviewRequest` and `GeneratePreviewFromDefaultsRequest`
+can generate standard thumbnails from formats such as OpenEXR, Radiance HDR, DPX and PFM
+when readers for those extensions are installed. The built-in `Image` provider and direct calls to
+`OpenImageIOThumbnailGenerator` share an explicit list of source extensions. An extension is only
+advertised when its reader is installed. Pillow standard thumbnails continue to support PNG, JPEG,
+GIF, BMP, WebP, TIFF and TGA.
 
-For direct OpenImageIO generator calls, EXR output shows the display window, preserving cropped-render
-placement and proportions. Overscan is excluded, and missing pixels appear black or transparent
-according to the source channels. Scene-linear sources such as EXR and HDR are converted to
+The OpenImageIO provider reads source metadata from the first image header. Preview metadata
+reports a cropped EXR's display window dimensions and accounts for image orientation. It reports
+OpenImageIO's colour-space tag, or `Unknown` when the tag is absent. Project directory routing
+keeps its existing format support.
+
+For formats added by OpenImageIO, such as EXR, automatic previews and metadata use a specialised
+provider when one is registered. An explicit request for the `Image` provider still uses OpenImageIO.
+Cached previews regenerate on the next request that allows regeneration if the source metadata
+backend has changed. Follow-up work is tracked in
+[#6180](https://github.com/griptape-ai/griptape-nodes-engine/issues/6180).
+
+For OpenImageIO standard thumbnails and rounded previews, EXR output shows the display window,
+preserving cropped-render placement and proportions. Overscan is excluded. Missing pixels appear
+black or transparent according to the source channels, including when the entire image lies
+outside the display window. Scene-linear sources such as EXR and HDR are converted to
 sRGB using the built-in colour configuration. Unsupported colour spaces, such as camera-log
 DPX, retain their pixel values and produce a warning. Original files are unchanged.
+
+OpenImageIO standard thumbnails and rounded previews keep the source colours of transparent BMP
+and ICO images and DXT2 or DXT4 DDS textures. PNG and WebP keep the transparency. Standard JPEG
+thumbnails drop it, and rounded JPEG previews composite onto white. For animated WebP, both
+generators use the first frame as it appears on the full canvas, including its transparent areas.
+
+### Rounded Image Preview Generation
+
+The built-in `Image` provider uses OpenImageIO for rounded previews when it is installed.
+Rounded previews can read the same source formats as OpenImageIO standard thumbnails, including
+OpenEXR, Radiance HDR and DPX when the corresponding readers are installed. Without OpenImageIO,
+rounded previews still use Pillow.
+
+OpenImageIO preserves source transparency in PNG and WebP rounded previews and retains 16-bit
+precision from 16-bit sources when writing PNG. An OpenEXR file containing only an alpha channel
+renders as black with the file's transparency. JPEG previews composite onto white. When a bright
+edge is resized next to transparency, the JPEG background stays white. Invalid floating-point
+samples in an OpenImageIO rounded JPEG preview are treated as zero before rendering. The preview
+generator name, settings and cache behaviour stay the same. Cached previews keep their existing
+appearance until they are regenerated.
+
+OpenImageIO rounded previews omit source text, EXIF, GPS and XMP. Current workflow metadata
+is still added according to `auto_inject_workflow_metadata`.
+
+OpenImageIO standard and rounded PNG previews retain a compatible embedded ICC profile and
+its colour values. JPEG and WebP previews convert profiled colours to sRGB. If the preview
+cannot use a profile, the engine logs a warning and renders using the source colour-space
+tag or the usual default.
+
+### Known OpenImageIO preview limitations
+
+Standard thumbnails and rounded previews can show washed-out colours in partially transparent
+areas of straight-alpha JPEG 2000 (`.jp2`) images and some DDS, SGI and RLA images. OpenImageIO
+3.2.2 does not reliably report how these files store their colour alongside alpha. The previews
+keep the existing interpretation for those layouts. Original files are unchanged.
 
 ## How the editor previews and downloads files
 
@@ -118,6 +163,10 @@ the editor asks for a URL, the engine resolves it against wherever the
 file actually lives, and the browser uses that URL to fetch or download
 the file. You don't manage these URLs yourself; they're generated on
 demand and are not meant to be long-lived or shared outside your session.
+
+For engine API clients that decode files themselves, `ReadFileRequest(return_raw_bytes=True)`
+returns the original bytes with MIME metadata and no text encoding. It skips text decoding and
+thumbnail conversion. Omitting `return_raw_bytes` keeps the existing read behaviour.
 
 You may also see a `staticfiles` folder in your workspace (the exact name
 is set by the `static_files_directory` setting). It belongs to an older

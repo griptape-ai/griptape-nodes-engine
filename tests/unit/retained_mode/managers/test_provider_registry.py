@@ -264,6 +264,41 @@ class TestProviderRegistry:
         assert ImageArtifactProvider in providers_png
         assert AlternateImageProvider in providers_png
 
+    def test_format_lookup_preserves_registration_order_within_priority_groups(self) -> None:
+        # Given providers registered in alternating order, with fallback priority only for EXR.
+        class RegularProvider(ImageArtifactProvider):
+            @classmethod
+            def get_friendly_name(cls) -> str:
+                return cls.__name__
+
+            @classmethod
+            def get_supported_formats(cls) -> set[str]:
+                return {"exr", "png"}
+
+        class AlternateRegularProvider(RegularProvider):
+            pass
+
+        class FallbackProvider(RegularProvider):
+            @classmethod
+            def is_fallback_for_format(cls, file_format: str) -> bool:
+                return file_format == "exr"
+
+        class AlternateFallbackProvider(FallbackProvider):
+            pass
+
+        registry = ProviderRegistry()
+        registration_order = [FallbackProvider, RegularProvider, AlternateFallbackProvider, AlternateRegularProvider]
+        for provider in registration_order:
+            registry.register_provider(provider)
+
+        # When looking up both formats.
+        exr_providers = registry.get_provider_classes_by_format("exr")
+        png_providers = registry.get_provider_classes_by_format("png")
+
+        # Then EXR puts fallback providers last, and PNG keeps the original order.
+        assert exr_providers == [RegularProvider, AlternateRegularProvider, FallbackProvider, AlternateFallbackProvider]
+        assert png_providers == registration_order
+
     def test_lazy_instantiation_creates_singleton(self) -> None:
         """Test that get_or_create_provider_instance creates and caches singleton."""
         registry = ProviderRegistry()

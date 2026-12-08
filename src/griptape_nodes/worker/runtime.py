@@ -102,7 +102,15 @@ _LOG_MESSAGE_MAX_LENGTH = 500
 
 
 class WorkerStartupError(Exception):
-    """The worker cannot run safely, and exits rather than starting."""
+    """The worker cannot run safely, and exits rather than starting.
+
+    Attributes:
+        reason: Why, phrased to follow "Failed because".
+    """
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"Attempted to start a library worker process. Failed because {reason}")
+        self.reason = reason
 
 
 @dataclass
@@ -410,6 +418,42 @@ def run_worker(library_names: list[str]) -> int:
 
 async def _serve(side: WorkerSide, library_names: list[str], worker_engine_id: str) -> int:
     side.start(asyncio.get_running_loop())
+    # Logged before the parent hears why: the parent closes the channel on the refusal, which ends this
+    # process before anything after the hello runs.
+    try:
+        hello, drain = await _start(side, library_names, worker_engine_id)
+    except WorkerStartupError as e:
+        logger.error("%s", e)
+        await _say_startup_failed(side, library_names, e.reason)
+        return 1
+    # The last boundary before the parent hears nothing: whatever else ends startup must still reach it.
+    except Exception as e:
+        logger.exception("Attempted to start a library worker process. Failed because of an error")
+        await _say_startup_failed(side, library_names, f"{type(e).__name__}: {e}")
+        return 1
+
+    try:
+        reply = await side.link.request_async(event_body(WORKER_HELLO, hello), side.parent_timeout_s)
+    except (ChannelRequestError, ChannelClosedError) as e:
+        msg = f"the engine that started it did not answer its hello: {e}"
+        raise WorkerStartupError(msg) from e
+    if not reply.get("accepted"):
+        msg = f"the engine that started it refused it: {reply.get('details', reply)}"
+        raise WorkerStartupError(msg)
+    side.begin_serving()
+    logger.debug("Worker accepted: %s", reply.get("details"))
+    await drain
+    return 0
+
+
+async def _start(
+    side: WorkerSide, library_names: list[str], worker_engine_id: str
+) -> tuple[WorkerHello, asyncio.Task[None]]:
+    """Build this worker's engine, take on its parent's project, and load its libraries.
+
+    Returns:
+        The hello to send the parent, and the task sending the engine's events on to it.
+    """
     engine = build_root_engine(worker=WorkerProcess(engine_id=worker_engine_id, read_secret=side.read_secret))
     worker_settled = prepare_worker_engine(engine, side)
     _route_logs_to_parent(engine)
@@ -419,10 +463,7 @@ async def _serve(side: WorkerSide, library_names: list[str], worker_engine_id: s
     try:
         await asyncio.wrap_future(worker_settled)
     except WorkerSettleError as e:
-        msg = (
-            "Attempted to start a library worker process. Failed because it could not take on the project of "
-            f"the engine that started it: {e}"
-        )
+        msg = f"it could not take on the project of the engine that started it: {e}"
         raise WorkerStartupError(msg) from e
     adopted_project_id = engine.project_manager.committed_project_id
     # Deriving the project from the shared config is what system defaults means; a concrete project
@@ -446,22 +487,16 @@ async def _serve(side: WorkerSide, library_names: list[str], worker_engine_id: s
             libraries_to_register=library_names,
         )
     )
-    hello = _hello(engine, library_names, reports)
+    return _hello(engine, library_names, reports), drain
+
+
+async def _say_startup_failed(side: WorkerSide, library_names: list[str], reason: str) -> None:
+    """Tell the parent this worker failed to start, and why, as the hello a worker that did not load sends."""
+    hello = WorkerHello(engine_version=engine_version, library_names=library_names, loaded=False, failure_reason=reason)
     try:
-        reply = await side.link.request_async(event_body(WORKER_HELLO, hello), side.parent_timeout_s)
+        await side.link.request_async(event_body(WORKER_HELLO, hello), side.parent_timeout_s)
     except (ChannelRequestError, ChannelClosedError) as e:
-        msg = (
-            "Attempted to start a library worker process. Failed because the engine that started it did not "
-            f"answer its hello: {e}"
-        )
-        raise WorkerStartupError(msg) from e
-    if not reply.get("accepted"):
-        msg = f"The engine that started this worker refused it: {reply.get('details', reply)}"
-        raise WorkerStartupError(msg)
-    side.begin_serving()
-    logger.debug("Worker accepted: %s", reply.get("details"))
-    await drain
-    return 0
+        logger.error("Could not tell the engine that started this worker why it failed to start: %s", e)
 
 
 def prepare_worker_engine(engine: Engine, side: WorkerSide) -> Future[None]:
@@ -480,8 +515,8 @@ def prepare_worker_engine(engine: Engine, side: WorkerSide) -> Future[None]:
     event_manager.add_authorization_hook(side.authorize_with_parent)
     if not event_manager.has_authorization_hook(side.authorize_with_parent):
         msg = (
-            "Attempted to start a library worker process. Failed because it could not install the hook that "
-            "asks the engine that started it about permissions, and it does not run without one."
+            "it could not install the hook that asks the engine that started it about permissions, and it does "
+            "not run without one."
         )
         raise WorkerStartupError(msg)
     event_manager.configure_worker_forwarding(

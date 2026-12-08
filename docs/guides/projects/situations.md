@@ -152,6 +152,16 @@ fallback: save_file
 
 Used when a node needs to write an intermediate or scratch file during processing (for example, a temporary EXR written between color-space conversion steps). Files go into the `temp` directory and should be deleted by the node after use.
 
+### `save_artifact_provenance`
+
+```
+macro:    {griptape-nodes-provenance}/by-path/{drive_volume_mount?:/}{source_relative_path?:/}{source_file_name}/{provenance_record_id}.yaml
+policy:   fail, create_dirs: true
+fallback: none
+```
+
+In the template schema 1.x defaults only. Where a provenance record for a saved file goes, when provenance is recorded (see [Provenance settings](customization.md#provenance-settings)). Each save gets its own record, named by a unique record id, so records are never overwritten. The folders under `by-path` mirror where the saved file lives.
+
 ### `save_workflow`
 
 ```
@@ -247,15 +257,15 @@ Anything you set here applies only to the node it is connected to. To change whe
 
 A situation's macro can include facts about the image or video being saved. Add a `media.` variable and the engine reads the value from the file as it saves. Nodes need no changes, and it works in every situation.
 
-| Variable              | What it holds                                 | Filled in for |
-| --------------------- | --------------------------------------------- | ------------- |
-| `{media.width}`       | Width in pixels                               | Images, video |
-| `{media.height}`      | Height in pixels                              | Images, video |
-| `{media.fps}`         | Frames per second, such as `24` or `23.976`   | Video         |
-| `{media.duration}`    | Length in seconds                             | Video         |
-| `{media.codec}`       | Codec name, such as `h264`                    | Video         |
-| `{media.channels}`    | Number of color channels, such as `3` for RGB | Images        |
-| `{media.color_space}` | Color space, such as `RGB` or `RGBA`          | Images        |
+| Variable              | What it holds                                                                                                                                                                                                         | Filled in for |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------- |
+| `{media.width}`       | Width in pixels                                                                                                                                                                                                       | Images, video |
+| `{media.height}`      | Height in pixels                                                                                                                                                                                                      | Images, video |
+| `{media.fps}`         | Frames per second, such as `24` or `23.976`                                                                                                                                                                           | Video         |
+| `{media.duration}`    | Length in seconds                                                                                                                                                                                                     | Video         |
+| `{media.codec}`       | Codec name, such as `h264`                                                                                                                                                                                            | Video         |
+| `{media.channels}`    | Number of color channels, such as `3` for RGB                                                                                                                                                                         | Images        |
+| `{media.color_space}` | Pillow image mode (`RGB` or `RGBA`, for example) or the OpenImageIO reader's color-space label (`srgb_rec709_scene` for some JPEGs, `lin_rec709_scene` for some EXRs, or `Unknown` when the reader supplies no label) | Images        |
 
 For example, this macro saves a 1920x1080 image as `render_1920x1080.png`:
 
@@ -274,7 +284,9 @@ It saves `render_1920x1080.png`, `render_1920x1080_24fps.mp4`, and `render.txt`.
 Things to know:
 
 - The values come from the file's contents, not its name. If a node saves a PNG under a `.jpg` name, the PNG's size is used.
+- The engine must recognise the file format before filling in these variables.
 - The project page shows a warning for a `media.` name that isn't in the table. The project still loads, and the misspelled variable has no value.
+- `ListMediaVariablesRequest` returns every `media.` name this engine version fills in, each with a short description, for tools that offer the names in a situation's file path template.
 - Nodes can't supply their own `media.` values. The prefix is reserved for what the engine reads from the file.
 - In a file sequence, each frame is read as it's saved, so `media.` variables work in the frame's file name. They have no value in the sequence's folder name, because the folder is chosen before any frame exists.
 - Audio files aren't read yet, so `media.` variables have no value for them.

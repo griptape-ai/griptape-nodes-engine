@@ -1,6 +1,8 @@
 import json
 import os
+import struct
 from collections.abc import Generator
+from io import BytesIO
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
@@ -9,8 +11,9 @@ import anyio
 import pytest
 import static_ffmpeg._add_paths
 import static_ffmpeg.run
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from pydantic import ValidationError
+from pytest_mock import MockerFixture
 from xdg_base_dirs import xdg_data_home
 
 from griptape_nodes.common.macro_parser import ParsedMacro
@@ -27,6 +30,8 @@ from griptape_nodes.retained_mode.events.artifact_events import (
     GetPreviewForArtifactRequest,
     GetPreviewForArtifactResultFailure,
     GetPreviewForArtifactResultSuccess,
+    GetPreviewGeneratorDetailsRequest,
+    GetPreviewGeneratorDetailsResultSuccess,
     ListArtifactProvidersRequest,
     ListArtifactProvidersResultSuccess,
     PreviewGenerationPolicy,
@@ -42,9 +47,20 @@ from griptape_nodes.retained_mode.managers.artifact_providers import (
     BaseArtifactProvider,
     ImageArtifactProvider,
 )
+from griptape_nodes.retained_mode.runtime.binding import NO_WORKFLOW
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from griptape_nodes.utils import ffmpeg_cache
 from tests.workflow_context import unsaved_workflow_open
+
+try:
+    import OpenImageIO as oiio
+
+    from griptape_nodes.retained_mode.managers.artifact_providers.image import openimageio_artifact_provider
+except ModuleNotFoundError as error:
+    if error.name != "OpenImageIO":
+        raise
+    oiio = None
+    openimageio_artifact_provider = None
 
 # ==================================================================================
 # CRITICAL WARNING: Config Isolation for Tests
@@ -99,6 +115,22 @@ def unsaved_workflow(engine: Engine) -> Generator[None, None, None]:
     """The default project's directories use `{workflow_dir?:/}`, which needs a workflow to resolve."""
     with unsaved_workflow_open(engine):
         yield
+
+
+class TestArtifactManagerProviderForWrite:
+    """Tests for ArtifactManager.provider_for_write."""
+
+    def test_returns_none_for_unknown_extension(self, engine: Engine) -> None:
+        assert engine.artifact_manager.provider_for_write("archive.xyz_unknown") is None
+
+    def test_returns_none_for_empty_extension(self, engine: Engine) -> None:
+        assert engine.artifact_manager.provider_for_write("no_extension_file") is None
+
+    def test_returns_the_image_provider_for_png(self, engine: Engine) -> None:
+        registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+
+        assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+        assert isinstance(engine.artifact_manager.provider_for_write("output.png"), ImageArtifactProvider)
 
 
 class TestArtifactManager:
@@ -193,6 +225,18 @@ class TestArtifactManager:
             assert file_format in manager._registry._file_format_to_provider_class
             assert len(manager._registry._file_format_to_provider_class[file_format]) == 1
             assert manager._registry._file_format_to_provider_class[file_format][0] is ImageArtifactProvider
+
+    @pytest.mark.parametrize(
+        ("file_name", "expected"),
+        [("hero.png", "image"), ("HERO.JPG", "image"), ("notes.txt", None), ("no_extension", None)],
+    )
+    def test_artifact_kind_for_path_names_the_claiming_provider(self, file_name: str, expected: str | None) -> None:
+        manager = ArtifactManager()
+        manager.on_handle_register_artifact_provider_request(
+            RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider)
+        )
+
+        assert manager.artifact_kind_for_path(Path("/renders") / file_name) == expected
 
     @pytest.mark.asyncio
     async def test_initialization_registers_default_providers(self) -> None:
@@ -1890,8 +1934,8 @@ class TestProviderRegistrationConfigLogLevels:
         from griptape_nodes.retained_mode.events.config_events import (
             GetConfigCategoryRequest,
         )
-        from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators import (
-            ThumbnailGenerator,
+        from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.pil_thumbnail_generator import (
+            PILThumbnailGenerator,
         )
 
         manager = ArtifactManager(engine=Mock())
@@ -1902,7 +1946,7 @@ class TestProviderRegistrationConfigLogLevels:
             return engine.handle_request(request)
 
         manager.engine.handle_request = capture_requests
-        manager._read_generator_config(ImageArtifactProvider, ThumbnailGenerator)
+        manager._read_generator_config(ImageArtifactProvider, PILThumbnailGenerator)
 
         category_requests = [r for r in captured_requests if isinstance(r, GetConfigCategoryRequest)]
         assert len(category_requests) == 1
@@ -2021,3 +2065,202 @@ class TestFfmpegCacheRedirect:
         await second_engine.artifact_manager.on_app_initialization_complete(AppInitializationComplete())
 
         assert Path(static_ffmpeg.run.SELF_DIR) == tmp_path / "first"
+
+
+@pytest.mark.asyncio
+async def test_registered_image_provider_previews_exr(engine: Engine, tmp_path: Path) -> None:
+    """The standard preview request accepts EXR and reports matching source formats."""
+    if oiio is None or openimageio_artifact_provider is None:
+        pytest.skip("OpenImageIO renderer tests require the optional dependency")
+    # Given an EXR and the registered OpenImageIO provider.
+    source = tmp_path / "source.exr"
+    spec = oiio.ImageSpec(8, 4, 3, oiio.HALF)
+    spec.x = 1
+    spec.y = 2
+    spec.full_width = 16
+    spec.full_height = 12
+    spec.attribute("oiio:ColorSpace", "lin_rec709_scene")
+    image = oiio.ImageBuf(spec)
+    filled = oiio.ImageBufAlgo.fill(image, (0.25, 0.5, 0.75))
+    assert filled
+    written = image.write(str(source), oiio.HALF, "openexr")
+    assert written
+    registration = await engine.ahandle_request(
+        RegisterArtifactProviderRequest(provider_class=openimageio_artifact_provider.OpenImageIOArtifactProvider)
+    )
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+
+    # When clients query capabilities and request a standard preview.
+    provider = await engine.ahandle_request(GetArtifactProviderDetailsRequest(friendly_name="Image"))
+    generator = await engine.ahandle_request(
+        GetPreviewGeneratorDetailsRequest(
+            provider_friendly_name="Image", preview_generator_friendly_name="Standard Thumbnail Generation"
+        )
+    )
+    result = await engine.ahandle_request(
+        GeneratePreviewRequest(
+            macro_path=MacroPath(ParsedMacro(str(source)), {}),
+            artifact_provider_name="Image",
+            format="png",
+            generate_preview_metadata_json=True,
+        )
+    )
+
+    # Then both details agree and the preview contains a readable PNG.
+    assert isinstance(provider, GetArtifactProviderDetailsResultSuccess)
+    assert isinstance(generator, GetPreviewGeneratorDetailsResultSuccess)
+    assert "exr" in provider.supported_formats
+    assert provider.supported_formats == generator.supported_source_formats
+    assert isinstance(result, GeneratePreviewResultSuccess), result
+    assert isinstance(result.paths_to_preview, str)
+    preview_path = anyio.Path(result.paths_to_preview)
+    content = await preview_path.read_bytes()
+    assert content.startswith(b"\x89PNG\r\n\x1a\n")
+    preview = oiio.ImageBuf(result.paths_to_preview)
+    read = preview.read(force=True)
+    assert read
+
+    sidecar = preview_path.with_name(f"{source.name}.json")
+    sidecar_content = await sidecar.read_text(encoding="utf-8")
+    source_stat = await anyio.Path(source).stat()
+    assert json.loads(sidecar_content)["artifact_metadata"] == {
+        "width": 16,
+        "height": 12,
+        "format": "EXR",
+        "channels": 3,
+        "color_space": "lin_rec709_scene",
+        "file_size": source_stat.st_size,
+    }
+    media_info = openimageio_artifact_provider.OpenImageIOArtifactProvider.get_media_info(str(source))
+    assert (media_info.width, media_info.height, media_info.channels, media_info.color_space) == (
+        16,
+        12,
+        3,
+        "lin_rec709_scene",
+    )
+
+
+LONG_SOURCE_WORKFLOW_TEXT = "source workflow " * 14000
+
+
+def _write_png_with_source_workflow_text(path: Path) -> None:
+    text = PngImagePlugin.PngInfo()
+    text.add_text("gtn_workflow", LONG_SOURCE_WORKFLOW_TEXT, zip=True)
+    text.add_text("gtn_node_name", "source_node")
+    text.add_text("gtn_flow_commands", "SOURCE")
+    text.add_itxt("artist_note", "\u00e9 \u732b", zip=True)
+    with Image.new("RGB", (40, 30), "red") as image:
+        image.save(path, pnginfo=text)
+
+
+def _read_png_text(data: bytes) -> dict[str, str]:
+    with BytesIO(data) as buffer, Image.open(buffer) as image:
+        assert isinstance(image, PngImagePlugin.PngImageFile)
+        image.load()
+        return dict(image.text)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preserve", [False, True])
+@pytest.mark.parametrize("inject", [False, True])
+@pytest.mark.parametrize("bound", [False, True])
+async def test_preview_request_text_policy(  # noqa: PLR0913 - Independent policy axes and fixtures.
+    engine: Engine, tmp_path: Path, mocker: MockerFixture, *, preserve: bool, inject: bool, bound: bool
+) -> None:
+    """Actual preview requests apply preservation independently of workflow injection."""
+    # Given a PNG with compressed source provenance and unrelated Unicode text.
+    source = tmp_path / "source.png"
+    _write_png_with_source_workflow_text(source)
+    original = source.read_bytes()
+    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+    engine.config_manager.set_config_value("preserve_source_metadata_in_thumbnails", preserve)
+    engine.config_manager.set_config_value("auto_inject_workflow_metadata", inject)
+    binding = NO_WORKFLOW
+    expected_workflow = None
+    fields = {"gtn_saved_at": "current_time"}
+    if bound:
+        expected_workflow = _open_workflow()
+        binding = expected_workflow
+        fields = {"gtn_flow_commands": "CURRENT", "gtn_workflow_name": "current_workflow"}
+    collect_metadata = mocker.patch(
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.collect_workflow_metadata",
+        return_value=fields,
+    )
+    request = GeneratePreviewRequest(
+        macro_path=MacroPath(ParsedMacro(str(source)), {}),
+        artifact_provider_name="Image",
+        format="png",
+        preview_generator_name="Standard Thumbnail Generation",
+        preview_generator_parameters={"max_width": 20, "max_height": 20},
+    )
+
+    # When the engine renders and publishes under the selected workflow binding.
+    with engine.bind_workflow(binding):
+        result = await engine.ahandle_request(request)
+
+    # Then preservation and publication metadata apply independently.
+    assert isinstance(result, GeneratePreviewResultSuccess)
+    assert isinstance(result.paths_to_preview, str)
+    encoded = await anyio.Path(result.paths_to_preview).read_bytes()
+    text = _read_png_text(encoded)
+    expected: dict[str, str] = {}
+    if preserve:
+        expected = {
+            "gtn_workflow": LONG_SOURCE_WORKFLOW_TEXT,
+            "gtn_node_name": "source_node",
+            "gtn_flow_commands": "SOURCE",
+            "artist_note": "\u00e9 \u732b",
+        }
+    if inject:
+        collect_metadata.assert_called_once()
+        actual_engine, actual_workflow = collect_metadata.call_args.args
+        assert actual_engine is engine
+        assert actual_workflow is expected_workflow
+        expected.update(fields)
+    else:
+        collect_metadata.assert_not_called()
+    for key in ["gtn_workflow", "gtn_node_name", "gtn_flow_commands", "artist_note", *fields]:
+        assert text.get(key) == expected.get(key)
+    after = source.read_bytes()
+    assert after == original
+
+
+@pytest.mark.asyncio
+async def test_preview_preserves_long_workflow_text_as_compressed_png_chunk(engine: Engine, tmp_path: Path) -> None:
+    """Long source workflow text survives thumbnail publication as a zTXt chunk."""
+    source = tmp_path / "source.png"
+    _write_png_with_source_workflow_text(source)
+    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+    engine.config_manager.set_config_value("preserve_source_metadata_in_thumbnails", True)
+    engine.config_manager.set_config_value("auto_inject_workflow_metadata", False)
+
+    result = await engine.ahandle_request(
+        GeneratePreviewRequest(
+            macro_path=MacroPath(ParsedMacro(str(source)), {}),
+            artifact_provider_name="Image",
+            format="png",
+            preview_generator_name="Standard Thumbnail Generation",
+            preview_generator_parameters={"max_width": 20, "max_height": 20},
+        )
+    )
+
+    assert isinstance(result, GeneratePreviewResultSuccess)
+    assert isinstance(result.paths_to_preview, str)
+    encoded = await anyio.Path(result.paths_to_preview).read_bytes()
+    text = _read_png_text(encoded)
+    assert text["gtn_workflow"] == LONG_SOURCE_WORKFLOW_TEXT
+    assert len(encoded) < 10000  # noqa: PLR2004 - Large source text must remain compressed.
+
+    workflow_chunk_types: list[bytes] = []
+    offset = 8  # Skip the PNG signature.
+    while offset < len(encoded):
+        size, kind = struct.unpack_from(">I4s", encoded, offset)
+        payload_start = offset + 8
+        if kind in {b"tEXt", b"zTXt", b"iTXt"} and encoded.startswith(
+            b"gtn_workflow\x00", payload_start, payload_start + size
+        ):
+            workflow_chunk_types.append(kind)
+        offset = payload_start + size + 4  # Skip the payload and CRC.
+    assert workflow_chunk_types == [b"zTXt"]

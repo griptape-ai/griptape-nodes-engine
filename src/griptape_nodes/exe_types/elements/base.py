@@ -191,6 +191,50 @@ class BaseNodeElement:
         if self._node_context is not None:
             self._node_context._emit_parameter_lifecycle_event(child)
 
+    def move_child_to_position(self, child: BaseNodeElement, position: int) -> None:
+        """Move `child`, already one of this element's children, to `position` among them.
+
+        The child stays attached, so its connections and value are untouched and no add or remove
+        events go out.
+        """
+        self._children.remove(child)
+        self._children.insert(position, child)
+        self._report_children()
+
+    def move_child_to_container(self, child: BaseNodeElement, destination: BaseNodeElement, position: int) -> None:
+        """Move `child`, already one of this element's children, into `destination` at `position`.
+
+        Like `move_child_to_position`, the child stays attached, so its connections and value are
+        untouched and no add or remove events go out. A move to or from the top level reports only
+        the root, which reloads the whole node in the editor. A move between two groups reports both.
+        """
+        self._children.remove(child)
+        destination._children.insert(position, child)
+        child._parent = destination
+        self._release_child(child)
+        destination._claim_child(child)
+        # A root's event makes the editor reload the whole node, group contents included. A second
+        # event for the group would only race that reload.
+        if self._parent is None:
+            self._report_children()
+        elif destination._parent is None:
+            destination._report_children()
+        else:
+            self._report_children()
+            destination._report_children()
+
+    def _report_children(self) -> None:
+        # The editor has no element for a node's root, so an event naming it makes the editor reload
+        # the node, which reads the new top-level order from the engine.
+        self._changes["children"] = [element.to_dict() for element in self._children]
+        self._emit_alter_element_event_if_possible()
+
+    def _claim_child(self, child: BaseNodeElement) -> None:
+        """Hook run when `child` is moved into this element. Containers that track their children override it."""
+
+    def _release_child(self, child: BaseNodeElement) -> None:
+        """Hook run when `child` is moved out of this element. Containers that track their children override it."""
+
     def _on_node_attached(self) -> None:
         """Hook run when this element joins a node. Subclasses and mixins override it."""
 

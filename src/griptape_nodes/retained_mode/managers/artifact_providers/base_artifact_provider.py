@@ -5,7 +5,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from pydantic import BaseModel
 
@@ -67,6 +67,8 @@ class BaseArtifactProvider(EngineScoped, ABC):
     Instance attributes may hold heavyweight dependencies (e.g., PIL, ffmpeg) loaded lazily.
     """
 
+    artifact_metadata_provider_key: ClassVar[str | None] = None
+
     def __init__(self, registry: ProviderRegistry, engine: Engine | None = None) -> None:
         """Initialize provider with registry reference.
 
@@ -96,6 +98,11 @@ class BaseArtifactProvider(EngineScoped, ABC):
             Set of lowercase file extensions WITHOUT leading dots (e.g., {'png', 'jpg'})
         """
         ...
+
+    @classmethod
+    def is_fallback_for_format(cls, file_format: str) -> bool:  # noqa: ARG003
+        """Return whether other providers take precedence for automatic format lookup."""
+        return False
 
     @classmethod
     def get_preview_formats(cls) -> set[str]:
