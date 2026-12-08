@@ -121,10 +121,10 @@ def _find_bundle_root(start: Path) -> Path | None:
 def _read_bundled_publish_target(bundle_root: Path) -> str | None:
     """The `publish_target_library_name` `WorkflowPackager.write_config` wrote into this bundle, if any.
 
-    Lets a published artifact's run script omit `publish_target` entirely: the packager already
-    knows the identity at publish time (a publisher names it via `publish_target_library_name`),
-    so it writes it into the bundle's own config once instead of every publisher's own
-    entry-point script template baking it in by hand.
+    Lets a published artifact's run script omit `publish_target` entirely: the engine binds the
+    publishing library's name while its publisher runs (see `publishing_target`), and the packager
+    writes it into the bundle's own config instead of every publisher's entry-point script
+    template baking it in by hand.
 
     Raises:
         LocalExecutorError: The bundle has a `griptape_nodes_config.json` but it couldn't be read

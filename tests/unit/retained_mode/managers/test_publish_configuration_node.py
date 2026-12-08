@@ -51,7 +51,7 @@ from griptape_nodes.retained_mode.managers.event_manager import ResultContext
 from griptape_nodes.retained_mode.managers.library_manager import RegisteredEventHandler
 from griptape_nodes.retained_mode.managers.workflow.shape import extract_workflow_shape
 from griptape_nodes.retained_mode.publishing.workflow_packager import WorkflowPackager
-from griptape_nodes.retained_mode.runtime.publishing_target import publishing_target
+from griptape_nodes.retained_mode.runtime.publishing_target import PublishingTarget, publishing_target
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -266,6 +266,11 @@ def _publisher(
             configuration_node_library_name=configuration_node_library_name,
         ),
     )
+
+
+def _target() -> PublishingTarget:
+    """The binding a publish to `_publisher`'s target sets while its publisher runs."""
+    return PublishingTarget(library_name="lib", event_data=_publisher(MagicMock()).event_data)
 
 
 class _Publisher:
@@ -558,7 +563,11 @@ class TestPublishingNeverChangesAnotherTargetsSettings:
         assert seen_secret_during_publish == ["do-not-ship-me"]
 
     def test_the_publisher_runs_with_its_target_bound(self, engine: Engine, workflow: WorkflowRuntime) -> None:
-        """`WorkflowPackager` reads this to tell the target's own Configuration node from the others."""
+        """`WorkflowPackager` reads the binding to pick the target's own Configuration node and name the target.
+
+        The event data tells the target's own Configuration node from the others; the library name
+        is written into the bundle's config, where a run looks the target's hooks up by it.
+        """
         bound_during_publish: list[object] = []
 
         def handler(_request: PublishWorkflowRequest) -> PublishWorkflowResultSuccess:
@@ -573,7 +582,7 @@ class TestPublishingNeverChangesAnotherTargetsSettings:
         result = _publish(engine, workflow, registered, _Saves(engine))
 
         assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
-        assert bound_during_publish == [registered.event_data]
+        assert bound_during_publish == [PublishingTarget(library_name="lib", event_data=registered.event_data)]
         assert publishing_target.get() is None
 
     def test_a_publish_saves_only_before_and_after_publishing(self, engine: Engine, workflow: WorkflowRuntime) -> None:
@@ -591,11 +600,11 @@ class TestABundleCarriesOnlyItsOwnTargetsSettings:
     """The bundle's workflow file is generated from the open graph, with every other target's settings left out."""
 
     @staticmethod
-    def _bundle_file(engine: Engine, workflow: WorkflowRuntime, tmp_path: Path, target: object) -> str:
+    def _bundle_file(engine: Engine, workflow: WorkflowRuntime, tmp_path: Path, target: PublishingTarget | None) -> str:
         destination = tmp_path / "bundle" / "published.py"
         destination.parent.mkdir()
         saved = engine.workflow_registry.get(workflow.workflow_id)
-        token = publishing_target.set(target)  # type: ignore[arg-type]
+        token = publishing_target.set(target)
         try:
             with engine.bind_workflow(workflow):
                 WorkflowPackager.write_entrypoint_workflow(saved, destination)
@@ -614,7 +623,7 @@ class TestABundleCarriesOnlyItsOwnTargetsSettings:
     def test_the_publishing_targets_own_values_ship_and_the_others_do_not(
         self, engine: Engine, workflow: WorkflowRuntime, tmp_path: Path
     ) -> None:
-        bundle = self._bundle_file(engine, workflow, tmp_path, _publisher(MagicMock()).event_data)
+        bundle = self._bundle_file(engine, workflow, tmp_path, _target())
 
         assert "this-targets-setting" in bundle
         assert "do-not-ship-me" not in bundle
@@ -634,7 +643,7 @@ class TestABundleCarriesOnlyItsOwnTargetsSettings:
     def test_the_open_workflow_keeps_every_targets_values(
         self, engine: Engine, workflow: WorkflowRuntime, tmp_path: Path
     ) -> None:
-        self._bundle_file(engine, workflow, tmp_path, _publisher(MagicMock()).event_data)
+        self._bundle_file(engine, workflow, tmp_path, _target())
 
         other = engine.node_manager.get_node_by_name_in(workflow, "Other Configuration")
         assert other.get_parameter_value("secret") == "do-not-ship-me"
@@ -646,7 +655,7 @@ class TestABundleCarriesOnlyItsOwnTargetsSettings:
         """Equal values share one pooled entry, so leaving a node's value out must not drop it for others."""
         _set(engine, workflow, "Consumer", "value", "do-not-ship-me")
 
-        bundle = self._bundle_file(engine, workflow, tmp_path, _publisher(MagicMock()).event_data)
+        bundle = self._bundle_file(engine, workflow, tmp_path, _target())
 
         assert "do-not-ship-me" in bundle
         assert "parameter_name='secret'" not in bundle

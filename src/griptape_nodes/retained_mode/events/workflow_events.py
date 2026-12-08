@@ -761,10 +761,14 @@ class PublishWorkflowRegisteredEventData:
             None, the GUI uses its default/no icon, preserving today's behavior.
         library_pre_run_hook: Optional async callable that massages a published workflow's input
             before it's set on the Start node(s), when the running artifact's `publish_target`
-            matches this target. Receives and returns the flow input dict.
+            matches this target. Receives and returns the flow input dict. Requires
+            configuration_node_type (see library_post_run_hook).
         library_post_run_hook: Optional async callable that massages a published workflow's output
             after the flow resolves, before it's submitted, when the running artifact's
             `publish_target` matches this target. Receives and returns the flow output dict.
+            Either hook requires configuration_node_type: the Configuration node is what puts
+            this target's library, and so its hooks, into the bundle, and
+            on_register_event_handler() raises if a hook is set without it.
     """
 
     start_flow_node_type: str

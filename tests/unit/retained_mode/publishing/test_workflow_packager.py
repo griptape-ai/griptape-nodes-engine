@@ -52,6 +52,7 @@ from griptape_nodes.retained_mode.publishing.workflow_packager import (
     ResolvedFileReference,
     WorkflowPackager,
 )
+from griptape_nodes.retained_mode.runtime.publishing_target import PublishingTarget, publishing_target
 
 
 def _make_library_data_mock(
@@ -122,68 +123,6 @@ class TestResolveAllLibraryDeps:
             packager._resolve_all_library_deps(initial)
 
         assert captured[0] == initial
-
-
-class TestNodeLibrariesForPackaging:
-    """_node_libraries_for_packaging adds a publish target's own library, when it has one.
-
-    A publish target's library may own no node the graph places yet -- its Configuration node is
-    only added after the target's first successful publish -- so `workflow.metadata.
-    node_libraries_referenced` alone would silently leave it out of the bundle (and, consequently,
-    out of every call site this method feeds: `copy_libraries`, `collect_dependencies`,
-    `collect_pip_install_flags`).
-    """
-
-    def test_no_publish_target_library_leaves_referenced_list_unchanged(self) -> None:
-        """A packager with no publish_target_library_name behaves identically to before."""
-        packager = WorkflowPackager("test_workflow")
-        workflow = _make_workflow_mock(["lib-a"])
-
-        result = packager._node_libraries_for_packaging(workflow)
-
-        assert result == workflow.metadata.node_libraries_referenced
-
-    def test_already_referenced_target_library_is_not_duplicated(self) -> None:
-        """The target's library already owns a node in the graph: nothing to add."""
-        packager = WorkflowPackager("test_workflow", publish_target_library_name="lib-a")
-        workflow = _make_workflow_mock(["lib-a"])
-
-        result = packager._node_libraries_for_packaging(workflow)
-
-        assert result == workflow.metadata.node_libraries_referenced
-        assert [ref for ref in result if ref.library_name == "lib-a"] == [
-            LibraryNameAndVersion(library_name="lib-a", library_version="1.0.0")
-        ]
-
-    def test_unreferenced_target_library_is_appended(self) -> None:
-        """The exact gap this exists for: the target's library owns no node in the graph yet."""
-        packager = WorkflowPackager("test_workflow", publish_target_library_name="Test Publish Hooks Library")
-        workflow = _make_workflow_mock(["lib-a"])
-        target_library = _make_library_data_mock()
-        target_library.get_library_data.return_value.metadata.library_version = "0.1.0"
-
-        with patch(
-            "griptape_nodes.retained_mode.publishing.workflow_packager.LibraryRegistry.get_library",
-            return_value=target_library,
-        ):
-            result = packager._node_libraries_for_packaging(workflow)
-
-        assert LibraryNameAndVersion(library_name="Test Publish Hooks Library", library_version="0.1.0") in result
-        assert len(result) == len(workflow.metadata.node_libraries_referenced) + 1
-
-    def test_unreferenced_target_library_with_no_metadata_falls_back_to_zero_version(self) -> None:
-        packager = WorkflowPackager("test_workflow", publish_target_library_name="Test Publish Hooks Library")
-        workflow = _make_workflow_mock([])
-        target_library = MagicMock()
-        target_library.get_library_data.return_value.metadata = None
-
-        with patch(
-            "griptape_nodes.retained_mode.publishing.workflow_packager.LibraryRegistry.get_library",
-            return_value=target_library,
-        ):
-            result = packager._node_libraries_for_packaging(workflow)
-
-        assert LibraryNameAndVersion(library_name="Test Publish Hooks Library", library_version="0.0.0") in result
 
 
 class TestCollectDependencies:
@@ -1765,18 +1704,22 @@ class TestWriteConfig:
         assert registered == ["libraries/my_library/griptape_nodes_library.json"]
 
     @pytest.mark.usefixtures("handle_request_writing_to_disk")
-    def test_publish_target_library_name_is_written_when_set(self, tmp_path: Path) -> None:
-        """A standalone run of the bundle reads its own publish target back out of this file."""
-        packager = WorkflowPackager("test_workflow", publish_target_library_name="My Library")
+    def test_the_publishing_targets_library_name_is_written_during_a_publish(self, tmp_path: Path) -> None:
+        """A run of the bundle reads its own publish target back out of this file to find its hooks."""
+        packager = WorkflowPackager("test_workflow")
 
-        packager.write_config(tmp_path, [])
+        token = publishing_target.set(PublishingTarget(library_name="My Library", event_data=None))
+        try:
+            packager.write_config(tmp_path, [])
+        finally:
+            publishing_target.reset(token)
 
         written = json.loads((tmp_path / "griptape_nodes_config.json").read_text(encoding="utf-8"))
         assert written["publish_target_library_name"] == "My Library"
 
     @pytest.mark.usefixtures("handle_request_writing_to_disk")
-    def test_publish_target_library_name_is_absent_when_not_set(self, tmp_path: Path) -> None:
-        """Packaging that isn't for a specific publish target writes no such key at all."""
+    def test_publish_target_library_name_is_absent_outside_a_publish(self, tmp_path: Path) -> None:
+        """Packaging with no publish target bound writes no such key at all."""
         packager = WorkflowPackager("test_workflow")
 
         packager.write_config(tmp_path, [])

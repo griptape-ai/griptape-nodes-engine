@@ -1,8 +1,8 @@
-"""on_register_event_handler() rejects a Configuration node type with no library for it."""
+"""on_register_event_handler() rejects a publish target registration that could never work as written."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock
 
 import pytest
@@ -24,7 +24,11 @@ def _library_data(name: str) -> LibrarySchema:
 
 
 def _event_data(
-    *, configuration_node_type: str | None, configuration_node_library_name: str | None
+    *,
+    configuration_node_type: str | None,
+    configuration_node_library_name: str | None,
+    library_pre_run_hook: Any = None,
+    library_post_run_hook: Any = None,
 ) -> PublishWorkflowRegisteredEventData:
     return PublishWorkflowRegisteredEventData(
         start_flow_node_type="StartFlow",
@@ -33,6 +37,8 @@ def _event_data(
         end_flow_node_library_name="Griptape Nodes Library",
         configuration_node_type=configuration_node_type,
         configuration_node_library_name=configuration_node_library_name,
+        library_pre_run_hook=library_pre_run_hook,
+        library_post_run_hook=library_post_run_hook,
     )
 
 
@@ -73,3 +79,40 @@ class TestOnRegisterEventHandlerValidatesConfigurationNodeLibraryName:
 
         handlers = engine.library_manager.get_registered_event_handlers(PublishWorkflowRequest)
         assert "Folder" in handlers
+
+
+class TestOnRegisterEventHandlerRequiresAConfigurationNodeForHooks:
+    """A hook only runs when the bundle includes its library, which the Configuration node guarantees."""
+
+    @pytest.mark.parametrize("hook", ["library_pre_run_hook", "library_post_run_hook"])
+    def test_a_hook_with_no_configuration_node_type_raises(self, engine: Engine, hook: str) -> None:
+        event_data = _event_data(
+            configuration_node_type=None, configuration_node_library_name=None, **{hook: MagicMock()}
+        )
+
+        with pytest.raises(ValueError, match="configuration_node_type"):
+            engine.library_manager.on_register_event_handler(
+                PublishWorkflowRequest,
+                MagicMock(),
+                _library_data("Hooks"),
+                event_data=event_data,
+            )
+
+        assert "Hooks" not in engine.library_manager.get_registered_event_handlers(PublishWorkflowRequest)
+
+    def test_hooks_with_a_configuration_node_type_register(self, engine: Engine) -> None:
+        event_data = _event_data(
+            configuration_node_type="HooksConfiguration",
+            configuration_node_library_name="Hooks",
+            library_pre_run_hook=MagicMock(),
+            library_post_run_hook=MagicMock(),
+        )
+
+        engine.library_manager.on_register_event_handler(
+            PublishWorkflowRequest,
+            MagicMock(),
+            _library_data("Hooks"),
+            event_data=event_data,
+        )
+
+        assert "Hooks" in engine.library_manager.get_registered_event_handlers(PublishWorkflowRequest)
