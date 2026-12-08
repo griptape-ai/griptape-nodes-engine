@@ -14,6 +14,8 @@ Records answer questions like "what prompt and seed made this frame?", "which so
 
 Griptape Nodes records the image, video and audio files that nodes save through Griptape Nodes. A file a node writes some other way gets no record, and neither do other kinds of file, such as text files and the workflow files you save.
 
+Files saved by nodes running in a library worker, and image sequence frames, aren't recorded yet.
+
 Each save gets its own record, so saving over a file adds a new record next to the old ones rather than replacing them.
 
 ## Where records go
