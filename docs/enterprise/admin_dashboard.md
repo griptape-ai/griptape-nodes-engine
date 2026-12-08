@@ -355,7 +355,7 @@ When a template conflicts with another template or access group for the same lic
 
     The **Provenance** rows are for the Enterprise plan, which can create and edit permission templates. Professional includes [artifact provenance](../guides/provenance.md) too, but sets it per project from the **Provenance** card in **Manage Projects**; see [Provenance](../guides/projects/gui_guide.md#provenance).
 
-With a plan that includes [artifact provenance](../guides/provenance.md), each image, video and audio file a node saves through Griptape Nodes gets a provenance record that, by default, holds the whole workflow (see [What gets a record](../guides/provenance.md#what-gets-a-record)). The **Provenance** rows let you record less. There is one row for each kind of file (**Record image provenance**, **Record video provenance** and **Record audio provenance**), and each has three choices:
+With a plan that includes [artifact provenance](../guides/provenance.md), each artifact a node saves through Griptape Nodes gets a provenance record that, by default, holds the whole workflow. Today that covers images, video and audio; see [What gets a record](../guides/provenance.md#what-gets-a-record). The **Provenance** rows let you record less. There is one row for each kind of file (**Record image provenance**, **Record video provenance** and **Record audio provenance**), and each has three choices:
 
 - **Full workflow:** record the node that made each file, with its settings and the files it was made from, plus the whole workflow. This leaves the record as the plan and the project set it, and adds nothing to the template.
 - **Producing node only:** record the node, its settings and the files it was made from, but not the workflow.
@@ -366,7 +366,7 @@ With a plan that includes [artifact provenance](../guides/provenance.md), each i
 These rows start from **Full workflow** and can only lower it:
 
 - **There is no Allow.** Provenance comes with the plan, and no template can turn it on for a plan that doesn't include it.
-- **The posture doesn't turn it off.** A **Production (Deny All)** template leaves provenance as the plan sets it. Set the rows to **Off** to stop recording.
+- **Production (Deny All) doesn't turn it off.** A template set to **Production (Deny All)** leaves provenance as the plan sets it. Set the rows to **Off** to stop recording.
 - **Limits add up.** When several templates reach the same license key, the lowest choice for each kind of file wins: **Producing node only** in one template and **Off** in another means **Off**.
 - **Projects can't change it.** Once any row is below **Full workflow**, the projects' own [provenance settings](../guides/projects/customization.md#provenance-settings) are ignored, and every kind of file starts at **Full workflow**. A project with nowhere to put records, such as one on a 0.x template, then can't save files that need one. With every row at **Full workflow**, the template adds nothing and each project's settings apply.
 
