@@ -2470,15 +2470,6 @@ class NodeManager(EngineScoped):
         if request.keep_children:
             return self._remove_group_keeping_children(node, node_name, group)
 
-        built_in_names = [
-            child.name
-            for child in group.find_elements_by_type(Parameter)
-            if child.parent_container_name is None and not child.user_defined
-        ]
-        if built_in_names:
-            details = f"Attempted to remove ParameterGroup '{request.group_name}' from Node '{node_name}'. Failed because it holds parameters that were not added by the user: {', '.join(built_in_names)}."
-            return RemoveParameterGroupFromNodeResultFailure(result_details=details)
-
         failure = self._remove_group_from_node(workflow, node, node_name, group)
         if failure is not None:
             return RemoveParameterGroupFromNodeResultFailure(result_details=failure.result_details)
@@ -2615,7 +2606,17 @@ class NodeManager(EngineScoped):
         A child that shares its name with another element on the node is still the one removed. A list's
         items leave with the list, so an item already detached from the node is skipped. Stops at the first
         child that fails to be removed and returns that failure, leaving the group and its remaining children.
+        A group holding a Parameter the user did not add fails before anything is removed.
         """
+        built_in_names = [
+            child.name
+            for child in group.find_elements_by_type(Parameter)
+            if child.parent_container_name is None and not child.user_defined
+        ]
+        if built_in_names:
+            details = f"Attempted to remove ParameterGroup '{group.name}' from Node '{node_name}'. Failed because it holds parameters that were not added by the user: {', '.join(built_in_names)}."
+            return RemoveParameterFromNodeResultFailure(result_details=details)
+
         for child in group.find_elements_by_type(Parameter):
             if node.root_ui_element.find_element_by_id(child.element_id) is not child:
                 continue
