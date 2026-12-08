@@ -74,10 +74,8 @@ def _find_publish_target_event_data(
     """The registered publish target matching `publish_target`, the library that owns this artifact's target.
 
     A library registers at most one `PublishWorkflowRequest` handler, keyed by its own name (see
-    `LibraryManager.on_register_event_handler`), so the library's name alone already uniquely
-    identifies a publish target -- no Configuration node is needed to key on, and nothing about a
-    Configuration node's own type name can ever go stale here. Nothing further needs confirming
-    against the running flow.
+    `LibraryManager.on_register_event_handler`), so the library's name alone identifies a publish
+    target.
     """
     if publish_target is None:
         return None
@@ -121,10 +119,8 @@ def _find_bundle_root(start: Path) -> Path | None:
 def _read_bundled_publish_target(bundle_root: Path) -> str | None:
     """The `publish_target_library_name` `WorkflowPackager.write_config` wrote into this bundle, if any.
 
-    Lets a published artifact's run script omit `publish_target` entirely: the engine binds the
-    publishing library's name while its publisher runs (see `publishing_target`), and the packager
-    writes it into the bundle's own config instead of every publisher's entry-point script
-    template baking it in by hand.
+    The engine binds the publishing library's name while its publisher runs (see
+    `publishing_target`), and the packager writes it here.
 
     Raises:
         LocalExecutorError: The bundle has a `griptape_nodes_config.json` but it couldn't be read
@@ -281,12 +277,10 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         self.output = output
 
     async def _resolve_publish_target(self) -> None:
-        """Fill in `self._publish_target` from the bundle's own config, the only source there is.
+        """Fill in `self._publish_target` from the `griptape_nodes_config.json` of this run's bundle.
 
-        A published run's entry-point script never has to pass `publish_target` itself:
-        `WorkflowPackager.write_config` already wrote the identity into the bundle's own
-        `griptape_nodes_config.json` at publish time, found by searching upward from the
-        registered workflow file (see `_find_bundle_root`).
+        `WorkflowPackager.write_config` writes it at publish time. The bundle root is found by
+        searching upward from the registered workflow file (see `_find_bundle_root`).
         """
         if not self._workflows_to_register:
             return
@@ -384,13 +378,11 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         result_event = event.wrapped_event
 
         if type(result_event.payload).__name__ == "ControlFlowResolvedEvent":
+            # Failures below are returned, not raised: `arun`'s queue loop only logs a raise and
+            # waits for another event, which never comes once the flow has resolved.
             output = self._get_output_for_flow(flow_name=flow_name)
             event_data = _find_publish_target_event_data(self._publish_target)
             if self._publish_target is not None and event_data is None:
-                # Raising here, instead of returning the error like the hook-failure case below,
-                # would hit `arun`'s queue loop's broad `except Exception`, which only logs and
-                # goes back to `event_queue.get()`: nothing else arrives for a flow that already
-                # resolved, so that path hangs the run instead of failing it.
                 msg = _missing_publish_target_message(self._publish_target)
                 logger.error(msg)
                 return True, LocalExecutorError(msg)
@@ -398,10 +390,6 @@ class LocalWorkflowExecutor(WorkflowExecutor):
                 try:
                     output = await event_data.library_post_run_hook(output)
                 except Exception as e:
-                    # A raise here leaves this method and hits `arun`'s queue loop's broad
-                    # `except Exception`, which only logs and goes back to `event_queue.get()`.
-                    # Nothing else will ever arrive on the queue for a flow that already
-                    # resolved, so that path hangs the run instead of failing it.
                     msg = f"The publish target's post-run hook failed: {e}"
                     logger.exception(msg)
                     error = LocalExecutorError(msg)
