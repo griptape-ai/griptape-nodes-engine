@@ -152,6 +152,16 @@ fallback: save_file
 
 Used when a node needs to write an intermediate or scratch file during processing (for example, a temporary EXR written between color-space conversion steps). Files go into the `temp` directory and should be deleted by the node after use.
 
+### `save_artifact_provenance`
+
+```
+macro:    {griptape-nodes-provenance}/by-path/{drive_volume_mount?:/}{source_relative_path?:/}{source_file_name}/{provenance_record_id}.yaml
+policy:   fail, create_dirs: true
+fallback: none
+```
+
+In the template schema 1.x defaults only. Where a provenance record for a saved file goes, when provenance is recorded (see [Provenance settings](customization.md#provenance-settings)). Each save gets its own record, named by a unique record id, so records are never overwritten. The folders under `by-path` mirror where the saved file lives.
+
 ### `save_workflow`
 
 ```

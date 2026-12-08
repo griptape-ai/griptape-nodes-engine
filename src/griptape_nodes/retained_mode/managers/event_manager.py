@@ -75,6 +75,7 @@ if TYPE_CHECKING:
     from collections.abc import Set as AbstractSet
 
     from griptape_nodes.retained_mode.engine import Engine
+    from griptape_nodes.retained_mode.managers.artifact_capture import ArtifactCaptureHook
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
     # A post-dispatch hook observes a completed request. It may be sync or async;
@@ -490,10 +491,17 @@ class EventManager(EngineScoped):
         self._worker_request_gates_lock = threading.Lock()
         # Decides secret reads from workers other engines run for this one. See set_remote_worker_secret_policy.
         self._remote_worker_secret_policy: Callable[[str], RemoteWorkerSecretAnswer | None] | None = None
+        # Captures provenance around file writes. See set_artifact_capture_hook.
+        self._artifact_capture_hook: ArtifactCaptureHook | None = None
         # Admits the requests a worker another engine runs for this one sends. See admit_remote_worker_requests.
         self._admit_remote_worker_request: (
             Callable[[RequestPayload, ResultContext], Awaitable[RemoteWorkerRequest | ResultPayload]] | None
         ) = None
+
+    @property
+    def artifact_capture_hook(self) -> ArtifactCaptureHook | None:
+        """The hook installed with `set_artifact_capture_hook`, or None."""
+        return self._artifact_capture_hook
 
     @property
     def event_queue(self) -> asyncio.Queue:
@@ -1140,6 +1148,15 @@ class EventManager(EngineScoped):
         engine's secrets as a local worker's read is. None removes it.
         """
         self._remote_worker_secret_policy = policy
+
+    def set_artifact_capture_hook(self, hook: ArtifactCaptureHook | None) -> None:
+        """Install what captures provenance around file writes, replacing any hook before it. None removes it.
+
+        The engine records no provenance itself; with no hook installed, nothing is captured. This
+        is how the app adds capture without the engine depending on it. See
+        `retained_mode/managers/artifact_capture.py` for the protocol and which writes reach it.
+        """
+        self._artifact_capture_hook = hook
 
     def remote_worker_secret_answer(self, secret_name: str) -> RemoteWorkerSecretAnswer | None:
         """How the installed policy answers `secret_name` for a remote worker. A policy that raises answers no value."""
