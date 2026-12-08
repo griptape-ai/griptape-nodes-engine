@@ -390,6 +390,16 @@ class TestRemoveParameterFromNodeWithGroup:
         assert node.get_parameter_by_name("inner") is not None
         assert _connected_targets(engine) == ["shared", "inner"]
 
+    def test_refuses_a_group_the_node_built(self, engine: Engine, node: BaseNode) -> None:
+        result = engine.handle_request(
+            RemoveParameterFromNodeRequest(node_name="Node", parameter_name="built_in_group")
+        )
+
+        assert isinstance(result, RemoveParameterFromNodeResultFailure)
+        assert "not added by the user" in str(result.result_details)
+        assert node.get_element_by_name_and_type("built_in_group", ParameterGroup) is not None
+        assert node.get_parameter_by_name("built_in_child") is not None
+
     def test_removing_a_parameter_leaves_an_earlier_group_with_the_same_name(
         self, engine: Engine, node: BaseNode
     ) -> None:
