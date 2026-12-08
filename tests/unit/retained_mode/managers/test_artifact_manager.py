@@ -226,6 +226,18 @@ class TestArtifactManager:
             assert len(manager._registry._file_format_to_provider_class[file_format]) == 1
             assert manager._registry._file_format_to_provider_class[file_format][0] is ImageArtifactProvider
 
+    @pytest.mark.parametrize(
+        ("file_name", "expected"),
+        [("hero.png", "image"), ("HERO.JPG", "image"), ("notes.txt", None), ("no_extension", None)],
+    )
+    def test_artifact_kind_for_path_names_the_claiming_provider(self, file_name: str, expected: str | None) -> None:
+        manager = ArtifactManager()
+        manager.on_handle_register_artifact_provider_request(
+            RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider)
+        )
+
+        assert manager.artifact_kind_for_path(Path("/renders") / file_name) == expected
+
     @pytest.mark.asyncio
     async def test_initialization_registers_default_providers(self) -> None:
         """Test that ArtifactManager initialization registers default providers."""
