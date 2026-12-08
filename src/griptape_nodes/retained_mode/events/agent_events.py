@@ -198,8 +198,8 @@ class ResolveToolApprovalsRequest(RequestPayload):
         provider_name: Chat provider to continue with, as in ``RunAgentRequest``.
         model_name: Model to continue with, as in ``RunAgentRequest``.
 
-    Results: RunAgentResultSuccess (with output, which may list new ``pending_approvals``) |
-        RunAgentResultFailure (no paused turn, unknown or missing decision, execution error)
+    Results: ResolveToolApprovalsResultSuccess (with output, which may list new ``pending_approvals``) |
+        ResolveToolApprovalsResultFailure (no paused turn, unknown or missing decision, execution error)
     """
 
     thread_id: str
@@ -208,6 +208,23 @@ class ResolveToolApprovalsRequest(RequestPayload):
     library_mcp_servers: list[str] = field(default_factory=list)
     provider_name: str | None = None
     model_name: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
+class ResolveToolApprovalsResultSuccess(RunAgentResultSuccess):
+    """The continued turn finished, as a ``RunAgentResultSuccess`` reports it.
+
+    Answering an approval changes no workflow itself: the edits the continued turn makes reach the
+    engine as requests of their own. Undo reads that from this result type before the request runs,
+    so the request doesn't hold an undo step open that the turn's own edits would wait behind.
+    """
+
+
+@dataclass
+@PayloadRegistry.register
+class ResolveToolApprovalsResultFailure(RunAgentResultFailure):
+    """The paused turn could not be continued, as a ``RunAgentResultFailure`` reports it."""
 
 
 @dataclass
