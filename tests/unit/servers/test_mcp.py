@@ -426,6 +426,44 @@ class TestCallTool:
         assert isinstance(seen["payload"], SUPPORTED_REQUEST_EVENTS["ListRegisteredLibrariesRequest"])
 
     @pytest.mark.asyncio
+    async def test_dispatch_timeout_reports_the_shielding_contract(self) -> None:
+        """TimeoutError stringifies to nothing; the error must still tell the client what to do.
+
+        The engine-side work is shielded from client timeouts, so the message warns that the
+        work may still complete and to verify before retrying (#6543: an agent that verified,
+        retried, and was still beaten by late-landing creates minted 11 duplicate nodes).
+        """
+
+        async def timing_out(_payload: object, _sender: object, timeout_ms: int | None = None) -> dict[str, Any]:  # noqa: ARG001
+            raise TimeoutError
+
+        with patch.object(mcp_module, "_dispatch_to_engine", timing_out):
+            result = await call_tool(
+                _NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={})
+            )
+
+        assert result.is_error is True
+        text = result.content[0].text  # type: ignore[union-attr]
+        assert "ListRegisteredLibrariesRequest" in text
+        assert "may still complete" in text
+        assert "verify" in text
+
+    @pytest.mark.asyncio
+    async def test_an_exception_with_no_message_still_reports_its_type(self) -> None:
+        async def failing(_payload: object, _sender: object, timeout_ms: int | None = None) -> dict[str, Any]:  # noqa: ARG001
+            raise ValueError
+
+        with patch.object(mcp_module, "_dispatch_to_engine", failing):
+            result = await call_tool(
+                _NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={})
+            )
+
+        assert result.is_error is True
+        text = result.content[0].text  # type: ignore[union-attr]
+        assert text  # never empty
+        assert "ValueError" in text
+
+    @pytest.mark.asyncio
     async def test_reports_unsupported_tool_as_error_result(self) -> None:
         result = await call_tool(_NO_CONTEXT, CallToolRequestParams(name="NopeRequest", arguments={}))
 
