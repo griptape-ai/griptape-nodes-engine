@@ -457,12 +457,12 @@ def _resolve_batch_timeout_ms(override: object, num_requests: int) -> int:
     return override
 
 
-def _trim_batch_results(raw_results: list[Any]) -> list[dict[str, Any]]:
+def _trim_batch_results(requests: list[RequestPayload], raw_results: list[Any]) -> list[dict[str, Any]]:
     """Trim each inner response, mapping exceptions returned by request_batch to ok=false slots."""
     trimmed: list[dict[str, Any]] = []
-    for raw in raw_results:
+    for request, raw in zip(requests, raw_results, strict=True):
         if isinstance(raw, BaseException):
-            trimmed.append({"ok": False, "details": str(raw)})
+            trimmed.append({"ok": False, "details": _error_text(type(request).__name__, raw)})
         else:
             trimmed.append(_trim_response(raw))
     return trimmed
@@ -573,9 +573,12 @@ async def _dispatch_to_engine(
     response_future = asyncio.wrap_future(
         asyncio.run_coroutine_threadsafe(_handle_request_on_engine_loop(request_payload, sender), engine_loop)
     )
-    if timeout_ms:
+    if not timeout_ms:
+        return await asyncio.shield(response_future)
+    try:
         return await asyncio.wait_for(asyncio.shield(response_future), timeout=timeout_ms / 1000)
-    return await asyncio.shield(response_future)
+    except TimeoutError as exc:
+        raise TimeoutError(_dispatch_timeout_message(type(request_payload).__name__, timeout_ms)) from exc
 
 
 async def list_tools(ctx: ServerRequestContext[Any], _params: PaginatedRequestParams | None) -> ListToolsResult:
@@ -608,8 +611,30 @@ async def call_tool(ctx: ServerRequestContext[Any], params: CallToolRequestParam
         tools = await _tools_for_request(ctx)
         payload = await _call_tool_payload(params.name, params.arguments or {}, tools, _tool_call_sender(ctx))
     except Exception as exc:
-        return CallToolResult(content=[TextContent(text=str(exc))], is_error=True)
+        return CallToolResult(content=[TextContent(text=_error_text(params.name, exc))], is_error=True)
     return CallToolResult(content=[TextContent(text=payload)])
+
+
+def _error_text(tool_name: str, exc: BaseException) -> str:
+    """Return a failure message for a tool call, naming the exception type when it carries no text."""
+    text = str(exc)
+    if text:
+        return text
+    return f"Attempted to dispatch {tool_name}. Failed because of {type(exc).__name__}."
+
+
+def _dispatch_timeout_message(what: str, timeout_ms: int) -> str:
+    """Return the message for a dispatch the engine did not finish in time.
+
+    Dispatch is shielded (see `_dispatch_to_engine`), so the engine keeps running the work after
+    the client stops waiting. The message says so, or a client that checks state and retries
+    duplicates work that lands after its check.
+    """
+    return (
+        f"Attempted to dispatch {what}. Failed because the engine did not finish within {timeout_ms} ms "
+        "(TimeoutError). The engine may still complete this work; verify again before retrying, "
+        "and expect late results."
+    )
 
 
 def _tool_call_sender(ctx: ServerRequestContext[Any]) -> ToolCallSender:
@@ -631,7 +656,7 @@ async def _call_tool_payload(
         timeout_ms = _resolve_batch_timeout_ms(arguments.get("timeout_ms"), len(requests))
         raw_results = await _dispatch_batch_to_engine(requests, sender, timeout_ms)
         mcp_server_logger.debug("Got %d batch results", len(raw_results))
-        return json.dumps(_trim_batch_results(raw_results))
+        return json.dumps(_trim_batch_results(requests, raw_results))
 
     if name not in tools:
         msg = f"Unsupported tool: {name}"
@@ -661,7 +686,11 @@ async def _dispatch_batch_to_engine(
         request.undo_group = request.undo_group or undo_group
     coros = [_dispatch_to_engine(request, sender) for request in requests]
     gather = asyncio.gather(*coros, return_exceptions=True)
-    return await asyncio.wait_for(gather, timeout=timeout_ms / 1000)
+    try:
+        return await asyncio.wait_for(gather, timeout=timeout_ms / 1000)
+    except TimeoutError as exc:
+        what = f"{EVENT_REQUEST_BATCH_TOOL_NAME} ({len(requests)} requests)"
+        raise TimeoutError(_dispatch_timeout_message(what, timeout_ms)) from exc
 
 
 async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, MCPTool]:

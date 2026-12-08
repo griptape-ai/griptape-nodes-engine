@@ -16,6 +16,7 @@ from starlette.requests import Request
 
 from griptape_nodes.node_library.advanced_node_library import MCPTool
 from griptape_nodes.retained_mode.events.base_events import RequestPayload
+from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest
 from griptape_nodes.servers import mcp as mcp_module
 from griptape_nodes.servers.mcp import (
     _BATCH_MAX_AUTO_TIMEOUT_MS,
@@ -26,6 +27,7 @@ from griptape_nodes.servers.mcp import (
     SUPPORTED_REQUEST_EVENTS,
     ToolCallSender,
     _build_batch_requests,
+    _dispatch_batch_to_engine,
     _dispatch_to_engine,
     _event_request_batch_input_schema,
     _resolve_batch_timeout_ms,
@@ -48,6 +50,10 @@ if TYPE_CHECKING:
 
 # A context with no HTTP request, which the handlers serve the engine tools to.
 _NO_CONTEXT = cast("ServerRequestContext[Any]", SimpleNamespace(request=None))
+
+
+def _a_create_node_request() -> RequestPayload:
+    return CreateNodeRequest(node_type="X")
 
 
 class TestSummarizeResultDetails:
@@ -310,7 +316,7 @@ class TestTrimBatchResults:
             },
         ]
 
-        trimmed = _trim_batch_results(raw)
+        trimmed = _trim_batch_results([_a_create_node_request(), _a_create_node_request()], raw)
 
         assert trimmed == [
             {"ok": True, "details": "a", "node_name": "A_1"},
@@ -329,11 +335,19 @@ class TestTrimBatchResults:
             },
         ]
 
-        trimmed = _trim_batch_results(raw)
+        trimmed = _trim_batch_results([_a_create_node_request(), _a_create_node_request()], raw)
 
         assert trimmed[0] == {"ok": False, "details": "boom"}
         assert trimmed[1]["ok"] is True
         assert trimmed[1]["node_name"] == "A_1"
+
+    def test_names_the_exception_type_when_a_slot_exception_has_no_text(self) -> None:
+        trimmed = _trim_batch_results([_a_create_node_request()], [RuntimeError()])
+
+        assert trimmed[0] == {
+            "ok": False,
+            "details": "Attempted to dispatch CreateNodeRequest. Failed because of RuntimeError.",
+        }
 
 
 class TestEventRequestBatchToolName:
@@ -458,6 +472,25 @@ class TestCallTool:
         assert result.is_error is True
 
     @pytest.mark.asyncio
+    async def test_names_the_exception_type_when_a_failure_has_no_text(self) -> None:
+        async def failing_dispatch(
+            _payload: object,
+            _sender: object,
+            timeout_ms: int | None = None,  # noqa: ARG001
+        ) -> dict[str, Any]:
+            raise RuntimeError
+
+        with patch.object(mcp_module, "_dispatch_to_engine", failing_dispatch):
+            result = await call_tool(
+                _NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={})
+            )
+
+        assert result.is_error is True
+        assert result.content[0].text == (  # type: ignore[union-attr]
+            "Attempted to dispatch ListRegisteredLibrariesRequest. Failed because of RuntimeError."
+        )
+
+    @pytest.mark.asyncio
     async def test_dispatches_the_batch_envelope(self) -> None:
         async def fake_batch_dispatch(requests: list[RequestPayload], _sender: object, timeout_ms: int) -> list[Any]:  # noqa: ARG001
             return [{"result_type": "CreateNodeResultSuccess", "result": {"node_name": "A_1"}} for _ in requests]
@@ -482,6 +515,24 @@ class TestCallTool:
 
         assert result.is_error is True
         assert "empty" in result.content[0].text  # type: ignore[union-attr]
+
+
+class TestDispatchBatchToEngine:
+    @pytest.mark.asyncio
+    async def test_timeout_names_the_batch_size_and_timeout(self) -> None:
+        async def slow_dispatch(_payload: object, _sender: object, timeout_ms: int | None = None) -> dict[str, Any]:  # noqa: ARG001
+            await asyncio.sleep(1)
+            return {}
+
+        requests = [_a_create_node_request() for _ in range(4)]
+        with patch.object(mcp_module, "_dispatch_to_engine", slow_dispatch), pytest.raises(TimeoutError) as raised:
+            await _dispatch_batch_to_engine(requests, ToolCallSender(), timeout_ms=50)
+
+        assert str(raised.value) == (
+            "Attempted to dispatch EventRequestBatch (4 requests). Failed because the engine did not finish "
+            "within 50 ms (TimeoutError). The engine may still complete this work; verify again before "
+            "retrying, and expect late results."
+        )
 
 
 class TestDispatchToEngineShield:
@@ -534,8 +585,13 @@ class TestDispatchToEngineShield:
                 patch.object(mcp_module.GriptapeNodes, "EventManager", return_value=event_manager),
                 patch.object(mcp_module, "_handle_request_on_engine_loop", slow_engine_handler),
             ):
-                with pytest.raises(TimeoutError):
+                with pytest.raises(TimeoutError) as raised:
                     await _dispatch_to_engine(self._a_request_payload(), ToolCallSender(), timeout_ms=50)
+                assert str(raised.value) == (
+                    "Attempted to dispatch ListRegisteredLibrariesRequest. Failed because the engine did not "
+                    "finish within 50 ms (TimeoutError). The engine may still complete this work; verify again "
+                    "before retrying, and expect late results."
+                )
 
                 # The shielded engine coroutine keeps running on its own loop after the
                 # wait times out; wait long enough for its 0.5s body to finish.
