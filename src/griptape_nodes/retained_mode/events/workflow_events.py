@@ -2,7 +2,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 
@@ -24,6 +24,9 @@ from griptape_nodes.retained_mode.events.flow_events import (
 from griptape_nodes.retained_mode.events.flow_events import SerializedFlowCommands
 from griptape_nodes.retained_mode.events.os_events import FileIOFailureReason
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
+
+if TYPE_CHECKING:
+    from griptape_nodes.exe_types.node_types import BaseNode
 
 
 class WorkflowStatus(StrEnum):
@@ -743,10 +746,11 @@ class PublishWorkflowRegisteredEventData:
             it alongside the target in the publish menu/dialog (e.g. as a subtitle or tooltip). When
             None, no description is shown, preserving today's behavior.
         configuration_node_type: Optional node type of this target's Configuration node, a
-            ``ConfigurationNode`` subclass. When set, the engine creates one in the workflow after the
-            first successful publish, reuses it afterwards, passes its values to the publisher as
-            ``configuration`` and writes back the ``configuration`` the publisher returns. When None,
-            the target keeps no Configuration node.
+            ``ConfigurationNode`` subclass. When set, the engine creates one in the workflow before
+            the first publish to this target if the workflow doesn't have one yet, reuses it
+            afterwards, passes its values to the publisher as ``configuration`` and writes back the
+            ``configuration`` the publisher returns. When None, the target keeps no Configuration
+            node.
         configuration_node_library_name: Library that provides the Configuration node type.
             Required whenever configuration_node_type is set: on_register_event_handler() raises
             if a Configuration node type is named without it.
@@ -767,6 +771,15 @@ class PublishWorkflowRegisteredEventData:
     icon: str | None = None
     configuration_node_type: str | None = None
     configuration_node_library_name: str | None = None
+
+    def owns_configuration_node(self, node: "BaseNode") -> bool:
+        """Whether `node` is this target's Configuration node, matched by its node type and library."""
+        if self.configuration_node_type is None:
+            return False
+        return (
+            node.metadata.get("node_type") == self.configuration_node_type
+            and node.metadata.get("library") == self.configuration_node_library_name
+        )
 
 
 @dataclass

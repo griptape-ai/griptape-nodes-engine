@@ -43,7 +43,6 @@ from griptape_nodes.retained_mode.events.workflow_events import (
     GetPublishOptionsResultSuccess,
     PublishWorkflowRegisteredEventData,
     PublishWorkflowRequest,
-    PublishWorkflowResultFailure,
     PublishWorkflowResultSuccess,
     SaveWorkflowRequest,
     SaveWorkflowResultSuccess,
@@ -51,6 +50,8 @@ from griptape_nodes.retained_mode.events.workflow_events import (
 from griptape_nodes.retained_mode.managers.event_manager import ResultContext
 from griptape_nodes.retained_mode.managers.library_manager import RegisteredEventHandler
 from griptape_nodes.retained_mode.managers.workflow.shape import extract_workflow_shape
+from griptape_nodes.retained_mode.publishing.workflow_packager import WorkflowPackager
+from griptape_nodes.retained_mode.runtime.publishing_target import publishing_target
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -297,14 +298,20 @@ class _Saves:
 
 
 def _publish(
-    engine: Engine, workflow: WorkflowRuntime, handler: RegisteredEventHandler, saves: _Saves
+    engine: Engine,
+    workflow: WorkflowRuntime,
+    handler: RegisteredEventHandler,
+    saves: _Saves,
+    *,
+    configuration: dict[str, Any] | None = None,
 ) -> ResultPayload:
     name = engine.workflow_registry.get(workflow.workflow_id).name
+    request = PublishWorkflowRequest(workflow_name=name, publisher_name="lib", configuration=configuration)
     with (
         patch.object(engine.library_manager, "get_registered_event_handlers", return_value={"lib": handler}),
         patch.object(engine.workflow_manager.saver, "save_open_workflow", side_effect=saves.save),
     ):
-        return _send(engine, PublishWorkflowRequest(workflow_name=name, publisher_name="lib"), workflow)
+        return _send(engine, request, workflow)
 
 
 class TestARunNeverExecutesAConfigurationNode:
@@ -486,15 +493,49 @@ class TestPublishingRemembersTheTargetsSettings:
         assert isinstance(result, GetPublishOptionsResultSuccess), result.result_details
         assert seen == [None]
 
+    def test_a_configuration_a_client_sets_never_reaches_the_publisher(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        """Clients leave `configuration` unset; on a first publish there's no node, so the publisher gets None."""
+        publisher = _Publisher({"setting": "first"})
 
-class TestPublishingScrubsOtherTargetsConfigurationNodes:
-    """A bundle ships the whole saved graph, so another target's Configuration node rides along too.
+        result = _publish(engine, workflow, _publisher(publisher), _Saves(engine), configuration={"setting": "spoofed"})
 
-    Its values -- not just its presence -- must not reach a bundle for a different target: blanked
-    while this publish saves and packages, restored once it's done, whether it succeeds or not.
+        assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
+        assert publisher.received == [None]
+
+    def test_a_configuration_a_client_sets_never_reaches_the_publish_dialog(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        seen: list[dict[str, Any] | None] = []
+
+        def get_publish_options(request: GetPublishOptionsRequest) -> GetPublishOptionsResultSuccess:
+            seen.append(request.configuration)
+            return GetPublishOptionsResultSuccess(fields=[], result_details="options")
+
+        name = engine.workflow_registry.get(workflow.workflow_id).name
+        request = GetPublishOptionsRequest(
+            workflow_name=name, publisher_name="lib", configuration={"setting": "spoofed"}
+        )
+        with patch.object(
+            engine.library_manager,
+            "get_registered_event_handlers",
+            return_value={"lib": _publisher(MagicMock(), get_publish_options)},
+        ):
+            result = _send(engine, request, workflow)
+
+        assert isinstance(result, GetPublishOptionsResultSuccess), result.result_details
+        assert seen == [None]
+
+
+class TestPublishingNeverChangesAnotherTargetsSettings:
+    """Another target's settings are left out of a bundle where the bundle is written, not in the workflow.
+
+    So a publish never changes another target's Configuration node in the open workflow or its
+    saved file, and a crash, an overlapping publish, or an edit made during a publish can't lose them.
     """
 
-    def test_another_targets_node_is_blanked_while_the_publisher_runs(
+    def test_another_targets_node_keeps_its_values_while_the_publisher_runs(
         self, engine: Engine, workflow: WorkflowRuntime
     ) -> None:
         _create(engine, workflow, "_OtherTargetConfiguration", "Other Configuration")
@@ -514,48 +555,101 @@ class TestPublishingScrubsOtherTargetsConfigurationNodes:
         result = _publish(engine, workflow, _publisher(handler), _Saves(engine))
 
         assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
-        assert seen_secret_during_publish == [""]
+        assert seen_secret_during_publish == ["do-not-ship-me"]
 
-    def test_another_targets_node_is_restored_after_a_successful_publish(
-        self, engine: Engine, workflow: WorkflowRuntime
-    ) -> None:
-        _create(engine, workflow, "_OtherTargetConfiguration", "Other Configuration")
-        _set(engine, workflow, "Other Configuration", "secret", "do-not-ship-me")
-
-        result = _publish(engine, workflow, _publisher(_Publisher({"setting": "first"})), _Saves(engine))
-
-        assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
-        other = engine.node_manager.get_node_by_name_in(workflow, "Other Configuration")
-        assert other.get_parameter_value("secret") == "do-not-ship-me"
-
-    def test_another_targets_node_is_restored_even_when_the_publisher_fails(
-        self, engine: Engine, workflow: WorkflowRuntime
-    ) -> None:
-        """The restore must not depend on the publish succeeding."""
-        _create(engine, workflow, "_OtherTargetConfiguration", "Other Configuration")
-        _set(engine, workflow, "Other Configuration", "secret", "do-not-ship-me")
+    def test_the_publisher_runs_with_its_target_bound(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+        """`WorkflowPackager` reads this to tell the target's own Configuration node from the others."""
+        bound_during_publish: list[object] = []
 
         def handler(_request: PublishWorkflowRequest) -> PublishWorkflowResultSuccess:
-            msg = "the publisher blew up"
-            raise RuntimeError(msg)
+            bound_during_publish.append(publishing_target.get())
+            return PublishWorkflowResultSuccess(
+                published_workflow_file_path="",
+                skip_published_workflow_registration=True,
+                result_details="published",
+            )
 
-        result = _publish(engine, workflow, _publisher(handler), _Saves(engine))
+        registered = _publisher(handler)
+        result = _publish(engine, workflow, registered, _Saves(engine))
 
-        assert isinstance(result, PublishWorkflowResultFailure), result.result_details
-        other = engine.node_manager.get_node_by_name_in(workflow, "Other Configuration")
-        assert other.get_parameter_value("secret") == "do-not-ship-me"
+        assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
+        assert bound_during_publish == [registered.event_data]
+        assert publishing_target.get() is None
 
-    def test_a_workflow_with_no_other_targets_configuration_node_is_unaffected(
-        self, engine: Engine, workflow: WorkflowRuntime
-    ) -> None:
-        """No other target's node exists, so there's nothing to blank or restore, or extra save."""
+    def test_a_publish_saves_only_before_and_after_publishing(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+        _create(engine, workflow, "_OtherTargetConfiguration", "Other Configuration")
         saves = _Saves(engine)
 
         result = _publish(engine, workflow, _publisher(_Publisher({"setting": "first"})), saves)
 
         assert isinstance(result, PublishWorkflowResultSuccess), result.result_details
-        # Unchanged from #6325: the create-before-publish save, then the store-returned-values save.
-        assert saves.configuration_nodes_at_save == [["Target Configuration"], ["Target Configuration"]]
+        both = ["Other Configuration", "Target Configuration"]
+        assert [sorted(names) for names in saves.configuration_nodes_at_save] == [both, both]
+
+
+class TestABundleCarriesOnlyItsOwnTargetsSettings:
+    """The bundle's workflow file is generated from the open graph, with every other target's settings left out."""
+
+    @staticmethod
+    def _bundle_file(engine: Engine, workflow: WorkflowRuntime, tmp_path: Path, target: object) -> str:
+        destination = tmp_path / "bundle" / "published.py"
+        destination.parent.mkdir()
+        saved = engine.workflow_registry.get(workflow.workflow_id)
+        token = publishing_target.set(target)  # type: ignore[arg-type]
+        try:
+            with engine.bind_workflow(workflow):
+                WorkflowPackager.write_entrypoint_workflow(saved, destination)
+        finally:
+            publishing_target.reset(token)
+        return destination.read_text(encoding="utf-8")
+
+    @pytest.fixture
+    def two_targets(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+        _create(engine, workflow, "_TargetConfiguration", "Target Configuration")
+        _set(engine, workflow, "Target Configuration", "setting", "this-targets-setting")
+        _create(engine, workflow, "_OtherTargetConfiguration", "Other Configuration")
+        _set(engine, workflow, "Other Configuration", "secret", "do-not-ship-me")
+
+    @pytest.mark.usefixtures("two_targets")
+    def test_the_publishing_targets_own_values_ship_and_the_others_do_not(
+        self, engine: Engine, workflow: WorkflowRuntime, tmp_path: Path
+    ) -> None:
+        bundle = self._bundle_file(engine, workflow, tmp_path, _publisher(MagicMock()).event_data)
+
+        assert "this-targets-setting" in bundle
+        assert "do-not-ship-me" not in bundle
+        # The other target's node still ships, at its defaults, so its library is still bundled.
+        assert "node_name='Other Configuration'" in bundle
+
+    @pytest.mark.usefixtures("two_targets")
+    def test_outside_a_publish_no_configuration_values_ship(
+        self, engine: Engine, workflow: WorkflowRuntime, tmp_path: Path
+    ) -> None:
+        bundle = self._bundle_file(engine, workflow, tmp_path, None)
+
+        assert "this-targets-setting" not in bundle
+        assert "do-not-ship-me" not in bundle
+
+    @pytest.mark.usefixtures("two_targets")
+    def test_the_open_workflow_keeps_every_targets_values(
+        self, engine: Engine, workflow: WorkflowRuntime, tmp_path: Path
+    ) -> None:
+        self._bundle_file(engine, workflow, tmp_path, _publisher(MagicMock()).event_data)
+
+        other = engine.node_manager.get_node_by_name_in(workflow, "Other Configuration")
+        assert other.get_parameter_value("secret") == "do-not-ship-me"
+
+    @pytest.mark.usefixtures("two_targets")
+    def test_a_value_another_node_also_holds_still_ships_for_that_node(
+        self, engine: Engine, workflow: WorkflowRuntime, tmp_path: Path
+    ) -> None:
+        """Equal values share one pooled entry, so leaving a node's value out must not drop it for others."""
+        _set(engine, workflow, "Consumer", "value", "do-not-ship-me")
+
+        bundle = self._bundle_file(engine, workflow, tmp_path, _publisher(MagicMock()).event_data)
+
+        assert "do-not-ship-me" in bundle
+        assert "parameter_name='secret'" not in bundle
 
 
 class TestAConfigurationNodeCanBeCopiedWithAWarning:

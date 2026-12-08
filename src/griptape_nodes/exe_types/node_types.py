@@ -2993,9 +2993,9 @@ class ConfigurationNode(BaseNode):
 
     A library ships one subclass per publish target and names it in its
     ``PublishWorkflowRegisteredEventData.configuration_node_type``. The engine creates the node
-    after the first successful publish to that target, reuses it on later publishes, hands its
-    values to the publisher, and writes back the values the publisher returns. A workflow holds at
-    most one per target.
+    before the first publish to that target if the workflow doesn't have one yet, reuses it on
+    later publishes, hands its values to the publisher, and writes back the values the publisher
+    returns. A workflow holds at most one per target.
 
     Settings the publish dialog asks for or the publisher records are PROPERTY parameters. Values
     the target supplies when the published workflow runs (for example a webhook payload) are

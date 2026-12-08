@@ -1847,6 +1847,18 @@ class TestPackageToFolder:
         return _stub_packager_method(monkeypatch, packager, "copy_file", side_effect=copy_for_real)
 
     @pytest.fixture
+    def stubbed_write_entrypoint_workflow(
+        self, monkeypatch: pytest.MonkeyPatch, packager: WorkflowPackager, workspace: Path
+    ) -> Mock:
+        """Write the entrypoint by copying its saved file, since these tests have no open graph to generate it from."""
+
+        def write_for_real(workflow: Workflow, destination_file: Path) -> None:
+            destination_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(workspace / str(workflow.file_path), destination_file)
+
+        return _stub_packager_method(monkeypatch, packager, "write_entrypoint_workflow", side_effect=write_for_real)
+
+    @pytest.fixture
     def stubbed_copy_libraries(self, monkeypatch: pytest.MonkeyPatch, packager: WorkflowPackager) -> Mock:
         """Report no copied libraries unless a test provides a report."""
         return _stub_packager_method(monkeypatch, packager, "copy_libraries", return_value=[])
@@ -1859,9 +1871,10 @@ class TestPackageToFolder:
         packager: WorkflowPackager,
         workspace: Path,
         stubbed_copy_file: Mock,  # noqa: ARG002
+        stubbed_write_entrypoint_workflow: Mock,  # noqa: ARG002
         stubbed_copy_libraries: Mock,  # noqa: ARG002
     ) -> None:
-        """Isolate package orchestration while leaving its entrypoint copy real."""
+        """Isolate package orchestration while leaving its entrypoint write real."""
         config_manager = Mock(spec=ConfigManager, workspace_path=tmp_path)
         monkeypatch.setattr(
             workflow_packager.GriptapeNodes,
@@ -1903,7 +1916,7 @@ class TestPackageToFolder:
         )
 
     def test_entrypoint_basename_matching_additional_reserved_path_raises(
-        self, tmp_path: Path, packager: WorkflowPackager, stubbed_copy_file: Mock
+        self, tmp_path: Path, packager: WorkflowPackager, stubbed_write_entrypoint_workflow: Mock
     ) -> None:
         """The entrypoint workflow's own flattened basename honours additional_reserved_paths."""
         workflow = _make_packageable_workflow("root", "companion.py")
@@ -1911,10 +1924,10 @@ class TestPackageToFolder:
         with pytest.raises(TypeError, match=re.escape("collides with 'companion.py'")):
             packager.package_to_folder(tmp_path, workflow, additional_reserved_paths=[Path("companion.py")])
 
-        stubbed_copy_file.assert_not_called()
+        stubbed_write_entrypoint_workflow.assert_not_called()
 
     def test_engine_reserved_path_still_rejected_when_additional_reserved_paths_supplied(
-        self, tmp_path: Path, packager: WorkflowPackager, stubbed_copy_file: Mock
+        self, tmp_path: Path, packager: WorkflowPackager, stubbed_write_entrypoint_workflow: Mock
     ) -> None:
         """An engine reserved path is still rejected even when additional_reserved_paths is supplied.
 
@@ -1927,7 +1940,7 @@ class TestPackageToFolder:
         with pytest.raises(TypeError, match=re.escape("collides with 'pyproject.toml'")):
             packager.package_to_folder(tmp_path, workflow, additional_reserved_paths=[Path("publisher_file.py")])
 
-        stubbed_copy_file.assert_not_called()
+        stubbed_write_entrypoint_workflow.assert_not_called()
 
     def test_static_file_on_the_parent_of_a_reserved_file_raises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packager: WorkflowPackager, root_workflow: Workflow
@@ -1946,13 +1959,14 @@ class TestPackageToFolder:
 
         assert "MyNode" in str(exc_info.value)
 
-    def test_static_file_on_a_publisher_declared_file_raises(
+    def test_static_file_on_a_publisher_declared_file_raises(  # noqa: PLR0913, PLR0917
         self,
         tmp_path: Path,
         monkeypatch: pytest.MonkeyPatch,
         packager: WorkflowPackager,
         root_workflow: Workflow,
         stubbed_copy_file: Mock,
+        stubbed_write_entrypoint_workflow: Mock,
     ) -> None:
         """A static file landing on a path the publisher writes itself stops the publish."""
         source = tmp_path / "assets" / "run.py"
@@ -1965,9 +1979,8 @@ class TestPackageToFolder:
             packager.package_to_folder(tmp_path / "bundle", root_workflow, additional_reserved_paths=[Path("run.py")])
 
         assert "MyNode" in str(exc_info.value)
-        stubbed_copy_file.assert_called_once_with(
-            str(tmp_path / "workspace" / "root.py"), tmp_path / "bundle" / "root.py"
-        )
+        stubbed_write_entrypoint_workflow.assert_called_once_with(root_workflow, tmp_path / "bundle" / "root.py")
+        stubbed_copy_file.assert_not_called()
 
     def test_static_file_under_a_publisher_declared_directory_raises(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packager: WorkflowPackager, root_workflow: Workflow
