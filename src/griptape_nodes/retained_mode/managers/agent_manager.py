@@ -597,6 +597,13 @@ class ChatModelDeniedError(Exception):
     """An agent run refused because policy denies its provider and model."""
 
 
+class _InheritedServers(NamedTuple):
+    """The server names a resolve inherits from the thread's most recent run."""
+
+    mcp_servers: list[str]
+    library_mcp_servers: list[str]
+
+
 class _RunnerCacheKey(NamedTuple):
     """Everything baked into an agent at construction time.
 
@@ -963,13 +970,24 @@ class AgentManager(EngineScoped):
         if plan.granted != granted_before:
             self._thread_storage.update_thread_metadata(thread_id, tool_grants=sorted(plan.granted))
 
+        # A resolve that names no servers inherits the paused run's: the calls being approved
+        # were proposed by that run's toolsets, and continuing without them makes the approved
+        # call itself fail as an unknown tool. The editor re-states its selection on every
+        # resolve, so this only changes clients that sent none.
+        mcp_server_names = request.additional_mcp_servers
+        library_mcp_server_names = request.library_mcp_servers
+        if not mcp_server_names and not library_mcp_server_names:
+            inherited = self._last_run_server_names(thread_id)
+            mcp_server_names = inherited.mcp_servers
+            library_mcp_server_names = inherited.library_mcp_servers
+
         result = await self._run_turn(
             thread_id=thread_id,
             active=active,
             provider_name=request.provider_name,
             model_name=request.model_name,
-            mcp_server_names=request.additional_mcp_servers,
-            library_mcp_server_names=request.library_mcp_servers,
+            mcp_server_names=mcp_server_names,
+            library_mcp_server_names=library_mcp_server_names,
             prompt=None,
             persist_prompt=None,
             approval=ToolApprovalDeps(granted=plan.granted),
@@ -980,8 +998,19 @@ class AgentManager(EngineScoped):
             result,
             provider_name=request.provider_name,
             model_name=request.model_name,
-            mcp_server_names=request.additional_mcp_servers,
-            library_mcp_server_names=request.library_mcp_servers,
+            mcp_server_names=mcp_server_names,
+            library_mcp_server_names=library_mcp_server_names,
+        )
+
+    def _last_run_server_names(self, thread_id: str) -> _InheritedServers:
+        """The MCP server names the thread's most recent run attached, for a resolve to inherit."""
+        runs = self._thread_storage.get_thread_metadata(thread_id).runs or []
+        if not runs:
+            return _InheritedServers(mcp_servers=[], library_mcp_servers=[])
+        last = runs[-1]
+        return _InheritedServers(
+            mcp_servers=list(last.mcp_servers or []),
+            library_mcp_servers=list(last.library_mcp_servers or []),
         )
 
     async def _run_turn(  # noqa: PLR0913

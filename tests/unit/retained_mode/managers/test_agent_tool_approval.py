@@ -270,6 +270,71 @@ class TestResolving:
         assert isinstance(result, RunAgentResultSuccess)
         assert harness.ran == ["StartFlowRequest"]
 
+    async def test_a_resolve_that_names_no_servers_inherits_the_paused_runs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
+        thread_id = harness.thread()
+        acquired: list[list[str]] = []
+        real_acquire = harness.manager._acquire_mcp_toolsets
+
+        async def record(server_names: list[str]) -> Any:
+            acquired.append(list(server_names))
+            return await real_acquire([])
+
+        monkeypatch.setattr(harness.manager, "_acquire_mcp_toolsets", record)
+        run = await harness.manager.on_handle_run_agent_request(
+            RunAgentRequest(
+                input="Run the flow.",
+                url_artifacts=[],
+                thread_id=thread_id,
+                additional_mcp_servers=["engine-kb", "conventions-kb"],
+            ),
+            None,
+        )
+        assert isinstance(run, RunAgentResultSuccess)
+        assert run.output["pending_approvals"] != []
+
+        result = await harness.resolve(thread_id, c1="approve_once")
+
+        assert isinstance(result, RunAgentResultSuccess)
+        assert harness.ran == ["StartFlowRequest"]
+        assert acquired == [["engine-kb", "conventions-kb"], ["engine-kb", "conventions-kb"]]
+
+    async def test_a_resolve_that_names_servers_keeps_its_own(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
+        thread_id = harness.thread()
+        acquired: list[list[str]] = []
+        real_acquire = harness.manager._acquire_mcp_toolsets
+
+        async def record(server_names: list[str]) -> Any:
+            acquired.append(list(server_names))
+            return await real_acquire([])
+
+        monkeypatch.setattr(harness.manager, "_acquire_mcp_toolsets", record)
+        await harness.manager.on_handle_run_agent_request(
+            RunAgentRequest(
+                input="Run the flow.",
+                url_artifacts=[],
+                thread_id=thread_id,
+                additional_mcp_servers=["engine-kb"],
+            ),
+            None,
+        )
+
+        result = await harness.manager.on_handle_resolve_tool_approvals_request(
+            ResolveToolApprovalsRequest(
+                thread_id=thread_id,
+                decisions=[ToolApprovalDecision(tool_call_id="c1", decision="approve_once")],
+                additional_mcp_servers=["editor-kb"],
+            )
+        )
+
+        assert isinstance(result, RunAgentResultSuccess)
+        assert acquired == [["engine-kb"], ["editor-kb"]]
+
 
 @pytest.mark.asyncio
 class TestResolvingFailures:
