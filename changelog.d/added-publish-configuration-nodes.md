@@ -5,9 +5,8 @@
   it isn't there yet, writes back the `configuration` the publisher returns, and saves the
   workflow. A workflow published before this node existed instead kept its settings on a Start
   node's metadata; a library falls back to reading that itself when `configuration` is empty. A
-  bundle packages the whole saved workflow, so every other target's Configuration node is blanked
-  to its parameters' defaults before packaging and restored once publishing is done, keeping one
-  target's remembered settings out of a different target's bundle. A
+  bundle carries only its own target's Configuration node values: every other target's node goes
+  into the bundle at its defaults, while the workflow itself keeps every target's settings. A
   run never executes a Configuration node, and copying or duplicating one is allowed, with a
   warning that the copy won't be used for publishing. Node
   library entries can set `hidden_from_library` to mark a node type as one users should not add
