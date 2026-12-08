@@ -18,9 +18,9 @@ uv tool install griptape-nodes
 
 Install the same version of Griptape Nodes that your workstation runs. Run the remote engine with `gtn`, not under Griptape Nodes Desktop. Desktop sets the engine's connection settings itself every time it starts the engine, and those override your config files, so settings you make for the remote engine would be ignored.
 
-### 2. Sign in with the same kind of credential as your workstation
+### 2. Sign in to the same organization as your workstation
 
-The two engines find each other only if they sign in the same way. If your workstation activates Desktop with a Griptape Nodes license, give the remote engine a license too. If it uses a Griptape Cloud API key, give the remote engine the same key.
+The two engines find each other only within one Griptape Cloud organization, so the remote engine's credential has to belong to the organization your workstation uses. When you sign in to Desktop with your Griptape account, that's the organization selected in Desktop. Any API key from that organization works; it doesn't have to be the key Desktop uses. If your workstation runs on a Griptape Nodes license, give the remote engine a license as well.
 
 With an API key, set it and the shared workspace in one command:
 
@@ -43,7 +43,7 @@ Use the same library version as your workstation. Download every model your work
 
 Through Griptape Cloud, the remote engine needs no transport settings. Its `websocket_api` transport is on by default whenever it has a credential, and `transports.websocket_direct.advertise_url` must stay unset. If `advertise_url` is set, your workstation tries to connect to it directly instead of through Griptape Cloud.
 
-If you do change transport settings on either computer, put them in that computer's own config file, usually `~/.config/griptape_nodes/griptape_nodes_config.json`; `gtn config list` shows where it is. A config file in the shared project or workspace is read by both computers and [overrides each computer's own](configuration.md#configuration-loading).
+If you do change transport settings on either computer, put them in that computer's own config file, usually `~/.config/griptape_nodes/griptape_nodes_config.json`; `gtn config list` shows where it is. A config file in a shared project is read by both computers while the project is open, and it [overrides each computer's own](configuration.md#configuration-loading).
 
 ### 5. Copy the remote engine's ID
 
@@ -80,7 +80,7 @@ The remote engine has to be running whenever your workstation runs the library's
 
 ### 7. Sign in to Desktop
 
-Open Griptape Nodes Desktop and sign in, or activate it with a license, as you chose in [step 2](#2-sign-in-with-the-same-kind-of-credential-as-your-workstation). Desktop connects its engine to Griptape Cloud on its own; you don't change any connection settings here. Install the same library at the same version.
+Open Griptape Nodes Desktop and sign in, or activate it with a license, in the organization you used in [step 2](#2-sign-in-to-the-same-organization-as-your-workstation). Desktop connects its engine to Griptape Cloud on its own; you don't change any connection settings here. Install the same library at the same version.
 
 ### 8. Download the same models
 
@@ -102,9 +102,9 @@ Add the library to `distributed_execution.library_engines` in a `griptape_nodes_
 }
 ```
 
-The library name must match the editor's Libraries list exactly. This setting is safe to put in the shared project's or workspace's config file, since the remote computer sees its own ID there and runs the library itself. Keep transport settings out of that file, as in step 4.
+The library name must match the editor's Libraries list exactly. Put the setting in your workstation's own config file.
 
-A config file next to the project is read only while that project is open, and only from the folder that holds its `griptape-nodes-project.yml`. If you don't use projects, put the setting in your workstation's own config file.
+To share it through a project instead, put it in the `griptape_nodes_config.json` next to the project's `griptape-nodes-project.yml`. Both engines read that file while the project is open, and the remote computer sees its own ID there and runs the library itself. Without an open project, neither engine reads a config file in the workspace. Keep transport settings out of a shared file, as in step 4.
 
 ### 10. Reload the library and check it works
 
