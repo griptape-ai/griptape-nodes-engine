@@ -16,9 +16,12 @@ from griptape_nodes.exe_types.core_types import (
 )
 from griptape_nodes.exe_types.node_types import BaseNode, ErrorProxyNode
 from griptape_nodes.retained_mode.engine import Engine
+from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
 from griptape_nodes.retained_mode.events.connection_events import (
     CreateConnectionRequest,
     CreateConnectionResultSuccess,
+    DeleteConnectionRequest,
+    DeleteConnectionResultFailure,
     ListConnectionsForNodeRequest,
     ListConnectionsForNodeResultSuccess,
 )
@@ -28,11 +31,13 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     AddParameterToNodeRequest,
     AddParameterToNodeResultSuccess,
     RemoveParameterFromNodeRequest,
+    RemoveParameterFromNodeResultFailure,
     RemoveParameterFromNodeResultSuccess,
     RemoveParameterGroupFromNodeRequest,
     RemoveParameterGroupFromNodeResultFailure,
     RemoveParameterGroupFromNodeResultSuccess,
 )
+from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 
 class _Node(BaseNode):
@@ -110,6 +115,19 @@ def _connected_targets(engine: Engine) -> list[str]:
     result = engine.handle_request(ListConnectionsForNodeRequest(node_name="Node"))
     assert isinstance(result, ListConnectionsForNodeResultSuccess), result.result_details
     return [connection.target_parameter_name for connection in result.incoming_connections]
+
+
+@pytest.fixture
+def failing_connection_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every DeleteConnectionRequest fail, passing other requests through."""
+    handle_request = WorkflowRuntime.handle_request
+
+    def fail_deletes(self: WorkflowRuntime, request: RequestPayload) -> ResultPayload:
+        if isinstance(request, DeleteConnectionRequest):
+            return DeleteConnectionResultFailure(result_details="delete failed")
+        return handle_request(self, request)
+
+    monkeypatch.setattr(WorkflowRuntime, "handle_request", fail_deletes)
 
 
 @pytest.fixture
@@ -204,6 +222,28 @@ class TestRemoveParameterGroupFromNode:
 
         assert isinstance(result, RemoveParameterGroupFromNodeResultFailure)
         assert node.get_element_by_name_and_type("shared", ParameterGroup) is not None
+
+    @pytest.mark.usefixtures("failing_connection_deletes")
+    def test_fails_and_keeps_the_group_when_a_connection_cannot_be_deleted(
+        self, engine: Engine, node: BaseNode
+    ) -> None:
+        result = engine.handle_request(RemoveParameterGroupFromNodeRequest(node_name="Node", group_name="shared"))
+
+        assert isinstance(result, RemoveParameterGroupFromNodeResultFailure)
+        assert "unable to delete a Connection" in str(result.result_details)
+        assert node.get_element_by_name_and_type("shared", ParameterGroup) is not None
+        assert node.get_parameter_by_name("inner") is not None
+
+
+class TestRemoveParameterWithConnections:
+    @pytest.mark.usefixtures("failing_connection_deletes")
+    def test_fails_and_keeps_the_parameter_when_a_connection_cannot_be_deleted(
+        self, engine: Engine, node: BaseNode
+    ) -> None:
+        result = engine.handle_request(RemoveParameterFromNodeRequest(node_name="Node", parameter_name="inner"))
+
+        assert isinstance(result, RemoveParameterFromNodeResultFailure)
+        assert node.get_parameter_by_name("inner") is not None
 
 
 class TestRemoveParameterGroupKeepingChildren:

@@ -98,7 +98,6 @@ from griptape_nodes.retained_mode.events.connection_events import (
     CreateConnectionRequest,
     CreateConnectionResultSuccess,
     DeleteConnectionRequest,
-    DeleteConnectionResultFailure,
     DeleteConnectionResultSuccess,
     IncomingConnection,
     ListConnectionsForNodeRequest,
@@ -2480,18 +2479,22 @@ class NodeManager(EngineScoped):
             details = f"Attempted to remove ParameterGroup '{request.group_name}' from Node '{node_name}'. Failed because it holds parameters that were not added by the user: {', '.join(built_in_names)}."
             return RemoveParameterGroupFromNodeResultFailure(result_details=details)
 
-        self._remove_group_from_node(workflow, node, node_name, group)
+        failure = self._remove_group_from_node(workflow, node, node_name, group)
+        if failure is not None:
+            return RemoveParameterGroupFromNodeResultFailure(result_details=failure.result_details)
 
         return RemoveParameterGroupFromNodeResultSuccess(
             result_details=f"Successfully removed ParameterGroup '{request.group_name}' and all its children from Node '{node_name}'."
         )
 
-    def _remove_element_from_node(  # noqa: C901, PLR0912
+    def _remove_element_from_node(  # noqa: C901, PLR0911, PLR0912
         self, workflow: WorkflowRuntime, node: BaseNode, node_name: str, element: BaseNodeElement
     ) -> ResultPayload:
         # If it's a ParameterGroup, we need to remove all the Parameters inside it.
         if isinstance(element, ParameterGroup):
-            self._remove_group_from_node(workflow, node, node_name, element)
+            failure = self._remove_group_from_node(workflow, node, node_name, element)
+            if failure is not None:
+                return RemoveParameterFromNodeResultFailure(result_details=failure.result_details)
 
             return RemoveParameterFromNodeResultSuccess(
                 result_details=f"Successfully removed parameter group '{element.name}' and all its children from node '{node_name}'."
@@ -2540,10 +2543,10 @@ class NodeManager(EngineScoped):
                         target_parameter_name=incoming_connection.target_parameter_name,
                     )
                     delete_result = workflow.handle_request(delete_request)
-                    if isinstance(delete_result, DeleteConnectionResultFailure):
+                    if delete_result.failed():
                         details = f"Attempted to remove Parameter '{element.name}' from Node '{node_name}'. Failed because we were unable to delete a Connection for that Parameter."
 
-                        result = RemoveParameterFromNodeResultFailure(result_details=details)
+                        return RemoveParameterFromNodeResultFailure(result_details=details)
 
             # Destroy all the outgoing Connections from this PARAMETER
             for outgoing_connection in list_connections_result.outgoing_connections:
@@ -2555,10 +2558,10 @@ class NodeManager(EngineScoped):
                         target_parameter_name=outgoing_connection.target_parameter_name,
                     )
                     delete_result = workflow.handle_request(delete_request)
-                    if isinstance(delete_result, DeleteConnectionResultFailure):
+                    if delete_result.failed():
                         details = f"Attempted to remove Parameter '{element.name}' from Node '{node_name}'. Failed because we were unable to delete a Connection for that Parameter."
 
-                        result = RemoveParameterFromNodeResultFailure(result_details=details)
+                        return RemoveParameterFromNodeResultFailure(result_details=details)
 
         # Delete the Element itself.
         output_snapshot = dict(node.parameter_output_values)
@@ -2606,17 +2609,21 @@ class NodeManager(EngineScoped):
 
     def _remove_group_from_node(
         self, workflow: WorkflowRuntime, node: BaseNode, node_name: str, group: ParameterGroup
-    ) -> None:
+    ) -> ResultPayload | None:
         """Remove ``group`` and the Parameters inside it, passing each child by identity rather than name.
 
         A child that shares its name with another element on the node is still the one removed. A list's
-        items leave with the list, so an item already detached from the node is skipped.
+        items leave with the list, so an item already detached from the node is skipped. Stops at the first
+        child that fails to be removed and returns that failure, leaving the group and its remaining children.
         """
         for child in group.find_elements_by_type(Parameter):
             if node.root_ui_element.find_element_by_id(child.element_id) is not child:
                 continue
-            self._remove_element_from_node(workflow, node, node_name, child)
+            result = self._remove_element_from_node(workflow, node, node_name, child)
+            if result.failed():
+                return result
         node.remove_node_element(group)
+        return None
 
     @handles(GetParameterDetailsRequest)
     def on_get_parameter_details_request(
