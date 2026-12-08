@@ -2244,6 +2244,7 @@ class TestPackageToZip:
     root_workflow = TestPackageToFolder.root_workflow
     workspace = TestPackageToFolder.workspace
     stubbed_copy_file = TestPackageToFolder.stubbed_copy_file
+    stubbed_write_entrypoint_workflow = TestPackageToFolder.stubbed_write_entrypoint_workflow
     stubbed_copy_libraries = TestPackageToFolder.stubbed_copy_libraries
     package_to_folder_stubs = TestPackageToFolder.package_to_folder_stubs
 
