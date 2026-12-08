@@ -10,6 +10,8 @@ from typing import TYPE_CHECKING
 import httpx
 import pytest
 from pydantic_ai import Agent
+from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.models.openai import OpenAIChatModel
 
 from griptape_nodes.agents.pydantic_ai.model import build_model
 from griptape_nodes.drivers.cloud_models import ProviderID
@@ -50,6 +52,7 @@ def stalled_tls_url() -> Iterator[str]:
         (ProviderID.GRIPTAPE_CLOUD, "key", None),
         (ProviderID.OLLAMA, None, None),
         (ProviderID.LMSTUDIO, None, None),
+        (ProviderID.ANTHROPIC, "key", None),
         ("custom", "key", "https://example.invalid/v1"),
     ],
 )
@@ -79,9 +82,24 @@ def test_caller_timeout_wins() -> None:
 async def test_stalled_handshake_outlasts_the_sdk_default_connect_timeout(stalled_tls_url: str) -> None:
     """A real run keeps waiting on a stalled handshake instead of failing at 5s."""
     model = build_model("gpt-4o", provider="custom", api_key="key", base_url=stalled_tls_url, settings={})
+    assert isinstance(model, OpenAIChatModel)
     model.client.max_retries = 0
 
     # The OpenAI SDK's default gives up after 5s with "Request timed out";
     # a run still waiting on the handshake past that is what a slow proxy needs.
     with pytest.raises(TimeoutError):
         await asyncio.wait_for(Agent(model).run("hi"), timeout=_PAST_SDK_DEFAULT_CONNECT_SECONDS)
+
+
+def test_anthropic_uses_the_native_messages_api_with_the_catalog_preset() -> None:
+    """A catalog Claude id gets the catalog's `max_tokens`, not the provider's low default."""
+    model = build_model("claude-haiku-5-5", provider=ProviderID.ANTHROPIC, api_key="key")
+
+    assert isinstance(model, AnthropicModel)
+    assert (model.settings or {}).get("max_tokens") == 64000  # noqa: PLR2004
+
+
+def test_anthropic_requires_an_api_key() -> None:
+    """Without a key the Anthropic SDK would fall back to ``ANTHROPIC_API_KEY`` from the environment."""
+    with pytest.raises(ValueError, match="api_key is required"):
+        build_model("claude-haiku-5-5", provider=ProviderID.ANTHROPIC, api_key=None)

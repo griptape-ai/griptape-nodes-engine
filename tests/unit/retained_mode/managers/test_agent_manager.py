@@ -1418,6 +1418,80 @@ class TestListProviderModels:
         assert isinstance(result, ListProviderModelsResultSuccess)
 
     @pytest.mark.asyncio
+    async def test_anthropic_lists_active_models_with_the_key_and_api_version(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sent: list[httpx2.Request] = []
+        payload = {
+            "data": [
+                {
+                    "id": "claude-sonnet-5-5",
+                    "type": "model",
+                    "display_name": "Sonnet",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": "claude-haiku-5-5",
+                    "type": "model",
+                    "display_name": "Haiku",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+            ],
+            "has_more": False,
+            "first_id": "claude-sonnet-5-5",
+            "last_id": "claude-haiku-5-5",
+        }
+
+        async def fake_send(self: httpx2.AsyncClient, request: httpx2.Request, **kwargs: object) -> httpx2.Response:  # noqa: ARG001
+            sent.append(request)
+            return httpx2.Response(200, json=payload, request=request)
+
+        monkeypatch.setattr(httpx2.AsyncClient, "send", fake_send)
+
+        result = await providers_manager.on_handle_list_provider_models_request(
+            ListProviderModelsRequest(
+                provider="anthropic", base_url="https://api.anthropic.com/", api_key="sk-ant-test"
+            )
+        )
+
+        assert isinstance(result, ListProviderModelsResultSuccess)
+        assert result.models == ["claude-haiku-5-5", "claude-sonnet-5-5"]
+        (request,) = sent
+        assert request.url.path == "/v1/models"
+        assert request.url.params.get_list("lifecycle[]") == ["active"]
+        # The SDK owns the auth header's form; what discovery needs is that the key and an API version go out.
+        assert any("sk-ant-test" in value for value in request.headers.values())
+        assert "anthropic-version" in request.headers
+
+    @pytest.mark.asyncio
+    async def test_anthropic_without_a_key_fails_without_reading_the_environment(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-from-env")
+
+        result = await providers_manager.on_handle_list_provider_models_request(
+            ListProviderModelsRequest(provider="anthropic", base_url="https://api.anthropic.com")
+        )
+
+        assert isinstance(result, ListProviderModelsResultFailure)
+        assert "API key is required" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_failure_message_names_the_normalized_url(
+        self, providers_manager: AgentManager, patch_get: _GetRecorder
+    ) -> None:
+        patch_get.responses["https://example.invalid/v1/models"] = httpx2.Response(400)
+
+        result = await providers_manager.on_handle_list_provider_models_request(
+            ListProviderModelsRequest(provider="custom", base_url="https://example.invalid/v1/", api_key="key")
+        )
+
+        assert isinstance(result, ListProviderModelsResultFailure)
+        details = str(result.result_details)
+        assert "'https://example.invalid/v1'" in details
+        assert "//models" not in details
+
+    @pytest.mark.asyncio
     async def test_provider_rule_filters_out_a_denied_discovered_model(
         self, providers_manager: AgentManager, engine: Engine, patch_get: _GetRecorder
     ) -> None:
