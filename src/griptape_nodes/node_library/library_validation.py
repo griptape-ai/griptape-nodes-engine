@@ -87,24 +87,33 @@ def validate_library_declarations(library_data: LibrarySchema) -> list[LibraryPr
 def find_unresolved_deprecation_replacements(
     library_data: LibrarySchema,
     node_types_by_library: Mapping[str, set[str]],
+    deprecated_node_types_by_library: Mapping[str, set[str]] | None = None,
 ) -> list[LibraryProblem]:
-    """Report each deprecated node's replacement that no loaded library provides.
+    """Report each deprecated node's replacement that can't be used in its place.
+
+    A replacement can't be used when no loaded library provides it, when it is deprecated itself,
+    or when it is the deprecated node.
 
     Args:
         library_data: The library whose deprecated nodes are checked.
         node_types_by_library: Every loaded library's name mapped to the node types it registered.
+        deprecated_node_types_by_library: Every loaded library's name mapped to its deprecated node types.
     """
-    node_metadata = [node.metadata for node in library_data.nodes]
-    node_metadata.extend(node.metadata for node in library_data.workflow_nodes or [])
+    deprecated_by_library = deprecated_node_types_by_library or {}
+    nodes = [(node.class_name, node.metadata) for node in library_data.nodes]
+    nodes.extend((node.node_type, node.metadata) for node in library_data.workflow_nodes or [])
 
     problems: list[LibraryProblem] = []
-    for metadata in node_metadata:
+    for node_type, metadata in nodes:
         if metadata.deprecation is None:
             continue
         for replacement in metadata.deprecation.replacements:
             replacement_library = replacement.library_name(library_data.name)
             replacement_node_types = node_types_by_library.get(replacement_library)
-            if replacement_node_types is not None and replacement.node_type in replacement_node_types:
+            is_self = replacement_library == library_data.name and replacement.node_type == node_type
+            is_registered = replacement_node_types is not None and replacement.node_type in replacement_node_types
+            is_deprecated = replacement.node_type in deprecated_by_library.get(replacement_library, set())
+            if is_registered and not is_self and not is_deprecated:
                 continue
             problems.append(
                 UnresolvedDeprecationReplacementProblem(
@@ -112,6 +121,8 @@ def find_unresolved_deprecation_replacements(
                     replacement_library=replacement_library,
                     replacement_node_type=replacement.node_type,
                     replacement_library_loaded=replacement_node_types is not None,
+                    replacement_deprecated=is_registered and is_deprecated,
+                    replacement_is_self=is_self,
                 )
             )
     return problems

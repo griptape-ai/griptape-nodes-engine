@@ -288,6 +288,58 @@ class TestDeprecationReplacementAtLoad:
         assert [p.replacement_node_type for p in _replacement_problems(info)] == ["MissingNode"]
 
 
+class TestDeprecationReplacementFitness:
+    @pytest.mark.asyncio
+    async def test_replacement_that_is_deprecated_too_is_a_library_problem(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        old = _write_library(
+            tmp_path / "old_lib",
+            "Old Library",
+            "OldNode",
+            replacements=[NodeDeprecationReplacement(library="Older Library", node_type="OlderNode")],
+        )
+        older = _write_library(tmp_path / "older_lib", "Older Library", "OlderNode", replacements=[])
+
+        await _load(engine, tmp_path, [old, older])
+
+        problems = _replacement_problems(engine.library_manager.get_library_info_for_attempted_load(str(old)))
+        assert len(problems) == 1
+        assert problems[0].replacement_deprecated
+
+    @pytest.mark.asyncio
+    async def test_unusable_replacement_alone_makes_the_library_flawed_until_it_resolves(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        old = _write_library(
+            tmp_path / "old_lib",
+            "Old Library",
+            "OldNode",
+            replacements=[NodeDeprecationReplacement(library="New Library", node_type="NewNode")],
+        )
+        new = _write_library(tmp_path / "new_lib", "New Library", "NewNode")
+        await _load(engine, tmp_path, [old])
+        library_manager = engine.library_manager
+        info = library_manager.get_library_info_for_attempted_load(str(old))
+        # Leave the replacement problem as the library's only one, as when deprecated nodes alone
+        # no longer count against a library.
+        info.problems = _replacement_problems(info)  # type: ignore[assignment]
+        info.fitness = LibraryFitness.GOOD
+
+        library_manager.refresh_deprecation_replacement_problems()
+
+        assert len(_replacement_problems(info)) == 1
+        assert info.fitness == LibraryFitness.FLAWED
+
+        result = await library_manager.registration.register_library_from_file_request(
+            RegisterLibraryFromFileRequest(file_path=str(new))
+        )
+
+        assert isinstance(result, RegisterLibraryFromFileResultSuccess), result.result_details
+        assert _replacement_problems(info) == []
+        assert info.fitness == LibraryFitness.GOOD
+
+
 class TestReplacementNames:
     @pytest.mark.asyncio
     async def test_replacements_are_named_by_display_name(self, engine: Engine, tmp_path: Path) -> None:

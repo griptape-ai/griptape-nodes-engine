@@ -367,6 +367,33 @@ class TestDeprecationReplacements:
         problems = find_unresolved_deprecation_replacements(schema, {"Test Library": {"OldNode"}})
         assert [problem.replacement_library for problem in problems] == ["Test Library"]  # type: ignore[attr-defined]
 
+    def test_replacement_that_is_deprecated_too_is_reported(self) -> None:
+        schema = _make_schema(nodes=[_deprecated_node("Old Node", library="Other Library", node_type="OlderNode")])
+
+        problems = find_unresolved_deprecation_replacements(
+            schema, {"Other Library": {"OlderNode"}}, {"Other Library": {"OlderNode"}}
+        )
+
+        assert len(problems) == 1
+        problem = problems[0]
+        assert isinstance(problem, UnresolvedDeprecationReplacementProblem)
+        assert problem.replacement_deprecated
+        assert not problem.replacement_is_self
+        message = UnresolvedDeprecationReplacementProblem.collate_problems_for_display([problem])
+        assert "'OlderNode' is deprecated too" in message
+
+    def test_node_naming_itself_as_its_replacement_is_reported(self) -> None:
+        schema = _make_schema(nodes=[_deprecated_node("Old Node", library=None, node_type="OldNode")])
+
+        problems = find_unresolved_deprecation_replacements(schema, {"Test Library": {"OldNode"}})
+
+        assert len(problems) == 1
+        problem = problems[0]
+        assert isinstance(problem, UnresolvedDeprecationReplacementProblem)
+        assert problem.replacement_is_self
+        message = UnresolvedDeprecationReplacementProblem.collate_problems_for_display([problem])
+        assert message == "Deprecated node 'Old Node' names itself as its replacement."
+
     def test_missing_node_type_in_a_loaded_library_is_reported(self) -> None:
         schema = _make_schema(nodes=[_deprecated_node("Old Node", library="Other Library", node_type="Gone")])
 
