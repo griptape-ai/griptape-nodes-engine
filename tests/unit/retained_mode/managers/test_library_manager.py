@@ -4893,8 +4893,11 @@ class TestLibraryManagerDuplicateEntryHygiene:
         mylib_paths = [path for path, info in entries.items() if info.library_name == "MyLib"]
         assert mylib_paths == [str(Path(new_path))]
 
-    def test_reload_stops_the_library_worker_before_unloading(self, engine: Engine) -> None:
-        """Registering again leaves a running worker in place, on the library's old code."""
+    def test_reload_stops_the_library_worker_once_it_has_unloaded(self, engine: Engine) -> None:
+        """Registering again leaves a running worker in place, on the library's old code.
+
+        Stopped after the unload, so an unload that fails leaves the library with the worker it had.
+        """
         library_manager = engine.library_manager
         library_path = "/libs/copy/griptape_nodes_library.json"
         entries = {library_path: self._lib_info(library_manager, library_path, "MyLib")}
@@ -4931,7 +4934,7 @@ class TestLibraryManagerDuplicateEntryHygiene:
                 )
             )
 
-        assert calls == ["stop MyLib to reload", "unload MyLib"]
+        assert calls == ["unload MyLib", "stop MyLib to reload"]
 
     def test_resolver_prefers_loaded_copy_over_failed_duplicate(self, engine: Engine) -> None:
         """The resolver must return the LOADED copy, not a dead duplicate.

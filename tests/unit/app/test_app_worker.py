@@ -1950,6 +1950,22 @@ class TestStartingAWorkerOnAnotherEngine:
         assert worker_manager._starts_asked_of_hosts == {}
 
     @pytest.mark.asyncio
+    async def test_stopping_a_library_tells_the_engine_running_its_worker_to_stop_it(
+        self, worker_manager: WorkerManager
+    ) -> None:
+        """Otherwise that engine keeps running it after the library moved elsewhere."""
+        links = _host_engine(worker_manager)
+        worker_manager._workers["remote-worker"] = WorkerRegistration(worker_key=_LIBRARY, host_engine_id=_HOST_ENGINE)
+
+        await worker_manager.stop_worker_for_library(_LIBRARY, action="reload")
+        await asyncio.gather(*worker_manager._stop_requests)
+
+        assert links.sent_of(worker_events.StopWorkerForEngineRequest) == [
+            worker_events.StopWorkerForEngineRequest(worker_engine_id="remote-worker")
+        ]
+        assert worker_manager.get_worker_for_key(_LIBRARY) is None
+
+    @pytest.mark.asyncio
     async def test_a_start_that_fails_unexpectedly_is_forgotten_and_that_worker_stopped(
         self, worker_manager: WorkerManager
     ) -> None:

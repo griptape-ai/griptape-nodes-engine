@@ -326,7 +326,7 @@ class WorkerManager(EngineScoped):
         # Artists' sessions on other engines registered here, by session id.
         self._sessions: dict[str, _SessionRegistration] = {}
 
-        # Requests telling an engine to stop a worker whose start was withdrawn, held so they are
+        # Requests telling an engine to stop a worker this engine no longer uses, held so they are
         # not garbage-collected while they wait for the answer.
         self._stop_requests: set[asyncio.Task] = set()
 
@@ -854,6 +854,11 @@ class WorkerManager(EngineScoped):
         claim = self._spawns_in_flight.get(library_name)
         if claim is not None:
             await claim.wait()
+        # Stopping only forgets a worker another engine runs, which would keep it running there for the
+        # rest of the session, holding one of that engine's workers, after the library moved elsewhere.
+        for wid, registration in self._own_workers().items():
+            if registration.worker_key == library_name and registration.host_engine_id is not None:
+                self._schedule_ask_host_to_stop_remote_worker(wid, registration.host_engine_id)
         await self._stop_workers(library_names={library_name}, action=action)
         self.note_worker_unavailable(library_name, f"its worker process was stopped to {action} the library.")
 
@@ -1449,7 +1454,7 @@ class WorkerManager(EngineScoped):
             result = await self.engine.request(host_engine_id, request, timeout_s=ENGINE_REQUEST_TIMEOUT_S)
         except EngineNotFoundError as e:
             logger.warning(
-                "Could not tell %s to stop worker %s, whose start was withdrawn: %s",
+                "Could not tell %s to stop worker %s, which this engine no longer uses: %s",
                 host_engine_id,
                 worker_engine_id,
                 e,
@@ -1457,7 +1462,7 @@ class WorkerManager(EngineScoped):
             return
         if not isinstance(result, worker_events.StopWorkerForEngineResultSuccess):
             logger.warning(
-                "%s did not stop worker %s, whose start was withdrawn: %s",
+                "%s did not stop worker %s, which this engine no longer uses: %s",
                 host_engine_id,
                 worker_engine_id,
                 result.result_details,

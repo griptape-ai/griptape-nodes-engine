@@ -279,8 +279,8 @@ class LibraryRegistrar(EngineScoped):
         # Release anything this library was holding in THIS process, so it cannot come back holding
         # objects its previous code built.
         #
-        # This process only. Reloading every library restarts the workers, which takes their copies with
-        # them, but updating or switching the ref of a single library does not.
+        # This process only. Every way of reloading a library also restarts its worker, which takes the
+        # worker's copies with it.
         dropped = self.engine.resource_manager.drop_objects_for_group(request.library_name)
         if dropped:
             logger.debug(
