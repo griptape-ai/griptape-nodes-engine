@@ -74,7 +74,7 @@ The ID stays the same when the engine restarts.
 gtn
 ```
 
-Start the remote engine before Desktop, and leave it running whenever your workstation runs the library's nodes. Your workstation asks the remote engine to start the library's worker when Desktop opens a session. If the remote engine isn't running then, the library's nodes fail until you reload the library or restart Desktop.
+Start the remote engine before Desktop, and leave it running whenever your workstation runs the library's nodes. Your workstation asks the remote engine to start the library's worker when Desktop opens a session. If the remote engine isn't running then, the library's nodes fail until you click **Refresh Libraries** in the editor or restart Desktop.
 
 ## On the workstation
 
@@ -110,16 +110,18 @@ Put the setting in your workstation's own config file. Desktop keeps its engine'
 - Windows: `%APPDATA%\Griptape Nodes\xdg_config_home\griptape_nodes\griptape_nodes_config.json`
 - Linux: `~/.config/Griptape Nodes/xdg_config_home/griptape_nodes/griptape_nodes_config.json`
 
-To share it through a project instead, put it in the `griptape_nodes_config.json` next to the project's `griptape-nodes-project.yml`. Both engines read that file while the project is open, and the remote computer sees its own ID there and runs the library itself. Without an open project, neither engine reads a config file in the workspace. Keep transport settings out of a shared file, as in step 4.
+To share it through a project instead, put it in the `griptape_nodes_config.json` next to the project's `griptape-nodes-project.yml`. Both engines read that file while the project is open, and the remote computer sees its own ID there and runs the library itself. Without an open project, neither engine reads a config file in the workspace. If you open the project while Desktop is already running, click **Refresh Libraries** afterwards so the library moves to the remote engine. Keep transport settings out of a shared file, as in step 4.
 
-### 10. Reload the library and check it works
+### 10. Refresh the libraries and check it works
 
-Reload the library, or restart Desktop. Your workstation's engine log then shows a line like:
+Click **Refresh Libraries** in the editor, or restart Desktop. Reloading only the one library doesn't move a worker that is already running. Your workstation's engine log then shows a line like:
 
 ```text
 Asking 3f2c8e1a-5b7d-4c9e-a0f1-2b3c4d5e6f70 to start worker ... for library 'Griptape Modular Diffusion Nodes Library'.
 ```
 
 Run a workflow that uses the library. Its nodes run on the remote computer, and the results, progress and previews show up in your editor. The first node waits while the remote computer loads the library, which can take a while for a library as large as Diffusers.
+
+If the log has no `Asking` line and instead shows lines starting with `[worker Griptape Modular Diffusion Nodes Library]`, the library is running on your workstation because your engine didn't apply the setting. Check that the library name is spelled exactly as in the Libraries list, that the setting is in the config file Desktop reads (see step 9), and, if it is in a project's file, that the project is open. Then click **Refresh Libraries**.
 
 If a node fails, look up its message in [Troubleshooting](run_nodes_on_another_computer.md#troubleshooting).

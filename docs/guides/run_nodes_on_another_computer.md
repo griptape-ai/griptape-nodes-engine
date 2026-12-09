@@ -104,7 +104,7 @@ When your engine loads the library, it asks the remote computer to start the lib
 
 Then run your workflow as you normally would. The library's nodes run on the remote computer, and their results come back to your editor.
 
-A change to `distributed_execution.library_engines` takes effect the next time that library's worker starts, for example after you reload the library.
+A change to `distributed_execution.library_engines` takes effect the next time that library's worker starts: after **Refresh Libraries** in the editor, or an engine restart. Reloading only that library keeps its running worker where it is.
 
 ## Sharing one remote computer between people
 
