@@ -1860,7 +1860,8 @@ class RetainedMode:
         """Changes the ordered selection of the open workflow and returns it.
 
         Args:
-            *names: Node names or glob patterns such as "node*".
+            *names: Node names, or wildcards where `*` matches any run of characters and `?` any one
+                character, such as "node*". Brackets are not special.
             type: Select every node of this class name, such as "Agent".
             library: Select every node from this library, or with `type`, only that class from it.
             add: Add to the current selection.

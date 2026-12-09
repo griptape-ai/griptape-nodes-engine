@@ -104,7 +104,8 @@ class SetSelectionRequest(RequestPayload):
     Use when: Selecting nodes from the editor or a script, targeting later operations at the selection.
 
     Args:
-        names: Object names or glob patterns such as "node*"
+        names: Node names, or wildcard patterns where * matches any run of characters and ? any one character,
+            such as "node*". Brackets are not special: "Image [2]" means exactly that name
         type_name: Select every node of this class name, such as "Agent". The bare class name, so subclasses
             do not match and the same name in two libraries matches both unless library_name narrows it
         library_name: Select every node from this library. With type_name, only that class from this library
@@ -114,8 +115,8 @@ class SetSelectionRequest(RequestPayload):
             canvas selection sets this False to avoid an echo. False silences every follower, which is
             fine while the editor is the only one
 
-    A name with no glob characters that matches no node, or a type_name and library_name that match none, fails the whole
-    request and changes nothing. A glob that matches nothing is not an error.
+    A name with no * or ? that matches no node, or a type_name and library_name that match none, fails the whole
+    request and changes nothing. A wildcard that matches nothing is not an error.
 
     Results: SetSelectionResultSuccess (with the new selection) | SetSelectionResultFailure
     """

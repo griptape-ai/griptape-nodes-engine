@@ -104,6 +104,21 @@ class TestSelectAndLs:
             RetainedMode.select(type="_SelectNode", library="other-library")
         assert RetainedMode.ls(selected=True) == ["n1"]
 
+    def test_brackets_are_literal_so_a_missing_bracketed_name_does_not_select_a_lookalike(
+        self,
+        engine: Engine,
+        nodes: list[str],  # noqa: ARG002
+    ) -> None:
+        for name in ("Image [2]", "Image 2"):
+            engine.handle_request(
+                CreateNodeRequest(node_type="_SelectNode", specific_library_name=_LIBRARY_NAME, node_name=name)
+            )
+        assert RetainedMode.select("Image [2]") == ["Image [2]"]
+        assert RetainedMode.select("Image ?") == ["Image 2"]
+        assert RetainedMode.select("Image [2]*") == ["Image [2]"]
+        with pytest.raises(ValueError, match="no node with that name"):
+            RetainedMode.select("n[1]")
+
     def test_a_glob_that_matches_nothing_is_not_an_error(self, nodes: list[str]) -> None:  # noqa: ARG002
         RetainedMode.select("n1")
         assert RetainedMode.select("zzz*") == []

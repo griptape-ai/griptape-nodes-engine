@@ -1,6 +1,5 @@
-import glob
 import logging
-from fnmatch import fnmatchcase
+import re
 from re import Pattern
 from typing import Any
 
@@ -183,12 +182,13 @@ class ObjectManager(EngineScoped):
         """Change the open workflow's selection and return it.
 
         A pattern that is the name of a node selects that node, whatever characters the name has.
-        Any other pattern is a case-sensitive glob like "node*". With no patterns, `type_name` alone
+        Any other pattern is a case-sensitive wildcard where `*` matches any run of characters and `?` any
+        one character, like "node*". Nothing else is special, so brackets match themselves. With no patterns, `type_name` alone
         selects every node of that class name, `library_name` alone every node from that library, and both
         the nodes of that class name from that library. With neither, the selection is replaced by nothing.
 
         Raises:
-            ValueError: A pattern with no glob characters matches no node, or `type_name` and `library_name` match none.
+            ValueError: A pattern with no `*` or `?` matches no node, or `type_name` and `library_name` match none.
         """
         if mode == SelectionMode.CLEAR:
             objects.replace_selection([])
@@ -201,10 +201,11 @@ class ObjectManager(EngineScoped):
             if pattern in all_objects:
                 names.append(pattern)
                 continue
-            if not glob.has_magic(pattern):
+            if "*" not in pattern and "?" not in pattern:
                 msg = f"Attempted to select '{pattern}'. Failed because no node with that name exists."
                 raise ValueError(msg)
-            names.extend(n for n in all_objects if fnmatchcase(n, pattern))
+            wildcard = self._wildcard_regex(pattern)
+            names.extend(n for n in all_objects if wildcard.fullmatch(n))
         if type_name is not None or library_name is not None:
             matching = [
                 n
@@ -227,6 +228,19 @@ class ObjectManager(EngineScoped):
             case _:
                 objects.replace_selection(names)
         return objects.selection
+
+    @staticmethod
+    def _wildcard_regex(pattern: str) -> re.Pattern[str]:
+        """A regex for a wildcard pattern where only `*` and `?` are special, unlike fnmatch, which reads `[...]` as a set."""
+        parts = []
+        for char in pattern:
+            if char == "*":
+                parts.append(".*")
+            elif char == "?":
+                parts.append(".")
+            else:
+                parts.append(re.escape(char))
+        return re.compile("".join(parts), re.DOTALL)
 
     @staticmethod
     def _no_node_for_type_and_library_message(type_name: str | None, library_name: str | None) -> str:
