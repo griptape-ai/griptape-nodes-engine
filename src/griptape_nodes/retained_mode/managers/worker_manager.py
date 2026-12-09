@@ -1440,7 +1440,7 @@ class WorkerManager(EngineScoped):
         return result
 
     def _schedule_ask_host_to_stop_remote_worker(self, worker_engine_id: str, host_engine_id: str) -> None:
-        """Forget a start withdrawn while `host_engine_id` was answering it, and tell that engine to stop that worker."""
+        """Tell `host_engine_id` to stop a worker this engine no longer uses, forgetting its start if one is pending."""
         self._starts_asked_of_hosts.pop(worker_engine_id, None)
         task = create_task_bound_to_no_workflow(
             asyncio.get_running_loop(), self._ask_host_to_stop_remote_worker(worker_engine_id, host_engine_id)
