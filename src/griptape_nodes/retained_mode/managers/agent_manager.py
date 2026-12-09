@@ -597,9 +597,11 @@ class ChatModelDeniedError(Exception):
     """An agent run refused because policy denies its provider and model."""
 
 
-class _InheritedServers(NamedTuple):
-    """The server names a resolve inherits from the thread's most recent run."""
+class _PausedRunConfig(NamedTuple):
+    """How the run a resolve continues was configured: its provider, model, and MCP servers."""
 
+    provider_name: str | None
+    model_name: str | None
     mcp_servers: list[str]
     library_mcp_servers: list[str]
 
@@ -729,6 +731,12 @@ class AgentManager(EngineScoped):
                 return p
         default_model = DEFAULT_CHAT_MODEL
         return ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=default_model)
+
+    def _provider_exists(self, name: str) -> bool:
+        """Whether `_get_provider` returns the provider named `name` rather than falling back. Griptape Cloud always exists."""
+        if name == _PROTECTED_PROVIDER_NAME:
+            return True
+        return any(provider.name == name for provider in self._providers)
 
     def _update_provider_denial_message(self, existing: ProviderConfig, pd: UpdateProviderPayload) -> str | None:
         """The `OfferModel` refusal for an update's resulting type+model pair, or `None` when it's permitted.
@@ -955,7 +963,8 @@ class AgentManager(EngineScoped):
     ) -> ResultPayload:
         # Read from the saved conversation rather than anything held in memory, so
         # an approval card still works after the engine restarts.
-        waiting = pending_tool_calls(self._thread_storage.load_history(thread_id))
+        history = self._thread_storage.load_history(thread_id)
+        waiting = pending_tool_calls(history)
         if not waiting:
             details = f"Attempted to answer the approval request in conversation {thread_id}. Failed because the agent is not waiting for approval there."
             return RunAgentResultFailure(error={"message": details}, result_details=details)
@@ -970,24 +979,28 @@ class AgentManager(EngineScoped):
         if plan.granted != granted_before:
             self._thread_storage.update_thread_metadata(thread_id, tool_grants=sorted(plan.granted))
 
-        # A resolve that names no servers inherits the paused run's: the calls being approved
-        # were proposed by that run's toolsets, and continuing without them makes the approved
-        # call itself fail as an unknown tool. The editor re-states its selection on every
-        # resolve, so this only changes clients that sent none.
-        mcp_server_names = request.additional_mcp_servers
-        library_mcp_server_names = request.library_mcp_servers
-        if not mcp_server_names and not library_mcp_server_names:
-            inherited = self._last_run_server_names(thread_id)
-            mcp_server_names = inherited.mcp_servers
-            library_mcp_server_names = inherited.library_mcp_servers
+        # The turn continues as the paused run was configured, whatever the request names: the calls
+        # being approved were proposed by that run's model through that run's toolsets, and without
+        # them an approved call fails as an unknown tool.
+        # The paused run's record is the one for the message that holds the calls being answered.
+        config = self._paused_run_config(thread_id, paused_message_index=len(history) - 1)
+        if config is None:
+            # No record of the paused run: its runs file is missing or unreadable, or the write that
+            # records it failed. The request's fields are the only other account of the run.
+            config = _PausedRunConfig(
+                provider_name=request.provider_name,
+                model_name=request.model_name,
+                mcp_servers=request.additional_mcp_servers,
+                library_mcp_servers=request.library_mcp_servers,
+            )
 
         result = await self._run_turn(
             thread_id=thread_id,
             active=active,
-            provider_name=request.provider_name,
-            model_name=request.model_name,
-            mcp_server_names=mcp_server_names,
-            library_mcp_server_names=library_mcp_server_names,
+            provider_name=config.provider_name,
+            model_name=config.model_name,
+            mcp_server_names=config.mcp_servers,
+            library_mcp_server_names=config.library_mcp_servers,
             prompt=None,
             persist_prompt=None,
             approval=ToolApprovalDeps(granted=plan.granted),
@@ -996,21 +1009,38 @@ class AgentManager(EngineScoped):
         )
         return self._finish_turn(
             result,
-            provider_name=request.provider_name,
-            model_name=request.model_name,
-            mcp_server_names=mcp_server_names,
-            library_mcp_server_names=library_mcp_server_names,
+            provider_name=config.provider_name,
+            model_name=config.model_name,
+            mcp_server_names=config.mcp_servers,
+            library_mcp_server_names=config.library_mcp_servers,
         )
 
-    def _last_run_server_names(self, thread_id: str) -> _InheritedServers:
-        """The MCP server names the thread's most recent run attached, for a resolve to inherit."""
+    def _paused_run_config(self, thread_id: str, *, paused_message_index: int) -> _PausedRunConfig | None:
+        """How the run that paused at `paused_message_index` was configured; None when the thread has no record of it."""
         runs = self._thread_storage.get_thread_metadata(thread_id).runs or []
-        if not runs:
-            return _InheritedServers(mcp_servers=[], library_mcp_servers=[])
-        last = runs[-1]
-        return _InheritedServers(
-            mcp_servers=list(last.mcp_servers or []),
-            library_mcp_servers=list(last.library_mcp_servers or []),
+        paused = None
+        for run in runs:
+            if run.message_index == paused_message_index:
+                paused = run
+        if paused is None:
+            return None
+        provider_name: str | None = paused.provider_name
+        model_name = paused.model
+        if not self._provider_exists(paused.provider_name):
+            # The provider was removed since. The turn continues on the active provider and its
+            # default model: the removed provider's model means nothing to another provider.
+            logger.info(
+                "Continuing conversation %s on the active provider: its provider '%s' no longer exists.",
+                thread_id,
+                paused.provider_name,
+            )
+            provider_name = None
+            model_name = None
+        return _PausedRunConfig(
+            provider_name=provider_name,
+            model_name=model_name,
+            mcp_servers=list(paused.mcp_servers or []),
+            library_mcp_servers=list(paused.library_mcp_servers or []),
         )
 
     async def _run_turn(  # noqa: PLR0913
