@@ -87,6 +87,7 @@ from griptape_nodes.retained_mode.events.agent_events import (
     UpdateAgentProviderResultSuccess,
     UpdateProviderPayload,
 )
+from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
 from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultDetails
 from griptape_nodes.retained_mode.events.budget_events import (
     GetAttributionContextResultFailure,
@@ -2347,3 +2348,37 @@ class TestGetThreadMetadataHandler:
         result = manager.on_handle_get_thread_metadata_request(GetThreadMetadataRequest(thread_id="t1"))
         assert isinstance(result, GetThreadMetadataResultSuccess)
         assert result.thread is thread
+
+
+class TestMCPServerStart:
+    @staticmethod
+    def _bound(monkeypatch: pytest.MonkeyPatch) -> list[object]:
+        """Record every socket bind for the MCP server instead of opening a port."""
+        bound: list[object] = []
+
+        def bind(host: str, port: int) -> MagicMock:
+            bound.append((host, port))
+            sock = MagicMock()
+            sock.getsockname.return_value = (host, 9123)
+            return sock
+
+        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.bind_free_socket", bind)
+        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.threading.Thread", MagicMock())
+        return bound
+
+    def test_the_orchestrator_starts_the_server(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bound = self._bound(monkeypatch)
+        manager = AgentManager.__new__(AgentManager)
+
+        manager.on_app_initialization_complete(AppInitializationComplete())
+
+        assert len(bound) == 1
+        assert manager._mcp_server_port == 9123  # noqa: PLR2004
+
+    def test_a_worker_starts_no_server(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bound = self._bound(monkeypatch)
+        manager = AgentManager.__new__(AgentManager)
+
+        manager.on_app_initialization_complete(AppInitializationComplete(is_worker=True))
+
+        assert bound == []
