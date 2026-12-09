@@ -1836,7 +1836,7 @@ class RetainedMode:
             # List objects with a specific filter
             filtered_objects = cmd.ls(type="node")
 
-            # List the selected objects, in selection order
+            # List the selected objects, in selection order. Raises ValueError if no workflow is open
             selected = cmd.ls(selected=True)
         """
         rsl = GriptapeNodes.ObjectManager()
@@ -1845,7 +1845,7 @@ class RetainedMode:
         if selected:
             result = GriptapeNodes().handle_request(GetSelectionRequest())
             if not isinstance(result, GetSelectionResultSuccess):
-                return []
+                raise ValueError(result.result_details)  # a failed request, not a wrong argument type
             return [name for name in result.selection if name in as_dict]
         return list(as_dict.keys())
 

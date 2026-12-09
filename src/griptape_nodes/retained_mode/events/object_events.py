@@ -111,6 +111,8 @@ class SetSelectionRequest(RequestPayload):
         notify_clients: Send SelectionChangedEvent so open editors follow. An editor reporting its own
             canvas selection sets this False to avoid an echo
 
+    A name with no glob characters that matches no node fails the whole request and changes nothing.
+
     Results: SetSelectionResultSuccess (with the new selection) | SetSelectionResultFailure
     """
 
