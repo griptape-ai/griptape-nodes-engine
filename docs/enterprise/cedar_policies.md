@@ -46,17 +46,18 @@ The builder produces these Cedar patterns:
 
 Each action below identifies an operation that the engine gates. The result of a denial depends on the checkpoint.
 
-| Action                               | Fires when                                                                                 | Resource     | A denial looks like                                                                                             |
-| ------------------------------------ | ------------------------------------------------------------------------------------------ | ------------ | --------------------------------------------------------------------------------------------------------------- |
-| `Action::"LoadLibrary"`              | A library loads past its metadata stage.                                                   | `Library`    | The library is marked unusable, with the reason on its error icon.                                              |
-| `Action::"InstantiateNode"`          | A node is created.                                                                         | `NodeType`   | An Error Proxy node in place of the real one. Denied node types are also listed on the library ahead of time.   |
-| `Action::"LoadProject"`              | A project template is read.                                                                | `Project`    | The project fails to load.                                                                                      |
-| `Action::"ActivateProject"`          | A project becomes the current one.                                                         | `Project`    | The switch fails and the current project stays put.                                                             |
-| `Action::"OfferModel"`               | A model picker is built.                                                                   | `Model`      | The model is filtered out of the picker.                                                                        |
-| `Action::"InvokeModel"`              | A node calls a model.                                                                      | `Model`      | The invocation fails.                                                                                           |
-| `Action::"ReadVideoCodec"`           | Video is about to be read, and when a picker is built.                                     | `VideoCodec` | The read is refused, or the codec is filtered out.                                                              |
-| `Action::"WriteVideoCodec"`          | Video is about to be written, and when a picker is built.                                  | `VideoCodec` | The write is refused, or the codec is filtered out.                                                             |
-| `Action::"RecordArtifactProvenance"` | A node is about to save a file that gets a provenance record, once for each capture level. | `Artifact`   | The file's provenance record holds less, or isn't written. The file still saves. See [Provenance](#provenance). |
+| Action                               | Fires when                                                                                  | Resource     | A denial looks like                                                                                             |
+| ------------------------------------ | ------------------------------------------------------------------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------- |
+| `Action::"LoadLibrary"`              | A library loads past its metadata stage.                                                    | `Library`    | The library is marked unusable, with the reason on its error icon.                                              |
+| `Action::"InstantiateNode"`          | A node is created.                                                                          | `NodeType`   | An Error Proxy node in place of the real one. Denied node types are also listed on the library ahead of time.   |
+| `Action::"LoadProject"`              | A project template is read.                                                                 | `Project`    | The project fails to load.                                                                                      |
+| `Action::"ActivateProject"`          | A project becomes the current one.                                                          | `Project`    | The switch fails and the current project stays put.                                                             |
+| `Action::"OfferModel"`               | A model picker is built.                                                                    | `Model`      | The model is filtered out of the picker.                                                                        |
+| `Action::"InvokeModel"`              | A node calls a model.                                                                       | `Model`      | The invocation fails.                                                                                           |
+| `Action::"ReadVideoCodec"`           | Video is about to be read, and when a picker is built.                                      | `VideoCodec` | The read is refused, or the codec is filtered out.                                                              |
+| `Action::"WriteVideoCodec"`          | Video is about to be written, and when a picker is built.                                   | `VideoCodec` | The write is refused, or the codec is filtered out.                                                             |
+| `Action::"RecordArtifactProvenance"` | A node is about to save a file that gets a provenance record, once for each capture level.  | `Artifact`   | The file's provenance record holds less, or isn't written. The file still saves. See [Provenance](#provenance). |
+| `Action::"InvokeMCPTool"`            | An MCP client calls a tool on Griptape Nodes' MCP server, once for each request in a batch. | `MCPTool`    | The call fails with the policy's reason. In a batch, only that request fails.                                   |
 
 ## Resource attributes
 
@@ -116,6 +117,22 @@ The file a node is about to save, checked before any bytes are written.
 
 `artifact_type` is the kind of file: `image`, `video` or `audio`.
 
+### `MCPTool`
+
+A tool on Griptape Nodes' MCP server, checked for every caller: the editor's chat agent and
+external clients such as Claude Code or Cursor alike.
+
+| Attribute     | Type   | Present when                                                                                             |
+| ------------- | ------ | -------------------------------------------------------------------------------------------------------- |
+| `id`          | string | Always. `<server id>/<tool name>`, e.g. `engine/CreateNodeRequest` or `library:acme_render/StartRender`. |
+| `name`        | string | Always. The tool's name as MCP clients call it.                                                          |
+| `server_id`   | string | Always. The id of the server the tool is on. See [`MCPServer`](#mcpserver).                              |
+| `server_kind` | string | Always. `engine` for Griptape Nodes' own tools, `library` for a library's.                               |
+| `read_only`   | bool   | The engine or the library declares whether the tool changes anything.                                    |
+
+`read_only` is the tool author's declaration, not a check the engine makes. A tool without it is
+unknown, so rules about read-only tools must guard it with `has`.
+
 ## Entity hierarchy
 
 ### `ModelProvider`
@@ -130,6 +147,22 @@ unless { resource in ModelProvider::"anthropic" };
 ```
 
 Provider ids are the provider keys in a library's [`model_catalog`](../development/custom_nodes/authoring_libraries.md#model_catalog), such as `anthropic` or `ollama`.
+
+### `MCPServer`
+
+Each `MCPTool` sits under the server it is on, so `in` can cover all of a server's tools.
+
+| Server id        | Its tools                                                                                                                                      |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `engine`         | Griptape Nodes' own tools: building and running workflows.                                                                                     |
+| `library:<slug>` | A loaded library's tools. The slug is the library's name in lowercase with underscores for spaces and punctuation, e.g. `library:acme_render`. |
+
+The prefix says where a server comes from, so a rule written for one kind of server never matches
+another kind with the same name.
+
+```cedar
+forbid(principal, action == Action::"InvokeMCPTool", resource in MCPServer::"library:acme_render");
+```
 
 ## Context facts
 
@@ -350,6 +383,31 @@ forbid(principal, action == Action::"WriteVideoCodec", resource)
 when { resource has id && resource.id == "prores" };
 ```
 
+### Allow only read-only tools from one library
+
+Agents can inspect a library's state but not change it. The library's own declarations decide which
+tools count as read-only.
+
+```cedar
+@id("mcp/acme-render-read-only")
+@capability("mcp-tools")
+@advice("Agents may only read from Acme Render on this license.")
+permit(principal, action == Action::"InvokeMCPTool", resource in MCPServer::"library:acme_render")
+when { resource has read_only && resource.read_only };
+```
+
+### Block one MCP tool everywhere
+
+```cedar
+permit(principal, action, resource);
+
+@id("mcp/no-python")
+@capability("mcp-tools")
+@advice("Running Python through an agent is not permitted on this license.")
+forbid(principal, action == Action::"InvokeMCPTool", resource)
+when { resource.name == "make_python_call" };
+```
+
 ### Scope a rule to one project
 
 Cedar combines multiple `when` clauses with AND, so you can keep the project scope separate from the resource condition:
@@ -464,6 +522,7 @@ permit(principal, action in [
   Action::"OfferModel",
   Action::"InvokeModel",
   Action::"ReadVideoCodec",
-  Action::"WriteVideoCodec"
+  Action::"WriteVideoCodec",
+  Action::"InvokeMCPTool"
 ], resource);
 ```

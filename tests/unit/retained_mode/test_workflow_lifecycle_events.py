@@ -60,10 +60,11 @@ from griptape_nodes.retained_mode.events.workflow_events import (
 )
 from griptape_nodes.retained_mode.managers.context_manager import ContextManager
 from griptape_nodes.retained_mode.managers.event_manager import ResultContext
+from griptape_nodes.retained_mode.managers.mcp_tool_policy import ENGINE_MCP_SERVER
 from griptape_nodes.retained_mode.managers.workflow.running import WorkflowExecutionResult, WorkflowRunner
 from griptape_nodes.retained_mode.runtime.binding import NO_WORKFLOW, bound_workflow
 from griptape_nodes.retained_mode.runtime.open_workflow_set import OpenWorkflowError
-from griptape_nodes.servers.mcp import ToolCallSender, _handle_request_on_engine_loop
+from griptape_nodes.servers.mcp import ENGINE_TOOLS, ServedTool, ToolCallSender, _handle_request_on_engine_loop
 from tests.workflow_context import the_open_workflow
 
 if TYPE_CHECKING:
@@ -423,6 +424,7 @@ class TestClosing:
             _handle_request_on_engine_loop(
                 CloseWorkflowRequest(workflow_id=workflow.workflow_id),
                 ToolCallSender(header_workflow_id=workflow.workflow_id),
+                tool=ServedTool(tool=ENGINE_TOOLS["CloseWorkflowRequest"], server=ENGINE_MCP_SERVER),
             )
         )
 

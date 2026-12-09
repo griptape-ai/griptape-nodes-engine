@@ -119,6 +119,13 @@ from griptape_nodes.retained_mode.events.workflow_events import (
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.event_manager import ResultContext
+from griptape_nodes.retained_mode.managers.mcp_tool_policy import (
+    ENGINE_MCP_SERVER,
+    MCPServerIdentity,
+    invoke_mcp_tool_checkpoint,
+    library_mcp_server,
+    mcp_tool_id,
+)
 from griptape_nodes.retained_mode.managers.secrets_manager import SecretsManager
 
 SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
@@ -216,6 +223,14 @@ class LibraryMCPTools:
     # The library's name in the address it is served at, /mcp/libraries/<slug>/.
     slug: str
     tools: list[MCPTool]
+
+
+@dataclass(frozen=True)
+class ServedTool:
+    """A tool an endpoint serves, with the server license policy sees it under."""
+
+    tool: MCPTool
+    server: MCPServerIdentity
 
 
 @dataclass(frozen=True)
@@ -468,8 +483,13 @@ def _trim_batch_results(raw_results: list[Any]) -> list[dict[str, Any]]:
     return trimmed
 
 
-async def _handle_request_on_engine_loop(request_payload: RequestPayload, sender: ToolCallSender) -> dict[str, Any]:
+async def _handle_request_on_engine_loop(
+    request_payload: RequestPayload, sender: ToolCallSender, *, tool: ServedTool
+) -> dict[str, Any]:
     """Handle a request on the engine loop and serialize the result to the wire shape.
+
+    The license policy is asked first whether `tool`, the tool the request was called as, may run;
+    a denied request raises PermissionError and is never handled.
 
     Must be scheduled onto the engine's event loop (see _dispatch_to_engine). The request goes
     through the same in-memory entry point the engine's own inbound path uses: it dispatches to the
@@ -479,6 +499,7 @@ async def _handle_request_on_engine_loop(request_payload: RequestPayload, sender
     producing the same dict shape the WebSocket transport delivered, which _trim_response already
     knows how to collapse.
     """
+    _raise_if_policy_denies(tool)
     result_context = ResultContext(open_workflow_id=_workflow_id_for_sender(sender))
     result_payload = await GriptapeNodes.get_instance().ahandle_request(request_payload, result_context=result_context)
     _remember_session_workflow(sender, result_payload)
@@ -490,6 +511,17 @@ async def _handle_request_on_engine_loop(request_payload: RequestPayload, sender
     else:
         result_event = EventResultFailure(request=request_payload, result=result_payload)
     return json.loads(converters.client.dumps_result(result_event).text)
+
+
+def _raise_if_policy_denies(served: ServedTool) -> None:
+    """Raise PermissionError when the license policy does not permit calling `served`."""
+    tool_name = served.tool.request_type.__name__
+    checkpoint = invoke_mcp_tool_checkpoint(served.server, tool_name, read_only=served.tool.read_only)
+    denial = GriptapeNodes.EventManager().evaluate_authorization_checkpoint(checkpoint)
+    if denial is None:
+        return
+    msg = f"Attempted to run the MCP tool '{mcp_tool_id(served.server, tool_name)}'. Failed because {denial.reason()}"
+    raise PermissionError(msg)
 
 
 def _workflow_id_for_sender(sender: ToolCallSender) -> str | None:
@@ -543,7 +575,7 @@ def _forget_session_workflow_the_session_closed(
 
 
 async def _dispatch_to_engine(
-    request_payload: RequestPayload, sender: ToolCallSender, timeout_ms: int | None = None
+    request_payload: RequestPayload, sender: ToolCallSender, timeout_ms: int | None = None, *, tool: ServedTool
 ) -> dict[str, Any]:
     """Dispatch a request from the MCP server's loop onto the engine loop and await the result.
 
@@ -571,7 +603,9 @@ async def _dispatch_to_engine(
         )
         raise RuntimeError(msg)
     response_future = asyncio.wrap_future(
-        asyncio.run_coroutine_threadsafe(_handle_request_on_engine_loop(request_payload, sender), engine_loop)
+        asyncio.run_coroutine_threadsafe(
+            _handle_request_on_engine_loop(request_payload, sender, tool=tool), engine_loop
+        )
     )
     if timeout_ms:
         return await asyncio.wait_for(asyncio.shield(response_future), timeout=timeout_ms / 1000)
@@ -588,7 +622,7 @@ async def list_tools(ctx: ServerRequestContext[Any], _params: PaginatedRequestPa
         tools = await _tools_for_request(ctx)
     except ValueError as exc:
         raise MCPError(INVALID_REQUEST, str(exc)) from exc
-    single_tools = [_tool_definition(tool) for tool in tools.values()]
+    single_tools = [_tool_definition(served.tool) for served in tools.values()]
     batch_tool = Tool(
         name=EVENT_REQUEST_BATCH_TOOL_NAME,
         description=EVENT_REQUEST_BATCH_DESCRIPTION,
@@ -643,13 +677,13 @@ def _tool_call_sender(ctx: ServerRequestContext[Any]) -> ToolCallSender:
 
 
 async def _call_tool_payload(
-    name: str, arguments: dict[str, Any], tools: dict[str, MCPTool], sender: ToolCallSender
+    name: str, arguments: dict[str, Any], tools: dict[str, ServedTool], sender: ToolCallSender
 ) -> str:
     """Dispatch one tool call and return its JSON text payload."""
     if name == EVENT_REQUEST_BATCH_TOOL_NAME:
-        requests = _build_batch_requests(arguments.get("requests"), tools)
+        requests = _build_batch_requests(arguments.get("requests"), {key: served.tool for key, served in tools.items()})
         timeout_ms = _resolve_batch_timeout_ms(arguments.get("timeout_ms"), len(requests))
-        raw_results = await _dispatch_batch_to_engine(requests, sender, timeout_ms)
+        raw_results = await _dispatch_batch_to_engine(requests, sender, timeout_ms, tools=tools)
         mcp_server_logger.debug("Got %d batch results", len(raw_results))
         return json.dumps(_trim_batch_results(raw_results))
 
@@ -657,16 +691,16 @@ async def _call_tool_payload(
         msg = f"Unsupported tool: {name}"
         raise ValueError(msg)
 
-    request_payload = _with_agent_limits(tools[name].request_type(**arguments))
+    request_payload = _with_agent_limits(tools[name].tool.request_type(**arguments))
     # Each tool call is an action of its own, so what an agent changes can be undone.
     request_payload.undo_group = request_payload.undo_group or uuid.uuid4().hex
-    result = await _dispatch_to_engine(request_payload, sender, timeout_ms=_SINGLE_REQUEST_TIMEOUT_MS)
+    result = await _dispatch_to_engine(request_payload, sender, timeout_ms=_SINGLE_REQUEST_TIMEOUT_MS, tool=tools[name])
     mcp_server_logger.debug("Got result: %s", result)
     return json.dumps(_trim_response(result))
 
 
 async def _dispatch_batch_to_engine(
-    requests: list[RequestPayload], sender: ToolCallSender, timeout_ms: int
+    requests: list[RequestPayload], sender: ToolCallSender, timeout_ms: int, *, tools: dict[str, ServedTool]
 ) -> list[Any]:
     """Dispatch a batch of requests concurrently onto the engine loop.
 
@@ -679,16 +713,16 @@ async def _dispatch_batch_to_engine(
     undo_group = uuid.uuid4().hex
     for request in requests:
         request.undo_group = request.undo_group or undo_group
-    coros = [_dispatch_to_engine(request, sender) for request in requests]
+    coros = [_dispatch_to_engine(request, sender, tool=tools[type(request).__name__]) for request in requests]
     gather = asyncio.gather(*coros, return_exceptions=True)
     return await asyncio.wait_for(gather, timeout=timeout_ms / 1000)
 
 
-async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, MCPTool]:
+async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, ServedTool]:
     """Return the tools, keyed by name, that the endpoint the request arrived on serves."""
     selection = _tool_selection_for_request(ctx.request)
     if not selection.library_slugs:
-        return dict(ENGINE_TOOLS)
+        return _engine_served_tools()
 
     tools_by_slug = await _run_on_engine_loop(lambda: _collect_library_tools(selection.library_slugs))
     missing = [slug for slug in selection.library_slugs if slug not in tools_by_slug]
@@ -701,7 +735,7 @@ async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, MCPToo
         )
         raise ValueError(msg)
 
-    library_tools: dict[str, MCPTool] = {}
+    library_tools: dict[str, ServedTool] = {}
     for slug in selection.library_slugs:
         for tool in tools_by_slug[slug]:
             name = tool.request_type.__name__
@@ -713,7 +747,7 @@ async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, MCPToo
                     slug,
                 )
                 continue
-            library_tools[name] = tool
+            library_tools[name] = ServedTool(tool=tool, server=library_mcp_server(slug))
     if not selection.include_engine_tools:
         return library_tools
 
@@ -721,7 +755,11 @@ async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, MCPToo
         mcp_server_logger.warning(
             "Library MCP tool '%s' has the same name as an engine tool; serving the engine's.", name
         )
-    return {**library_tools, **ENGINE_TOOLS}
+    return {**library_tools, **_engine_served_tools()}
+
+
+def _engine_served_tools() -> dict[str, ServedTool]:
+    return {name: ServedTool(tool=tool, server=ENGINE_MCP_SERVER) for name, tool in ENGINE_TOOLS.items()}
 
 
 def _tool_selection_for_request(request: object) -> _ToolSelection:

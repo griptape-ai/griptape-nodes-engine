@@ -31,6 +31,8 @@ class GenerateManifestRequest(RequestPayload):
         include_project_templates: Include loaded project templates in the manifest.
         include_model_catalog: Include the aggregated model catalog (providers and
             models declared by loaded libraries) in the manifest.
+        include_mcp_tools: Include the MCP servers and tools the engine serves
+            (its own and loaded libraries') in the manifest.
 
     Results: GenerateManifestResultSuccess | GenerateManifestResultFailure
     """
@@ -38,6 +40,7 @@ class GenerateManifestRequest(RequestPayload):
     include_libraries: bool = True
     include_project_templates: bool = True
     include_model_catalog: bool = True
+    include_mcp_tools: bool = True
 
 
 @dataclass
