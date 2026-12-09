@@ -30,7 +30,7 @@ gtn init --no-interactive --api-key <your-api-key> --workspace-directory <path-t
 
 With a license, run `gtn init --no-interactive --workspace-directory <path-to-shared-workspace>`, then set `GRIPTAPE_NODES_LICENSE` to your license key in the environment the remote engine starts in.
 
-The remote engine also has to know every project you'll use with the library, because its worker switches to whichever project your workstation has open, including after you switch projects. If a project's `griptape-nodes-project.yml` is in the shared workspace folder itself, the command above covers it. For any other projects, list them, or a folder that contains them, under `projects_to_register` in the remote computer's config file, using paths as the remote computer sees them:
+The remote engine also has to know every project you'll use with the library, because its worker switches to whichever project your workstation has open, including after you switch projects. If a project's `griptape-nodes-project.yml` is in the shared workspace folder itself, the command above covers it. For any other projects, list them, or a folder that contains them, under `projects_to_register` in the remote engine's config file, using paths as the remote computer sees them. `gtn config list` shows which file that is. If Desktop is also installed on the remote computer, projects you register in its editor go in Desktop's own config, which the `gtn` engine doesn't read:
 
 ```json
 {
