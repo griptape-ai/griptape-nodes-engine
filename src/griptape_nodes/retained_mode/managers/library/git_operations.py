@@ -773,6 +773,10 @@ class LibraryGitOperations(EngineScoped):
                 details = f"Failed to unload Library '{library_name}' after git operation."
                 return failure_result_class(result_details=details)
 
+        # Registering again does not replace a worker that is still running, so without this the
+        # library's nodes would keep executing its old code, on the engine the old settings chose.
+        await self.engine.library_manager.workers.stop_worker_for_library(library_name, action="reload")
+
         # Search for the library JSON file using flexible pattern to handle filename variations
         # (after git operations, the filename might change between griptape-nodes-library.json and griptape_nodes_library.json)
         library_dir = Path(library_file_path).parent

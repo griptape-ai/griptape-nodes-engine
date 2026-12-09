@@ -4893,6 +4893,49 @@ class TestLibraryManagerDuplicateEntryHygiene:
         mylib_paths = [path for path, info in entries.items() if info.library_name == "MyLib"]
         assert mylib_paths == [str(Path(new_path))]
 
+    def test_reload_stops_the_library_worker_once_it_has_unloaded(self, engine: Engine) -> None:
+        """Registering again leaves a running worker in place, on the library's old code.
+
+        Stopped after the unload, so an unload that fails leaves the library with the worker it had.
+        """
+        library_manager = engine.library_manager
+        library_path = "/libs/copy/griptape_nodes_library.json"
+        entries = {library_path: self._lib_info(library_manager, library_path, "MyLib")}
+        calls: list[str] = []
+
+        async def record_stop(library_name: str, *, action: str) -> None:
+            calls.append(f"stop {library_name} to {action}")
+
+        def record_unload(request: UnloadLibraryFromRegistryRequest) -> UnloadLibraryFromRegistryResultSuccess:
+            calls.append(f"unload {request.library_name}")
+            return UnloadLibraryFromRegistryResultSuccess(result_details="ok")
+
+        with (
+            patch.object(library_manager, "_library_file_path_to_info", entries),
+            patch.object(library_manager.workers, "stop_worker_for_library", side_effect=record_stop),
+            patch.object(LibraryRegistry, "list_libraries", return_value=["MyLib"]),
+            patch.object(engine, "handle_request", side_effect=record_unload),
+            patch(
+                "griptape_nodes.retained_mode.managers.library.git_operations.find_file_in_directory",
+                return_value=Path(library_path),
+            ),
+            patch.object(
+                engine,
+                "ahandle_request",
+                AsyncMock(return_value=RegisterLibraryFromFileResultSuccess(library_name="MyLib", result_details="ok")),
+            ),
+            patch.object(LibraryRegistry, "get_library", return_value=MagicMock()),
+        ):
+            asyncio.run(
+                library_manager.git_operations.reload_library(
+                    library_name="MyLib",
+                    library_file_path=library_path,
+                    failure_result_class=RegisterLibraryFromFileResultFailure,
+                )
+            )
+
+        assert calls == ["unload MyLib", "stop MyLib to reload"]
+
     def test_resolver_prefers_loaded_copy_over_failed_duplicate(self, engine: Engine) -> None:
         """The resolver must return the LOADED copy, not a dead duplicate.
 
