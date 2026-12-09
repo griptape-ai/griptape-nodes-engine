@@ -32,7 +32,7 @@ The easiest way to set one up is in the editor: open **Settings > MCP Servers**,
 **Copy Config** buttons copy a ready-made configuration for Claude Code, Cursor, VS Code, or
 Claude Desktop. A new token works at once, without restarting the engine.
 
-The token is saved as the `GTN_MCP_SERVER_TOKEN` secret. You can also set it yourself, as an
+The token is saved as the `GTN_ENGINE_ACCESS_TOKEN` secret. You can also set it yourself, as an
 environment variable or on the **Secrets** settings page; an environment variable wins over a
 saved secret, and the editor can't change it. Any long random string works, for example the
 output of `openssl rand -hex 32`. Keep it private: anything that has the token can drive the
@@ -42,7 +42,7 @@ Until a token is set, external clients can't connect: the engine makes up a toke
 starts that only the editor's own chat agent knows. A request without the right token gets
 `401 Unauthorized`.
 
-For a client that can't send headers, set `GTN_MCP_SERVER_REQUIRE_TOKEN=false` to turn the check
+For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` to turn the check
 off. Any program on your machine can then drive the engine, so only do this when you trust
 everything that runs there.
 
@@ -72,15 +72,15 @@ http://localhost:8125/mcp/?libraries=acme_render_tools,paint_composite_tools
 
 The server is controlled by environment variables:
 
-| Variable                       | Default        | Description                                                              |
-| ------------------------------ | -------------- | ------------------------------------------------------------------------ |
-| `GTN_MCP_SERVER_HOST`          | `localhost`    | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN. |
-| `GTN_MCP_SERVER_PORT`          | `8125`         | TCP port. Set to `0` to let the OS assign a free port.                   |
-| `GTN_MCP_SERVER_LOG_LEVEL`     | `ERROR`        | uvicorn log level for the MCP server.                                    |
-| `GTN_MCP_SERVER_TOKEN`         | new each start | The token clients send. See [Token](#token).                             |
-| `GTN_MCP_SERVER_REQUIRE_TOKEN` | `true`         | Set to `false` to accept requests without the token.                     |
+| Variable                          | Default        | Description                                                              |
+| --------------------------------- | -------------- | ------------------------------------------------------------------------ |
+| `GTN_MCP_SERVER_HOST`             | `localhost`    | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN. |
+| `GTN_MCP_SERVER_PORT`             | `8125`         | TCP port. Set to `0` to let the OS assign a free port.                   |
+| `GTN_MCP_SERVER_LOG_LEVEL`        | `ERROR`        | uvicorn log level for the MCP server.                                    |
+| `GTN_ENGINE_ACCESS_TOKEN`         | new each start | The token clients send. See [Token](#token).                             |
+| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`         | Set to `false` to accept requests without the token.                     |
 
-The engine reads every variable except `GTN_MCP_SERVER_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from. An entry in a `.env` file or on the Secrets page has no effect.
+The engine reads every variable except `GTN_ENGINE_ACCESS_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from. An entry in a `.env` file or on the Secrets page has no effect.
 
 If the configured port is already in use, the engine falls back to an OS-assigned port. Check the startup log to see the actual URL.
 
@@ -182,7 +182,7 @@ The simplest non-interactive check is the [MCP Inspector](https://github.com/mod
 
 ```bash
 npx -y @modelcontextprotocol/inspector --cli http://localhost:8125/mcp/ \
-  --transport http --method tools/list --header "Authorization: Bearer $GTN_MCP_SERVER_TOKEN"
+  --transport http --method tools/list --header "Authorization: Bearer $GTN_ENGINE_ACCESS_TOKEN"
 ```
 
 Without `--transport http` the inspector defaults to SSE and you'll see `SSE error: Non-200 status code (400)`, which is the engine refusing an SSE-style GET without an MCP session.

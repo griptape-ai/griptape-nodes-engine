@@ -179,8 +179,8 @@ from griptape_nodes.retained_mode.events.library_events import (
 from griptape_nodes.retained_mode.events.mcp_events import (
     GetEnabledMCPServersRequest,
     GetEnabledMCPServersResultSuccess,
-    GetMCPServerConnectionRequest,
-    GetMCPServerConnectionResultSuccess,
+    GetEngineAccessRequest,
+    GetEngineAccessResultSuccess,
     LibraryMCPServer,
     ListLibraryMCPServersRequest,
     ListLibraryMCPServersResultSuccess,
@@ -191,10 +191,10 @@ from griptape_nodes.retained_mode.managers.secrets_manager import SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.servers import bind_free_socket
 from griptape_nodes.servers.mcp import (
+    GTN_ENGINE_ACCESS_TOKEN_SECRET,
     GTN_MCP_SERVER_HOST,
     GTN_MCP_SERVER_PORT,
-    GTN_MCP_SERVER_REQUIRE_TOKEN,
-    GTN_MCP_SERVER_TOKEN_SECRET,
+    GTN_REQUIRE_ENGINE_ACCESS_TOKEN,
     LIBRARIES_PATH_SEGMENT,
     list_library_mcp_tools,
     start_mcp_server,
@@ -1393,18 +1393,18 @@ class AgentManager(EngineScoped):
             servers=servers, result_details=f"Listed {len(servers)} library MCP server(s)."
         )
 
-    @handles(GetMCPServerConnectionRequest)
-    def on_handle_get_mcp_server_connection_request(self, _: GetMCPServerConnectionRequest) -> ResultPayload:
+    @handles(GetEngineAccessRequest)
+    def on_handle_get_engine_access_request(self, _: GetEngineAccessRequest) -> ResultPayload:
         token = self._configured_mcp_server_token()
         token_source = None
         if token is not None:
             token_source = self._mcp_server_token_source(token)
-        return GetMCPServerConnectionResultSuccess(
+        return GetEngineAccessResultSuccess(
             url=f"http://localhost:{self._mcp_server_port}/mcp/",
             token=token,
             token_source=token_source,
-            token_secret_name=GTN_MCP_SERVER_TOKEN_SECRET,
-            require_token=GTN_MCP_SERVER_REQUIRE_TOKEN,
+            token_secret_name=GTN_ENGINE_ACCESS_TOKEN_SECRET,
+            require_token=GTN_REQUIRE_ENGINE_ACCESS_TOKEN,
             result_details="Got the engine's MCP server connection details.",
         )
 
@@ -2092,14 +2092,14 @@ class AgentManager(EngineScoped):
         return token
 
     def _configured_mcp_server_token(self) -> str | None:
-        token = secrets_manager.get_secret(GTN_MCP_SERVER_TOKEN_SECRET, should_error_on_not_found=False)
+        token = secrets_manager.get_secret(GTN_ENGINE_ACCESS_TOKEN_SECRET, should_error_on_not_found=False)
         if not token:
             return None
         return token
 
     def _mcp_server_token_source(self, token: str) -> Literal["environment", "secrets"]:
         """Where `token` comes from. A value differing from the .env files was set in the environment."""
-        if secrets_manager.read_merged_env_files().get(GTN_MCP_SERVER_TOKEN_SECRET) == token:
+        if secrets_manager.read_merged_env_files().get(GTN_ENGINE_ACCESS_TOKEN_SECRET) == token:
             return "secrets"
         return "environment"
 

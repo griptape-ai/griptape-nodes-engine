@@ -274,9 +274,9 @@ GTN_MCP_SERVER_PORT = int(os.getenv("GTN_MCP_SERVER_PORT", "8125"))
 GTN_MCP_SERVER_LOG_LEVEL = os.getenv("GTN_MCP_SERVER_LOG_LEVEL", "ERROR").lower()
 # Secret holding the bearer token every MCP request must carry (`Authorization: Bearer <token>`),
 # set as an environment variable or saved from the editor's settings.
-GTN_MCP_SERVER_TOKEN_SECRET = "GTN_MCP_SERVER_TOKEN"  # noqa: S105
+GTN_ENGINE_ACCESS_TOKEN_SECRET = "GTN_ENGINE_ACCESS_TOKEN"  # noqa: S105
 # "false" accepts requests without the token, for clients that cannot send headers.
-GTN_MCP_SERVER_REQUIRE_TOKEN = os.getenv("GTN_MCP_SERVER_REQUIRE_TOKEN", "true").lower() != "false"
+GTN_REQUIRE_ENGINE_ACCESS_TOKEN = os.getenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "true").lower() != "false"
 
 config_manager = ConfigManager()
 secrets_manager = SecretsManager(config_manager)
@@ -907,7 +907,7 @@ def start_mcp_server(sock: socket.socket, *, token: Callable[[], str]) -> None:
     mcp_server_logger.info("MCP server listening at http://%s:%d/mcp/", bound_host, bound_port)
 
     mcp_server_app = build_mcp_server_app(
-        bound_host, bound_port, token=token, require_token=GTN_MCP_SERVER_REQUIRE_TOKEN
+        bound_host, bound_port, token=token, require_token=GTN_REQUIRE_ENGINE_ACCESS_TOKEN
     )
 
     try:

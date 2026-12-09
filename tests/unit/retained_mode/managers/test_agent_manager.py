@@ -97,8 +97,8 @@ from griptape_nodes.retained_mode.events.mcp_events import (
     GetEnabledMCPServersRequest,
     GetEnabledMCPServersResultFailure,
     GetEnabledMCPServersResultSuccess,
-    GetMCPServerConnectionRequest,
-    GetMCPServerConnectionResultSuccess,
+    GetEngineAccessRequest,
+    GetEngineAccessResultSuccess,
     LibraryMCPServer,
     ListLibraryMCPServersRequest,
     ListLibraryMCPServersResultSuccess,
@@ -129,7 +129,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointFailure,
 )
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
-from griptape_nodes.servers.mcp import GTN_MCP_SERVER_TOKEN_SECRET, LibraryMCPTools, GTN_MCP_SERVER_TOKEN, start_mcp_server
+from griptape_nodes.servers.mcp import GTN_ENGINE_ACCESS_TOKEN_SECRET, LibraryMCPTools, GTN_MCP_SERVER_TOKEN_SECRET, GTN_MCP_SERVER_TOKEN, start_mcp_server
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, BudgetExceededError, refusal_from_body
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
 from tests.unit.utils.test_budget_refusal import a_refusal_body
@@ -2412,6 +2412,9 @@ class TestMCPServerStart:
 
 
 class TestMCPServerConnection:
+
+
+class TestEngineAccess:
     @staticmethod
     def _manager(monkeypatch: pytest.MonkeyPatch, secrets: _FakeSecrets) -> AgentManager:
         manager = AgentManager.__new__(AgentManager)
@@ -2425,23 +2428,23 @@ class TestMCPServerConnection:
     ) -> None:
         manager = self._manager(monkeypatch, _FakeSecrets())
 
-        result = manager.on_handle_get_mcp_server_connection_request(GetMCPServerConnectionRequest())
+        result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
 
-        assert isinstance(result, GetMCPServerConnectionResultSuccess)
+        assert isinstance(result, GetEngineAccessResultSuccess)
         assert result.url == "http://localhost:9001/mcp/"
         assert result.token is None
         assert result.token_source is None
-        assert result.token_secret_name == GTN_MCP_SERVER_TOKEN_SECRET
+        assert result.token_secret_name == GTN_ENGINE_ACCESS_TOKEN_SECRET
         # The chat agent still authenticates, with a token no one else is shown.
         assert manager._mcp_server_token() == "boot-token"
 
     def test_a_token_saved_as_a_secret_is_reported_from_secrets(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        secrets = _FakeSecrets(resolved="saved", env_files={GTN_MCP_SERVER_TOKEN_SECRET: "saved"})
+        secrets = _FakeSecrets(resolved="saved", env_files={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
         manager = self._manager(monkeypatch, secrets)
 
-        result = manager.on_handle_get_mcp_server_connection_request(GetMCPServerConnectionRequest())
+        result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
 
-        assert isinstance(result, GetMCPServerConnectionResultSuccess)
+        assert isinstance(result, GetEngineAccessResultSuccess)
         assert result.token == "saved"  # noqa: S105
         assert result.token_source == "secrets"  # noqa: S105
         assert manager._mcp_server_token() == "saved"
@@ -2449,11 +2452,11 @@ class TestMCPServerConnection:
     def test_a_token_that_differs_from_the_env_files_is_reported_from_the_environment(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        secrets = _FakeSecrets(resolved="from-env", env_files={GTN_MCP_SERVER_TOKEN_SECRET: "saved"})
+        secrets = _FakeSecrets(resolved="from-env", env_files={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
         manager = self._manager(monkeypatch, secrets)
 
-        result = manager.on_handle_get_mcp_server_connection_request(GetMCPServerConnectionRequest())
+        result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
 
-        assert isinstance(result, GetMCPServerConnectionResultSuccess)
+        assert isinstance(result, GetEngineAccessResultSuccess)
         assert result.token == "from-env"  # noqa: S105
         assert result.token_source == "environment"  # noqa: S105

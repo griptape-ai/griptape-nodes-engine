@@ -388,19 +388,19 @@ class LibraryMCPServer:
 
 @dataclass
 @PayloadRegistry.register
-class GetMCPServerConnectionRequest(RequestPayload):
+class GetEngineAccessRequest(RequestPayload):
     """Get what an external MCP client needs to connect to the engine's own MCP server.
 
     Use when: Showing the address and token to paste into Claude Code, Cursor, VS Code, or
     another MCP client.
 
-    Results: GetMCPServerConnectionResultSuccess | GetMCPServerConnectionResultFailure
+    Results: GetEngineAccessResultSuccess | GetEngineAccessResultFailure
     """
 
 
 @dataclass
 @PayloadRegistry.register
-class GetMCPServerConnectionResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+class GetEngineAccessResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
     """How an external MCP client connects to the engine's MCP server.
 
     Args:
@@ -410,7 +410,7 @@ class GetMCPServerConnectionResultSuccess(WorkflowNotAlteredMixin, ResultPayload
         token_source: ``"environment"`` when an environment variable sets the token, which the
             editor cannot change; ``"secrets"`` when it is saved as a secret; None when unset.
         token_secret_name: The secret to save a token under, with ``SetSecretValueRequest``.
-        require_token: False when ``GTN_MCP_SERVER_REQUIRE_TOKEN=false`` turned the check off.
+        require_token: False when ``GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`` turned the check off.
     """
 
     url: str
@@ -422,7 +422,7 @@ class GetMCPServerConnectionResultSuccess(WorkflowNotAlteredMixin, ResultPayload
 
 @dataclass
 @PayloadRegistry.register
-class GetMCPServerConnectionResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+class GetEngineAccessResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
     """Failed to get the engine's MCP server connection details."""
 
 
