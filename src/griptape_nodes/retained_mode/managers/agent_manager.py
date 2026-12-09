@@ -2092,14 +2092,14 @@ class AgentManager(EngineScoped):
         return token
 
     def _configured_mcp_server_token(self) -> str | None:
-        token = secrets_manager.get_secret(GTN_ENGINE_ACCESS_TOKEN_SECRET, should_error_on_not_found=False)
+        token = self.engine.secrets_manager.get_secret(GTN_ENGINE_ACCESS_TOKEN_SECRET, should_error_on_not_found=False)
         if not token:
             return None
         return token
 
     def _mcp_server_token_source(self, token: str) -> Literal["environment", "secrets"]:
         """Where `token` comes from. A value differing from the .env files was set in the environment."""
-        if secrets_manager.read_merged_env_files().get(GTN_ENGINE_ACCESS_TOKEN_SECRET) == token:
+        if self.engine.secrets_manager.read_merged_env_files().get(GTN_ENGINE_ACCESS_TOKEN_SECRET) == token:
             return "secrets"
         return "environment"
 

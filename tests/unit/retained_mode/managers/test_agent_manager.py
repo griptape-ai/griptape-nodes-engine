@@ -163,7 +163,7 @@ def providers_manager(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> AgentM
     manager._runner_cache = {}
     manager._image_model_name = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-1-mini"
     manager._mcp_server_boot_token = "boot-token"  # noqa: S105
-    monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.secrets_manager", _FakeSecrets())
+    monkeypatch.setattr(engine, "_secrets_manager", _FakeSecrets())
     monkeypatch.setattr(manager, "_persist_providers", lambda: None)
     return manager
 
@@ -322,7 +322,7 @@ _ACME = LibraryMCPTools(
 
 
 class _FakeSecrets:
-    """Stands in for the module's `SecretsManager`: `resolved` is what `get_secret` finds, `env_files` the .env files."""
+    """Stands in for the engine's `SecretsManager`: `resolved` is what `get_secret` finds, `env_files` the .env files."""
 
     def __init__(self, resolved: str | None = None, env_files: dict[str, str] | None = None) -> None:
         self.resolved = resolved
@@ -342,7 +342,7 @@ class TestLibraryMCPServers:
         manager._mcp_server_port = 9001
         manager._mcp_server_boot_token = "boot-token"  # noqa: S105
         monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.list_library_mcp_tools", lambda: [_ACME])
-        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.secrets_manager", _FakeSecrets())
+        manager._engine = SimpleNamespace(secrets_manager=_FakeSecrets())  # type: ignore[assignment]
         return manager
 
     def test_lists_each_library_at_the_bound_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2129,6 +2129,7 @@ class TestRunAgentInvokeGate:
             library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
             only_open_workflow_or_none=lambda: None,
             access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: denial_message),
+            secrets_manager=_FakeSecrets(),
         )
         return manager, build_runner_mock
 
@@ -2247,6 +2248,7 @@ class TestRunAgentResultPayloadContract:
             only_open_workflow_or_none=lambda: None,
             # These tests are about the payload shape, not policy: always allow.
             access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
+            secrets_manager=_FakeSecrets(),
         )
         return manager
 
@@ -2416,17 +2418,15 @@ class TestMCPServerConnection:
 
 class TestEngineAccess:
     @staticmethod
-    def _manager(monkeypatch: pytest.MonkeyPatch, secrets: _FakeSecrets) -> AgentManager:
+    def _manager(secrets: _FakeSecrets) -> AgentManager:
         manager = AgentManager.__new__(AgentManager)
         manager._mcp_server_port = 9001
         manager._mcp_server_boot_token = "boot-token"  # noqa: S105
-        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.secrets_manager", secrets)
+        manager._engine = SimpleNamespace(secrets_manager=secrets)  # type: ignore[assignment]
         return manager
 
-    def test_with_no_token_set_reports_none_and_keeps_the_boot_token_private(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        manager = self._manager(monkeypatch, _FakeSecrets())
+    def test_with_no_token_set_reports_none_and_keeps_the_boot_token_private(self) -> None:
+        manager = self._manager(_FakeSecrets())
 
         result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
 
@@ -2438,9 +2438,9 @@ class TestEngineAccess:
         # The chat agent still authenticates, with a token no one else is shown.
         assert manager._mcp_server_token() == "boot-token"
 
-    def test_a_token_saved_as_a_secret_is_reported_from_secrets(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    def test_a_token_saved_as_a_secret_is_reported_from_secrets(self) -> None:
         secrets = _FakeSecrets(resolved="saved", env_files={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
-        manager = self._manager(monkeypatch, secrets)
+        manager = self._manager(secrets)
 
         result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
 
@@ -2449,11 +2449,9 @@ class TestEngineAccess:
         assert result.token_source == "secrets"  # noqa: S105
         assert manager._mcp_server_token() == "saved"
 
-    def test_a_token_that_differs_from_the_env_files_is_reported_from_the_environment(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+    def test_a_token_that_differs_from_the_env_files_is_reported_from_the_environment(self) -> None:
         secrets = _FakeSecrets(resolved="from-env", env_files={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
-        manager = self._manager(monkeypatch, secrets)
+        manager = self._manager(secrets)
 
         result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
 
