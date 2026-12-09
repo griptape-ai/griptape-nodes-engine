@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
 from uuid import uuid4
 
 from griptape_nodes.common import failure_trees
+from griptape_nodes.common.node_executor import current_executing_node_name
 from griptape_nodes.common.parameter_hydration import hydrate_parameter_values
 from griptape_nodes.common.strict_mode import (
     STRICT_MODE,
@@ -61,6 +62,7 @@ from griptape_nodes.exe_types.node_types import (
     ISOLATED_EXECUTION,
     LOCAL_EXECUTION,
     BaseNode,
+    ConfigurationNode,
     ErrorProxyNode,
     NodeDependencies,
     NodeResolutionState,
@@ -3994,7 +3996,12 @@ class NodeManager(EngineScoped):
                 copy = self._load_worker_copy(workflow, request, flow_name)
             if isinstance(copy, ExecuteNodeResultFailure):
                 return copy
-            return await self._hydrate_and_run_node(copy, request)
+            # Names the node on what it logs, as the orchestrator's NodeExecutor does for a node it runs itself.
+            token = current_executing_node_name.set(request.node_name)
+            try:
+                return await self._hydrate_and_run_node(copy, request)
+            finally:
+                current_executing_node_name.reset(token)
         finally:
             with event_manager.rebuild_scope(request.node_name):
                 self._discard_worker_copy(workflow, flow_name)
@@ -5376,6 +5383,17 @@ class NodeManager(EngineScoped):
             if node is None:
                 details = f"Attempted to serialize a selection of Nodes. Failed to get node '{node_name}'."
                 return SerializeSelectedNodesToCommandsResultFailure(result_details=details)
+            # A workflow holds one Configuration node per publish target, created by publishing, so
+            # a copy makes a second one. Warn and let it through rather than refuse the whole
+            # selection: refusing breaks select-all copy and Duplicate on every workflow that's
+            # been published, and `_find_configuration_node` already tolerates a second node for
+            # the same target by warning and using the first, so a stray duplicate is harmless.
+            if isinstance(node, ConfigurationNode):
+                logger.warning(
+                    "Copying node '%s', which holds publish settings. The copy won't be used for "
+                    "publishing; the original node stays the one the next publish reads from and writes to.",
+                    node_name,
+                )
 
             if isinstance(node, BaseNodeGroup):
                 # Use special method to handle group + children

@@ -29,6 +29,7 @@ from dotenv.main import DotEnv
 
 from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
+from griptape_nodes.exe_types.node_types import ConfigurationNode
 from griptape_nodes.exe_types.param_components.huggingface.huggingface_model_parameter import HuggingFaceModelParameter
 from griptape_nodes.files.path_utils import (
     canonicalize_for_identity,
@@ -45,7 +46,13 @@ from griptape_nodes.retained_mode.events.base_events import (
     ExecutionEvent,
     ExecutionGriptapeNodeEvent,
 )
-from griptape_nodes.retained_mode.events.flow_events import GetTopLevelFlowRequest, GetTopLevelFlowResultSuccess
+from griptape_nodes.retained_mode.events.flow_events import (
+    GetTopLevelFlowRequest,
+    GetTopLevelFlowResultSuccess,
+    SerializedFlowCommands,
+    SerializeFlowToCommandsRequest,
+    SerializeFlowToCommandsResultSuccess,
+)
 from griptape_nodes.retained_mode.events.os_events import (
     CopyFileRequest,
     CopyFileResultSuccess,
@@ -73,8 +80,13 @@ from griptape_nodes.retained_mode.events.secrets_events import (
     GetAllSecretValuesRequest,
     GetAllSecretValuesResultSuccess,
 )
-from griptape_nodes.retained_mode.events.workflow_events import PublishWorkflowProgressEvent
+from griptape_nodes.retained_mode.events.workflow_events import (
+    PublishWorkflowProgressEvent,
+    SaveWorkflowFileFromSerializedFlowRequest,
+    SaveWorkflowFileFromSerializedFlowResultSuccess,
+)
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
+from griptape_nodes.retained_mode.runtime.publishing_target import publishing_target
 
 if TYPE_CHECKING:
     from collections.abc import Iterable, Iterator, Sequence
@@ -272,6 +284,115 @@ class WorkflowPackager:
                 library_paths.append(library.library_path)
 
         return library_paths
+
+    # -- Workflow file --
+
+    @classmethod
+    def write_entrypoint_workflow(cls, workflow: Workflow, destination_file: Path) -> None:
+        """Write the open workflow to `destination_file`, leaving out every other publish target's settings.
+
+        A workflow published to several targets holds one Configuration node per target, and each
+        target's bundle should carry only its own target's settings. So the file is generated from
+        the open graph, the way a save generates it, rather than copied: every Configuration node
+        that isn't the publishing target's own (see `publishing_target`) is written without its
+        values and loads at its defaults. Neither the open workflow nor its saved file changes.
+        Outside a publish no target is bound, so every Configuration node is written without values.
+        """
+        top_level_result = GriptapeNodes.handle_request(GetTopLevelFlowRequest())
+        if not isinstance(top_level_result, GetTopLevelFlowResultSuccess) or top_level_result.flow_name is None:
+            msg = f"Attempted to package workflow '{workflow.metadata.name}'. Failed because it has no top-level flow."
+            raise TypeError(msg)
+        serialize_result = GriptapeNodes.handle_request(
+            SerializeFlowToCommandsRequest(flow_name=top_level_result.flow_name, include_create_flow_command=True)
+        )
+        if not isinstance(serialize_result, SerializeFlowToCommandsResultSuccess):
+            msg = (
+                f"Attempted to package workflow '{workflow.metadata.name}'. "
+                f"Failed because it could not be serialized: {serialize_result.result_details}"
+            )
+            raise TypeError(msg)
+
+        commands = serialize_result.serialized_flow_commands
+        target = publishing_target.get()
+        withheld_node_names = {
+            node.name
+            for node in cls.collect_all_nodes()
+            if isinstance(node, ConfigurationNode) and (target is None or not target.owns_configuration_node(node))
+        }
+        cls._withhold_node_values(commands, withheld_node_names)
+
+        metadata = workflow.metadata
+        write_result = GriptapeNodes.handle_request(
+            SaveWorkflowFileFromSerializedFlowRequest(
+                serialized_flow_commands=commands,
+                file_name=destination_file.stem,
+                file_path=str(destination_file),
+                creation_date=metadata.creation_date,
+                display_name=metadata.name,
+                image_path=metadata.image,
+                description=metadata.description,
+                is_template=metadata.is_template,
+                branched_from=metadata.branched_from,
+                workflow_shape=metadata.workflow_shape,
+            )
+        )
+        if not isinstance(write_result, SaveWorkflowFileFromSerializedFlowResultSuccess):
+            msg = (
+                f"Attempted to write workflow '{metadata.name}' into the bundle at '{destination_file}'. "
+                f"Failed because: {write_result.result_details}"
+            )
+            raise TypeError(msg)
+
+    @classmethod
+    def _withhold_node_values(cls, commands: SerializedFlowCommands, node_names: set[str]) -> None:
+        """Drop every parameter value of the nodes named `node_names` from `commands`, so they load at their defaults.
+
+        Values are pooled in each flow's `unique_parameter_uuid_to_values` and shared by every
+        parameter holding an equal value, so a pooled value is removed only once nothing left in
+        `commands` refers to it. The generated file reads the pool from parameter-value commands and
+        variable commands, so those are the references kept.
+        """
+        if not node_names:
+            return
+        flows = cls._flow_commands_and_sub_flows(commands)
+        withheld_node_uuids = {
+            node_commands.node_uuid
+            for flow in flows
+            for node_commands in flow.serialized_node_commands
+            if node_commands.create_node_command.node_name in node_names
+        }
+        for flow in flows:
+            flow.set_parameter_value_commands = {
+                node_uuid: value_commands
+                for node_uuid, value_commands in flow.set_parameter_value_commands.items()
+                if node_uuid not in withheld_node_uuids
+            }
+
+        referenced_value_uuids = {
+            value_command.unique_value_uuid
+            for flow in flows
+            for value_commands in flow.set_parameter_value_commands.values()
+            for value_command in value_commands
+        }
+        referenced_value_uuids.update(
+            variable_command.unique_value_uuid
+            for flow in flows
+            for variable_command in flow.serialized_variable_commands
+        )
+        for flow in flows:
+            flow.unique_parameter_uuid_to_values = {
+                value_uuid: value
+                for value_uuid, value in flow.unique_parameter_uuid_to_values.items()
+                if value_uuid in referenced_value_uuids
+            }
+
+    @classmethod
+    def _flow_commands_and_sub_flows(cls, commands: SerializedFlowCommands) -> list[SerializedFlowCommands]:
+        """`commands` and every sub-flow's commands beneath it."""
+        flows = [commands]
+        for sub_flow_commands in commands.sub_flows_commands:
+            flows.extend(cls._flow_commands_and_sub_flows(sub_flow_commands))
+        return flows
 
     # -- Config writing --
 
@@ -1198,8 +1319,8 @@ dependencies = [
     ) -> PackagedBundle:
         """Bundle a workflow into a self-contained folder.
 
-        Copies the workflow file, referenced libraries, config, .env, static
-        assets, project template, and pyproject.toml into the destination.
+        Writes the workflow file (see `write_entrypoint_workflow`) and copies referenced libraries,
+        config, .env, static assets, project template, and pyproject.toml into the destination.
 
         ``additional_reserved_paths`` lets a publisher extend the collision guard with
         paths it writes into ``destination`` itself.
@@ -1220,8 +1341,8 @@ dependencies = [
 
         reserved_paths = [*RESERVED_BUNDLE_PATHS, *(additional_reserved_paths or [])]
 
-        # Copy workflow file
-        self.emit_progress(10.0, "Copying workflow file...")
+        # Write workflow file
+        self.emit_progress(10.0, "Writing workflow file...")
         workflow_file_path = workflow.file_path
         if workflow_file_path is None:
             msg = f"Cannot package unsaved workflow '{workflow.metadata.name}'. Save the workflow before packaging."
@@ -1229,7 +1350,7 @@ dependencies = [
         full_path = WorkflowRegistry.get_complete_file_path(workflow_file_path)
         entrypoint_workflow_path = Path(Path(full_path).name)
         self.validate_entrypoint_bundle_destination(entrypoint_workflow_path, workflow.metadata.name, reserved_paths)
-        self.copy_file(full_path, destination / entrypoint_workflow_path)
+        self.write_entrypoint_workflow(workflow, destination / entrypoint_workflow_path)
 
         # Add the workflow itself to reserved paths, before attempting to copy static
         # files.

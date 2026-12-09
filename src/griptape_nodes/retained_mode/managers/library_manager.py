@@ -37,6 +37,7 @@ from griptape_nodes.retained_mode.events.library_events import (
     UnloadLibraryFromRegistryRequest,
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
+from griptape_nodes.retained_mode.events.workflow_events import PublishWorkflowRegisteredEventData
 from griptape_nodes.retained_mode.managers.library.catalog import LibraryCatalog
 from griptape_nodes.retained_mode.managers.library.common import (
     LIBRARY_CONFIG_FILENAME,
@@ -250,7 +251,25 @@ class LibraryManager(EngineScoped):
             handler: The callable handler function
             library_data: Schema data for the library registering this handler
             event_data: Optional structured data specific to this event type
+
+        Raises:
+            ValueError: event_data is a PublishWorkflowRegisteredEventData naming a Configuration
+                node type but no library for it. A library providing a Configuration node must
+                name the library that provides it; there's no way to recover that from the node
+                type alone once more than one library can provide one.
         """
+        if (
+            isinstance(event_data, PublishWorkflowRegisteredEventData)
+            and event_data.configuration_node_type is not None
+            and event_data.configuration_node_library_name is None
+        ):
+            msg = (
+                f"Library '{library_data.name}' registered a publish target with "
+                f"configuration_node_type '{event_data.configuration_node_type}' but no "
+                "configuration_node_library_name. Set configuration_node_library_name to the "
+                "library that provides that Configuration node type."
+            )
+            raise ValueError(msg)
         if self._library_event_handler_mappings.get(request_type) is None:
             self._library_event_handler_mappings[request_type] = {}
         self._library_event_handler_mappings[request_type][library_data.name] = RegisteredEventHandler(

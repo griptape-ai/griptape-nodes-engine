@@ -136,7 +136,7 @@ situations:
 
 ## Provenance settings
 
-A provenance record notes where a saved file came from: the node and settings that made it, the files it was made from, and the workflow. Griptape Nodes records them only with a license that includes artifact provenance and a project whose template defines the `save_artifact_provenance` situation, which says where records go. The template schema 1.x defaults define it, along with the `griptape-nodes-provenance` directory it writes to; a project without it records nothing, whatever these settings say. Files saved by nodes running in a library worker, and frames saved through an image sequence output, are not recorded yet.
+A provenance record notes where a saved file came from: the node and settings that made it, the files it was made from, and the workflow. Griptape Nodes records them only with a license that includes artifact provenance and a project whose template defines the `save_artifact_provenance` situation, which says where records go. The template schema 1.x defaults define it, along with the `griptape-nodes-provenance` directory it writes to; a project without it records nothing, whatever these settings say. Files saved by nodes running in a library worker, and image sequence frames, aren't recorded yet. On Enterprise, once an organization admin sets provenance, these settings are ignored, and a project without the situation can't save the files that need a record. See [Artifact Provenance](../provenance.md#choosing-what-gets-recorded).
 
 The `provenance` block sets what is recorded for each kind of file:
 

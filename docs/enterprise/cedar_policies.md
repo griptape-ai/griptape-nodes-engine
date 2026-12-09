@@ -22,6 +22,8 @@ Cedar follows two rules when it combines templates:
 1. At least one matching `permit` must allow the operation.
 1. A matching `forbid` overrides every `permit`, including permits from other templates.
 
+`RecordArtifactProvenance` is the exception to the first rule: it needs no permit from your templates. See [Provenance](#provenance).
+
 The builder produces these Cedar patterns:
 
 - **Exploration (Allow all)** starts with `permit(principal, action, resource);`, then adds `forbid` statements for exceptions.
@@ -29,7 +31,7 @@ The builder produces these Cedar patterns:
 
 !!! warning "Default deny and hard blocks"
 
-    Cedar denies an operation unless at least one statement permits it. A policy set containing only `forbid` statements therefore denies every operation, not just the ones those statements match. To build a blocklist, pair the forbids with a catch-all permit:
+    Cedar denies an operation unless at least one statement permits it. A policy set containing only `forbid` statements therefore denies every operation except `RecordArtifactProvenance` (see [Provenance](#provenance)), not just the ones those statements match. To build a blocklist, pair the forbids with a catch-all permit:
 
     ```cedar
     permit(principal, action, resource);
@@ -44,16 +46,17 @@ The builder produces these Cedar patterns:
 
 Each action below identifies an operation that the engine gates. The result of a denial depends on the checkpoint.
 
-| Action                      | Fires when                                                | Resource     | A denial looks like                                                                                           |
-| --------------------------- | --------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------- |
-| `Action::"LoadLibrary"`     | A library loads past its metadata stage.                  | `Library`    | The library is marked unusable, with the reason on its error icon.                                            |
-| `Action::"InstantiateNode"` | A node is created.                                        | `NodeType`   | An Error Proxy node in place of the real one. Denied node types are also listed on the library ahead of time. |
-| `Action::"LoadProject"`     | A project template is read.                               | `Project`    | The project fails to load.                                                                                    |
-| `Action::"ActivateProject"` | A project becomes the current one.                        | `Project`    | The switch fails and the current project stays put.                                                           |
-| `Action::"OfferModel"`      | A model picker is built.                                  | `Model`      | The model is filtered out of the picker.                                                                      |
-| `Action::"InvokeModel"`     | A node calls a model.                                     | `Model`      | The invocation fails.                                                                                         |
-| `Action::"ReadVideoCodec"`  | Video is about to be read, and when a picker is built.    | `VideoCodec` | The read is refused, or the codec is filtered out.                                                            |
-| `Action::"WriteVideoCodec"` | Video is about to be written, and when a picker is built. | `VideoCodec` | The write is refused, or the codec is filtered out.                                                           |
+| Action                               | Fires when                                                                                 | Resource     | A denial looks like                                                                                             |
+| ------------------------------------ | ------------------------------------------------------------------------------------------ | ------------ | --------------------------------------------------------------------------------------------------------------- |
+| `Action::"LoadLibrary"`              | A library loads past its metadata stage.                                                   | `Library`    | The library is marked unusable, with the reason on its error icon.                                              |
+| `Action::"InstantiateNode"`          | A node is created.                                                                         | `NodeType`   | An Error Proxy node in place of the real one. Denied node types are also listed on the library ahead of time.   |
+| `Action::"LoadProject"`              | A project template is read.                                                                | `Project`    | The project fails to load.                                                                                      |
+| `Action::"ActivateProject"`          | A project becomes the current one.                                                         | `Project`    | The switch fails and the current project stays put.                                                             |
+| `Action::"OfferModel"`               | A model picker is built.                                                                   | `Model`      | The model is filtered out of the picker.                                                                        |
+| `Action::"InvokeModel"`              | A node calls a model.                                                                      | `Model`      | The invocation fails.                                                                                           |
+| `Action::"ReadVideoCodec"`           | Video is about to be read, and when a picker is built.                                     | `VideoCodec` | The read is refused, or the codec is filtered out.                                                              |
+| `Action::"WriteVideoCodec"`          | Video is about to be written, and when a picker is built.                                  | `VideoCodec` | The write is refused, or the codec is filtered out.                                                             |
+| `Action::"RecordArtifactProvenance"` | A node is about to save a file that gets a provenance record, once for each capture level. | `Artifact`   | The file's provenance record holds less, or isn't written. The file still saves. See [Provenance](#provenance). |
 
 ## Resource attributes
 
@@ -101,6 +104,17 @@ Use `name` for a human-readable rule and `id` when the match must be exact. Pref
 | ------------------ | ------ | ------------------------------------------------------ |
 | `id`               | string | Always. The codec name as probed, e.g. `h264`, `hevc`. |
 | `container_format` | string | The container was known, e.g. `mp4`, `mov`.            |
+
+### `Artifact`
+
+The file a node is about to save, checked before any bytes are written.
+
+| Attribute        | Type   | Present when                                                                                |
+| ---------------- | ------ | ------------------------------------------------------------------------------------------- |
+| `capture_policy` | string | Always. The capture level being checked: `producing_node_only` or `full_workflow_snapshot`. |
+| `artifact_type`  | string | Every save Griptape Nodes checks. The schema marks it optional, so guard it with `has`.     |
+
+`artifact_type` is the kind of file: `image`, `video` or `audio`.
 
 ## Entity hierarchy
 
@@ -174,6 +188,26 @@ With only the first permit, the Shot 42 check succeeds, but the Studio Defaults 
 
 **Account for the default project.** Unless otherwise set, the engine boots into the [default project](../guides/projects/projects.md#the-system-defaults), whose id is `<system-defaults>`. You do not need to explicitly permit this id. Explicit `forbid` rules still apply.
 
+## Provenance
+
+`RecordArtifactProvenance` decides how much an [artifact provenance](../guides/provenance.md) record holds. It follows different rules from the other checkpoints, because Griptape grants provenance and your templates can only limit it:
+
+- **Your permits grant nothing.** Provenance is on when the plan includes it; see [Artifact Provenance](../guides/provenance.md). A `permit` in your templates doesn't turn it on for a plan that doesn't.
+- **Leaving it out doesn't turn it off.** Default deny doesn't apply to this action. A Production template with no permit for `RecordArtifactProvenance` leaves provenance as the plan sets it, so you never need to permit it.
+- **An error turns it off.** A check that fails to evaluate refuses the level. A statement that applies to every action and reads a resource attribute without `has`, such as `resource.id`, which an `Artifact` doesn't have, fails on every provenance check, so nothing is recorded. Name the actions such a statement is for, or guard the attribute with `has`.
+- **A `forbid` limits it.** A matching `forbid` refuses that level, as for any other checkpoint.
+- **Naming it takes over from projects.** Once a statement in your templates names the action in its scope (`action == Action::"RecordArtifactProvenance"` or `action in [...]`), the projects' own provenance settings are ignored and every save starts at `full_workflow_snapshot`. It counts even when its `when` condition doesn't match, such as a statement scoped to another project. A statement that applies to every action, such as the catch-all `permit`, doesn't count. A project with nowhere to put records, such as one on a 0.x template, then can't save files that need one.
+
+For each save, Griptape Nodes checks the action once per level, with the level in `resource.capture_policy` and the kind of file in `resource.artifact_type`. It starts at `producing_node_only` and goes up to `full_workflow_snapshot` once your templates name the action, or otherwise to the level the project asks for. It stops at the first level refused and records at the level below it. A refused level therefore also blocks every level above it: forbidding `producing_node_only` records nothing, even where `full_workflow_snapshot` is not forbidden.
+
+| Your `forbid` matches                                     | The record holds                      |
+| --------------------------------------------------------- | ------------------------------------- |
+| Nothing                                                   | The whole workflow.                   |
+| `capture_policy == "full_workflow_snapshot"`              | The producing node, not the workflow. |
+| `capture_policy == "producing_node_only"`, or every level | Nothing: no record is written.        |
+
+See [Limit provenance records](#limit-provenance-records) for complete templates.
+
 ## Denial annotations
 
 Cedar identifies the rule that denied an operation, but it does not explain what the user is missing. Griptape Nodes uses three annotations to add that information. All three are Griptape conventions, and Cedar ignores them during policy evaluation.
@@ -205,6 +239,11 @@ The value of `@capability` is free-form, and Cedar does not validate it. Conside
 - `model-provider`
 - `model-family`
 - `video-codec`
+- `image-provenance`
+- `video-provenance`
+- `audio-provenance`
+
+Don't use `artifact-provenance` as a label: it belongs to Griptape's grant of the feature.
 
 ## Examples
 
@@ -330,6 +369,40 @@ when {
 when { resource has lifecycle_stage && resource.lifecycle_stage == "LABS" };
 ```
 
+### Limit provenance records
+
+Each statement covers one kind of file, as the Permission Editor's Provenance rows do. `artifact_type` is optional, so a statement that reads it guards it with `has`. `capture_policy` is always present.
+
+```cedar
+permit(principal, action, resource);
+
+// Video records the producing node, but not the workflow.
+@id("provenance/video-node-only")
+@capability("video-provenance")
+@advice("Video provenance records on this license don't include the workflow.")
+forbid(principal, action == Action::"RecordArtifactProvenance", resource)
+when { resource has artifact_type && resource.artifact_type == "video" }
+when { resource.capture_policy == "full_workflow_snapshot" };
+
+// Audio records nothing.
+@id("provenance/no-audio")
+@capability("audio-provenance")
+@advice("Audio files don't get provenance records on this license.")
+forbid(principal, action == Action::"RecordArtifactProvenance", resource)
+when { resource has artifact_type && resource.artifact_type == "audio" };
+```
+
+To turn provenance off entirely, forbid the action with no condition:
+
+```cedar
+permit(principal, action, resource);
+
+@id("provenance/off")
+@capability("artifact-provenance-off")
+@advice("Provenance records are turned off on this license.")
+forbid(principal, action == Action::"RecordArtifactProvenance", resource);
+```
+
 ### Restrict headless licenses
 
 ```cedar
@@ -376,7 +449,7 @@ The engine does not validate Cedar policies against a schema. Typos such as `res
 
 ### Permit every required checkpoint
 
-If a Production template permits only `LoadLibrary`, library loading works, but default deny blocks other checkpointed operations. Name every operation the workflow needs, or attach another template that permits them.
+If a Production template permits only `LoadLibrary`, library loading works, but default deny blocks other checkpointed operations. Name every operation the workflow needs, or attach another template that permits them. `RecordArtifactProvenance` is the exception: it never needs a permit (see [Provenance](#provenance)).
 
 ```cedar
 // Permits only library loading.
