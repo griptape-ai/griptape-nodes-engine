@@ -20,7 +20,8 @@ INFO MCP server listening at http://127.0.0.1:8125/mcp/
 
 ## Token
 
-Every request must carry a token, sent as an `Authorization` header:
+Griptape Nodes only accepts connections from apps you've set up, so no other program on your
+computer can control it. Every request must carry a token, sent as an `Authorization` header:
 
 ```
 Authorization: Bearer <token>

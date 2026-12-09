@@ -282,6 +282,16 @@ config_manager = ConfigManager()
 secrets_manager = SecretsManager(config_manager)
 
 mcp_server_logger = logging.getLogger("griptape_nodes_mcp_server")
+# The engine's main logger, which the editor shows; the MCP server's own logger defaults to ERROR.
+engine_logger = logging.getLogger("griptape_nodes")
+
+_CONNECT_GUIDE_URL = "https://docs.griptapenodes.com/en/stable/guides/mcp/external_clients/#token"
+_TOKEN_REFUSED_TEXT = (
+    "Attempted to connect to the Griptape Nodes MCP server. Failed because the request had no valid "
+    "token. Griptape Nodes only accepts connections from apps you've set up, so nothing else on your "
+    "computer can control it. To connect, open Settings > MCP Servers > Connect Other Apps in "
+    f"Griptape Nodes and click Copy Config for your app. Guide: {_CONNECT_GUIDE_URL}"
+)
 mcp_server_logger.setLevel(logging.INFO)
 
 # HTTP header naming the open workflow a client's tool calls act on, by workflow id.
@@ -845,16 +855,22 @@ def build_mcp_server_app(bound_host: str, bound_port: int, *, token: Callable[[]
 
     mcp_server_app = FastAPI(lifespan=lifespan)
 
+    # Many MCP clients show only "401" and drop the body, so the first refusal is also logged
+    # where the artist sees it. Once per server: an unconfigured client retries constantly.
+    refusal_logged = False
+
     # ASGI handler for streamable HTTP connections
     async def handle_streamable_http(scope: Scope, receive: Receive, send: Send) -> None:
+        nonlocal refusal_logged
         if require_token and not _carries_token(scope, token()):
-            response = Response(
-                "Attempted to connect to the Griptape Nodes MCP server. Failed because the request had no "
-                "valid token. Send 'Authorization: Bearer <token>' with the token shown under "
-                "Settings > MCP Servers > Connect Other Apps.",
-                status_code=401,
-                headers={"WWW-Authenticate": "Bearer"},
-            )
+            if not refusal_logged:
+                refusal_logged = True
+                engine_logger.warning(
+                    "Refused a connection to the MCP server from an app that didn't send a valid token. "
+                    "Griptape Nodes only accepts connections from apps you've set up. To connect an app, "
+                    "open Settings > MCP Servers > Connect Other Apps and copy its config."
+                )
+            response = Response(_TOKEN_REFUSED_TEXT, status_code=401, headers={"WWW-Authenticate": "Bearer"})
             await response(scope, receive, send)
             return
         await session_manager.handle_request(scope, receive, send)

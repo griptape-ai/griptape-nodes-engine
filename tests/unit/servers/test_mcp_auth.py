@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from http import HTTPStatus
 from typing import TYPE_CHECKING
 
@@ -49,6 +50,19 @@ class TestToken:
     def test_a_request_with_the_wrong_token_is_refused(self, loopback_client: TestClient) -> None:
         response = _initialize(loopback_client, {"Authorization": "Bearer not-the-token"})
         assert response.status_code == HTTPStatus.UNAUTHORIZED
+
+    def test_the_refusal_says_how_to_connect(self, loopback_client: TestClient) -> None:
+        response = _initialize(loopback_client, {})
+        assert "Settings > MCP Servers > Connect Other Apps" in response.text
+
+    def test_only_the_first_refusal_is_logged(
+        self, loopback_client: TestClient, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+            _initialize(loopback_client, {})
+            _initialize(loopback_client, {})
+        refusals = [record for record in caplog.records if "Refused a connection" in record.getMessage()]
+        assert len(refusals) == 1
 
     def test_library_endpoints_require_the_token_too(self, loopback_client: TestClient) -> None:
         response = loopback_client.post("/mcp/libraries/acme/", json=_INITIALIZE, headers=_MCP_HEADERS)
