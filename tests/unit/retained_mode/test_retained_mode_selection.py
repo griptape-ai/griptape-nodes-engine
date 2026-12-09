@@ -99,8 +99,9 @@ class TestSelectAndLs:
 
 
 class TestWithNoWorkflowOpen:
-    def test_select_raises_and_ls_selected_is_empty(self, engine: Engine) -> None:
+    def test_select_and_ls_selected_raise(self, engine: Engine) -> None:
         engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
         with pytest.raises(ValueError, match="workflow"):
             RetainedMode.select("n1")
-        assert RetainedMode.ls(selected=True) == []
+        with pytest.raises(ValueError, match="workflow"):
+            RetainedMode.ls(selected=True)
