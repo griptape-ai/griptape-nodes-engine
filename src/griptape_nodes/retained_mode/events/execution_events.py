@@ -597,6 +597,18 @@ class ParameterValueUpdateEvent(ExecutionPayload):
 
 @dataclass
 @PayloadRegistry.register
+class SelectionChangedEvent(ExecutionPayload):
+    """A script or another client set the workflow's selection. `selection` is in selection order.
+
+    Sent only for `SetSelectionRequest`. Deleting or renaming a node, or undoing an edit, can change the
+    selection without it, so treat the selection as advisory (see `GetSelectionRequest`).
+    """
+
+    selection: list[str]
+
+
+@dataclass
+@PayloadRegistry.register
 class NodeUnresolvedEvent(ExecutionPayload):
     node_name: str
 
