@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -25,6 +26,7 @@ from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
     CreateFlowResultSuccess,
 )
+from griptape_nodes.retained_mode.events.logger_events import LogHandlerEvent
 from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest, CreateNodeResultSuccess
 from griptape_nodes.retained_mode.events.parameter_events import (
     AddParameterToNodeRequest,
@@ -40,6 +42,7 @@ from griptape_nodes.retained_mode.managers.node_manager import NodeManager
 from griptape_nodes.retained_mode.managers.worker_manager import EngineLease
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from griptape_nodes.serialization.values import UndecodedValue, encode_value
+from griptape_nodes.worker.runtime import _EditorLogHandler
 from tests.simulated_worker import simulated_worker
 
 if TYPE_CHECKING:
@@ -442,6 +445,15 @@ class _EchoNode(DataNode):
         self.parameter_output_values["source"] = self.local_object_source
 
 
+class _WarnsNode(DataNode):
+    """Logs a known warning while it runs."""
+
+    WARNING = "the warning this node logs"
+
+    def process(self) -> None:
+        logging.getLogger("griptape_nodes").warning(self.WARNING)
+
+
 class _OutputsAnUnsendableValueNode(DataNode):
     """Outputs a value with no plain-data form beside one that has one."""
 
@@ -502,7 +514,7 @@ def library_name() -> Iterator[str]:
         nodes=[],
     )
     library = LibraryRegistry.generate_new_library(library_data=schema)
-    for node_class in (_EchoNode, _RefusesAValueNode, _OutputsAnUnsendableValueNode, _PlainGroup):
+    for node_class in (_EchoNode, _RefusesAValueNode, _OutputsAnUnsendableValueNode, _PlainGroup, _WarnsNode):
         library.register_new_node_type(
             node_class, NodeMetadata(category="test", description="", display_name=node_class.__name__)
         )
@@ -559,6 +571,28 @@ class TestTheWorkerLoadsACopy:
         assert result.parameter_output_values["echo"] == "hello"
         # The copy caches under the orchestrator's identity, so a run displaces its own earlier objects.
         assert result.parameter_output_values["source"] == "Echo@abc"
+
+    @pytest.mark.asyncio
+    async def test_what_the_copy_logs_names_its_node(self, worker_engine: Engine) -> None:
+        """The editor files a worker's log line under the node it names, so a line naming none is left out."""
+        events: asyncio.Queue = asyncio.Queue()
+        worker_engine.event_manager.initialize_queue(events)
+        engine_logger = logging.getLogger("griptape_nodes")
+        handler = _EditorLogHandler(worker_engine)
+        engine_logger.addHandler(handler)
+        try:
+            result = await worker_engine.ahandle_request(_request_for("_WarnsNode", name="Warns"))
+        finally:
+            engine_logger.removeHandler(handler)
+
+        assert isinstance(result, ExecuteNodeResultSuccess), result.result_details
+        queued = [events.get_nowait().payload for _ in range(events.qsize())]
+        [warning] = [
+            payload
+            for payload in queued
+            if isinstance(payload, LogHandlerEvent) and payload.message == _WarnsNode.WARNING
+        ]
+        assert warning.node_name == "Warns"
 
     @pytest.mark.asyncio
     async def test_a_workflow_file_gone_since_dispatch_still_runs_the_node(
