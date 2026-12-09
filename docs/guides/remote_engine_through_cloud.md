@@ -4,6 +4,33 @@ This guide sets up a second computer, such as a Windows machine with a large GPU
 
 Your own computer is the **workstation** and the other one is the **remote computer**. [Running Nodes on Another Computer](run_nodes_on_another_computer.md) explains how this works and what each setting does. This page is the order to do it in.
 
+```mermaid
+flowchart LR
+    subgraph WS["Workstation"]
+        D["Griptape Nodes Desktop<br/>editor and engine"]
+        WC[("Hugging Face cache")]
+    end
+    subgraph GC["Griptape Cloud"]
+        R["Engine registry<br/>and relay"]
+    end
+    subgraph RC["Remote computer"]
+        E["gtn engine"]
+        W["Library worker"]
+        RCache[("Hugging Face cache")]
+    end
+    S[("Shared storage<br/>workspace and projects")]
+
+    D -- "library's nodes, results" --- R
+    R --- E
+    E -- starts --> W
+    D -. checks models .-> WC
+    W -. loads models .-> RCache
+    D --- S
+    W --- S
+```
+
+Your workstation sends the library's nodes through Griptape Cloud to the remote engine, which runs them in a worker. Each computer reads models from its own cache and files from the shared workspace.
+
 Before you start, put the workspace both computers will use on shared storage, such as a network drive, and make sure both can open it. Files never travel between the engines.
 
 ## On the remote computer
