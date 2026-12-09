@@ -7,19 +7,21 @@ import pytest
 
 from griptape_nodes.exe_types.core_types import Parameter
 from griptape_nodes.exe_types.node_types import BaseNode, NodeResolutionState
-from griptape_nodes.node_library.library_registry import LibraryRegistryError
+from griptape_nodes.node_library.library_registry import LibraryRegistry, LibraryRegistryError
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.node_events import (
     BatchSetNodeMetadataRequest,
     BatchSetNodeMetadataResultFailure,
     BatchSetNodeMetadataResultSuccess,
+    GetFlowForNodeRequest,
+    GetFlowForNodeResultFailure,
     UnresolveNodeRequest,
     UnresolveNodeResultFailure,
     UnresolveNodeResultSuccess,
 )
 from griptape_nodes.retained_mode.events.parameter_events import AlterParameterDetailsRequest
 from griptape_nodes.serialization.values import UndecodedValue
-from tests.workflow_context import bind, the_open_workflow
+from tests.workflow_context import bind, the_open_workflow, unsaved_workflow_open
 
 # Workflow ids in the form the registry mints.
 _ORCHESTRATOR_WORKFLOW_ID = "0577bcf13a9809c5fcc5b68d391658f0"
@@ -1215,6 +1217,40 @@ class TestNodeCreationFailureDescription:
         )
 
         assert description == "boom"
+
+
+class TestFlowLookupDuringNodeConstruction:
+    """A node __init__ asking for its flow is an expected miss and must not log at ERROR."""
+
+    def test_miss_inside_constructing_node_logs_debug_not_error(
+        self, engine: Engine, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        with (
+            unsaved_workflow_open(engine),
+            caplog.at_level(logging.DEBUG),
+            LibraryRegistry.constructing_node(),
+        ):
+            result = engine.handle_request(GetFlowForNodeRequest(node_name="REFERENCE NODE"))
+
+        assert isinstance(result, GetFlowForNodeResultFailure)
+        error_logs = [
+            record
+            for record in caplog.records
+            if record.levelno >= logging.ERROR and "REFERENCE NODE" in record.getMessage()
+        ]
+        assert not error_logs
+
+    def test_miss_outside_construction_still_logs_error(self, engine: Engine, caplog: pytest.LogCaptureFixture) -> None:
+        with unsaved_workflow_open(engine), caplog.at_level(logging.DEBUG):
+            result = engine.handle_request(GetFlowForNodeRequest(node_name="TrulyMissingNode"))
+
+        assert isinstance(result, GetFlowForNodeResultFailure)
+        error_logs = [
+            record
+            for record in caplog.records
+            if record.levelno >= logging.ERROR and "TrulyMissingNode" in record.getMessage()
+        ]
+        assert error_logs
 
 
 class TestApplyHydratedValues:

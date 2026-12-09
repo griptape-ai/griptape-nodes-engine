@@ -488,7 +488,7 @@ class DistributedExecutionSettings(BaseModel):
         default_factory=dict,
         description=(
             "Libraries whose nodes run on another computer's engine. Each entry pairs a library's name with "
-            'that engine\'s ID, for example {"Griptape Nodes Diffusers Library": '
+            'that engine\'s ID, for example {"Griptape Modular Diffusion Nodes Library": '
             '"3f2c8e1a-5b7d-4c9e-a0f1-2b3c4d5e6f70"}. Libraries not listed, or listed with this engine\'s '
             "own ID, run on this computer. Set it in a config file, not an environment variable: library "
             "names are case-sensitive, and environment variable names are lowercased. See the guide "
@@ -827,7 +827,7 @@ class Settings(BaseModel):
         category=SYSTEM_REQUIREMENTS,
         default=178956970,
         gt=0,
-        description="Maximum stored source pixels allowed when creating a standard thumbnail. Pillow also enforces its own pixel ceiling; raising this setting beyond that ceiling requires the OpenImageIO backend. Raising the limit can require substantial memory; channel count, bit depth and processing copies also affect memory use.",
+        description="Maximum stored source pixels allowed for standard thumbnails and OpenImageIO rounded previews. Pillow also enforces its own pixel ceiling; raising this setting beyond that ceiling requires the OpenImageIO backend. Raising the limit can require substantial memory; channel count, bit depth and processing copies also affect memory use.",
     )
     minimum_disk_space_gb_libraries: float = Field(
         category=SYSTEM_REQUIREMENTS,

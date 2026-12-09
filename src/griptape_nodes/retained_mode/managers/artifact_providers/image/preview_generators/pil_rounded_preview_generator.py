@@ -7,7 +7,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageDraw, ImageOps
-from pydantic import PositiveInt  # noqa: TC002 - Runtime validation, not type-only
 
 from griptape_nodes.retained_mode.events.os_events import (
     ExistingFilePolicy,
@@ -19,39 +18,15 @@ from griptape_nodes.retained_mode.events.os_events import (
 from griptape_nodes.retained_mode.managers.artifact_providers.base_artifact_preview_generator import (
     BaseArtifactPreviewGenerator,
 )
-from griptape_nodes.retained_mode.managers.artifact_providers.base_generator_parameters import (
-    BaseGeneratorParameters,
-    Field,
+from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.rounded_preview_parameters import (
+    RoundedPreviewParameters,
 )
 from griptape_nodes.utils.async_utils import to_thread
 
 if TYPE_CHECKING:
     from griptape_nodes.retained_mode.engine import Engine
-
-
-class PILRoundedParameters(BaseGeneratorParameters):
-    """Parameters for PIL rounded preview generation."""
-
-    max_width: PositiveInt = Field(
-        default=1024,
-        description="Maximum width in pixels for generated preview (1-8192)",
-        editor_schema_type="integer",
-        le=8192,
-    )
-
-    max_height: PositiveInt = Field(
-        default=1024,
-        description="Maximum height in pixels for generated preview (1-8192)",
-        editor_schema_type="integer",
-        le=8192,
-    )
-
-    corner_radius_percent: float = Field(
-        default=2.0,
-        description="Corner radius as percentage of smaller dimension (0-10%)",
-        editor_schema_type="number",
-        ge=0.0,
-        le=10.0,
+    from griptape_nodes.retained_mode.managers.artifact_providers.base_generator_parameters import (
+        BaseGeneratorParameters,
     )
 
 
@@ -96,7 +71,7 @@ class PILRoundedPreviewGenerator(BaseArtifactPreviewGenerator):
 
         # Validate and convert dict -> Pydantic model
         # Raises ValidationError if invalid
-        self.params = PILRoundedParameters.model_validate(params)
+        self.params = RoundedPreviewParameters.model_validate(params)
 
     @classmethod
     def get_friendly_name(cls) -> str:
@@ -128,7 +103,7 @@ class PILRoundedPreviewGenerator(BaseArtifactPreviewGenerator):
     @classmethod
     def get_parameters(cls) -> type[BaseGeneratorParameters]:
         """Get parameter model class."""
-        return PILRoundedParameters
+        return RoundedPreviewParameters
 
     async def attempt_generate_preview(self) -> str:
         """Attempt to generate preview file with rounded corners.

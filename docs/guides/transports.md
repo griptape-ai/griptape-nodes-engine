@@ -270,7 +270,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Turn on `websocket_direct` first. The [local editor](local_editor.md) and Griptape Nodes Desktop use this transport. Desktop's **Direct Engine WebSocket URL** setting must match `host` and `port` here (see [App Settings](desktop/app_settings.md)).
+Turn on `websocket_direct` first. The [local editor](local_editor.md) and Griptape Nodes Desktop use this transport. Desktop sets `host` and `port` from its **Direct Engine WebSocket URL** setting (see [App Settings](desktop/app_settings.md)) each time it starts the engine, and those values override your config files. To choose them yourself, for example to listen on `0.0.0.0`, run the engine with `gtn` instead.
 
 ### Calling from a web page
 

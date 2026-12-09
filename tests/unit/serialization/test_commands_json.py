@@ -57,6 +57,7 @@ from griptape_nodes.retained_mode.events.parameter_events import AddParameterToN
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import FLOW_COMMANDS_KEY, _serialize_flow
 from griptape_nodes.serialization.commands import CommandsFormatError, decode_commands, encode_commands
 from griptape_nodes.serialization.values import TYPE_KEY, ValueEncodeError, dump_json, is_plain_data
+from tests.unit.serialization.fixture_paths import FIXTURES
 
 if TYPE_CHECKING:
     from griptape_nodes.exe_types.node_types import BaseNode
@@ -267,6 +268,25 @@ class TestSelectedNodesCommandsJson:
 
     def test_selection_commands_come_back_equal(self, selection: SerializedSelectedNodesCommands) -> None:
         assert _through_json(selection) == selection
+
+    def test_saved_layout_version_1_still_reads(self) -> None:
+        """Commands saved in layout version 1 keep reading as the current classes change.
+
+        Artifact provenance records and copied nodes store this layout, so a renamed or reshaped
+        field in the node commands must still read this checked-in copy.
+        """
+        saved = json.loads((FIXTURES / "commands_v1_selection.json").read_text())
+        commands = decode_commands(saved, SerializedSelectedNodesCommands)
+        assert [command.create_node_command.node_name for command in commands.serialized_node_commands] == ["A", "B"]
+        assert {command.create_node_command.node_type for command in commands.serialized_node_commands} == {
+            "LegacyValuesNode"
+        }
+        [connection] = commands.serialized_connection_commands
+        assert connection.source_parameter_name == "result"
+        assert connection.target_parameter_name == "text"
+        for node_uuid, parameter_commands in commands.set_parameter_value_commands.items():
+            assert node_uuid in {command.node_uuid for command in commands.serialized_node_commands}
+            assert all(command.set_parameter_value_command.parameter_name for command in parameter_commands)
 
     def test_connections_keep_their_nested_class(self, selection: SerializedSelectedNodesCommands) -> None:
         restored = _through_json(selection)

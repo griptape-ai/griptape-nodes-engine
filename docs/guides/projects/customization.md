@@ -134,6 +134,30 @@ situations:
     macro: "{file_extension_directory?:/}{node_name?:_}{file_name_base}{_index?:03}.{file_extension}"
 ```
 
+## Provenance settings
+
+A provenance record notes where a saved file came from: the node and settings that made it, the files it was made from, and the workflow. Griptape Nodes records them only with a license that includes artifact provenance and a project whose template defines the `save_artifact_provenance` situation, which says where records go. The template schema 1.x defaults define it, along with the `griptape-nodes-provenance` directory it writes to; a project without it records nothing, whatever these settings say. Files saved by nodes running in a library worker, and image sequence frames, aren't recorded yet. On Enterprise, once an organization admin sets provenance, these settings are ignored, and a project without the situation can't save the files that need a record. See [Artifact Provenance](../provenance.md#choosing-what-gets-recorded).
+
+The `provenance` block sets what is recorded for each kind of file:
+
+```yaml
+provenance:
+  per_artifact_type:
+    image: full_workflow_snapshot
+    video: producing_node_only
+```
+
+- `per_artifact_type` maps a kind of file (`image`, `video`, `audio`) to what its record holds:
+
+    - `producing_node_only`: the node's name, type and settings, the files it was made from, and the node itself, serialized so it can be rebuilt exactly
+    - `full_workflow_snapshot`: also the whole workflow, as a runnable workflow file
+
+    `no_provenance_recorded` writes no record, and a kind left out records nothing. Without a `provenance` block, images, video and audio record a full workflow snapshot. The application recording provenance can hold a save to a lower level than the project asks for, for example when the license sets one.
+
+A file that gets a record is never saved without it. If its record can't be written, the save fails and logs an error naming the file and the reason: a new file is not created, and an overwritten file keeps its previous contents.
+
+The block is replaced as a whole: setting `per_artifact_type` replaces the whole table, and `provenance: null` removes a block inherited from a base project. Records go where the [`save_artifact_provenance`](situations.md#save_artifact_provenance) situation says, under the [`griptape-nodes-provenance`](directories.md) directory.
+
 ## Referencing OS environment variables
 
 Pull values from the operating system environment:

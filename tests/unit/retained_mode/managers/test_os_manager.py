@@ -8,10 +8,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import anyio
 import pytest
 import send2trash
+from pytest_mock import MockerFixture
 
 from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.common.sequences import MissingItemPolicy, NoTokenBehavior, SequenceScanOptions
 from griptape_nodes.files.drivers.griptape_cloud_file_driver import GriptapeCloudFileDriver
+from griptape_nodes.files.drivers.local_file_driver import LocalFileDriver
 from griptape_nodes.files.file_driver import FileDriverRegistry
 from griptape_nodes.files.path_utils import normalize_path_for_platform, resolve_path_safely
 from griptape_nodes.retained_mode.engine import Engine
@@ -249,6 +251,19 @@ class TestReadFileRequest:
         assert result.mime_type == "text/plain"
         assert result.encoding is None
         assert result.is_text is False
+
+    def test_resolver_oserror_uses_normal_driver_not_found_result(
+        self, engine: Engine, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        source = tmp_path / "source.png"
+        source.write_bytes(b"readable file")
+        resolve = mocker.patch.object(LocalFileDriver, "_resolve_path", side_effect=OSError("network host unavailable"))
+
+        result = engine.handle_request(ReadFileRequest(file_path=str(source), return_raw_bytes=True))
+
+        resolve.assert_called_once_with(str(source))
+        assert isinstance(result, ReadFileResultFailure)
+        assert result.failure_reason is FileIOFailureReason.FILE_NOT_FOUND
 
     def test_read_binary_file_success(self, engine: Engine, tmp_path: Path) -> None:
         """Test successfully reading a binary file."""

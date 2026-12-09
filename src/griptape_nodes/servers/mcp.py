@@ -607,9 +607,29 @@ async def call_tool(ctx: ServerRequestContext[Any], params: CallToolRequestParam
     try:
         tools = await _tools_for_request(ctx)
         payload = await _call_tool_payload(params.name, params.arguments or {}, tools, _tool_call_sender(ctx))
+    except TimeoutError:
+        return CallToolResult(content=[TextContent(text=_timeout_error_text(params.name))], is_error=True)
     except Exception as exc:
-        return CallToolResult(content=[TextContent(text=str(exc))], is_error=True)
+        # `str(exc)` is empty for some exception types; an error result must always say something.
+        text = str(exc) or f"{type(exc).__name__} while handling {params.name}."
+        return CallToolResult(content=[TextContent(text=text)], is_error=True)
     return CallToolResult(content=[TextContent(text=payload)])
+
+
+def _timeout_error_text(tool_name: str) -> str:
+    """The message a dispatch timeout reports, including the shielding contract.
+
+    `asyncio.TimeoutError` stringifies to an empty string, which clients render as a generic
+    "returned an error" with nothing to act on. The engine-side work is deliberately shielded
+    from client timeouts (see `_dispatch_to_engine`), so a timed-out request may still complete
+    after this message is sent; a client that verifies-then-retries can otherwise double-apply
+    the work (griptape-ai/griptape-nodes-engine#6543).
+    """
+    return (
+        f"Attempted to dispatch {tool_name}. Failed because the engine did not answer within the "
+        "timeout. The engine may still complete this work: verify the flow's state again before "
+        "retrying, and expect results to land late."
+    )
 
 
 def _tool_call_sender(ctx: ServerRequestContext[Any]) -> ToolCallSender:

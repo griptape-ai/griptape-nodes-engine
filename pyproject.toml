@@ -1,6 +1,6 @@
 [project]
 name = "griptape-nodes-engine"
-version = "0.116.0"
+version = "0.117.0"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12.0, <3.16"
@@ -42,7 +42,7 @@ dependencies = [
   "cattrs>=26.1.0",
   "attrs>=25.4.0",
   "fileseq>=3.2.0",
-  "pydantic-ai-slim[mcp,openai]>=2.58",
+  "pydantic-ai-slim[anthropic,mcp,openai]>=2.58",
   "pydantic-ai-harness[skills]>=0.69",
 ]
 

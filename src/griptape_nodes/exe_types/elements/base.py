@@ -38,6 +38,10 @@ class BaseNodeElement:
     def children(self) -> list[BaseNodeElement]:
         return self._children
 
+    @property
+    def parent(self) -> BaseNodeElement | None:
+        return self._parent
+
     def __post_init__(self) -> None:
         # If there's currently an active element, add this new element as a child
         current = BaseNodeElement.get_current()

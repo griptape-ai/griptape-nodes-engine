@@ -1,9 +1,12 @@
-"""Engine previews straighten associated alpha independently of resizing."""
+"""Tests for OpenImageIO preview colour management and alpha handling."""
 
+import logging
+from collections.abc import Callable
 from pathlib import Path
 
 import anyio
 import pytest
+from pytest_mock import MockerFixture
 
 try:
     import OpenImageIO as oiio
@@ -11,26 +14,117 @@ except ModuleNotFoundError as error:
     if error.name != "OpenImageIO":
         raise
     pytest.skip("OpenImageIO renderer tests require the optional dependency", allow_module_level=True)
-from pytest_mock import MockerFixture
 
 from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.artifact_events import (
     GeneratePreviewRequest,
     GeneratePreviewResultSuccess,
-    RegisterArtifactProviderRequest,
-    RegisterArtifactProviderResultSuccess,
 )
 from griptape_nodes.retained_mode.events.project_events import MacroPath
-from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
-    OpenImageIOArtifactProvider,
-)
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.openimageio_thumbnail_generator import (
     OpenImageIOThumbnailGenerator as ThumbnailGenerator,
 )
+from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.preview_generator import (
+    failed_image,
+)
+
+
+async def _render(engine: Engine, source: Path, tmp_path: Path, preview_format: str = "png") -> Path:
+    generator = ThumbnailGenerator(
+        str(source), preview_format, str(tmp_path), f"preview.{preview_format}", {}, engine=engine
+    )
+    return tmp_path / await generator.attempt_generate_preview()
+
+
+class TestPreviewColourManagement:
+    """Scene-referred sources are converted to sRGB before the 8-bit encode.
+
+    Mid-grey 0.18 in scene-linear light is 118/255 in sRGB. Without a transform it is written as 46/255.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("image_id", "variant_id"), [("display_grey", "tiff"), ("display_grey", "png"), ("dpx_grey", "rec709")]
+    )
+    async def test_display_referred_sources_skip_the_conversion_step(  # noqa: PLR0913, PLR0917 - Fixtures and source axes.
+        self,
+        engine: Engine,
+        tmp_path: Path,
+        mocker: MockerFixture,
+        image_id: str,
+        variant_id: str,
+        image_source: Callable[[str, str], Path],
+    ) -> None:
+        """Converting sRGB to sRGB changes nothing, so the work is not done."""
+        source = image_source(image_id, variant_id)
+        convert = mocker.spy(oiio.ImageBufAlgo, "colorconvert")
+
+        await _render(engine, source, tmp_path)
+
+        convert.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_log_dpx_is_left_unchanged_and_the_reason_is_logged(
+        self, engine: Engine, tmp_path: Path, caplog: pytest.LogCaptureFixture, image_source: Callable[[str, str], Path]
+    ) -> None:
+        """The built-in colour config has no Kodak log space, so the pixels are written as they are."""
+        source = image_source("dpx_grey", "log")
+
+        with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+            await _render(engine, source, tmp_path)
+
+        messages = [record.message for record in caplog.records if "colour space" in record.message]
+        assert len(messages) == 1
+        assert "KodakLog" in messages[0]
+        assert source.name in messages[0]
+
+    @pytest.mark.asyncio
+    async def test_conversion_uses_the_built_in_config_not_the_environment_one(
+        self, engine: Engine, tmp_path: Path, mocker: MockerFixture, image_source: Callable[[str, str], Path]
+    ) -> None:
+        """A studio `$OCIO` config without these space names must not break thumbnails."""
+        source = image_source("scene_grey", "exr")
+        convert = mocker.spy(oiio.ImageBufAlgo, "colorconvert")
+
+        await _render(engine, source, tmp_path)
+
+        convert.assert_called_once()
+        assert convert.call_args.kwargs["colorconfig"] == "ocio://default"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("step", ["unpremult", "colorconvert"])
+    async def test_failed_conversion_step_raises_and_writes_nothing(
+        self, engine: Engine, tmp_path: Path, mocker: MockerFixture, step: str, image_source: Callable[[str, str], Path]
+    ) -> None:
+        source = image_source("scene_alpha", "exr")
+        mocker.patch.object(oiio.ImageBufAlgo, step, return_value=failed_image(tmp_path))
+
+        with pytest.raises(OSError, match="for its preview"):
+            await _render(engine, source, tmp_path)
+
+        exists = await anyio.Path(tmp_path / "preview.png").exists()
+        assert not exists
+
+    @pytest.mark.asyncio
+    async def test_conversion_happens_after_resizing(
+        self, engine: Engine, tmp_path: Path, mocker: MockerFixture, image_source: Callable[[str, str], Path]
+    ) -> None:
+        """Only thumbnail-sized pixels are converted."""
+        source = image_source("large_scene", "exr")
+        convert = mocker.spy(oiio.ImageBufAlgo, "colorconvert")
+        generator = ThumbnailGenerator(
+            str(source), "png", str(tmp_path), "preview.png", {"max_width": 16, "max_height": 16}, engine=engine
+        )
+
+        await generator.attempt_generate_preview()
+
+        converted = convert.call_args.args[0].spec()
+        assert (converted.width, converted.height) == (16, 16)
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("register_openimageio_provider")
 @pytest.mark.parametrize("depth", ["uint8", "uint16"])
 @pytest.mark.parametrize("channels", ["RGBA", "YA"])
 @pytest.mark.parametrize("output_format", ["png", "jpg", "webp"])
@@ -54,8 +148,6 @@ async def test_associated_tiff_preview_has_straight_colour(  # noqa: PLR0913, PL
     source = tmp_path / "associated.tiff"
     written = image.write(str(source), datatype, "tiff")
     assert written
-    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=OpenImageIOArtifactProvider))
-    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
     engine.config_manager.set_config_value("auto_inject_workflow_metadata", False)
 
     # When a real preview request runs with or without a reduction.
@@ -208,8 +300,7 @@ def test_failed_float_conversion_stops_alpha_resize(engine: Engine, tmp_path: Pa
     """A failed working-format conversion surfaces before alpha arithmetic."""
     image = oiio.ImageBuf(oiio.ImageSpec(40, 40, 4, oiio.UINT8))
     image.specmod().alpha_channel = 3
-    failed = oiio.ImageBuf("/nonexistent/failed.png")
-    mocker.patch.object(oiio.ImageBuf, "copy", return_value=failed)
+    mocker.patch.object(oiio.ImageBuf, "copy", return_value=failed_image(tmp_path))
     premult = mocker.spy(oiio.ImageBufAlgo, "premult")
     generator = ThumbnailGenerator("source.png", "png", str(tmp_path), "preview.png", {}, engine=engine)
 
@@ -254,8 +345,7 @@ async def test_unresized_alpha_failure_cleans_temp_and_preserves_preview(
     assert written
     destination = tmp_path / "preview.webp"
     destination.write_bytes(b"previous")
-    failed = oiio.ImageBuf("/nonexistent/failed.png")
-    mocker.patch.object(oiio.ImageBufAlgo, "unpremult", return_value=failed)
+    mocker.patch.object(oiio.ImageBufAlgo, "unpremult", return_value=failed_image(tmp_path))
     generator = ThumbnailGenerator(str(source), "webp", str(tmp_path), destination.name, {}, engine=engine)
     render = mocker.spy(generator, "_render_thumbnail")
 
@@ -267,3 +357,26 @@ async def test_unresized_alpha_failure_cleans_temp_and_preserves_preview(
     scratch = render.call_args.args[1]
     exists = await anyio.Path(scratch.parent).exists()
     assert not exists
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("step", ["premult", "unpremult"])
+async def test_failed_alpha_resize_keeps_previous_preview(
+    engine: Engine, tmp_path: Path, image_source: Callable[[str, str], Path], mocker: MockerFixture, step: str
+) -> None:
+    """A failure in alpha handling during resize leaves the published preview in place."""
+    source = image_source("alpha_edge_black", "png8")
+    existing = tmp_path / "preview.png"
+    existing.write_bytes(b"previous preview")
+    mocker.patch.object(oiio.ImageBufAlgo, step, return_value=failed_image(tmp_path))
+    generator = ThumbnailGenerator(
+        str(source), "png", str(tmp_path), "preview.png", {"max_width": 16, "max_height": 16}, engine=engine
+    )
+
+    with pytest.raises(OSError, match="for its preview"):
+        await generator.attempt_generate_preview()
+
+    surviving = existing.read_bytes()
+    assert surviving == b"previous preview"
+    staging = [path.name async for path in anyio.Path(tmp_path).iterdir() if path.name.startswith(".gtn-write")]
+    assert staging == []

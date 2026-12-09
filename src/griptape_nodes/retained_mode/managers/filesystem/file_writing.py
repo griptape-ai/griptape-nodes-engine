@@ -1,5 +1,6 @@
 """Writing files: the `WriteFile` and `WriteTempFile` handlers and the locking, staging, and vetting behind them."""
 
+import asyncio
 import contextlib
 import errno
 import logging
@@ -7,7 +8,7 @@ import os
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import portalocker
 
@@ -53,7 +54,14 @@ from griptape_nodes.retained_mode.events.project_events import (
     GetSituationResultSuccess,
     MacroPath,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent, ProvenanceWriteDetails
 from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import write_sidecar
+from griptape_nodes.retained_mode.managers.artifact_capture import (
+    ArtifactCaptureHook,
+    ArtifactWriteFacts,
+    ProvenanceCapturePlan,
+    ProvenanceCaptureResult,
+)
 from griptape_nodes.retained_mode.managers.artifact_providers import WriteVettingPolicy
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
 from griptape_nodes.retained_mode.request_handlers import handles
@@ -61,11 +69,27 @@ from griptape_nodes.utils.async_utils import to_thread
 from griptape_nodes.utils.file_utils import atomic_write_bytes
 
 if TYPE_CHECKING:
+    from collections.abc import Coroutine
+
     from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointDenial
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 
 logger = logging.getLogger("griptape_nodes")
+
+
+async def _run_to_completion(work: "Coroutine[Any, Any, None]") -> None:
+    """Run `work` to the end even if the caller is cancelled again while it runs.
+
+    The caller has already been cancelled once and re-raises afterwards; a repeated cancel is
+    absorbed here, so cleanup that keeps files and records consistent is never cut off halfway.
+    """
+    task = asyncio.ensure_future(work)
+    while not task.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.shield(task)
+    task.result()
+
 
 # Maximum number of indexed candidates to try when CREATE_NEW policy is used
 MAX_INDEXED_CANDIDATES = 1000
@@ -133,6 +157,18 @@ class _WriteTarget(NamedTuple):
     path_display: str
 
 
+class _AlignedTarget(NamedTuple):
+    """The resolved write target with its suffix aligned to the sniffed byte format."""
+
+    file_path: Path
+    path_display: str
+    # Non-None only when the on-disk suffix was rewritten to match the sniffed format.
+    swapped_ext: str | None
+    # The requested suffix when the on-disk suffix was rewritten, so a provenance record can
+    # report what the swap renamed the file from.
+    extension_coerced_from: str | None
+
+
 @dataclass(frozen=True)
 class _CreateNewWrite:
     """A CREATE_NEW write whose target is resolved and whose content is ready."""
@@ -162,6 +198,49 @@ class _WrittenFile(NamedTuple):
     file_path: Path
     bytes_written: int
     used_indexed_fallback: bool
+
+
+def _provenance_failure(file_path: Path, reason: str, *, outcome: str) -> WriteFileResultFailure:
+    """Fail a save whose provenance record could not be planned or written, and log it at ERROR.
+
+    `outcome` says what happened to the file on disk. The ERROR line is logged once, right here,
+    so a caller that lowers `failure_log_level` still gets the loud warning; the result's own
+    details are carried at DEBUG so the generic post-dispatch logging doesn't log the same line a
+    second time at ERROR.
+    """
+    msg = (
+        f"Attempted to save '{file_path}'. Failed because the artifact capture hook could not plan or "
+        f"write this file's provenance record, so the file was not saved. {outcome} "
+        f"Record failure: {reason}"
+    )
+    logger.error(msg)
+    return WriteFileResultFailure(
+        failure_reason=FileIOFailureReason.PROVENANCE_WRITE_FAILED,
+        result_details=ResultDetails(message=msg, level=logging.DEBUG),
+    )
+
+
+@dataclass
+class _ProvenanceCapture:
+    """One write's provenance capture: the hook's plan, and what capture has produced so far.
+
+    Exists only when a capture hook is installed, the request carries provenance or sidecar
+    metadata, and the hook's plan records something. ``provenance`` is this write's copy of what
+    the request carries, its situation variables rewritten to match the path the write resolved.
+    """
+
+    hook: ArtifactCaptureHook
+    provenance: ProvenanceContent
+    plan: ProvenanceCapturePlan
+    workflow: "WorkflowRuntime | None"
+    # The requested suffix when the sniff-and-swap renamed the file, None otherwise.
+    extension_coerced_from: str | None
+    # True for an atomic overwrite: the record is written before the replace, so a record failure
+    # leaves the prior file untouched.
+    captures_before_write: bool
+    # The exact bytes the write puts on disk, which the record's hash covers.
+    content_bytes: bytes
+    details: ProvenanceWriteDetails | None = None
 
 
 class FileWriter(EngineScoped):
@@ -213,36 +292,21 @@ class FileWriter(EngineScoped):
                 return media_variables
             request = self._bind_media_variables(request, media_variables)
 
-        target = self._resolve_write_target(request, workflow)
-        if isinstance(target, WriteFileResultFailure):
-            return target
-        path_display = target.path_display
-
-        # Align the destination suffix to the sniffed format before any scan,
-        # write, or candidate generation runs. Without this, the scan globs
-        # the template's suffix while the post-write rename moves the file to
-        # the sniffed suffix; the next CREATE_NEW save with the same bytes
-        # globs the wrong family, returns an already-used index, writes, and
-        # the rename clobbers the prior save.
-        # (https://github.com/griptape-ai/griptape-nodes-engine/issues/4924)
-        # Strict mode fails here before touching the disk.
-        alignment = self._apply_extension_coercion(request, target.file_path, sniffed_ext)
-        if isinstance(alignment, WriteFileResultFailure):
-            return alignment
-        file_path = alignment.aligned_path
-        # ``alignment.sniffed_ext`` is the *swap-only* signal: non-None only
-        # when the on-disk suffix was actually rewritten. Do NOT reuse the raw
-        # ``sniffed_ext`` local for on-disk-name-sensitive downstream code
-        # (indexed-fallback walk, sidecar update). The raw sniff is truthy
-        # for alias pairs too (jpg/jpeg, tif/tiff, m4v/mp4), where the file
-        # lands at the caller's requested suffix and downstream consumers
-        # would otherwise disagree with the on-disk name.
-        swapped_ext = alignment.sniffed_ext
+        aligned = self._resolve_aligned_target(request, workflow, sniffed_ext)
+        if isinstance(aligned, WriteFileResultFailure):
+            return aligned
+        file_path = aligned.file_path
+        path_display = aligned.path_display
+        swapped_ext = aligned.swapped_ext
 
         content = await self._inject_workflow_metadata(request, file_path, workflow)
 
+        capture = await self._prepare_capture(request, aligned, content, workflow)
+        if isinstance(capture, WriteFileResultFailure):
+            return capture
+
         if request.existing_file_policy is ExistingFilePolicy.CREATE_NEW:
-            written = await self._write_create_new(
+            write = self._write_create_new(
                 _CreateNewWrite(
                     request=request,
                     workflow=workflow,
@@ -253,23 +317,12 @@ class FileWriter(EngineScoped):
                 )
             )
         else:
-            written = await self._write_in_place(request, file_path, content)
+            write = self._write_in_place(request, file_path, content)
+        written = await self._run_write(write, capture)
         if isinstance(written, WriteFileResultFailure):
             return written
 
-        self._write_sidecar(request, written.file_path, swapped_ext, workflow)
-
-        if written.used_indexed_fallback:
-            msg = f"File written to indexed path: {written.file_path} (original path '{path_display}' already existed)"
-            result_details = ResultDetails(message=msg, level=logging.DEBUG)
-        else:
-            result_details = f"File written successfully: {written.file_path}"
-
-        return WriteFileResultSuccess(
-            final_file_path=str(written.file_path),
-            bytes_written=written.bytes_written,
-            result_details=result_details,
-        )
+        return await self._finish_write(request, written, aligned, capture=capture, workflow=workflow)
 
     @handles(WriteTempFileRequest)
     def on_write_temp_file_request(
@@ -301,6 +354,278 @@ class FileWriter(EngineScoped):
             result_details=f"Temp file written at {outcome.staged_path}",
         )
 
+    async def _run_write(
+        self,
+        write: "Coroutine[Any, Any, _WrittenFile | WriteFileResultFailure]",
+        capture: _ProvenanceCapture | None,
+    ) -> "_WrittenFile | WriteFileResultFailure":
+        """Run the write, keeping the capture consistent with what it actually left on disk.
+
+        A failed write rolls back a record captured before it. A cancelled save waits for its write
+        to finish before re-raising, then settles the capture against the outcome; see
+        `_settle_cancelled_write`. With no capture the write runs as it would without a hook.
+        """
+        if capture is None:
+            return await write
+        task = asyncio.ensure_future(write)
+        try:
+            written = await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await _run_to_completion(self._settle_cancelled_write(capture, task))
+            raise
+        if isinstance(written, WriteFileResultFailure):
+            await self._rollback_capture(capture)
+        return written
+
+    async def _settle_cancelled_write(
+        self, capture: _ProvenanceCapture, task: "asyncio.Future[_WrittenFile | WriteFileResultFailure]"
+    ) -> None:
+        """Keep the store's rule for a save cancelled during its write: no record without its save.
+
+        The write's thread runs to completion even after a cancel (see `utils.async_utils.to_thread`),
+        so the bytes have usually landed by the time the cancel is seen. Once the write finishes:
+        a write that failed rolls back a record captured before it; a landed overwrite keeps the
+        record captured for it; a landed file whose record was still to come is removed.
+
+        Runs under `_run_to_completion`, so a repeated cancel of the save cannot reach the write task
+        or interrupt this settle. Only shutting the event loop down can, and then the write's outcome
+        is unknown: a record captured before it is rolled back, so a save cut off by shutdown can keep
+        its bytes without a record, as a save in a process killed mid-write can.
+        """
+        try:
+            written = await task
+        except asyncio.CancelledError:
+            written = None
+        if written is None or isinstance(written, WriteFileResultFailure):
+            await self._rollback_capture(capture)
+        elif not capture.captures_before_write:
+            # Only FAIL and CREATE_NEW capture after the write, and both created this file
+            # exclusively, so removing it loses no prior content.
+            with contextlib.suppress(OSError):
+                written.file_path.unlink(missing_ok=True)
+
+    async def _finish_write(
+        self,
+        request: WriteFileRequest,
+        written: _WrittenFile,
+        aligned: _AlignedTarget,
+        *,
+        capture: _ProvenanceCapture | None,
+        workflow: "WorkflowRuntime | None",
+    ) -> ResultPayload:
+        """Capture provenance for a landed write, write its sidecar, and build the result."""
+        post_write_capture_failure = await self._capture_after_write(capture, written)
+        if post_write_capture_failure is not None:
+            return post_write_capture_failure
+        self._write_sidecar(request, written.file_path, aligned.swapped_ext, workflow)
+        return self._success_result(written, aligned.path_display, capture)
+
+    async def _prepare_capture(
+        self,
+        request: WriteFileRequest,
+        aligned: _AlignedTarget,
+        content: str | bytes,
+        workflow: "WorkflowRuntime | None",
+    ) -> _ProvenanceCapture | WriteFileResultFailure | None:
+        """Plan this write's provenance capture and run the steps that must come before the write.
+
+        None when there is nothing to capture. Returns a failure when the save must stop before any
+        bytes move: see `_plan_capture` and `_capture_before_write`.
+        """
+        capture = await self._plan_capture(request, aligned, content, workflow)
+        if not isinstance(capture, _ProvenanceCapture):
+            return capture
+        pre_write_capture_failure = await self._capture_before_write(capture, aligned.file_path)
+        if pre_write_capture_failure is not None:
+            return pre_write_capture_failure
+        return capture
+
+    def _success_result(
+        self,
+        written: _WrittenFile,
+        path_display: str,
+        capture: _ProvenanceCapture | None,
+    ) -> WriteFileResultSuccess:
+        """Build the success result, surfacing an indexed fallback."""
+        result_details: ResultDetails | str
+        if written.used_indexed_fallback:
+            msg = f"File written to indexed path: {written.file_path} (original path '{path_display}' already existed)"
+            result_details = ResultDetails(message=msg, level=logging.DEBUG)
+        else:
+            result_details = f"File written successfully: {written.file_path}"
+
+        return WriteFileResultSuccess(
+            final_file_path=str(written.file_path),
+            bytes_written=written.bytes_written,
+            provenance=capture.details if capture is not None else None,
+            result_details=result_details,
+        )
+
+    async def _plan_capture(
+        self,
+        request: WriteFileRequest,
+        aligned: _AlignedTarget,
+        content: str | bytes,
+        workflow: "WorkflowRuntime | None",
+    ) -> _ProvenanceCapture | WriteFileResultFailure | None:
+        """Ask the capture hook to plan this write's provenance, before any bytes move.
+
+        None when there is nothing to capture: no hook is installed, the write appends (appended bytes
+        cannot be taken back, so appends are never captured), the request carries neither provenance
+        nor sidecar metadata, no artifact provider claims the file's extension, the text cannot be
+        encoded (the write itself then fails), or the hook's plan records nothing. The write then goes
+        ahead exactly as it would with no hook. When the hook raises while planning, see `_run_plan`.
+        """
+        file_path = aligned.file_path
+        hook = self.engine.event_manager.artifact_capture_hook
+        if hook is None or request.append:
+            return None
+        provenance = self._provenance_for_capture(request)
+        if provenance is None:
+            return None
+        if self.engine.artifact_manager.artifact_kind_for_path(file_path) is None:
+            # Workflow files and node outputs in formats no provider claims never get a record, so a
+            # hook that fails while planning must not be able to fail their saves.
+            return None
+        content_bytes = self._content_bytes_for_provenance(content, request.encoding)
+        if content_bytes is None:
+            return None
+        plan = await self._run_plan(hook, provenance, file_path, workflow)
+        if not isinstance(plan, ProvenanceCapturePlan):
+            return plan
+
+        # Rewrite the situation block for THIS write without touching the caller's object: a
+        # destination can hand the same ProvenanceContent to several writes, and each record must
+        # describe only its own.
+        if provenance.situation is not None:
+            variables = self._situation_variables(request, provenance.situation.variables, aligned.swapped_ext)
+            situation = provenance.situation.model_copy(update={"variables": variables})
+            provenance = provenance.model_copy(update={"situation": situation})
+
+        return _ProvenanceCapture(
+            hook=hook,
+            provenance=provenance,
+            plan=plan,
+            workflow=workflow,
+            extension_coerced_from=aligned.extension_coerced_from,
+            captures_before_write=request.existing_file_policy is ExistingFilePolicy.OVERWRITE,
+            content_bytes=content_bytes,
+        )
+
+    async def _run_plan(
+        self,
+        hook: ArtifactCaptureHook,
+        provenance: ProvenanceContent,
+        file_path: Path,
+        workflow: "WorkflowRuntime | None",
+    ) -> ProvenanceCapturePlan | WriteFileResultFailure | None:
+        """Run the hook's plan. An exception fails the save before any bytes move.
+
+        A plan that raised never learned whether the save needs a record, so the save cannot go
+        ahead without one.
+        """
+        try:
+            return await hook.plan_capture(provenance, file_path, workflow)
+        except Exception as e:
+            logger.exception("The artifact capture hook raised while planning provenance for '%s'", file_path)
+            return _provenance_failure(
+                file_path,
+                f"the record could not be planned: {e}",
+                outcome="Nothing was written to disk.",
+            )
+
+    async def _capture_before_write(
+        self, capture: _ProvenanceCapture, file_path: Path
+    ) -> WriteFileResultFailure | None:
+        """Capture the record BEFORE an atomic overwrite replaces the prior file.
+
+        Only for the OVERWRITE policy: the final path is already fixed (overwrites never
+        collision-walk), so a record failure here returns with the prior file untouched. If the replace itself then fails, the record is
+        rolled back so no record describes a save that never happened.
+        """
+        if not capture.captures_before_write:
+            return None
+        result = await self._run_capture(
+            capture,
+            ArtifactWriteFacts(
+                final_file_path=file_path,
+                final_content_bytes=capture.content_bytes,
+                extension_coerced_from=capture.extension_coerced_from,
+            ),
+        )
+        if result.failed:
+            return _provenance_failure(file_path, str(result.error_message), outcome="The previous file is unchanged.")
+        capture.details = result.details
+        return None
+
+    async def _capture_after_write(
+        self, capture: _ProvenanceCapture | None, written: _WrittenFile
+    ) -> WriteFileResultFailure | None:
+        """Capture the record for every write that did not capture before it, now the final path is known.
+
+        A failed capture removes the file this write exclusively created and fails the save; a
+        cancelled one removes it too, then re-raises.
+        """
+        if capture is None or capture.captures_before_write:
+            return None
+        try:
+            result = await self._capture_written_file(capture, written)
+        except asyncio.CancelledError:
+            # The record may never be written, and the file doesn't outlive its record.
+            with contextlib.suppress(OSError):
+                written.file_path.unlink(missing_ok=True)
+            raise
+        if result.failed:
+            # FAIL and CREATE_NEW exclusively created this file, and an OVERWRITE captured before
+            # the write, so no prior content is lost here.
+            with contextlib.suppress(OSError):
+                written.file_path.unlink(missing_ok=True)
+            return _provenance_failure(
+                written.file_path, str(result.error_message), outcome="The bytes it wrote were removed."
+            )
+        capture.details = result.details
+        return None
+
+    async def _capture_written_file(
+        self, capture: _ProvenanceCapture, written: _WrittenFile
+    ) -> ProvenanceCaptureResult:
+        """Run the hook's capture over the bytes now on disk."""
+        return await self._run_capture(
+            capture,
+            ArtifactWriteFacts(
+                final_file_path=written.file_path,
+                final_content_bytes=capture.content_bytes,
+                extension_coerced_from=capture.extension_coerced_from,
+            ),
+        )
+
+    async def _rollback_capture(self, capture: _ProvenanceCapture | None) -> None:
+        """Ask the hook to remove a record captured before a write that then failed or never landed."""
+        if capture is None or capture.details is None:
+            return
+        try:
+            await capture.hook.rollback_capture(capture.details, capture.workflow)
+        except Exception:
+            # The write's own failure is what the caller needs; a failed rollback leaves a record of
+            # a save that never happened, which the log names.
+            logger.exception(
+                "The artifact capture hook could not roll back provenance record '%s'", capture.details.record_path
+            )
+
+    async def _run_capture(self, capture: _ProvenanceCapture, facts: ArtifactWriteFacts) -> ProvenanceCaptureResult:
+        """Run the hook's capture, counting an exception as a failed capture, which fails the save."""
+        try:
+            return await capture.hook.capture_artifact_save(facts, capture.provenance, capture.plan, capture.workflow)
+        except Exception as e:
+            logger.exception(
+                "The artifact capture hook raised while recording provenance for '%s'", facts.final_file_path
+            )
+            return ProvenanceCaptureResult(
+                error_message=(
+                    f"Attempted to write a provenance record for '{facts.final_file_path.name}'. Failed due to: {e}"
+                )
+            )
+
     def _write_sidecar(
         self,
         request: WriteFileRequest,
@@ -317,15 +642,19 @@ class FileWriter(EngineScoped):
         if file_metadata is None:
             return
         if file_metadata.situation is not None:
-            variables = self._sidecar_variables(request, file_metadata.situation.variables, swapped_ext)
+            variables = self._situation_variables(request, file_metadata.situation.variables, swapped_ext)
             situation = file_metadata.situation.model_copy(update={"variables": variables})
             file_metadata = file_metadata.model_copy(update={"situation": situation})
         write_sidecar(file_path, file_metadata, self.engine, workflow)
 
-    def _sidecar_variables(
+    def _situation_variables(
         self, request: WriteFileRequest, variables: dict[str, str] | None, swapped_ext: str | None
     ) -> dict[str, str] | None:
-        """Return this write's sidecar situation variables as a new dict, or None when there are none."""
+        """Return this write's situation variables, for its sidecar or provenance record, as a new dict.
+
+        None when there are none. The recorded macro and variables must still reproduce the
+        written path, so they carry the values the path actually resolved with.
+        """
         # Callers cannot supply `media.*` variables, so every one in the request was read from
         # this write's bytes.
         media_variables: dict[str, str] = {}
@@ -336,19 +665,19 @@ class FileWriter(EngineScoped):
         if variables is None and not media_variables:
             return None
 
-        sidecar_variables = dict(variables or {})
-        # Sidecar provenance must reflect the on-disk extension, not the requested one.
+        situation_variables = dict(variables or {})
+        # The recorded situation must reflect the on-disk extension, not the requested one.
         # The reconciliation already happened in the sniff-and-swap; this just keeps the
-        # sidecar's file_extension variable (when present) consistent with what the bytes
+        # recorded file_extension variable (when present) consistent with what the bytes
         # turned out to be. ``swapped_ext`` is non-None only when a genuine swap happened:
         # for alias pairs (jpg/jpeg, tif/tiff, m4v/mp4) the file lands at the caller's
-        # requested suffix, and the sidecar's ``file_extension`` stays what the caller supplied.
-        if swapped_ext is not None and "file_extension" in sidecar_variables:
-            sidecar_variables["file_extension"] = swapped_ext
-        # Record the `media.*` values the path was resolved with, so the sidecar's macro and
+        # requested suffix, and the recorded ``file_extension`` stays what the caller supplied.
+        if swapped_ext is not None and "file_extension" in situation_variables:
+            situation_variables["file_extension"] = swapped_ext
+        # Record the `media.*` values the path was resolved with, so the recorded macro and
         # variables still reproduce the path.
-        sidecar_variables.update(media_variables)
-        return sidecar_variables
+        situation_variables.update(media_variables)
+        return situation_variables
 
     def _reserved_variables_failure(self, request: WriteFileRequest) -> WriteFileResultFailure | None:
         """Refuse a macro path whose caller-supplied variables use the reserved `media.` prefix."""
@@ -376,6 +705,41 @@ class FileWriter(EngineScoped):
             return request
         bound_path = MacroPath(request.file_path.parsed_macro, {**request.file_path.variables, **media_variables})
         return replace(request, file_path=bound_path)
+
+    def _resolve_aligned_target(
+        self, request: WriteFileRequest, workflow: "WorkflowRuntime | None", sniffed_ext: str | None
+    ) -> "_AlignedTarget | WriteFileResultFailure":
+        """Resolve the write's target path and align its suffix to the sniffed byte format.
+
+        The alignment runs before any scan, write, or candidate generation. Without it, the
+        scan globs the template's suffix while the post-write rename moves the file to the
+        sniffed suffix; the next CREATE_NEW save with the same bytes globs the wrong family,
+        returns an already-used index, writes, and the rename clobbers the prior save.
+        (https://github.com/griptape-ai/griptape-nodes-engine/issues/4924)
+        Strict mode fails here before touching the disk.
+        """
+        target = self._resolve_write_target(request, workflow)
+        if isinstance(target, WriteFileResultFailure):
+            return target
+        alignment = self._apply_extension_coercion(request, target.file_path, sniffed_ext)
+        if isinstance(alignment, WriteFileResultFailure):
+            return alignment
+        # ``alignment.sniffed_ext`` is the *swap-only* signal: non-None only
+        # when the on-disk suffix was actually rewritten. Do NOT reuse the raw
+        # ``sniffed_ext`` local for on-disk-name-sensitive downstream code
+        # (indexed-fallback walk, sidecar update). The raw sniff is truthy
+        # for alias pairs too (jpg/jpeg, tif/tiff, m4v/mp4), where the file
+        # lands at the caller's requested suffix and downstream consumers
+        # would otherwise disagree with the on-disk name.
+        extension_coerced_from = None
+        if alignment.sniffed_ext is not None:
+            extension_coerced_from = target.file_path.suffix.lstrip(".").lower() or None
+        return _AlignedTarget(
+            file_path=alignment.aligned_path,
+            path_display=target.path_display,
+            swapped_ext=alignment.sniffed_ext,
+            extension_coerced_from=extension_coerced_from,
+        )
 
     def _resolve_write_target(
         self, request: WriteFileRequest, workflow: "WorkflowRuntime | None"
@@ -1107,23 +1471,15 @@ class FileWriter(EngineScoped):
             failure_reason and error_message set (failure). Never returns the
             continue signal — overwrites have no fallback candidates.
         """
-        if isinstance(content, bytes):
-            data = content
-        else:
-            # Text mode translates every "\n" to os.linesep ("\r\n" on Windows);
-            # this path writes raw bytes, so translate here or every text save
-            # on Windows lands with bare LF.
-            if os.linesep != "\n":
-                content = content.replace("\n", os.linesep)
-            try:
-                data = content.encode(encoding)
-            except UnicodeEncodeError as e:
-                msg = f"Attempted to write to file '{file_path_display}'. Failed because the text could not be encoded as {encoding}: {e}"
-                return FileWriteAttemptResult(
-                    bytes_written=None,
-                    failure_reason=FileIOFailureReason.ENCODING_ERROR,
-                    error_message=msg,
-                )
+        try:
+            data = self._on_disk_bytes(content, encoding)
+        except UnicodeEncodeError as e:
+            msg = f"Attempted to write to file '{file_path_display}'. Failed because the text could not be encoded as {encoding}: {e}"
+            return FileWriteAttemptResult(
+                bytes_written=None,
+                failure_reason=FileIOFailureReason.ENCODING_ERROR,
+                error_message=msg,
+            )
 
         try:
             atomic_write_bytes(normalized_path, data)
@@ -1379,6 +1735,55 @@ class FileWriter(EngineScoped):
                 with contextlib.suppress(OSError):
                     Path(normalized_path).unlink()
             raise
+
+    @staticmethod
+    def _provenance_for_capture(request: WriteFileRequest) -> ProvenanceContent | None:
+        """The provenance this write offers the capture hook, or None for no capture.
+
+        A request that carries `file_metadata` but no `provenance` (a caller that only asked for a
+        sidecar) is offered with the sidecar's situation, so the project decides whether it gets a
+        record whichever API wrote it. Provenance with no situation takes the sidecar's, so the
+        record and sidecar describe the same write.
+        """
+        provenance = request.provenance
+        if provenance is None:
+            if request.file_metadata is None:
+                return None
+            return ProvenanceContent(situation=request.file_metadata.situation)
+        if provenance.situation is None and request.file_metadata is not None:
+            # A destination built without its situation (a connected settings node's MacroPath)
+            # still sends one in its sidecar metadata; the record describes the same write.
+            return provenance.model_copy(update={"situation": request.file_metadata.situation})
+        return provenance
+
+    @staticmethod
+    def _content_bytes_for_provenance(content: str | bytes, encoding: str) -> bytes | None:
+        """The exact bytes the write puts on disk, for record hashing.
+
+        None when the text cannot be encoded with the request's encoding: the write itself then
+        fails, so no record is planned for it.
+        """
+        try:
+            return FileWriter._on_disk_bytes(content, encoding)
+        except UnicodeEncodeError:
+            return None
+
+    @staticmethod
+    def _on_disk_bytes(content: str | bytes, encoding: str) -> bytes:
+        r"""The bytes a write of `content` puts on disk.
+
+        Text mode translates every "\n" to os.linesep ("\r\n" on Windows); the atomic write
+        writes raw bytes, so it translates here or every text save on Windows lands with bare LF.
+
+        Raises:
+            UnicodeEncodeError: The text cannot be encoded as `encoding`.
+        """
+        if isinstance(content, bytes):
+            return content
+        text = content
+        if os.linesep != "\n":
+            text = text.replace("\n", os.linesep)
+        return text.encode(encoding)
 
     @staticmethod
     def _collision_walk_start_index(request: WriteFileRequest, padded_index_var: ParsedVariable) -> int:
