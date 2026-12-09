@@ -1,6 +1,6 @@
 import glob
 import logging
-from fnmatch import filter as fnmatch_filter
+from fnmatch import fnmatchcase
 from re import Pattern
 from typing import Any
 
@@ -139,13 +139,7 @@ class ObjectManager(EngineScoped):
     def on_set_selection_request(self, request: SetSelectionRequest, workflow: WorkflowRuntime) -> ResultPayload:
         try:
             selection = self.update_selection(
-                workflow.objects,
-                request.names,
-                type_name=request.type_name,
-                add=request.mode == SelectionMode.ADD,
-                deselect=request.mode == SelectionMode.DESELECT,
-                toggle=request.mode == SelectionMode.TOGGLE,
-                clear=request.mode == SelectionMode.CLEAR,
+                workflow.objects, request.names, request.mode, type_name=request.type_name
             )
         except ValueError as e:
             return SetSelectionResultFailure(result_details=str(e))
@@ -173,51 +167,49 @@ class ObjectManager(EngineScoped):
         """
         return self._objects_or_empty().get_filtered_subset(name=name, type=type)
 
-    def update_selection(  # noqa: PLR0913
+    def update_selection(
         self,
         objects: WorkflowObjects,
         patterns: list[str],
+        mode: SelectionMode,
         *,
         type_name: str | None = None,
-        add: bool = False,
-        deselect: bool = False,
-        toggle: bool = False,
-        clear: bool = False,
     ) -> list[str]:
         """Change the open workflow's selection and return it.
 
-        Patterns are exact names or globs like "node*". With no patterns, `type_name` alone selects
-        every object of that class name. With neither, the selection is replaced by nothing.
+        A pattern that is the name of an object selects that object, whatever characters the name has.
+        Any other pattern is a case-sensitive glob like "node*". With no patterns, `type_name` alone
+        selects every object of that class name. With neither, the selection is replaced by nothing.
 
         Raises:
-            ValueError: More than one mode flag is set, or an exact name matches no object.
+            ValueError: A pattern with no glob characters matches no object.
         """
-        if sum([add, deselect, toggle, clear]) > 1:
-            msg = "Attempted to change the selection with more than one of add, deselect, toggle and clear. Failed because only one can be used at a time."
-            raise ValueError(msg)
-        if clear:
+        if mode == SelectionMode.CLEAR:
             objects.replace_selection([])
             return objects.selection
 
+        all_objects = objects.get_filtered_subset()
         names = []
         for pattern in patterns:
-            matches = fnmatch_filter(list(objects.get_filtered_subset()), pattern)
-            if not matches and not glob.has_magic(pattern):
+            if pattern in all_objects:
+                names.append(pattern)
+                continue
+            if not glob.has_magic(pattern):
                 msg = f"Attempted to select '{pattern}'. Failed because no object with that name exists."
                 raise ValueError(msg)
-            names.extend(matches)
+            names.extend(n for n in all_objects if fnmatchcase(n, pattern))
         if type_name is not None:
-            all_objects = objects.get_filtered_subset()
             names.extend(n for n, o in all_objects.items() if type(o).__name__ == type_name)
 
-        if add:
-            objects.add_to_selection(names)
-        elif deselect:
-            objects.remove_from_selection(names)
-        elif toggle:
-            objects.toggle_selection(names)
-        else:
-            objects.replace_selection(names)
+        match mode:
+            case SelectionMode.ADD:
+                objects.add_to_selection(names)
+            case SelectionMode.DESELECT:
+                objects.remove_from_selection(names)
+            case SelectionMode.TOGGLE:
+                objects.toggle_selection(names)
+            case _:
+                objects.replace_selection(names)
         return objects.selection
 
     def generate_name_for_object(self, type_name: str, requested_name: str | None = None) -> str:

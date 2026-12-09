@@ -1566,6 +1566,24 @@ class TestSelectionIsPerWorkflow:
         assert isinstance(result, SetSelectionResultSuccess)
         assert result.selection == []
 
+    def test_an_exact_name_is_not_read_as_a_glob_and_matching_is_case_sensitive(
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        a, _ = two_open
+        for name in ("Image [2]", "Image 2", "node1"):
+            _make_node(engine, a, "_ValueNode", name)
+
+        result = _send(engine, SetSelectionRequest(names=["Image [2]"]), a)
+        assert isinstance(result, SetSelectionResultSuccess)
+        assert result.selection == ["Image [2]"]
+
+        result = _send(engine, SetSelectionRequest(names=["Node1"]), a)
+        assert isinstance(result, SetSelectionResultFailure)
+
+        result = _send(engine, SetSelectionRequest(names=["Image *"]), a)
+        assert isinstance(result, SetSelectionResultSuccess)
+        assert result.selection == ["Image [2]", "Image 2"]
+
     def test_selection_changes_notify_clients_unless_they_ask_not_to(
         self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
