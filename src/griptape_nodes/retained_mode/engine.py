@@ -264,7 +264,6 @@ class Engine:
         from griptape_nodes.retained_mode.managers.library_manager import LibraryManager
         from griptape_nodes.retained_mode.managers.manifest_manager import ManifestManager
         from griptape_nodes.retained_mode.managers.mcp_manager import MCPManager
-        from griptape_nodes.retained_mode.managers.model_manager import ModelManager
         from griptape_nodes.retained_mode.managers.node_manager import NodeManager
         from griptape_nodes.retained_mode.managers.object_manager import ObjectManager
         from griptape_nodes.retained_mode.managers.operation_manager import (
@@ -312,6 +311,10 @@ class Engine:
             self._secrets_manager = ReadThroughSecretsManager(
                 self._config_manager, self._event_manager, read_secret=worker.read_secret
             )
+        # `huggingface_hub` reads its environment variables once, at import, so the `.env` files
+        # the secrets manager loads must be in `os.environ` before this import.
+        from griptape_nodes.retained_mode.managers.model_manager import ModelManager
+
         self._os_manager = OSManager(self._event_manager, engine=self)
         self._workflow_registry = _WorkflowRegistry(self._config_manager, is_workflow_open=self._holds_workflow)
         self._object_manager = ObjectManager(self._event_manager, engine=self)
