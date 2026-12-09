@@ -30,7 +30,7 @@ gtn init --no-interactive --api-key <your-api-key> --workspace-directory <path-t
 
 With a license, run `gtn init --no-interactive --workspace-directory <path-to-shared-workspace>`, then set `GRIPTAPE_NODES_LICENSE` to your license key in the environment the remote engine starts in.
 
-The remote engine also has to know every project you'll use with the library, because its worker switches to whichever project your workstation has open, including after you switch projects. If a project's `griptape-nodes-project.yml` is in the shared workspace folder itself, the command above covers it. For any other projects, list them, or a folder that contains them, under `projects_to_register` in the remote engine's config file, using paths as the remote computer sees them. `gtn config list` shows which file that is. If Desktop is also installed on the remote computer, projects you register in its editor go in Desktop's own config, which the `gtn` engine doesn't read:
+The remote engine also has to know every project you'll use with the library, because its worker switches to whichever project your workstation has open, including after you switch projects. If a project's `griptape-nodes-project.yml` is in the shared workspace folder itself, the command above covers it. For any other projects, list them, or a folder that contains them, under `projects_to_register` in the remote engine's config file, using paths as the remote computer sees them. `gtn config list` shows which file that is:
 
 ```json
 {
@@ -84,7 +84,7 @@ The ID stays the same when the engine restarts.
 gtn
 ```
 
-Start the remote engine before Desktop, and leave it running whenever your workstation runs the library's nodes. Your workstation asks the remote engine to start the library's worker when Desktop opens a session. If the remote engine isn't running then, the library's nodes fail until you click **Refresh Libraries** in the editor or restart Desktop.
+Start the remote engine before Desktop, and leave it running whenever your workstation runs the library's nodes. If it wasn't running when Desktop started, click **Refresh Libraries** in the editor once it is.
 
 ## On the workstation
 
@@ -120,7 +120,7 @@ Put the setting in your workstation's own config file. Desktop keeps its engine'
 - Windows: `%APPDATA%\Griptape Nodes\xdg_config_home\griptape_nodes\griptape_nodes_config.json`
 - Linux: `~/.config/Griptape Nodes/xdg_config_home/griptape_nodes/griptape_nodes_config.json`
 
-To share it through a project instead, put it in the `griptape_nodes_config.json` next to the project's `griptape-nodes-project.yml`. Both engines read that file while the project is open, and the remote computer sees its own ID there and runs the library itself. Without an open project, neither engine reads a config file in the workspace. If you open the project while Desktop is already running, click **Refresh Libraries** afterwards so the library moves to the remote engine. Keep transport settings out of a shared file, as in step 4.
+To share it through a project instead, put it in the `griptape_nodes_config.json` next to the project's `griptape-nodes-project.yml`. Both engines read that file while the project is open, and the remote computer sees its own ID there and runs the library itself. Without an open project, neither engine reads a config file in the workspace. Keep transport settings out of a shared file, as in step 4.
 
 ### 10. Refresh the libraries and check it works
 
@@ -132,6 +132,6 @@ Asking 3f2c8e1a-5b7d-4c9e-a0f1-2b3c4d5e6f70 to start worker ... for library 'Gri
 
 Run a workflow that uses the library. Its nodes run on the remote computer, and the results, progress and previews show up in your editor. The first node waits while the remote computer loads the library, which can take a while for a library as large as Diffusers.
 
-If the log has no `Asking` line and instead shows lines starting with `[worker Griptape Modular Diffusion Nodes Library]`, the library is running on your workstation because your engine didn't apply the setting. Check that the library name is spelled exactly as in the Libraries list, that the setting is in the config file Desktop reads (see step 9), and, if it is in a project's file, that the project is open. Then click **Refresh Libraries**.
+If that line doesn't appear, the library runs on your workstation: check the library name and which config file the setting is in, as described in step 9.
 
 If a node fails, look up its message in [Troubleshooting](run_nodes_on_another_computer.md#troubleshooting).
