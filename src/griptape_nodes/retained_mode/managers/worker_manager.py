@@ -844,17 +844,18 @@ class WorkerManager(EngineScoped):
         # library's claim, and a claim surviving the reset refuses the reload's own spawn for it.
         self._spawns_in_flight.clear()
 
-    async def stop_worker_for_library(self, library_name: str) -> None:
+    async def stop_worker_for_library(self, library_name: str, *, action: str) -> None:
         """Terminate the worker serving one library and forget it, leaving every other worker running.
 
         A spawn already under way is waited out first and its process stopped with the rest, so once
-        this returns no worker for the library is running or about to start.
+        this returns no worker for the library is running or about to start. `action` is the verb
+        the reasons give, as in "shut down to reset library 'X'".
         """
         claim = self._spawns_in_flight.get(library_name)
         if claim is not None:
             await claim.wait()
-        await self._stop_workers(library_names={library_name}, action="reset")
-        self.note_worker_unavailable(library_name, "its worker process was stopped while the library is being reset.")
+        await self._stop_workers(library_names={library_name}, action=action)
+        self.note_worker_unavailable(library_name, f"its worker process was stopped to {action} the library.")
 
     async def stop_general_purpose_worker(self, reason: str) -> None:
         """Terminate the general-purpose worker and forget it, leaving every library worker running.

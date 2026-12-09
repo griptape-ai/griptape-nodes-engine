@@ -764,6 +764,10 @@ class LibraryGitOperations(EngineScoped):
             On success: new_version (str, may be "unknown")
             On failure: ResultPayloadFailure instance
         """
+        # Registering again does not replace a worker that is still running, so without this the
+        # library's nodes would keep executing its old code, on the engine the old settings chose.
+        await self.engine.library_manager.workers.stop_worker_for_library(library_name, action="reload")
+
         # Unload the library. Only libraries that finished loading are in the registry, and
         # unregistering one that never got there raises, so skip the unload for a library the
         # git operation was meant to repair.

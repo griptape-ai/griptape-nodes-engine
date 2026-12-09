@@ -226,7 +226,8 @@ class TestGone:
         worker.answer.set()
 
     @pytest.mark.asyncio
-    async def test_a_worker_this_engine_stops_fails_what_waits_on_it_with_why(self, pair: _Pair) -> None:
+    @pytest.mark.parametrize("action", ["reset", "reload"])
+    async def test_a_worker_this_engine_stops_fails_what_waits_on_it_with_why(self, pair: _Pair, action: str) -> None:
         manager = _worker_manager()
         worker = _Worker(pair.worker)
         worker_id, _ = await _connected(manager, _LIBRARY, pair)
@@ -235,9 +236,9 @@ class TestGone:
         )
         assert await asyncio.to_thread(worker.request_arrived.wait, _TIMEOUT_S)
 
-        await manager.stop_worker_for_library(_LIBRARY)
+        await manager.stop_worker_for_library(_LIBRARY, action=action)
 
-        with pytest.raises(WorkerGoneError, match=f"shut down to reset library '{_LIBRARY}'"):
+        with pytest.raises(WorkerGoneError, match=f"shut down to {action} library '{_LIBRARY}'"):
             await asyncio.wait_for(running, _TIMEOUT_S)
         assert manager.get_worker_for_key(_LIBRARY) is None
         worker.answer.set()
@@ -388,7 +389,7 @@ class TestStoppingLocalWorkers:
                 manager._managed_worker_processes[worker_key] = proc
                 await manager._take_on_local_worker(f"worker-{worker_key}", worker_key, proc, pair.parent)
 
-            await manager.stop_worker_for_library(_LIBRARY)
+            await manager.stop_worker_for_library(_LIBRARY, action="reset")
 
             assert manager.get_worker_for_key(_LIBRARY) is None
             assert manager.get_worker_for_key(_DEPENDENCY) == f"worker-{_DEPENDENCY}"
