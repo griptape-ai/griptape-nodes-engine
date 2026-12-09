@@ -162,6 +162,8 @@ def providers_manager(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> AgentM
     manager._active_provider_name = "griptape_cloud"
     manager._runner_cache = {}
     manager._image_model_name = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-1-mini"
+    manager._mcp_server_boot_token = "boot-token"  # noqa: S105
+    monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.secrets_manager", _FakeSecrets())
     monkeypatch.setattr(manager, "_persist_providers", lambda: None)
     return manager
 
@@ -1831,12 +1833,16 @@ class TestEngineMcpToolset:
         transport = self._transport(providers_manager._engine_mcp_toolset(workflow))
 
         assert transport.url == "http://localhost:1234/mcp/"
-        assert transport.headers == {GTN_WORKFLOW_ID_HEADER: "tab-workflow"}
+        assert transport.headers == {
+            "Authorization": "Bearer boot-token",
+            GTN_WORKFLOW_ID_HEADER: "tab-workflow",
+        }
 
-    def test_a_run_from_no_workflow_sends_no_header(self, providers_manager: AgentManager) -> None:
+    def test_a_run_from_no_workflow_sends_only_the_token(self, providers_manager: AgentManager) -> None:
         providers_manager._mcp_server_port = 1234
 
-        assert self._transport(providers_manager._engine_mcp_toolset(None)).headers == {}
+        headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
+        assert headers == {"Authorization": "Bearer boot-token"}
 
 
 class TestBuildRunnerCredential:
@@ -2097,6 +2103,7 @@ class TestRunAgentInvokeGate:
     ) -> tuple[AgentManager, MagicMock]:
         """A manager whose `InvokeModel` check answers with `denial_message`, and a spy on `_build_runner`."""
         manager = AgentManager.__new__(AgentManager)
+        manager._mcp_server_boot_token = "boot-token"  # noqa: S105
         manager._active_runs = {}
         manager._mcp_toolsets = MCPToolsetCache()
         manager._mcp_server_port = 1234
@@ -2204,6 +2211,7 @@ class TestRunAgentResultPayloadContract:
     def _manager(monkeypatch: pytest.MonkeyPatch, result: AgentRunResult) -> AgentManager:
         """An AgentManager whose runner returns `result` and whose I/O is stubbed."""
         manager = AgentManager.__new__(AgentManager)
+        manager._mcp_server_boot_token = "boot-token"  # noqa: S105
         manager._active_runs = {}
         manager._mcp_toolsets = MCPToolsetCache()
         manager._mcp_server_port = 1234
