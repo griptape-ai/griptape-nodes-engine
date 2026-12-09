@@ -141,6 +141,8 @@ from griptape_nodes.retained_mode.events.agent_events import (
     RenameThreadResultFailure,
     RenameThreadResultSuccess,
     ResolveToolApprovalsRequest,
+    ResolveToolApprovalsResultFailure,
+    ResolveToolApprovalsResultSuccess,
     RunAgentRequest,
     RunAgentRequestArtifact,
     RunAgentResultFailure,
@@ -463,6 +465,25 @@ def _reply_in_progress_failure(attempted: str) -> RunAgentResultFailure:
     """The failure for a request that arrives while another turn is running in its thread."""
     details = f"Attempted to {attempted}. Failed because a reply is already in progress in this conversation."
     return RunAgentResultFailure(error={"message": details}, result_details=details)
+
+
+def _as_resolve_tool_approvals_result(result: ResultPayload) -> ResultPayload:
+    """`result`, a continued turn's `RunAgentResult*`, as the result a `ResolveToolApprovalsRequest` answers with.
+
+    A continued turn is finished by the same code as a `RunAgentRequest` turn. Its result has to be
+    the request's own type: undo finds a request's results by name to tell, before the request runs,
+    that it changes no workflow (`never_alters_workflow`). Without them, answering an approval opens
+    an undo step for the rest of the turn, and every edit the turn sends waits for that step to end.
+    """
+    if isinstance(result, RunAgentResultFailure):
+        return ResolveToolApprovalsResultFailure(
+            error=result.error, result_details=result.result_details, exception=result.exception
+        )
+    if isinstance(result, RunAgentResultSuccess):
+        return ResolveToolApprovalsResultSuccess(
+            output=result.output, thread_id=result.thread_id, result_details=result.result_details
+        )
+    return result
 
 
 def _cloud_http_status_of(exc: BaseException, cloud_host: str) -> int | None:
@@ -844,9 +865,10 @@ class AgentManager(EngineScoped):
     ) -> ResultPayload:
         """Resume a chat turn whose instructions describe `workflow`'s current flow, when there is one."""
         try:
-            return await self._resolve_tool_approvals(request, workflow)
+            result = await self._resolve_tool_approvals(request, workflow)
         except Exception as e:
-            return self._agent_run_failure(e, request.provider_name)
+            result = self._agent_run_failure(e, request.provider_name)
+        return _as_resolve_tool_approvals_result(result)
 
     def _agent_run_failure(self, exc: Exception, provider_name: str | None) -> RunAgentResultFailure:
         """Log a failed agent turn and turn it into the result the editor shows."""
