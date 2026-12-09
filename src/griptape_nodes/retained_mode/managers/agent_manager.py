@@ -1049,20 +1049,21 @@ class AgentManager(EngineScoped):
             unavailable = f"its provider '{paused.provider_name}' is turned off"
         else:
             # Continuing on a refused model would fail every answer to the approval.
-            denial_message = self._invoke_denial(provider, paused.model)
-            if denial_message is not None:
-                unavailable = f"its model is no longer allowed: {denial_message}"
+            unavailable = self._invoke_denial(provider, paused.model)
         if unavailable is not None:
-            active = self._get_provider(None)
+            destination = self._get_provider(None)
+            if not destination.enabled:
+                # The active provider can be turned off too; Griptape Cloud can't.
+                destination = self._cloud_provider()
             logger.warning(
                 "Continuing conversation %s on provider '%s' with model '%s' because %s",
                 thread_id,
-                active.name,
-                active.model,
+                destination.name,
+                destination.model,
                 unavailable,
             )
             return _PausedRunConfig(
-                provider_name=None,
+                provider_name=destination.name,
                 model_name=None,
                 mcp_servers=mcp_servers,
                 library_mcp_servers=library_mcp_servers,

@@ -190,7 +190,8 @@ class ResolveToolApprovalsRequest(RequestPayload):
     The turn continues with the provider, model, and MCP servers the paused run used,
     as the thread recorded them: the calls being answered were proposed by that model
     through those servers. If that provider has since been removed or turned off, or its
-    model is no longer allowed, it continues on the active provider and its default model.
+    model is no longer allowed, it continues on the active provider, or on Griptape Cloud
+    when the active provider is turned off too, with that provider's default model.
 
     Args:
         thread_id: Thread whose paused turn to continue.
