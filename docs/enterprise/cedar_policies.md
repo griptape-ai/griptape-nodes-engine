@@ -280,7 +280,7 @@ The value of `@capability` is free-form, and Cedar does not validate it. Conside
 - `audio-provenance`
 - `mcp-server`
 - `mcp-tool`
-- `mcp-read-only`
+- `mcp-changes-state`
 
 Don't use `artifact-provenance` as a label: it belongs to Griptape's grant of the feature.
 
@@ -396,7 +396,7 @@ tools count as read-only.
 
 ```cedar
 @id("mcp/acme-render-read-only")
-@capability("mcp-read-only")
+@capability("mcp-changes-state")
 @advice("Agents may only read from Acme Render on this license.")
 permit(principal, action == Action::"InvokeMCPTool", resource in MCPServer::"library:acme_render")
 when { resource has read_only && resource.read_only };
