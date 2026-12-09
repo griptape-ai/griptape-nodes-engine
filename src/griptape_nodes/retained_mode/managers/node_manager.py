@@ -3945,10 +3945,12 @@ class NodeManager(EngineScoped):
             return failure
         structure = self._serialize_node_structure(node, node.name)
         request.element_modification_commands = structure.commands
+        # In the order the node declares its parameters, as a save writes them: the order values were first
+        # stored can put a value ahead of the one that decides its choices.
         request.parameter_values = {
-            name: value
-            for name, value in node.parameter_values.items()
-            if name not in structure.omitted_parameter_names and node.get_parameter_by_name(name) is not None
+            parameter.name: node.parameter_values[parameter.name]
+            for parameter in node.parameters
+            if parameter.name in node.parameter_values and parameter.name not in structure.omitted_parameter_names
         }
         return None
 
