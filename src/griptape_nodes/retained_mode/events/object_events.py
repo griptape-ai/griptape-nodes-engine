@@ -105,13 +105,15 @@ class SetSelectionRequest(RequestPayload):
 
     Args:
         names: Object names or glob patterns such as "node*"
-        type_name: Select every node of this class name, such as "Agent"
+        type_name: Select every node of this class name, such as "Agent". The bare class name, so subclasses
+            do not match and the same name in two libraries matches both unless library_name narrows it
+        library_name: Select every node from this library. With type_name, only that class from this library
         mode: replace (default), add, deselect, toggle, or clear
         notify_clients: Send SelectionChangedEvent so open editors follow. An editor reporting its own
             canvas selection sets this False to avoid an echo. False silences every follower, which is
             fine while the editor is the only one
 
-    A name with no glob characters that matches no node, or a type_name that matches none, fails the whole
+    A name with no glob characters that matches no node, or a type_name and library_name that match none, fails the whole
     request and changes nothing. A glob that matches nothing is not an error.
 
     Results: SetSelectionResultSuccess (with the new selection) | SetSelectionResultFailure
@@ -119,6 +121,7 @@ class SetSelectionRequest(RequestPayload):
 
     names: list[str] = field(default_factory=list)
     type_name: str | None = None
+    library_name: str | None = None
     mode: SelectionMode = SelectionMode.REPLACE
     notify_clients: bool = True
 

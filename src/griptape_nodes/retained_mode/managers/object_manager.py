@@ -139,7 +139,11 @@ class ObjectManager(EngineScoped):
     def on_set_selection_request(self, request: SetSelectionRequest, workflow: WorkflowRuntime) -> ResultPayload:
         try:
             selection = self.update_selection(
-                workflow.objects, request.names, request.mode, type_name=request.type_name
+                workflow.objects,
+                request.names,
+                request.mode,
+                type_name=request.type_name,
+                library_name=request.library_name,
             )
         except ValueError as e:
             return SetSelectionResultFailure(result_details=str(e))
@@ -174,15 +178,17 @@ class ObjectManager(EngineScoped):
         mode: SelectionMode,
         *,
         type_name: str | None = None,
+        library_name: str | None = None,
     ) -> list[str]:
         """Change the open workflow's selection and return it.
 
         A pattern that is the name of a node selects that node, whatever characters the name has.
         Any other pattern is a case-sensitive glob like "node*". With no patterns, `type_name` alone
-        selects every node of that class name. With neither, the selection is replaced by nothing.
+        selects every node of that class name, `library_name` alone every node from that library, and both
+        the nodes of that class name from that library. With neither, the selection is replaced by nothing.
 
         Raises:
-            ValueError: A pattern with no glob characters matches no node, or `type_name` matches none.
+            ValueError: A pattern with no glob characters matches no node, or `type_name` and `library_name` match none.
         """
         if mode == SelectionMode.CLEAR:
             objects.replace_selection([])
@@ -199,12 +205,17 @@ class ObjectManager(EngineScoped):
                 msg = f"Attempted to select '{pattern}'. Failed because no node with that name exists."
                 raise ValueError(msg)
             names.extend(n for n in all_objects if fnmatchcase(n, pattern))
-        if type_name is not None:
-            of_type = [n for n, o in all_objects.items() if type(o).__name__ == type_name]
-            if not of_type:
-                msg = f"Attempted to select nodes of type '{type_name}'. Failed because no node has that type."
+        if type_name is not None or library_name is not None:
+            matching = [
+                n
+                for n, o in all_objects.items()
+                if (type_name is None or type(o).__name__ == type_name)
+                and (library_name is None or o.metadata.get("library") == library_name)
+            ]
+            if not matching:
+                msg = self._no_node_for_type_and_library_message(type_name, library_name)
                 raise ValueError(msg)
-            names.extend(of_type)
+            names.extend(matching)
 
         match mode:
             case SelectionMode.ADD:
@@ -216,6 +227,14 @@ class ObjectManager(EngineScoped):
             case _:
                 objects.replace_selection(names)
         return objects.selection
+
+    @staticmethod
+    def _no_node_for_type_and_library_message(type_name: str | None, library_name: str | None) -> str:
+        if type_name is not None and library_name is not None:
+            return f"Attempted to select nodes of type '{type_name}' in library '{library_name}'. Failed because no node matches."
+        if type_name is not None:
+            return f"Attempted to select nodes of type '{type_name}'. Failed because no node has that type."
+        return f"Attempted to select nodes in library '{library_name}'. Failed because no node is in that library."
 
     def generate_name_for_object(self, type_name: str, requested_name: str | None = None) -> str:
         return self._objects_or_empty().generate_name(type_name=type_name, requested_name=requested_name)

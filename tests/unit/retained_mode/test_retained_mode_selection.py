@@ -92,6 +92,18 @@ class TestSelectAndLs:
             RetainedMode.select(type="Agnet")
         assert RetainedMode.ls(selected=True) == ["n1"]
 
+    def test_a_library_selects_its_nodes_and_narrows_a_type(self, nodes: list[str]) -> None:
+        assert RetainedMode.select(library=_LIBRARY_NAME) == nodes
+        assert RetainedMode.select(type="_SelectNode", library=_LIBRARY_NAME) == nodes
+
+    def test_an_unknown_library_or_type_in_a_library_raises(self, nodes: list[str]) -> None:  # noqa: ARG002
+        RetainedMode.select("n1")
+        with pytest.raises(ValueError, match="no node is in that library"):
+            RetainedMode.select(library="other-library")
+        with pytest.raises(ValueError, match="no node matches"):
+            RetainedMode.select(type="_SelectNode", library="other-library")
+        assert RetainedMode.ls(selected=True) == ["n1"]
+
     def test_a_glob_that_matches_nothing_is_not_an_error(self, nodes: list[str]) -> None:  # noqa: ARG002
         RetainedMode.select("n1")
         assert RetainedMode.select("zzz*") == []
