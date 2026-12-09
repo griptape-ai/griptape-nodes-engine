@@ -30,6 +30,7 @@ from griptape_nodes.retained_mode.managers.fitness_problems.libraries.node_modul
     NodeModuleImportProblem,
 )
 from griptape_nodes.retained_mode.managers.library_manager import LibraryManager
+from tests.unit.exe_types.mocks import MockNode
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -319,7 +320,7 @@ class TestRegisteringEvictsLibraryPackages:
 
 
 class TestNodesAcrossARegistration:
-    """A workflow stays open across a single-library update, so its nodes mix old and new imports."""
+    """A workflow stays open across a single-library update, so re-importing would split its nodes from new ones."""
 
     _ARTIFACT_SOURCE = "class StaleTestArtifact:\n    pass\n"
     _PRODUCER_SOURCE = (
@@ -345,21 +346,21 @@ class TestNodesAcrossARegistration:
             if module_name.startswith("stale_test_helpers"):
                 del sys.modules[module_name]
 
-    @pytest.mark.xfail(
-        strict=True,
-        reason=(
-            "Updating one library re-imports its helpers but leaves the open workflow's nodes on the "
-            "classes from the first import, so a node added after the update rejects their outputs."
-        ),
-    )
+    @staticmethod
+    def _open_a_workflow_holding_a_node_of(engine: Engine, library_name: str) -> None:
+        engine.context_manager.push_workflow(workflow_name="open_during_update")
+        node = MockNode(name="node", metadata={"library": library_name})
+        engine.object_manager.add_object_by_name_in(engine.current_workflow(), "node", node)
+
     @pytest.mark.asyncio
-    async def test_node_added_after_update_accepts_output_of_node_from_before(
+    async def test_helpers_stay_loaded_while_an_open_workflow_holds_nodes_of_the_library(
         self, engine: Engine, library_dir: Path
     ) -> None:
         manager = engine.library_manager
         # A node on the canvas before the update, holding a value it produced.
         producer = manager.module_loading.load_module_from_file(library_dir / "producer_node.py", LIBRARY_NAME)
         value_from_before = producer.produce()
+        self._open_a_workflow_holding_a_node_of(engine, LIBRARY_NAME)
 
         # Update and switch ref re-register the library without clearing the open workflow.
         await TestRegisteringEvictsLibraryPackages._register_from_file(manager, library_dir)
@@ -367,3 +368,57 @@ class TestNodesAcrossARegistration:
         # A node added after the update, connected to the one from before.
         consumer = manager.module_loading.load_module_from_file(library_dir / "consumer_node.py", LIBRARY_NAME)
         assert consumer.accepts(value_from_before)
+        assert "stale_test_helpers.artifacts" in sys.modules
+
+    @pytest.mark.asyncio
+    async def test_the_update_asks_for_a_refresh_when_helpers_were_kept(
+        self, engine: Engine, library_dir: Path
+    ) -> None:
+        manager = engine.library_manager
+        self._open_a_workflow_holding_a_node_of(engine, LIBRARY_NAME)
+
+        await TestRegisteringEvictsLibraryPackages._register_from_file(manager, library_dir)
+
+        explanation = manager.catalog.explain_restart_after_reload(LIBRARY_NAME)
+        assert explanation is not None
+        assert "Refresh Libraries" in explanation
+        update_result = manager.git_operations._build_library_update_result(
+            library_name=LIBRARY_NAME, old_version="1.0.0", new_version="2.0.0"
+        )
+        assert update_result.restart_required is True
+        assert "Refresh Libraries" in _first_detail_message(update_result)
+        switch_result = manager.git_operations._build_library_ref_switch_result(
+            library_name=LIBRARY_NAME, old_ref="main", new_ref="dev", old_version="1.0.0", new_version="2.0.0"
+        )
+        assert switch_result.restart_required is True
+
+    @pytest.mark.asyncio
+    async def test_helpers_are_evicted_when_the_open_workflow_holds_only_other_libraries_nodes(
+        self, engine: Engine, library_dir: Path
+    ) -> None:
+        manager = engine.library_manager
+        importlib.import_module("stale_test_helpers.artifacts")
+        self._open_a_workflow_holding_a_node_of(engine, "Some Other Library")
+
+        await TestRegisteringEvictsLibraryPackages._register_from_file(manager, library_dir)
+
+        assert "stale_test_helpers.artifacts" not in sys.modules
+        assert manager.catalog.explain_restart_after_reload(LIBRARY_NAME) is None
+
+    @pytest.mark.asyncio
+    async def test_a_later_registration_with_no_open_nodes_evicts_and_clears_the_request(
+        self, engine: Engine, library_dir: Path
+    ) -> None:
+        manager = engine.library_manager
+        importlib.import_module("stale_test_helpers.artifacts")
+        self._open_a_workflow_holding_a_node_of(engine, LIBRARY_NAME)
+        await TestRegisteringEvictsLibraryPackages._register_from_file(manager, library_dir)
+        assert "stale_test_helpers.artifacts" in sys.modules
+
+        # Refresh Libraries closes the workflow first, then registers again.
+        engine.current_workflow().objects.remove("node")
+        engine.context_manager.pop_workflow()
+        await TestRegisteringEvictsLibraryPackages._register_from_file(manager, library_dir)
+
+        assert "stale_test_helpers.artifacts" not in sys.modules
+        assert manager.catalog.explain_restart_after_reload(LIBRARY_NAME) is None

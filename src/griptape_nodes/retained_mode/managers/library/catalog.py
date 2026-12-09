@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
+from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.node_library.library_registry import (
     LibraryRegistry,
     LibraryRegistryError,
@@ -155,9 +156,29 @@ class LibraryCatalog(EngineScoped):
         Args:
             library_name: Name of the library that was just reloaded
         """
+        library_info = self.engine.library_manager.get_library_info_by_library_name(library_name)
+        if library_info is not None and library_info.kept_helpers_for_open_nodes:
+            return (
+                f"Library '{library_name}' has nodes in an open workflow, so the engine kept the code those "
+                f"nodes loaded rather than split them from the nodes you add next. Save your workflow, then "
+                f"use Refresh Libraries (or restart the engine) to run the new code."
+            )
+
         if not self._library_has_node_import_problems(library_name):
             return None
         return self.explain_stale_module_failure(library_name)
+
+    def library_has_nodes_in_open_workflows(self, library_name: str) -> bool:
+        """Whether any open workflow holds a node created from this library.
+
+        Args:
+            library_name: Name of the library to look for
+        """
+        for workflow in self.engine.open_workflows.all_open():
+            for node in workflow.objects.get_filtered_subset(type=BaseNode).values():
+                if node.metadata.get("library") == library_name:
+                    return True
+        return False
 
     @handles(ListCapableLibraryEventHandlersRequest)
     def on_list_capable_event_handlers(self, request: ListCapableLibraryEventHandlersRequest) -> ResultPayload:

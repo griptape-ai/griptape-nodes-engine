@@ -286,7 +286,9 @@ class LibraryModuleLoading(EngineScoped):
         Extension modules stay too, since CPython cannot reliably import one a second time.
 
         Code outside the library that imported a helper at module level keeps the evicted version, so
-        import library helpers lazily from anywhere else.
+        import library helpers lazily from anywhere else. Another library that does this stays on the old
+        helpers until it loads again, which splits any class the two libraries' nodes share. Registration
+        skips this eviction while an open workflow holds the library's nodes, for the same reason.
 
         Args:
             library_dir: Directory holding the library's JSON file, which registration puts on sys.path

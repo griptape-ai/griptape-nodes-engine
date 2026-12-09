@@ -143,8 +143,16 @@ class LibraryRegistrar(EngineScoped):
             return RegisterLibraryFromFileResultFailure(result_details=details)
 
         # An earlier load of this library, successful or not, can have imported its helpers, and new
-        # node files must not run against them.
-        self.engine.library_manager.module_loading.evict_library_package_modules(Path(file_path).parent)
+        # node files must not run against them. The exception is a library whose nodes sit in an open
+        # workflow: they keep the classes from the first import, so re-importing would make a node added
+        # now reject the artifacts of one already there. The update then reports that it needs a refresh.
+        catalog = self.engine.library_manager.catalog
+        library_info.kept_helpers_for_open_nodes = (
+            library_info.library_name is not None
+            and catalog.library_has_nodes_in_open_workflows(library_info.library_name)
+        )
+        if not library_info.kept_helpers_for_open_nodes:
+            self.engine.library_manager.module_loading.evict_library_package_modules(Path(file_path).parent)
 
         # Phase 2: Progress through lifecycle phases
         progression_result = await self._progress_library_through_lifecycle(
