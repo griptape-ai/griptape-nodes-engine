@@ -1040,11 +1040,11 @@ class AgentManager(EngineScoped):
         mcp_servers = list(paused.mcp_servers or [])
         library_mcp_servers = list(paused.library_mcp_servers or [])
         provider = self._find_provider(paused.provider_name)
-        # A removed provider's model, or a model no longer allowed, would fail the turn on every answer:
-        # continue on the active provider and its default model instead.
         if provider is None:
-            logger.info(
-                "Continuing conversation %s on the active provider: its provider '%s' no longer exists.",
+            # The removed provider's model means nothing to another provider.
+            logger.warning(
+                "Continuing conversation %s on the active provider and its default model: its provider '%s' "
+                "no longer exists.",
                 thread_id,
                 paused.provider_name,
             )
@@ -1054,16 +1054,13 @@ class AgentManager(EngineScoped):
                 mcp_servers=mcp_servers,
                 library_mcp_servers=library_mcp_servers,
             )
-        # The model the turn would run, as `_run_turn` works it out.
-        effective_model_name = paused.model or provider.model
-        denial_message = self.engine.access_manager.chat_model_denial(
-            action=CheckpointAction.INVOKE_MODEL, connection_id=provider.type, model_name=effective_model_name
-        )
+        denial_message = self._invoke_denial(provider, paused.model)
         if denial_message is not None:
-            logger.info(
-                "Continuing conversation %s on the active provider: its model '%s' is no longer allowed (%s).",
+            # Continuing on the refused model would fail every answer to the approval.
+            logger.warning(
+                "Continuing conversation %s on the active provider and its default model: its model is no "
+                "longer allowed (%s).",
                 thread_id,
-                effective_model_name,
                 denial_message,
             )
             return _PausedRunConfig(
@@ -1077,6 +1074,15 @@ class AgentManager(EngineScoped):
             model_name=paused.model,
             mcp_servers=mcp_servers,
             library_mcp_servers=library_mcp_servers,
+        )
+
+    def _invoke_denial(self, provider: ProviderConfig, model_name: str | None) -> str | None:
+        """Why policy refuses running `model_name`, or else `provider`'s own model, on `provider`; None when it is allowed.
+
+        The `InvokeModel` gate every turn passes before it runs.
+        """
+        return self.engine.access_manager.chat_model_denial(
+            action=CheckpointAction.INVOKE_MODEL, connection_id=provider.type, model_name=model_name or provider.model
         )
 
     async def _run_turn(  # noqa: PLR0913
@@ -1101,11 +1107,7 @@ class AgentManager(EngineScoped):
 
         The `InvokeModel` gate runs here, before `_build_runner`.
         """
-        provider = self._get_provider(provider_name)
-        effective_model_name = model_name or provider.model
-        denial_message = self.engine.access_manager.chat_model_denial(
-            action=CheckpointAction.INVOKE_MODEL, connection_id=provider.type, model_name=effective_model_name
-        )
+        denial_message = self._invoke_denial(self._get_provider(provider_name), model_name)
         if denial_message is not None:
             msg = f"Attempted to run the agent. Failed because {denial_message}"
             raise ChatModelDeniedError(msg)

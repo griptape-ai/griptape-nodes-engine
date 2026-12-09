@@ -491,6 +491,43 @@ class TestResolving:
         assert isinstance(result, RunAgentResultSuccess), result
         assert acquired == [["engine-kb"], ["engine-kb"]]
 
+    async def test_a_resolve_after_calls_that_ran_without_asking_keeps_the_paused_runs_servers(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The paused run saved the results of the call that ran without asking, so its record is one past the response."""
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(LIST, {}, "c0"), (START, {}, "c1")], "Started."))
+        thread_id = harness.thread()
+        acquired: list[list[str]] = []
+        real_acquire = harness.manager._acquire_mcp_toolsets
+
+        async def record(server_names: list[str]) -> Any:
+            acquired.append(list(server_names))
+            return await real_acquire([])
+
+        monkeypatch.setattr(harness.manager, "_acquire_mcp_toolsets", record)
+        run = await harness.manager.on_handle_run_agent_request(
+            RunAgentRequest(
+                input="List the flows, then run one.",
+                url_artifacts=[],
+                thread_id=thread_id,
+                additional_mcp_servers=["engine-kb"],
+            ),
+            None,
+        )
+        assert isinstance(run, RunAgentResultSuccess)
+        assert [card["tool_call_id"] for card in run.output["pending_approvals"]] == ["c1"]
+
+        result = await harness.manager.on_handle_resolve_tool_approvals_request(
+            ResolveToolApprovalsRequest(
+                thread_id=thread_id,
+                decisions=[ToolApprovalDecision(tool_call_id="c1", decision="approve_once")],
+                additional_mcp_servers=["editor-kb"],
+            )
+        )
+
+        assert isinstance(result, RunAgentResultSuccess), result
+        assert acquired == [["engine-kb"], ["engine-kb"]]
+
     async def test_a_resolve_whose_recorded_model_is_no_longer_allowed_continues_on_the_active_provider(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
