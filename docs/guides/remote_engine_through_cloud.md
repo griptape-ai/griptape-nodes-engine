@@ -30,6 +30,16 @@ gtn init --no-interactive --api-key <your-api-key> --workspace-directory <path-t
 
 With a license, run `gtn init --no-interactive --workspace-directory <path-to-shared-workspace>`, then set `GRIPTAPE_NODES_LICENSE` to your license key in the environment the remote engine starts in.
 
+The remote engine also has to know every project you'll use with the library, because its worker switches to whichever project your workstation has open, including after you switch projects. If a project's `griptape-nodes-project.yml` is in the shared workspace folder itself, the command above covers it. For any other projects, list them, or a folder that contains them, under `projects_to_register` in the remote computer's config file, using paths as the remote computer sees them:
+
+```json
+{
+  "projects_to_register": ["<path-to-shared-projects-folder>"]
+}
+```
+
+If a project has a parent project, register the parent as well.
+
 ### 3. Install the library and download its models
 
 ```bash
@@ -114,7 +124,7 @@ To share it through a project instead, put it in the `griptape_nodes_config.json
 
 ### 10. Refresh the libraries and check it works
 
-Click **Refresh Libraries** in the editor, or restart Desktop. Reloading only the one library doesn't move a worker that is already running. Your workstation's engine log then shows a line like:
+Click **Refresh Libraries** in the editor, or restart Desktop. Your workstation's engine log then shows a line like:
 
 ```text
 Asking 3f2c8e1a-5b7d-4c9e-a0f1-2b3c4d5e6f70 to start worker ... for library 'Griptape Modular Diffusion Nodes Library'.

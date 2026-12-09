@@ -104,7 +104,7 @@ When your engine loads the library, it asks the remote computer to start the lib
 
 Then run your workflow as you normally would. The library's nodes run on the remote computer, and their results come back to your editor.
 
-A change to `distributed_execution.library_engines` takes effect the next time that library's worker starts: after **Refresh Libraries** in the editor, or an engine restart. Reloading only that library keeps its running worker where it is.
+A change to `distributed_execution.library_engines` takes effect the next time that library's worker starts: after **Refresh Libraries** in the editor, or an engine restart.
 
 ## Sharing one remote computer between people
 
@@ -174,4 +174,5 @@ Each message below is how the error starts, or a part of it you'll find in the n
 | stopped while starting up                                                           | The remote engine's log has the details, often a dependency that failed to install.                                                                                                                                                                                                      |
 | the most its distributed_execution.max_workers setting allows                       | Raise `distributed_execution.max_workers` on the remote computer, or wait until fewer people use it.                                                                                                                                                                                     |
 | is not holding itself for engine ...'s run now                                      | Your run ended, or was cancelled, before the node started on the remote computer. Run the workflow again.                                                                                                                                                                                |
+| no project registered on this machine has that id | Your workstation's current project isn't registered on the remote computer. Add it, or a folder that contains it, to `projects_to_register` in the remote computer's config, using a path the remote computer can read. |
 | Model '...' not found in available models!, or not in the local HF cache            | The model isn't in your workstation's Hugging Face cache. Download it on your workstation as well as the remote computer, or point both at one shared `HF_HOME`.                                                                                                                         |
