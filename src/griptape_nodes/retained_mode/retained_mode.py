@@ -1859,8 +1859,8 @@ class RetainedMode:
         """Changes the ordered selection of the open workflow and returns it.
 
         Args:
-            *names: Object names or glob patterns such as "node*".
-            type: Select every object of this class name, such as "Agent".
+            *names: Node names or glob patterns such as "node*".
+            type: Select every node of this class name, such as "Agent".
             add: Add to the current selection.
             deselect: Remove from the current selection.
             toggle: Flip the selection state of each object.

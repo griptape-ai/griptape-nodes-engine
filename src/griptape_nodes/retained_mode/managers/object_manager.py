@@ -177,25 +177,26 @@ class ObjectManager(EngineScoped):
     ) -> list[str]:
         """Change the open workflow's selection and return it.
 
-        A pattern that is the name of an object selects that object, whatever characters the name has.
+        A pattern that is the name of a node selects that node, whatever characters the name has.
         Any other pattern is a case-sensitive glob like "node*". With no patterns, `type_name` alone
-        selects every object of that class name. With neither, the selection is replaced by nothing.
+        selects every node of that class name. With neither, the selection is replaced by nothing.
 
         Raises:
-            ValueError: A pattern with no glob characters matches no object.
+            ValueError: A pattern with no glob characters matches no node.
         """
         if mode == SelectionMode.CLEAR:
             objects.replace_selection([])
             return objects.selection
 
-        all_objects = objects.get_filtered_subset()
+        # Only nodes can be selected, not flows.
+        all_objects = objects.get_filtered_subset(type=BaseNode)
         names = []
         for pattern in patterns:
             if pattern in all_objects:
                 names.append(pattern)
                 continue
             if not glob.has_magic(pattern):
-                msg = f"Attempted to select '{pattern}'. Failed because no object with that name exists."
+                msg = f"Attempted to select '{pattern}'. Failed because no node with that name exists."
                 raise ValueError(msg)
             names.extend(n for n in all_objects if fnmatchcase(n, pattern))
         if type_name is not None:

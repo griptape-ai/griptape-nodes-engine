@@ -99,13 +99,13 @@ class SelectionMode(StrEnum):
 @dataclass
 @PayloadRegistry.register
 class SetSelectionRequest(RequestPayload):
-    """Change the ordered selection of objects in the open workflow.
+    """Change the ordered selection of nodes in the open workflow.
 
     Use when: Selecting nodes from the editor or a script, targeting later operations at the selection.
 
     Args:
         names: Object names or glob patterns such as "node*"
-        type_name: Select every object of this class name, such as "Agent"
+        type_name: Select every node of this class name, such as "Agent"
         mode: replace (default), add, deselect, toggle, or clear
         notify_clients: Send SelectionChangedEvent so open editors follow. An editor reporting its own
             canvas selection sets this False to avoid an echo
@@ -125,7 +125,7 @@ class SetSelectionResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
     """Selection changed.
 
     Args:
-        selection: The selected object names, in selection order
+        selection: The selected node names, in selection order
     """
 
     selection: list[str]
@@ -134,13 +134,13 @@ class SetSelectionResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
 @dataclass
 @PayloadRegistry.register
 class SetSelectionResultFailure(ResultPayloadFailure):
-    """Selection could not be changed. A name matched no object, or no workflow is open."""
+    """Selection could not be changed. A name matched no node, or no workflow is open."""
 
 
 @dataclass
 @PayloadRegistry.register
 class GetSelectionRequest(RequestPayload):
-    """Get the ordered selection of objects in the open workflow.
+    """Get the ordered selection of nodes in the open workflow.
 
     Results: GetSelectionResultSuccess (with the selection) | GetSelectionResultFailure
     """
@@ -152,7 +152,7 @@ class GetSelectionResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
     """Selection retrieved.
 
     Args:
-        selection: The selected object names, in selection order
+        selection: The selected node names, in selection order
     """
 
     selection: list[str]

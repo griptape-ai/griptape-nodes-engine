@@ -86,9 +86,14 @@ class TestSelectAndLs:
         with pytest.raises(ValueError, match="only one can be used"):
             RetainedMode.select("n1", add=True, toggle=True)
 
+    def test_a_flow_cannot_be_selected(self, nodes: list[str]) -> None:  # noqa: ARG002
+        assert RetainedMode.select("m*") == ["m1"]
+        with pytest.raises(ValueError, match="no node with that name"):
+            RetainedMode.select("canvas")
+
     def test_an_unknown_name_raises_and_leaves_the_selection(self, nodes: list[str]) -> None:  # noqa: ARG002
         RetainedMode.select("n1")
-        with pytest.raises(ValueError, match="no object with that name"):
+        with pytest.raises(ValueError, match="no node with that name"):
             RetainedMode.select("missing")
         assert RetainedMode.ls(selected=True) == ["n1"]
 
