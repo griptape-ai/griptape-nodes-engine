@@ -212,7 +212,6 @@ READ_ONLY_ENGINE_REQUESTS: frozenset[str] = frozenset(
         "ListRegisteredLibrariesRequest",
         "ListNodeTypesInLibraryRequest",
         "ListCategoriesInLibraryRequest",
-        "GetNodeDocumentationRequest",
         "ListLibraryDocumentationRequest",
         "GetLibraryDocumentationPageRequest",
         "GetConfigValueRequest",

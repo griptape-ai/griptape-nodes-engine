@@ -1395,6 +1395,7 @@ class TestReadOnlyEngineTools:
         assert ENGINE_TOOLS["ListNodesInFlowRequest"].read_only
         assert not ENGINE_TOOLS["CreateNodeRequest"].read_only
         assert not ENGINE_TOOLS["DescribeNodeTypeRequest"].read_only
+        assert not ENGINE_TOOLS["GetNodeDocumentationRequest"].read_only
 
 
 class TestInvokeMCPToolPolicy:
