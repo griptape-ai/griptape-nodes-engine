@@ -1,7 +1,7 @@
 """MCP (Model Context Protocol) server management events."""
 
 from dataclasses import dataclass, field
-from typing import Any, TypedDict
+from typing import Any, Literal, TypedDict
 
 from griptape_nodes.retained_mode.events.base_events import (
     RequestPayload,
@@ -384,6 +384,46 @@ class LibraryMCPServer:
     library_name: str
     url: str
     tool_names: list[str] = field(default_factory=list)
+
+
+@dataclass
+@PayloadRegistry.register
+class GetMCPServerConnectionRequest(RequestPayload):
+    """Get what an external MCP client needs to connect to the engine's own MCP server.
+
+    Use when: Showing the address and token to paste into Claude Code, Cursor, VS Code, or
+    another MCP client.
+
+    Results: GetMCPServerConnectionResultSuccess | GetMCPServerConnectionResultFailure
+    """
+
+
+@dataclass
+@PayloadRegistry.register
+class GetMCPServerConnectionResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """How an external MCP client connects to the engine's MCP server.
+
+    Args:
+        url: The address the server serves, on the port the engine bound.
+        token: The token clients send as ``Authorization: Bearer <token>``, or None when none is
+            set, in which case external clients cannot connect.
+        token_source: ``"environment"`` when an environment variable sets the token, which the
+            editor cannot change; ``"secrets"`` when it is saved as a secret; None when unset.
+        token_secret_name: The secret to save a token under, with ``SetSecretValueRequest``.
+        require_token: False when ``GTN_MCP_SERVER_REQUIRE_TOKEN=false`` turned the check off.
+    """
+
+    url: str
+    token: str | None
+    token_source: Literal["environment", "secrets"] | None
+    token_secret_name: str
+    require_token: bool
+
+
+@dataclass
+@PayloadRegistry.register
+class GetMCPServerConnectionResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """Failed to get the engine's MCP server connection details."""
 
 
 @dataclass

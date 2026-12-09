@@ -27,7 +27,7 @@ _MCP_HEADERS = {"Accept": "application/json, text/event-stream", "Content-Type":
 @pytest.fixture
 def loopback_client() -> Iterator[TestClient]:
     """A client for a server bound to loopback that requires the token."""
-    app = build_mcp_server_app("127.0.0.1", _PORT, token=_TOKEN, require_token=True)
+    app = build_mcp_server_app("127.0.0.1", _PORT, token=lambda: _TOKEN, require_token=True)
     with TestClient(app, base_url=f"http://localhost:{_PORT}") as client:
         yield client
 
@@ -55,7 +55,7 @@ class TestToken:
         assert response.status_code == HTTPStatus.UNAUTHORIZED
 
     def test_opting_out_serves_requests_without_a_token(self) -> None:
-        app = build_mcp_server_app("127.0.0.1", _PORT, token=_TOKEN, require_token=False)
+        app = build_mcp_server_app("127.0.0.1", _PORT, token=lambda: _TOKEN, require_token=False)
         with TestClient(app, base_url=f"http://localhost:{_PORT}") as client:
             assert _initialize(client, {}).status_code == HTTPStatus.OK
 
@@ -87,6 +87,6 @@ class TestDnsRebinding:
         assert response.status_code == HTTPStatus.OK
 
     def test_a_server_bound_to_all_interfaces_accepts_lan_names(self) -> None:
-        app = build_mcp_server_app("0.0.0.0", _PORT, token=_TOKEN, require_token=True)  # noqa: S104
+        app = build_mcp_server_app("0.0.0.0", _PORT, token=lambda: _TOKEN, require_token=True)  # noqa: S104
         with TestClient(app, base_url=f"http://render-01:{_PORT}") as client:
             assert _initialize(client, {"Authorization": f"Bearer {_TOKEN}"}).status_code == HTTPStatus.OK

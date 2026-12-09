@@ -5,7 +5,6 @@ import ipaddress
 import json
 import logging
 import os
-import secrets
 import socket
 import uuid
 from collections import OrderedDict
@@ -273,9 +272,9 @@ GTN_MCP_SERVER_HOST = os.getenv("GTN_MCP_SERVER_HOST", "localhost")
 # Set to 0 to let the OS assign a free port; set to any other value to pin the port.
 GTN_MCP_SERVER_PORT = int(os.getenv("GTN_MCP_SERVER_PORT", "8125"))
 GTN_MCP_SERVER_LOG_LEVEL = os.getenv("GTN_MCP_SERVER_LOG_LEVEL", "ERROR").lower()
-# Bearer token every MCP request must carry (`Authorization: Bearer <token>`). Unset means a random
-# token per boot, which only the engine's own chat agent knows.
-GTN_MCP_SERVER_TOKEN = os.getenv("GTN_MCP_SERVER_TOKEN") or secrets.token_urlsafe(32)
+# Secret holding the bearer token every MCP request must carry (`Authorization: Bearer <token>`),
+# set as an environment variable or saved from the editor's settings.
+GTN_MCP_SERVER_TOKEN_SECRET = "GTN_MCP_SERVER_TOKEN"  # noqa: S105
 # "false" accepts requests without the token, for clients that cannot send headers.
 GTN_MCP_SERVER_REQUIRE_TOKEN = os.getenv("GTN_MCP_SERVER_REQUIRE_TOKEN", "true").lower() != "false"
 
@@ -817,8 +816,11 @@ async def _run_on_engine_loop[T](func: Callable[[], T]) -> T:
     return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(run(), engine_loop))
 
 
-def build_mcp_server_app(bound_host: str, bound_port: int, *, token: str, require_token: bool) -> FastAPI:
-    """Build the ASGI app serving the engine's MCP endpoints for a socket bound to `bound_host`:`bound_port`."""
+def build_mcp_server_app(bound_host: str, bound_port: int, *, token: Callable[[], str], require_token: bool) -> FastAPI:
+    """Build the ASGI app serving the engine's MCP endpoints for a socket bound to `bound_host`:`bound_port`.
+
+    `token` is read on every request, so a token changed in the editor's settings applies at once.
+    """
     app = Server("mcp-gtn", on_list_tools=list_tools, on_call_tool=call_tool)
 
     # Create the session manager with our app and event store
@@ -845,10 +847,11 @@ def build_mcp_server_app(bound_host: str, bound_port: int, *, token: str, requir
 
     # ASGI handler for streamable HTTP connections
     async def handle_streamable_http(scope: Scope, receive: Receive, send: Send) -> None:
-        if require_token and not _carries_token(scope, token):
+        if require_token and not _carries_token(scope, token()):
             response = Response(
                 "Attempted to connect to the Griptape Nodes MCP server. Failed because the request had no "
-                "valid token. Send 'Authorization: Bearer <token>' with the engine's GTN_MCP_SERVER_TOKEN value.",
+                "valid token. Send 'Authorization: Bearer <token>' with the token shown under "
+                "Settings > MCP Servers > Connect Other Apps.",
                 status_code=401,
                 headers={"WWW-Authenticate": "Bearer"},
             )
@@ -877,23 +880,18 @@ def _carries_token(scope: Scope, token: str) -> bool:
     return hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode())
 
 
-def start_mcp_server(sock: socket.socket) -> None:
+def start_mcp_server(sock: socket.socket, *, token: Callable[[], str]) -> None:
     """Synchronous version of main entry point for the Griptape Nodes MCP server.
 
     The socket should already be bound to the desired address and port before calling
     this function. Using a pre-bound socket avoids race conditions when discovering
-    the actual port assigned by the OS.
+    the actual port assigned by the OS. `token` returns the token requests must carry.
     """
     bound_host, bound_port = sock.getsockname()[:2]
     mcp_server_logger.info("MCP server listening at http://%s:%d/mcp/", bound_host, bound_port)
-    if GTN_MCP_SERVER_REQUIRE_TOKEN and not os.getenv("GTN_MCP_SERVER_TOKEN"):
-        mcp_server_logger.info(
-            "External MCP clients cannot connect until GTN_MCP_SERVER_TOKEN is set; "
-            "they send it as 'Authorization: Bearer <token>'."
-        )
 
     mcp_server_app = build_mcp_server_app(
-        bound_host, bound_port, token=GTN_MCP_SERVER_TOKEN, require_token=GTN_MCP_SERVER_REQUIRE_TOKEN
+        bound_host, bound_port, token=token, require_token=GTN_MCP_SERVER_REQUIRE_TOKEN
     )
 
     try:

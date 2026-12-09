@@ -26,15 +26,20 @@ Every request must carry a token, sent as an `Authorization` header:
 Authorization: Bearer <token>
 ```
 
-Choose the token yourself: any long random string works, for example the output of
-`openssl rand -hex 32`. Set it in the `GTN_MCP_SERVER_TOKEN` environment variable before starting
-the engine, and put the same value in your client's configuration (see
-[Client configuration](#client-configuration)). Keep it private: anything that has the token can
-drive the engine.
+The easiest way to set one up is in the editor: open **Settings > MCP Servers**, and under
+**Connect Other Apps** click **Generate Token**. The same section shows the address and token, and
+**Copy Config** buttons copy a ready-made configuration for Claude Code, Cursor, VS Code, or
+Claude Desktop. A new token works at once, without restarting the engine.
 
-If `GTN_MCP_SERVER_TOKEN` isn't set, the engine makes up a new token each time it starts and only
-the editor's own chat agent knows it, so external clients can't connect. A request without the
-right token gets `401 Unauthorized`.
+The token is saved as the `GTN_MCP_SERVER_TOKEN` secret. You can also set it yourself, as an
+environment variable or on the **Secrets** settings page; an environment variable wins over a
+saved secret, and the editor can't change it. Any long random string works, for example the
+output of `openssl rand -hex 32`. Keep it private: anything that has the token can drive the
+engine.
+
+Until a token is set, external clients can't connect: the engine makes up a token each time it
+starts that only the editor's own chat agent knows. A request without the right token gets
+`401 Unauthorized`.
 
 For a client that can't send headers, set `GTN_MCP_SERVER_REQUIRE_TOKEN=false` to turn the check
 off. Any program on your machine can then drive the engine, so only do this when you trust

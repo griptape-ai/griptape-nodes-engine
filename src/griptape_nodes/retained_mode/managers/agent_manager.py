@@ -23,12 +23,13 @@ import asyncio
 import json
 import logging
 import mimetypes
+import secrets
 import textwrap
 import threading
 from dataclasses import asdict, dataclass, replace
 from http import HTTPStatus
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 import anthropic
@@ -178,6 +179,8 @@ from griptape_nodes.retained_mode.events.library_events import (
 from griptape_nodes.retained_mode.events.mcp_events import (
     GetEnabledMCPServersRequest,
     GetEnabledMCPServersResultSuccess,
+    GetMCPServerConnectionRequest,
+    GetMCPServerConnectionResultSuccess,
     LibraryMCPServer,
     ListLibraryMCPServersRequest,
     ListLibraryMCPServersResultSuccess,
@@ -190,7 +193,8 @@ from griptape_nodes.servers import bind_free_socket
 from griptape_nodes.servers.mcp import (
     GTN_MCP_SERVER_HOST,
     GTN_MCP_SERVER_PORT,
-    GTN_MCP_SERVER_TOKEN,
+    GTN_MCP_SERVER_REQUIRE_TOKEN,
+    GTN_MCP_SERVER_TOKEN_SECRET,
     LIBRARIES_PATH_SEGMENT,
     list_library_mcp_tools,
     start_mcp_server,
@@ -729,6 +733,9 @@ class AgentManager(EngineScoped):
         super().__init__(engine)
         self.static_files_manager = static_files_manager
         self._mcp_server_port = GTN_MCP_SERVER_PORT
+        # Authenticates the chat agent to the engine's MCP server while no token is configured.
+        # Never shown to anyone, so an external client can't be set up with a token that changes on restart.
+        self._mcp_server_boot_token = secrets.token_urlsafe(32)
 
         self._providers: list[ProviderConfig] = []
         self._active_provider_name: str = _PROTECTED_PROVIDER_NAME
@@ -771,7 +778,13 @@ class AgentManager(EngineScoped):
             return
         sock = bind_free_socket(GTN_MCP_SERVER_HOST, GTN_MCP_SERVER_PORT)
         self._mcp_server_port = sock.getsockname()[1]
-        threading.Thread(target=start_mcp_server, args=(sock,), daemon=True, name="mcp-server").start()
+        threading.Thread(
+            target=start_mcp_server,
+            args=(sock,),
+            kwargs={"token": self._mcp_server_token},
+            daemon=True,
+            name="mcp-server",
+        ).start()
 
     def _get_provider(self, name: str | None) -> ProviderConfig:
         """Return the ProviderConfig for name, or the active provider's for None, falling back to Griptape Cloud."""
@@ -1380,6 +1393,21 @@ class AgentManager(EngineScoped):
             servers=servers, result_details=f"Listed {len(servers)} library MCP server(s)."
         )
 
+    @handles(GetMCPServerConnectionRequest)
+    def on_handle_get_mcp_server_connection_request(self, _: GetMCPServerConnectionRequest) -> ResultPayload:
+        token = self._configured_mcp_server_token()
+        token_source = None
+        if token is not None:
+            token_source = self._mcp_server_token_source(token)
+        return GetMCPServerConnectionResultSuccess(
+            url=f"http://localhost:{self._mcp_server_port}/mcp/",
+            token=token,
+            token_source=token_source,
+            token_secret_name=GTN_MCP_SERVER_TOKEN_SECRET,
+            require_token=GTN_MCP_SERVER_REQUIRE_TOKEN,
+            result_details="Got the engine's MCP server connection details.",
+        )
+
     @handles(ClearToolGrantsRequest)
     def on_handle_clear_tool_grants_request(self, request: ClearToolGrantsRequest) -> ResultPayload:
         if not self._thread_storage.thread_exists(request.thread_id):
@@ -1775,7 +1803,7 @@ class AgentManager(EngineScoped):
         if workflow is not None:
             workflow_id = workflow.workflow_id
         return streamable_http_local(
-            f"http://localhost:{self._mcp_server_port}/mcp/", token=GTN_MCP_SERVER_TOKEN, workflow_id=workflow_id
+            f"http://localhost:{self._mcp_server_port}/mcp/", token=self._mcp_server_token(), workflow_id=workflow_id
         )
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
@@ -2047,7 +2075,7 @@ class AgentManager(EngineScoped):
                     name,
                     self._library_mcp_url(name),
                     read_only,
-                    token=GTN_MCP_SERVER_TOKEN,
+                    token=self._mcp_server_token(),
                     workflow_id=workflow_id,
                 )
             )
@@ -2055,6 +2083,25 @@ class AgentManager(EngineScoped):
 
     def _library_mcp_url(self, slug: str) -> str:
         return f"http://localhost:{self._mcp_server_port}/mcp/{LIBRARIES_PATH_SEGMENT}/{slug}/"
+
+    def _mcp_server_token(self) -> str:
+        """The token requests to the engine's MCP server must carry: the configured one, else this boot's."""
+        token = self._configured_mcp_server_token()
+        if token is None:
+            return self._mcp_server_boot_token
+        return token
+
+    def _configured_mcp_server_token(self) -> str | None:
+        token = secrets_manager.get_secret(GTN_MCP_SERVER_TOKEN_SECRET, should_error_on_not_found=False)
+        if not token:
+            return None
+        return token
+
+    def _mcp_server_token_source(self, token: str) -> Literal["environment", "secrets"]:
+        """Where `token` comes from. A value differing from the .env files was set in the environment."""
+        if secrets_manager.read_merged_env_files().get(GTN_MCP_SERVER_TOKEN_SECRET) == token:
+            return "secrets"
+        return "environment"
 
     def _lookup_enabled_mcp_servers(self) -> Mapping[str, Mapping[str, Any]] | None:
         """Current config of every enabled MCP server, or ``None`` if unreadable.

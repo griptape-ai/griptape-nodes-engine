@@ -97,6 +97,8 @@ from griptape_nodes.retained_mode.events.mcp_events import (
     GetEnabledMCPServersRequest,
     GetEnabledMCPServersResultFailure,
     GetEnabledMCPServersResultSuccess,
+    GetMCPServerConnectionRequest,
+    GetMCPServerConnectionResultSuccess,
     LibraryMCPServer,
     ListLibraryMCPServersRequest,
     ListLibraryMCPServersResultSuccess,
@@ -127,7 +129,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointFailure,
 )
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
-from griptape_nodes.servers.mcp import GTN_MCP_SERVER_TOKEN, LibraryMCPTools, start_mcp_server
+from griptape_nodes.servers.mcp import GTN_MCP_SERVER_TOKEN_SECRET, LibraryMCPTools, GTN_MCP_SERVER_TOKEN, start_mcp_server
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, BudgetExceededError, refusal_from_body
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
 from tests.unit.utils.test_budget_refusal import a_refusal_body
@@ -317,12 +319,28 @@ _ACME = LibraryMCPTools(
 )
 
 
+class _FakeSecrets:
+    """Stands in for the module's `SecretsManager`: `resolved` is what `get_secret` finds, `env_files` the .env files."""
+
+    def __init__(self, resolved: str | None = None, env_files: dict[str, str] | None = None) -> None:
+        self.resolved = resolved
+        self.env_files = env_files or {}
+
+    def get_secret(self, secret_name: str, *, should_error_on_not_found: bool) -> str | None:  # noqa: ARG002
+        return self.resolved
+
+    def read_merged_env_files(self) -> dict[str, str]:
+        return self.env_files
+
+
 class TestLibraryMCPServers:
     @staticmethod
     def _manager(monkeypatch: pytest.MonkeyPatch) -> AgentManager:
         manager = AgentManager.__new__(AgentManager)
         manager._mcp_server_port = 9001
+        manager._mcp_server_boot_token = "boot-token"  # noqa: S105
         monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.list_library_mcp_tools", lambda: [_ACME])
+        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.secrets_manager", _FakeSecrets())
         return manager
 
     def test_lists_each_library_at_the_bound_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -358,7 +376,7 @@ class TestLibraryMCPServers:
                 "acme_render_tools",
                 "http://localhost:9001/mcp/libraries/acme_render_tools/",
                 frozenset({"_ListRendersRequest"}),
-                GTN_MCP_SERVER_TOKEN,
+                "boot-token",
                 "wf-1",
             )
         ]
@@ -2383,3 +2401,51 @@ class TestMCPServerStart:
         manager.on_app_initialization_complete(AppInitializationComplete(is_worker=True))
 
         thread_class.assert_not_called()
+
+
+class TestMCPServerConnection:
+    @staticmethod
+    def _manager(monkeypatch: pytest.MonkeyPatch, secrets: _FakeSecrets) -> AgentManager:
+        manager = AgentManager.__new__(AgentManager)
+        manager._mcp_server_port = 9001
+        manager._mcp_server_boot_token = "boot-token"  # noqa: S105
+        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.secrets_manager", secrets)
+        return manager
+
+    def test_with_no_token_set_reports_none_and_keeps_the_boot_token_private(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manager = self._manager(monkeypatch, _FakeSecrets())
+
+        result = manager.on_handle_get_mcp_server_connection_request(GetMCPServerConnectionRequest())
+
+        assert isinstance(result, GetMCPServerConnectionResultSuccess)
+        assert result.url == "http://localhost:9001/mcp/"
+        assert result.token is None
+        assert result.token_source is None
+        assert result.token_secret_name == GTN_MCP_SERVER_TOKEN_SECRET
+        # The chat agent still authenticates, with a token no one else is shown.
+        assert manager._mcp_server_token() == "boot-token"
+
+    def test_a_token_saved_as_a_secret_is_reported_from_secrets(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        secrets = _FakeSecrets(resolved="saved", env_files={GTN_MCP_SERVER_TOKEN_SECRET: "saved"})
+        manager = self._manager(monkeypatch, secrets)
+
+        result = manager.on_handle_get_mcp_server_connection_request(GetMCPServerConnectionRequest())
+
+        assert isinstance(result, GetMCPServerConnectionResultSuccess)
+        assert result.token == "saved"  # noqa: S105
+        assert result.token_source == "secrets"  # noqa: S105
+        assert manager._mcp_server_token() == "saved"
+
+    def test_a_token_that_differs_from_the_env_files_is_reported_from_the_environment(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        secrets = _FakeSecrets(resolved="from-env", env_files={GTN_MCP_SERVER_TOKEN_SECRET: "saved"})
+        manager = self._manager(monkeypatch, secrets)
+
+        result = manager.on_handle_get_mcp_server_connection_request(GetMCPServerConnectionRequest())
+
+        assert isinstance(result, GetMCPServerConnectionResultSuccess)
+        assert result.token == "from-env"  # noqa: S105
+        assert result.token_source == "environment"  # noqa: S105
