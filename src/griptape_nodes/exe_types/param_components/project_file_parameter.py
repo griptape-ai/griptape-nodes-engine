@@ -4,17 +4,26 @@ Wraps a MacroPath into a FileDestination with a baked-in write policy, deferring
 path resolution to execution time via the situation-based macro system.
 """
 
+import dataclasses
+from typing import TYPE_CHECKING
+
 from griptape_nodes.common.project_templates.situation import BuiltInSituation
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.exe_types.param_components.project_output_parameter import ProjectOutputParameter
 from griptape_nodes.files.file import FileDestination
 from griptape_nodes.files.project_file import ProjectFileDestination, file_destination_from_spec
+from griptape_nodes.node_library.library_registry import LibraryRegistry, LibraryRegistryError
 from griptape_nodes.retained_mode.events.destination_events import (
+    FileDestinationSpec,
     GetConnectedFileDestinationRequest,
     GetConnectedFileDestinationResultSuccess,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProvenanceContent
 from griptape_nodes.traits.file_system_picker import FileSystemPicker
+
+if TYPE_CHECKING:
+    from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 
 class ProjectFileParameter(ProjectOutputParameter):
@@ -87,7 +96,8 @@ class ProjectFileParameter(ProjectOutputParameter):
         """Build a FileDestination with a MacroPath from the parameter's current value.
 
         If a settings node (e.g. FileOutputSettings) is connected to this parameter, its
-        ``FileDestination`` is used. A connected settings node with no destination set raises
+        ``FileDestination`` is used, carrying this node as the producing node of its saves'
+        provenance records. A connected settings node with no destination set raises
         instead of silently falling back to the default situation, since that fallback hides
         user intent.
 
@@ -110,7 +120,7 @@ class ProjectFileParameter(ProjectOutputParameter):
         upstream = self._get_upstream_destination(
             GetConnectedFileDestinationRequest(node_name=self._node.name, parameter_name=self._name),
             GetConnectedFileDestinationResultSuccess,
-            file_destination_from_spec,
+            self._destination_from_upstream_spec,
         )
         if upstream is not None:
             return upstream
@@ -125,5 +135,48 @@ class ProjectFileParameter(ProjectOutputParameter):
             self._node.workflow,
             filename,
             self._situation_name,
+            producing_node=self._producing_node_identity(),
             **extra_vars,
+        )
+
+    def _destination_from_upstream_spec(
+        self, spec: FileDestinationSpec, workflow: "WorkflowRuntime | None"
+    ) -> FileDestination:
+        """Rebuild a connected settings node's destination, naming this node in its provenance.
+
+        The settings node says where and how to write, not which node is saving, so its spec
+        carries no producing node. Without one the save would be recorded under an inferred
+        node, and a save to an absolute path would carry no provenance at all.
+        """
+        provenance = spec.provenance
+        if provenance is None:
+            provenance = ProvenanceContent()
+        provenance = provenance.model_copy(update={"producing_node": self._producing_node_identity()})
+        return file_destination_from_spec(dataclasses.replace(spec, provenance=provenance), workflow)
+
+    def _producing_node_identity(self) -> ProducingNodeIdentity:
+        """Attested identity of the saving node, for the provenance record.
+
+        This component KNOWS which node is saving, so the record never falls
+        back to the engine's resolving-node inference (which picks the wrong
+        node in parallel flows). The node's "library" metadata entry is only
+        the disambiguation hint (multiple libraries can register the same node
+        type); the registry is the authority for the library's name and version.
+        """
+        node_type = type(self._node).__name__
+        library_name: str | None = self._node.metadata.get("library")
+        library_version: str | None = None
+        try:
+            library = LibraryRegistry.get_library_for_node_type(node_type, library_name)
+        except LibraryRegistryError:
+            # Unregistered node type (e.g. a bare test node): keep the hint, no version.
+            pass
+        else:
+            library_name = library.get_library_data().name
+            library_version = library.get_metadata().library_version
+        return ProducingNodeIdentity(
+            name=self._node.name,
+            node_type=node_type,
+            library_name=library_name,
+            library_version=library_version,
         )

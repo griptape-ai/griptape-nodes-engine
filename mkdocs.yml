@@ -323,6 +323,7 @@ plugins:
           - guides/assets.md: Where generated files go, previews and downloads, and uploads
           - guides/templates.md: Workflow templates — creating workflows from library and personal templates, and saving your own
           - guides/workflow_versions.md: Save As New Version and versioned workflow files
+          - guides/provenance.md: Artifact provenance records - what a record holds, finding the record for a file, capture levels, and limits
           - guides/publishing.md: Publishing a workflow — lifecycle, dependency bundling, and static-file workarounds
         MCP integration:
           - guides/mcp/index.md: MCP integration overview
@@ -510,6 +511,7 @@ nav:
           - Assets & Outputs: guides/assets.md
           - Templates: guides/templates.md
           - Workflow Versions: guides/workflow_versions.md
+          - Artifact Provenance: guides/provenance.md
           - Publishing: guides/publishing.md
       - MCP:
           - Overview: guides/mcp/index.md

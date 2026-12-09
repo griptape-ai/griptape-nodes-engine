@@ -61,6 +61,7 @@ from griptape_nodes.exe_types.node_types import (
     ISOLATED_EXECUTION,
     LOCAL_EXECUTION,
     BaseNode,
+    ConfigurationNode,
     ErrorProxyNode,
     NodeDependencies,
     NodeResolutionState,
@@ -5268,6 +5269,17 @@ class NodeManager(EngineScoped):
             if node is None:
                 details = f"Attempted to serialize a selection of Nodes. Failed to get node '{node_name}'."
                 return SerializeSelectedNodesToCommandsResultFailure(result_details=details)
+            # A workflow holds one Configuration node per publish target, created by publishing, so
+            # a copy makes a second one. Warn and let it through rather than refuse the whole
+            # selection: refusing breaks select-all copy and Duplicate on every workflow that's
+            # been published, and `_find_configuration_node` already tolerates a second node for
+            # the same target by warning and using the first, so a stray duplicate is harmless.
+            if isinstance(node, ConfigurationNode):
+                logger.warning(
+                    "Copying node '%s', which holds publish settings. The copy won't be used for "
+                    "publishing; the original node stays the one the next publish reads from and writes to.",
+                    node_name,
+                )
 
             if isinstance(node, BaseNodeGroup):
                 # Use special method to handle group + children
@@ -6321,9 +6333,15 @@ class NodeManager(EngineScoped):
                 result_details=f"Successfully retrieved flow '{flow_name}' for node '{request.node_name}'.",
             )
         except KeyError:
-            return GetFlowForNodeResultFailure(
-                result_details=f"Node '{request.node_name}' not found or not assigned to any flow.",
-            )
+            message = f"Node '{request.node_name}' not found or not assigned to any flow."
+            if LibraryRegistry.is_constructing_node():
+                # A node's __init__ asking for its own flow is an expected miss: serialization
+                # builds throwaway reference instances that are never placed in a flow. Log at
+                # DEBUG so that path doesn't flood the log; other misses still log as errors.
+                return GetFlowForNodeResultFailure(
+                    result_details=ResultDetails(message=message, level=logging.DEBUG),
+                )
+            return GetFlowForNodeResultFailure(result_details=message)
 
     @handles(MigrateParameterRequest)
     def on_migrate_parameter_request(

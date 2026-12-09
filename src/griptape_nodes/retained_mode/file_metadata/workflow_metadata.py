@@ -28,7 +28,9 @@ METADATA_NAMESPACE = "gtn_"
 FLOW_COMMANDS_KEY = f"{METADATA_NAMESPACE}flow_commands"
 
 
-class _ParameterCollection(NamedTuple):
+class ParameterValueCollection(NamedTuple):
+    """A node's parameter values as embedded in file metadata, and the names left out of them."""
+
     values: dict[str, Any]
     omitted: list[str]
 
@@ -68,7 +70,7 @@ def _serialize_flow(workflow: WorkflowRuntime, flow_name: str | None = None) -> 
     return text
 
 
-def _parameter_values_of(node_name: str, node: BaseNode | None) -> _ParameterCollection | None:
+def parameter_values_for_metadata(node_name: str, node: BaseNode | None) -> ParameterValueCollection | None:
     """Collect current parameter values from a node's INPUT and PROPERTY parameters.
 
     Parameters marked exclude_from_metadata=True are excluded from the returned values and listed
@@ -76,7 +78,7 @@ def _parameter_values_of(node_name: str, node: BaseNode | None) -> _ParameterCol
     the value.
 
     Returns:
-        _ParameterCollection with serialized values and omitted exclude_from_metadata parameter names,
+        ParameterValueCollection with serialized values and omitted exclude_from_metadata parameter names,
         or None when there is no node.
     """
     if node is None:
@@ -109,7 +111,7 @@ def _parameter_values_of(node_name: str, node: BaseNode | None) -> _ParameterCol
 
         values[param.name] = encode_for_display(value)
 
-    return _ParameterCollection(values=values, omitted=omitted)
+    return ParameterValueCollection(values=values, omitted=omitted)
 
 
 def _collect_workflow_info(engine: Engine, workflow_name: str) -> dict[str, Any]:
@@ -155,7 +157,7 @@ def _collect_raw_provenance_in(engine: Engine, workflow: WorkflowRuntime) -> dic
         collection = None
         if resolving_nodes:
             node_name = resolving_nodes[0]
-            collection = _parameter_values_of(node_name, workflow.objects.get_as_type(node_name, BaseNode))
+            collection = parameter_values_for_metadata(node_name, workflow.objects.get_as_type(node_name, BaseNode))
         _add_flow_provenance(result, flow.name, resolving_nodes, collection)
     except Exception:
         logger.exception("Failed to collect flow/node metadata for provenance")
@@ -164,7 +166,7 @@ def _collect_raw_provenance_in(engine: Engine, workflow: WorkflowRuntime) -> dic
 
 
 def _add_flow_provenance(
-    result: dict[str, Any], flow_name: str, resolving_nodes: list[str], collection: _ParameterCollection | None
+    result: dict[str, Any], flow_name: str, resolving_nodes: list[str], collection: ParameterValueCollection | None
 ) -> None:
     """Add the flow block, and the first resolving node's parameters when collected, to `result`."""
     result["flow"] = {"name": flow_name, "resolving_nodes": list(resolving_nodes)}
@@ -181,7 +183,7 @@ def collect_sidecar_provenance(engine: Engine, workflow: WorkflowRuntime | None)
 
     Collects the raw provenance and reshapes the flow block for the
     sidecar's JSON schema. Private parameters are already excluded by
-    _parameter_values_of(); this function passes 'parameters_omitted' through
+    parameter_values_for_metadata(); this function passes 'parameters_omitted' through
     unchanged. Unlike collect_workflow_metadata(), values stay typed (not stringified).
 
     Args:

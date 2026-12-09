@@ -149,8 +149,9 @@ for a complete example. YAML aliases refer to anchors in the same file.
 1. Add a case selecting input IDs, bounds, output formats and explicit expected results. New files
     named `thumbnail_*.yaml` are collected in filename order.
 1. Justify pixel values and tolerances independently of the production thumbnail generator.
-1. Run [`test_openimageio_thumbnail_contracts.py`](../test_openimageio_thumbnail_contracts.py)
-    with `pytest -k 'image/variant/case/format'`.
+1. Run the owning generator suite: [`test_openimageio_thumbnail_generator.py`](../test_openimageio_thumbnail_generator.py)
+    for standard thumbnails or [`test_openimageio_rounded_preview_generator.py`](../test_openimageio_rounded_preview_generator.py)
+    for rounded previews. Use `pytest -k 'image/variant/case/format'` to select a case.
 
 Inputs are generated lazily once per worker in pytest temporary directories.
 Collection generates no files. Stored dimensions, depth and channel count are verified.

@@ -1,6 +1,6 @@
 """Lazy worker-local procedural image fixtures."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from importlib.util import find_spec
 from pathlib import Path
 from struct import pack
@@ -9,11 +9,22 @@ import pytest
 from PIL import Image, ImageCms, PngImagePlugin
 from PIL.ExifTags import GPS, Base
 
+from griptape_nodes.retained_mode.engine import Engine
+from griptape_nodes.retained_mode.events.artifact_events import (
+    RegisterArtifactProviderRequest,
+    RegisterArtifactProviderResultSuccess,
+)
+from griptape_nodes.retained_mode.events.project_events import GetCurrentProjectRequest, GetCurrentProjectResultSuccess
+
 if find_spec("OpenImageIO") is not None:
+    from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
+        OpenImageIOArtifactProvider,
+    )
     from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.image_generation import (
         write_variant,
     )
 else:
+    OpenImageIOArtifactProvider = None
     write_variant = None
 from tests.unit.retained_mode.managers.artifact_providers.image.preview_generators.image_fixtures.image_specifications import (
     ImageSpecification,
@@ -105,3 +116,27 @@ def _image_source(
         return cached[key]
 
     return get_source
+
+
+@pytest.fixture
+def register_openimageio_provider(engine: Engine) -> None:
+    """Route preview requests through the OpenImageIO provider."""
+    if OpenImageIOArtifactProvider is None:
+        pytest.skip("OpenImageIO preview requests require the optional dependency")
+    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=OpenImageIOArtifactProvider))
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+
+
+@pytest.fixture
+def project_temp(engine: Engine, tmp_path: Path) -> Iterator[Path]:
+    """Override the real project's temp directory while retaining macro resolution."""
+    result = engine.handle_request(GetCurrentProjectRequest())
+    assert isinstance(result, GetCurrentProjectResultSuccess)
+    directory = result.project_info.template.directories["temp"]
+    original = directory.path_macro
+    location = tmp_path / "custom-temp"
+    directory.path_macro = str(location)
+    try:
+        yield location
+    finally:
+        directory.path_macro = original
