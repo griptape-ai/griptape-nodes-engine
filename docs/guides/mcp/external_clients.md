@@ -80,6 +80,8 @@ The server is controlled by environment variables:
 | `GTN_MCP_SERVER_TOKEN`         | new each start | The token clients send. See [Token](#token).                             |
 | `GTN_MCP_SERVER_REQUIRE_TOKEN` | `true`         | Set to `false` to accept requests without the token.                     |
 
+The engine reads every variable except `GTN_MCP_SERVER_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from. An entry in a `.env` file or on the Secrets page has no effect.
+
 If the configured port is already in use, the engine falls back to an OS-assigned port. Check the startup log to see the actual URL.
 
 !!! warning "Local-only by default"
@@ -96,7 +98,7 @@ Add to `~/.claude.json` (or use `claude mcp add`):
 {
   "mcpServers": {
     "griptape-nodes": {
-      "type": "streamable-http",
+      "type": "http",
       "url": "http://localhost:8125/mcp/",
       "headers": { "Authorization": "Bearer <token>" }
     }
@@ -145,7 +147,7 @@ To point a client at one workflow, add its id as an `X-Griptape-Workflow-Id` hea
 {
   "mcpServers": {
     "griptape-nodes": {
-      "type": "streamable-http",
+      "type": "http",
       "url": "http://localhost:8125/mcp/",
       "headers": { "Authorization": "Bearer <token>", "X-Griptape-Workflow-Id": "<workflow id>" }
     }
