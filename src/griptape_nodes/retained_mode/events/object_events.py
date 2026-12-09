@@ -108,7 +108,8 @@ class SetSelectionRequest(RequestPayload):
         type_name: Select every node of this class name, such as "Agent". The bare class name, so subclasses
             do not match and the same name in two libraries matches both unless library_name narrows it
         library_name: Select every node from this library. With type_name, only that class from this library
-        mode: replace (default), add, deselect, toggle, or clear
+        mode: replace (default), add, deselect, toggle, or clear. Replace with no names, type_name or
+            library_name clears the selection, as an editor does when the canvas is clicked. Clear ignores them
         notify_clients: Send SelectionChangedEvent so open editors follow. An editor reporting its own
             canvas selection sets this False to avoid an echo. False silences every follower, which is
             fine while the editor is the only one
