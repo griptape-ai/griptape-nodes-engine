@@ -1870,10 +1870,11 @@ class RetainedMode:
         return result.node_names
 
     @classmethod
-    def select(
+    def select(  # noqa: PLR0913
         cls,
         *names: str,
         type: str | None = None,  # noqa: A002
+        library: str | None = None,
         add: bool = False,
         deselect: bool = False,
         toggle: bool = False,
@@ -1882,8 +1883,10 @@ class RetainedMode:
         """Changes the ordered selection of the open workflow and returns it.
 
         Args:
-            *names: Node names or glob patterns such as "node*".
+            *names: Node names, or wildcards where `*` matches any run of characters and `?` any one
+                character, such as "node*". Brackets are not special.
             type: Select every node of this class name, such as "Agent".
+            library: Select every node from this library, or with `type`, only that class from it.
             add: Add to the current selection.
             deselect: Remove from the current selection.
             toggle: Flip the selection state of each object.
@@ -1911,7 +1914,9 @@ class RetainedMode:
             mode = SelectionMode.TOGGLE
         elif clear:
             mode = SelectionMode.CLEAR
-        result = GriptapeNodes().handle_request(SetSelectionRequest(names=list(names), type_name=type, mode=mode))
+        result = GriptapeNodes().handle_request(
+            SetSelectionRequest(names=list(names), type_name=type, library_name=library, mode=mode)
+        )
         if not isinstance(result, SetSelectionResultSuccess):
             raise ValueError(result.result_details)  # noqa: TRY004  # a failed request, not a wrong argument type
         return result.selection

@@ -92,6 +92,43 @@ class TestSelectAndLs:
         with pytest.raises(ValueError, match="only one can be used"):
             RetainedMode.select("n1", add=True, toggle=True)
 
+    def test_an_unknown_type_raises_and_leaves_the_selection(self, nodes: list[str]) -> None:  # noqa: ARG002
+        RetainedMode.select("n1")
+        with pytest.raises(ValueError, match="no node has that type"):
+            RetainedMode.select(type="Agnet")
+        assert RetainedMode.ls(selected=True) == ["n1"]
+
+    def test_a_library_selects_its_nodes_and_narrows_a_type(self, nodes: list[str]) -> None:
+        assert RetainedMode.select(library=_LIBRARY_NAME) == nodes
+        assert RetainedMode.select(type="_SelectNode", library=_LIBRARY_NAME) == nodes
+
+    def test_an_unknown_library_or_type_in_a_library_raises(self, nodes: list[str]) -> None:  # noqa: ARG002
+        RetainedMode.select("n1")
+        with pytest.raises(ValueError, match="no node is in that library"):
+            RetainedMode.select(library="other-library")
+        with pytest.raises(ValueError, match="no node matches"):
+            RetainedMode.select(type="_SelectNode", library="other-library")
+        assert RetainedMode.ls(selected=True) == ["n1"]
+
+    def test_brackets_are_literal_so_a_missing_bracketed_name_does_not_select_a_lookalike(
+        self,
+        engine: Engine,
+        nodes: list[str],  # noqa: ARG002
+    ) -> None:
+        for name in ("Image [2]", "Image 2"):
+            engine.handle_request(
+                CreateNodeRequest(node_type="_SelectNode", specific_library_name=_LIBRARY_NAME, node_name=name)
+            )
+        assert RetainedMode.select("Image [2]") == ["Image [2]"]
+        assert RetainedMode.select("Image ?") == ["Image 2"]
+        assert RetainedMode.select("Image [2]*") == ["Image [2]"]
+        with pytest.raises(ValueError, match="no node with that name"):
+            RetainedMode.select("n[1]")
+
+    def test_a_glob_that_matches_nothing_is_not_an_error(self, nodes: list[str]) -> None:  # noqa: ARG002
+        RetainedMode.select("n1")
+        assert RetainedMode.select("zzz*") == []
+
     def test_a_flow_cannot_be_selected(self, nodes: list[str]) -> None:  # noqa: ARG002
         assert RetainedMode.select("m*") == ["m1"]
         with pytest.raises(ValueError, match="no node with that name"):
