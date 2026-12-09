@@ -128,8 +128,9 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointDenial,
     CheckpointFailure,
 )
+from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
-from griptape_nodes.servers.mcp import GTN_ENGINE_ACCESS_TOKEN_SECRET, LibraryMCPTools, GTN_MCP_SERVER_TOKEN_SECRET, GTN_MCP_SERVER_TOKEN, start_mcp_server
+from griptape_nodes.servers.mcp import GTN_ENGINE_ACCESS_TOKEN_SECRET, LibraryMCPTools, start_mcp_server
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, BudgetExceededError, refusal_from_body
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
 from tests.unit.utils.test_budget_refusal import a_refusal_body
@@ -322,17 +323,27 @@ _ACME = LibraryMCPTools(
 
 
 class _FakeSecrets:
-    """Stands in for the engine's `SecretsManager`: `resolved` is what `get_secret` finds, `env_files` the .env files."""
+    """Stands in for the engine's `SecretsManager`: `resolved` is what `get_secret` finds.
 
-    def __init__(self, resolved: str | None = None, env_files: dict[str, str] | None = None) -> None:
+    `global_env` and `workspace_env` are the contents of the global and workspace .env files.
+    """
+
+    workspace_env_path = Path("workspace/.env")
+
+    def __init__(
+        self,
+        resolved: str | None = None,
+        global_env: dict[str, str] | None = None,
+        workspace_env: dict[str, str] | None = None,
+    ) -> None:
         self.resolved = resolved
-        self.env_files = env_files or {}
+        self._files = {ENV_VAR_PATH: global_env or {}, self.workspace_env_path: workspace_env or {}}
 
     def get_secret(self, secret_name: str, *, should_error_on_not_found: bool) -> str | None:  # noqa: ARG002
         return self.resolved
 
-    def read_merged_env_files(self) -> dict[str, str]:
-        return self.env_files
+    def read_env_file(self, path: Path) -> dict[str, str]:
+        return self._files[path]
 
 
 class TestLibraryMCPServers:
@@ -2413,9 +2424,6 @@ class TestMCPServerStart:
         thread_class.assert_not_called()
 
 
-class TestMCPServerConnection:
-
-
 class TestEngineAccess:
     @staticmethod
     def _manager(secrets: _FakeSecrets) -> AgentManager:
@@ -2439,7 +2447,7 @@ class TestEngineAccess:
         assert manager._mcp_server_token() == "boot-token"
 
     def test_a_token_saved_as_a_secret_is_reported_from_secrets(self) -> None:
-        secrets = _FakeSecrets(resolved="saved", env_files={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
+        secrets = _FakeSecrets(resolved="saved", global_env={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
         manager = self._manager(secrets)
 
         result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
@@ -2449,8 +2457,26 @@ class TestEngineAccess:
         assert result.token_source == "secrets"  # noqa: S105
         assert manager._mcp_server_token() == "saved"
 
+    def test_a_saved_token_shadowed_by_the_workspace_file_is_still_reported_from_secrets(self) -> None:
+        secrets = _FakeSecrets(
+            resolved="generated",
+            global_env={GTN_ENGINE_ACCESS_TOKEN_SECRET: "generated"},
+            workspace_env={GTN_ENGINE_ACCESS_TOKEN_SECRET: "by-hand"},
+        )
+        manager = self._manager(secrets)
+
+        result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
+
+        assert isinstance(result, GetEngineAccessResultSuccess)
+        assert result.token_source == "secrets"  # noqa: S105
+
+    def test_whitespace_around_a_saved_token_is_not_part_of_it(self) -> None:
+        manager = self._manager(_FakeSecrets(resolved=" saved\n"))
+
+        assert manager._mcp_server_token() == "saved"
+
     def test_a_token_that_differs_from_the_env_files_is_reported_from_the_environment(self) -> None:
-        secrets = _FakeSecrets(resolved="from-env", env_files={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
+        secrets = _FakeSecrets(resolved="from-env", global_env={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
         manager = self._manager(secrets)
 
         result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())

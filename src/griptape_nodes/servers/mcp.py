@@ -887,13 +887,20 @@ def _transport_security(bound_host: str, bound_port: int) -> TransportSecuritySe
     """
     if not ipaddress.ip_address(bound_host).is_loopback:
         return None
+    # Any port, so a client behind a port forward is served: a rebinding page sends its own host
+    # name, never localhost. Browsers send Origin, so it stays tied to the bound port.
     hosts = [f"localhost:{bound_port}", f"127.0.0.1:{bound_port}"]
-    return TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=[f"http://{host}" for host in hosts])
+    return TransportSecuritySettings(
+        allowed_hosts=["localhost:*", "127.0.0.1:*"], allowed_origins=[f"http://{host}" for host in hosts]
+    )
 
 
 def _carries_token(scope: Scope, token: str) -> bool:
-    authorization = Headers(scope=scope).get("authorization", "")
-    return hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode())
+    """Whether the request authorizes with `token`. The scheme is case-insensitive (RFC 7235)."""
+    scheme, _, credentials = Headers(scope=scope).get("authorization", "").partition(" ")
+    if scheme.lower() != "bearer":
+        return False
+    return hmac.compare_digest(credentials.strip().encode(), token.encode())
 
 
 def start_mcp_server(sock: socket.socket, *, token: Callable[[], str]) -> None:

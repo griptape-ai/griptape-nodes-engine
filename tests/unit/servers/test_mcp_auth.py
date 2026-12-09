@@ -64,6 +64,14 @@ class TestToken:
         refusals = [record for record in caplog.records if "Refused a connection" in record.getMessage()]
         assert len(refusals) == 1
 
+    def test_the_scheme_is_case_insensitive(self, loopback_client: TestClient) -> None:
+        response = _initialize(loopback_client, {"Authorization": f"bearer {_TOKEN}"})
+        assert response.status_code == HTTPStatus.OK
+
+    def test_another_scheme_is_refused(self, loopback_client: TestClient) -> None:
+        response = _initialize(loopback_client, {"Authorization": f"Basic {_TOKEN}"})
+        assert response.status_code == HTTPStatus.UNAUTHORIZED
+
     def test_library_endpoints_require_the_token_too(self, loopback_client: TestClient) -> None:
         response = loopback_client.post("/mcp/libraries/acme/", json=_INITIALIZE, headers=_MCP_HEADERS)
         assert response.status_code == HTTPStatus.UNAUTHORIZED
@@ -80,6 +88,10 @@ class TestDnsRebinding:
     @pytest.mark.parametrize("host", [f"localhost:{_PORT}", f"127.0.0.1:{_PORT}"])
     def test_loopback_names_are_served(self, loopback_client: TestClient, host: str) -> None:
         response = _initialize(loopback_client, {"Authorization": f"Bearer {_TOKEN}", "Host": host})
+        assert response.status_code == HTTPStatus.OK
+
+    def test_a_client_behind_a_port_forward_is_served(self, loopback_client: TestClient) -> None:
+        response = _initialize(loopback_client, {"Authorization": f"Bearer {_TOKEN}", "Host": "localhost:9000"})
         assert response.status_code == HTTPStatus.OK
 
     def test_a_foreign_host_is_refused(self, loopback_client: TestClient) -> None:
