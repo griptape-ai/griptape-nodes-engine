@@ -202,8 +202,39 @@ SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     "GetLibrarySourceInfoRequest": GetLibrarySourceInfoRequest,
     "GetEngineSourceInfoRequest": GetEngineSourceInfoRequest,
 }
+# Engine tools that only read state. License policy and MCP clients both trust this list, so a
+# request belongs here only if handling it never changes anything.
+READ_ONLY_ENGINE_REQUESTS: frozenset[str] = frozenset(
+    {
+        "ListAllWorkflowsRequest",
+        "GetWorkflowContextRequest",
+        "ListOpenWorkflowsRequest",
+        "ListRegisteredLibrariesRequest",
+        "ListNodeTypesInLibraryRequest",
+        "ListCategoriesInLibraryRequest",
+        "GetNodeDocumentationRequest",
+        "ListLibraryDocumentationRequest",
+        "GetLibraryDocumentationPageRequest",
+        "GetConfigValueRequest",
+        "GetWorkspaceRequest",
+        "ListFlowsInCurrentContextRequest",
+        "ListNodesInFlowRequest",
+        "GetFlowSummaryRequest",
+        "GetNodeResolutionStateRequest",
+        "GetNodeMetadataRequest",
+        "ListConnectionsForNodeRequest",
+        "ListParametersOnNodeRequest",
+        "GetParameterValueRequest",
+        "GetParameterDetailsRequest",
+        "GetConnectionsForParameterRequest",
+        "GetAllNodeInfoRequest",
+        "GetLibrarySourceInfoRequest",
+        "GetEngineSourceInfoRequest",
+    }
+)
 ENGINE_TOOLS: dict[str, MCPTool] = {
-    name: MCPTool(request_type) for name, request_type in SUPPORTED_REQUEST_EVENTS.items()
+    name: MCPTool(request_type, read_only=name in READ_ONLY_ENGINE_REQUESTS)
+    for name, request_type in SUPPORTED_REQUEST_EVENTS.items()
 }
 
 # Libraries expose tools through AdvancedNodeLibrary.get_mcp_tools(). They are kept off the engine's

@@ -121,6 +121,8 @@ The file a node is about to save, checked before any bytes are written.
 
 A tool on Griptape Nodes' MCP server, checked for every caller: the editor's chat agent and
 external clients such as Claude Code or Cursor alike.
+Tools on MCP servers a user adds under **Settings > MCP Servers** connect directly and are not
+checked.
 
 | Attribute     | Type   | Present when                                                                                             |
 | ------------- | ------ | -------------------------------------------------------------------------------------------------------- |

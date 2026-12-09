@@ -1387,6 +1387,16 @@ class TestUndoGroups:
         assert seen[0].undo_group == "layout"
 
 
+class TestReadOnlyEngineTools:
+    def test_every_read_only_name_is_an_engine_tool(self) -> None:
+        assert ENGINE_TOOLS.keys() >= mcp_module.READ_ONLY_ENGINE_REQUESTS
+
+    def test_getters_are_read_only_and_changes_are_not(self) -> None:
+        assert ENGINE_TOOLS["ListNodesInFlowRequest"].read_only
+        assert not ENGINE_TOOLS["CreateNodeRequest"].read_only
+        assert not ENGINE_TOOLS["DescribeNodeTypeRequest"].read_only
+
+
 class TestInvokeMCPToolPolicy:
     """Every tool call asks the license policy first, as the tool it was called as."""
 
@@ -1436,7 +1446,7 @@ class TestInvokeMCPToolPolicy:
             CheckpointAttribute.NAME: "ListRegisteredLibrariesRequest",
             CheckpointAttribute.SERVER_ID: "engine",
             CheckpointAttribute.SERVER_KIND: "engine",
-            CheckpointAttribute.READ_ONLY: False,
+            CheckpointAttribute.READ_ONLY: True,
         }
 
     @pytest.mark.usefixtures("probe_library")
