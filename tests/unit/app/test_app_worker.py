@@ -842,7 +842,7 @@ class TestStopWorkerForLibrary:
         worker_manager._managed_worker_processes["Lib A"] = proc_a
         worker_manager._managed_worker_processes["Lib B"] = proc_b
 
-        await worker_manager.stop_worker_for_library("Lib A")
+        await worker_manager.stop_worker_for_library("Lib A", action="reset")
 
         proc_a.terminate.assert_called_once()
         proc_b.terminate.assert_not_called()
@@ -853,7 +853,7 @@ class TestStopWorkerForLibrary:
         worker_manager._workers["eng-a"] = WorkerRegistration(worker_key="Lib A")
         worker_manager._workers["eng-b"] = WorkerRegistration(worker_key="Lib B")
 
-        await worker_manager.stop_worker_for_library("Lib A")
+        await worker_manager.stop_worker_for_library("Lib A", action="reset")
 
         assert list(worker_manager._workers) == ["eng-b"]
 
@@ -881,7 +881,7 @@ class TestStopWorkerForLibrary:
                 )
             )
             await asyncio.sleep(0.01)
-            stop = asyncio.create_task(worker_manager.stop_worker_for_library("Lib A"))
+            stop = asyncio.create_task(worker_manager.stop_worker_for_library("Lib A", action="reset"))
             await asyncio.sleep(0.01)
             assert not stop.done()
 
@@ -900,7 +900,7 @@ class TestStopWorkerForLibrary:
         """A node waiting on the readiness gate learns why instead of waiting out the load timeout."""
         worker_manager.expect_worker("Lib A")
 
-        await worker_manager.stop_worker_for_library("Lib A")
+        await worker_manager.stop_worker_for_library("Lib A", action="reset")
 
         assert worker_manager.has_settled("Lib A")
         assert worker_manager.worker_unavailable_reason("Lib A") is not None
@@ -910,7 +910,7 @@ class TestStopWorkerForLibrary:
         proc = _managed_proc_mock()
         worker_manager._managed_worker_processes["Lib B"] = proc
 
-        await worker_manager.stop_worker_for_library("Lib A")
+        await worker_manager.stop_worker_for_library("Lib A", action="reset")
 
         proc.terminate.assert_not_called()
         assert list(worker_manager._managed_worker_processes) == ["Lib B"]
@@ -1160,7 +1160,7 @@ class TestHandleStartWorkerRequest:
             if stop == "reset_workers":
                 await worker_manager.reset_workers()
             else:
-                await worker_manager.stop_worker_for_library("Lib")
+                await worker_manager.stop_worker_for_library("Lib", action="reset")
             await asyncio.wait({pending}, timeout=1)
 
             assert pending.cancelled()
@@ -1941,13 +1941,29 @@ class TestStartingAWorkerOnAnotherEngine:
             await links.arrived["StartWorkerForEngineRequest"].wait()
             worker_engine_id = _started_worker_id(links)
 
-            await worker_manager.stop_worker_for_library(_LIBRARY)
+            await worker_manager.stop_worker_for_library(_LIBRARY, action="reset")
             await asyncio.gather(start, return_exceptions=True)
             await asyncio.gather(*worker_manager._stop_requests)
 
         (stop,) = links.sent_of(worker_events.StopWorkerForEngineRequest)
         assert stop == worker_events.StopWorkerForEngineRequest(worker_engine_id=worker_engine_id)
         assert worker_manager._starts_asked_of_hosts == {}
+
+    @pytest.mark.asyncio
+    async def test_stopping_a_library_tells_the_engine_running_its_worker_to_stop_it(
+        self, worker_manager: WorkerManager
+    ) -> None:
+        """Otherwise that engine keeps running it after the library moved elsewhere."""
+        links = _host_engine(worker_manager)
+        worker_manager._workers["remote-worker"] = WorkerRegistration(worker_key=_LIBRARY, host_engine_id=_HOST_ENGINE)
+
+        await worker_manager.stop_worker_for_library(_LIBRARY, action="reload")
+        await asyncio.gather(*worker_manager._stop_requests)
+
+        assert links.sent_of(worker_events.StopWorkerForEngineRequest) == [
+            worker_events.StopWorkerForEngineRequest(worker_engine_id="remote-worker")
+        ]
+        assert worker_manager.get_worker_for_key(_LIBRARY) is None
 
     @pytest.mark.asyncio
     async def test_a_start_that_fails_unexpectedly_is_forgotten_and_that_worker_stopped(
@@ -2466,7 +2482,7 @@ class TestServingAnotherEnginesSession:
         proc = await _host(worker_manager, exits=asyncio.Event())
 
         with patch.object(worker_manager, "_terminate_via_spawn_loop", new=AsyncMock()) as terminate:
-            await worker_manager.stop_worker_for_library(_LIBRARY)
+            await worker_manager.stop_worker_for_library(_LIBRARY, action="reset")
 
         terminate.assert_awaited_once_with(f"{_ARTIST_SESSION}/{_LIBRARY}", proc)
 
