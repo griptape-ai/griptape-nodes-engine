@@ -152,9 +152,8 @@ class ObjectManager(EngineScoped):
 
     @handles(FrameNodesRequest)
     def on_frame_nodes_request(self, request: FrameNodesRequest, workflow: WorkflowRuntime) -> ResultPayload:
-        node_names = request.node_names
-        if node_names is None:
-            node_names = workflow.objects.selection
+        # An empty list means the same as none, as an agent may send either.
+        node_names = request.node_names or workflow.objects.selection
         if not node_names:
             details = (
                 "Attempted to frame nodes in the editor. Failed because no nodes were named and none are selected."

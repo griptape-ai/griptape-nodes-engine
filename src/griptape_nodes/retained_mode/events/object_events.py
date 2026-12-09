@@ -174,7 +174,7 @@ class FrameNodesRequest(RequestPayload):
     Sends FrameNodesEvent to open editors, and succeeds even when none is connected.
 
     Args:
-        node_names: The nodes to show. Left out, the current selection
+        node_names: The nodes to show. Left out or empty, the current selection
         mode: fit (zoom to show them all, default) or center (pan to them at the current zoom)
 
     Results: FrameNodesResultSuccess | FrameNodesResultFailure (no nodes to show, or a name is not a node)

@@ -15,7 +15,11 @@ from griptape_nodes.node_library.library_registry import (
 from griptape_nodes.retained_mode.events.execution_events import FrameMode, FrameNodesEvent
 from griptape_nodes.retained_mode.events.flow_events import CreateFlowRequest, CreateFlowResultSuccess
 from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest, CreateNodeResultSuccess
-from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
+from griptape_nodes.retained_mode.events.object_events import (
+    ClearAllObjectStateRequest,
+    FrameNodesRequest,
+    FrameNodesResultSuccess,
+)
 from griptape_nodes.retained_mode.retained_mode import RetainedMode
 
 if TYPE_CHECKING:
@@ -134,6 +138,13 @@ class TestFrame:
         assert RetainedMode.frame(center=True) == ["n2", "n1"]
         events = _frame_events(queue)
         assert [(e.node_names, e.mode) for e in events] == [(["n2", "n1"], FrameMode.CENTER)]
+
+    def test_an_empty_list_frames_the_selection_like_none(self, engine: Engine, queue: asyncio.Queue) -> None:
+        RetainedMode.select("n1")
+        _frame_events(queue)
+        result = engine.handle_request(FrameNodesRequest(node_names=[]))
+        assert isinstance(result, FrameNodesResultSuccess)
+        assert [e.node_names for e in _frame_events(queue)] == [["n1"]]
 
     def test_nothing_named_and_nothing_selected_raises(self, queue: asyncio.Queue) -> None:
         with pytest.raises(ValueError, match="none are selected"):
