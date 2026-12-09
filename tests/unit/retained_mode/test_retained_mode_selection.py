@@ -86,6 +86,16 @@ class TestSelectAndLs:
         with pytest.raises(ValueError, match="only one can be used"):
             RetainedMode.select("n1", add=True, toggle=True)
 
+    def test_an_unknown_type_raises_and_leaves_the_selection(self, nodes: list[str]) -> None:  # noqa: ARG002
+        RetainedMode.select("n1")
+        with pytest.raises(ValueError, match="no node has that type"):
+            RetainedMode.select(type="Agnet")
+        assert RetainedMode.ls(selected=True) == ["n1"]
+
+    def test_a_glob_that_matches_nothing_is_not_an_error(self, nodes: list[str]) -> None:  # noqa: ARG002
+        RetainedMode.select("n1")
+        assert RetainedMode.select("zzz*") == []
+
     def test_a_flow_cannot_be_selected(self, nodes: list[str]) -> None:  # noqa: ARG002
         assert RetainedMode.select("m*") == ["m1"]
         with pytest.raises(ValueError, match="no node with that name"):

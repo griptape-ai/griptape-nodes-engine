@@ -111,7 +111,8 @@ class SetSelectionRequest(RequestPayload):
             canvas selection sets this False to avoid an echo. False silences every follower, which is
             fine while the editor is the only one
 
-    A name with no glob characters that matches no node fails the whole request and changes nothing.
+    A name with no glob characters that matches no node, or a type_name that matches none, fails the whole
+    request and changes nothing. A glob that matches nothing is not an error.
 
     Results: SetSelectionResultSuccess (with the new selection) | SetSelectionResultFailure
     """

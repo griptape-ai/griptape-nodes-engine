@@ -182,7 +182,7 @@ class ObjectManager(EngineScoped):
         selects every node of that class name. With neither, the selection is replaced by nothing.
 
         Raises:
-            ValueError: A pattern with no glob characters matches no node.
+            ValueError: A pattern with no glob characters matches no node, or `type_name` matches none.
         """
         if mode == SelectionMode.CLEAR:
             objects.replace_selection([])
@@ -200,7 +200,11 @@ class ObjectManager(EngineScoped):
                 raise ValueError(msg)
             names.extend(n for n in all_objects if fnmatchcase(n, pattern))
         if type_name is not None:
-            names.extend(n for n, o in all_objects.items() if type(o).__name__ == type_name)
+            of_type = [n for n, o in all_objects.items() if type(o).__name__ == type_name]
+            if not of_type:
+                msg = f"Attempted to select nodes of type '{type_name}'. Failed because no node has that type."
+                raise ValueError(msg)
+            names.extend(of_type)
 
         match mode:
             case SelectionMode.ADD:
