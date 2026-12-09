@@ -404,10 +404,14 @@ class WorkflowPackager:
     def write_config(self, destination: Path, library_paths: list[str]) -> None:
         """Write griptape_nodes_config.json to the destination.
 
-        During a publish, the publishing target's library name (see `publishing_target`) is written
-        at the top level as `publish_target_library_name`, so a run of the bundle can look up that
-        target's hooks (see `LocalWorkflowExecutor`) without a publisher baking the name into its
-        entry-point script. Outside a publish no target is bound, and the key is left out.
+        During a publish for a target with a run hook (see `publishing_target`), the target's library
+        name is written at the top level as `publish_target_library_name`, so a run of the bundle can
+        look up that target's hooks (see `LocalWorkflowExecutor`) without a publisher baking the name
+        into its entry-point script. A hook's target is always bundled: registering one requires a
+        Configuration node (see `LibraryManager.on_register_event_handler`), and the engine adds that
+        node, which references the target's library, before packaging. A target with no hook isn't
+        bundled by this mechanism, so its name is left out; otherwise a workflow that doesn't use the
+        target's library would record a name with nothing backing it, and fail to run.
         """
         target = publishing_target.get()
         config: dict[str, Any] = {
@@ -420,8 +424,11 @@ class WorkflowPackager:
                 }
             },
         }
-        if target is not None:
-            config["publish_target_library_name"] = target.library_name
+        if target is not None and target.event_data is not None:
+            event_data = target.event_data
+            has_hook = event_data.library_pre_run_hook is not None or event_data.library_post_run_hook is not None
+            if has_hook:
+                config["publish_target_library_name"] = target.library_name
         config_path = destination / "griptape_nodes_config.json"
         result = GriptapeNodes.handle_request(
             WriteFileRequest(file_path=str(config_path), content=json.dumps(config, indent=4), encoding="utf-8")

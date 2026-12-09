@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
-from unittest.mock import DEFAULT, MagicMock, Mock, call, create_autospec, patch
+from unittest.mock import DEFAULT, AsyncMock, MagicMock, Mock, call, create_autospec, patch
 
 import pytest
 from dotenv import dotenv_values
@@ -39,7 +39,10 @@ from griptape_nodes.retained_mode.events.secrets_events import (
     GetAllSecretValuesRequest,
     GetAllSecretValuesResultSuccess,
 )
-from griptape_nodes.retained_mode.events.workflow_events import PublishWorkflowProgressEvent
+from griptape_nodes.retained_mode.events.workflow_events import (
+    PublishWorkflowProgressEvent,
+    PublishWorkflowRegisteredEventData,
+)
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
 from griptape_nodes.retained_mode.publishing import workflow_packager
@@ -1704,8 +1707,31 @@ class TestWriteConfig:
         assert registered == ["libraries/my_library/griptape_nodes_library.json"]
 
     @pytest.mark.usefixtures("handle_request_writing_to_disk")
-    def test_the_publishing_targets_library_name_is_written_during_a_publish(self, tmp_path: Path) -> None:
+    def test_the_publishing_targets_library_name_is_written_for_a_target_with_a_hook(self, tmp_path: Path) -> None:
         """A run of the bundle reads its own publish target back out of this file to find its hooks."""
+        packager = WorkflowPackager("test_workflow")
+        event_data = PublishWorkflowRegisteredEventData(
+            start_flow_node_type="StartFlow",
+            start_flow_node_library_name="My Library",
+            end_flow_node_type="EndFlow",
+            end_flow_node_library_name="My Library",
+            configuration_node_type="MyConfigurationNode",
+            configuration_node_library_name="My Library",
+            library_pre_run_hook=AsyncMock(),
+        )
+
+        token = publishing_target.set(PublishingTarget(library_name="My Library", event_data=event_data))
+        try:
+            packager.write_config(tmp_path, [])
+        finally:
+            publishing_target.reset(token)
+
+        written = json.loads((tmp_path / "griptape_nodes_config.json").read_text(encoding="utf-8"))
+        assert written["publish_target_library_name"] == "My Library"
+
+    @pytest.mark.usefixtures("handle_request_writing_to_disk")
+    def test_publish_target_library_name_is_absent_for_a_target_with_no_hook(self, tmp_path: Path) -> None:
+        """A target with no hook is never guaranteed to be bundled, so recording its name would dangle."""
         packager = WorkflowPackager("test_workflow")
 
         token = publishing_target.set(PublishingTarget(library_name="My Library", event_data=None))
@@ -1715,7 +1741,7 @@ class TestWriteConfig:
             publishing_target.reset(token)
 
         written = json.loads((tmp_path / "griptape_nodes_config.json").read_text(encoding="utf-8"))
-        assert written["publish_target_library_name"] == "My Library"
+        assert "publish_target_library_name" not in written
 
     @pytest.mark.usefixtures("handle_request_writing_to_disk")
     def test_publish_target_library_name_is_absent_outside_a_publish(self, tmp_path: Path) -> None:
