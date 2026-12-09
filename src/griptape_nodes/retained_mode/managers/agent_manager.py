@@ -190,6 +190,7 @@ from griptape_nodes.servers import bind_free_socket
 from griptape_nodes.servers.mcp import (
     GTN_MCP_SERVER_HOST,
     GTN_MCP_SERVER_PORT,
+    GTN_MCP_SERVER_TOKEN,
     LIBRARIES_PATH_SEGMENT,
     list_library_mcp_tools,
     start_mcp_server,
@@ -1773,7 +1774,9 @@ class AgentManager(EngineScoped):
         workflow_id = None
         if workflow is not None:
             workflow_id = workflow.workflow_id
-        return streamable_http_local(f"http://localhost:{self._mcp_server_port}/mcp/", workflow_id=workflow_id)
+        return streamable_http_local(
+            f"http://localhost:{self._mcp_server_port}/mcp/", token=GTN_MCP_SERVER_TOKEN, workflow_id=workflow_id
+        )
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
         """Scaffold `<workspace>/.agents/skills` so the runner always has a library to scan.
@@ -2040,7 +2043,13 @@ class AgentManager(EngineScoped):
                 continue
             read_only = frozenset(read_only_by_slug[name])
             toolsets.append(
-                streamable_http_library(name, self._library_mcp_url(name), read_only, workflow_id=workflow_id)
+                streamable_http_library(
+                    name,
+                    self._library_mcp_url(name),
+                    read_only,
+                    token=GTN_MCP_SERVER_TOKEN,
+                    workflow_id=workflow_id,
+                )
             )
         return toolsets
 

@@ -1,8 +1,11 @@
 import asyncio
 import contextlib
+import hmac
+import ipaddress
 import json
 import logging
 import os
+import secrets
 import socket
 import uuid
 from collections import OrderedDict
@@ -16,6 +19,7 @@ from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http import MCP_SESSION_ID_HEADER
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
 from mcp.types import (
     INVALID_REQUEST,
@@ -27,7 +31,9 @@ from mcp.types import (
     Tool,
     ToolAnnotations,
 )
+from starlette.datastructures import Headers
 from starlette.requests import Request
+from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
 from griptape_nodes.node_library.advanced_node_library import MCPTool
@@ -267,6 +273,11 @@ GTN_MCP_SERVER_HOST = os.getenv("GTN_MCP_SERVER_HOST", "localhost")
 # Set to 0 to let the OS assign a free port; set to any other value to pin the port.
 GTN_MCP_SERVER_PORT = int(os.getenv("GTN_MCP_SERVER_PORT", "8125"))
 GTN_MCP_SERVER_LOG_LEVEL = os.getenv("GTN_MCP_SERVER_LOG_LEVEL", "ERROR").lower()
+# Bearer token every MCP request must carry (`Authorization: Bearer <token>`). Unset means a random
+# token per boot, which only the engine's own chat agent knows.
+GTN_MCP_SERVER_TOKEN = os.getenv("GTN_MCP_SERVER_TOKEN") or secrets.token_urlsafe(32)
+# "false" accepts requests without the token, for clients that cannot send headers.
+GTN_MCP_SERVER_REQUIRE_TOKEN = os.getenv("GTN_MCP_SERVER_REQUIRE_TOKEN", "true").lower() != "false"
 
 config_manager = ConfigManager()
 secrets_manager = SecretsManager(config_manager)
@@ -806,21 +817,14 @@ async def _run_on_engine_loop[T](func: Callable[[], T]) -> T:
     return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(run(), engine_loop))
 
 
-def start_mcp_server(sock: socket.socket) -> None:
-    """Synchronous version of main entry point for the Griptape Nodes MCP server.
-
-    The socket should already be bound to the desired address and port before calling
-    this function. Using a pre-bound socket avoids race conditions when discovering
-    the actual port assigned by the OS.
-    """
-    bound_host, bound_port = sock.getsockname()[:2]
-    mcp_server_logger.info("MCP server listening at http://%s:%d/mcp/", bound_host, bound_port)
-
+def build_mcp_server_app(bound_host: str, bound_port: int, *, token: str, require_token: bool) -> FastAPI:
+    """Build the ASGI app serving the engine's MCP endpoints for a socket bound to `bound_host`:`bound_port`."""
     app = Server("mcp-gtn", on_list_tools=list_tools, on_call_tool=call_tool)
 
     # Create the session manager with our app and event store
     session_manager = StreamableHTTPSessionManager(
         app=app,
+        security_settings=_transport_security(bound_host, bound_port),
     )
 
     @contextlib.asynccontextmanager
@@ -841,9 +845,56 @@ def start_mcp_server(sock: socket.socket) -> None:
 
     # ASGI handler for streamable HTTP connections
     async def handle_streamable_http(scope: Scope, receive: Receive, send: Send) -> None:
+        if require_token and not _carries_token(scope, token):
+            response = Response(
+                "Attempted to connect to the Griptape Nodes MCP server. Failed because the request had no "
+                "valid token. Send 'Authorization: Bearer <token>' with the engine's GTN_MCP_SERVER_TOKEN value.",
+                status_code=401,
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+            await response(scope, receive, send)
+            return
         await session_manager.handle_request(scope, receive, send)
 
     mcp_server_app.mount("/mcp", app=handle_streamable_http)
+    return mcp_server_app
+
+
+def _transport_security(bound_host: str, bound_port: int) -> TransportSecuritySettings | None:
+    """Host and Origin checks against DNS rebinding, for a server bound to loopback.
+
+    A server bound to another interface is reached under names the engine cannot know,
+    so it relies on the token alone. None turns the SDK's checks off.
+    """
+    if not ipaddress.ip_address(bound_host).is_loopback:
+        return None
+    hosts = [f"localhost:{bound_port}", f"127.0.0.1:{bound_port}"]
+    return TransportSecuritySettings(allowed_hosts=hosts, allowed_origins=[f"http://{host}" for host in hosts])
+
+
+def _carries_token(scope: Scope, token: str) -> bool:
+    authorization = Headers(scope=scope).get("authorization", "")
+    return hmac.compare_digest(authorization.encode(), f"Bearer {token}".encode())
+
+
+def start_mcp_server(sock: socket.socket) -> None:
+    """Synchronous version of main entry point for the Griptape Nodes MCP server.
+
+    The socket should already be bound to the desired address and port before calling
+    this function. Using a pre-bound socket avoids race conditions when discovering
+    the actual port assigned by the OS.
+    """
+    bound_host, bound_port = sock.getsockname()[:2]
+    mcp_server_logger.info("MCP server listening at http://%s:%d/mcp/", bound_host, bound_port)
+    if GTN_MCP_SERVER_REQUIRE_TOKEN and not os.getenv("GTN_MCP_SERVER_TOKEN"):
+        mcp_server_logger.info(
+            "External MCP clients cannot connect until GTN_MCP_SERVER_TOKEN is set; "
+            "they send it as 'Authorization: Bearer <token>'."
+        )
+
+    mcp_server_app = build_mcp_server_app(
+        bound_host, bound_port, token=GTN_MCP_SERVER_TOKEN, require_token=GTN_MCP_SERVER_REQUIRE_TOKEN
+    )
 
     try:
         config = uvicorn.Config(mcp_server_app, log_config=None, log_level=GTN_MCP_SERVER_LOG_LEVEL)

@@ -127,7 +127,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointFailure,
 )
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
-from griptape_nodes.servers.mcp import LibraryMCPTools, start_mcp_server
+from griptape_nodes.servers.mcp import GTN_MCP_SERVER_TOKEN, LibraryMCPTools, start_mcp_server
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, BudgetExceededError, refusal_from_body
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
 from tests.unit.utils.test_budget_refusal import a_refusal_body
@@ -340,22 +340,25 @@ class TestLibraryMCPServers:
 
     def test_builds_a_toolset_per_library_with_its_read_only_tools(self, monkeypatch: pytest.MonkeyPatch) -> None:
         manager = self._manager(monkeypatch)
-        built: list[tuple[str, str, frozenset[str], str | None]] = []
+        built: list[tuple[str, str, frozenset[str], str, str | None]] = []
         monkeypatch.setattr(
             f"{_AGENT_MANAGER_MODULE}.streamable_http_library",
-            lambda name, url, read_only, *, workflow_id: built.append((name, url, read_only, workflow_id)) or name,
+            lambda name, url, read_only, *, token, workflow_id: (
+                built.append((name, url, read_only, token, workflow_id)) or name
+            ),
         )
         workflow = MagicMock(spec=WorkflowRuntime, workflow_id="wf-1")
 
         toolsets = manager._library_toolsets(["acme_render_tools", "acme_render_tools"], workflow)
 
         assert toolsets == ["acme_render_tools"]
-        # The library's tools act on the run's workflow, like the engine's own.
+        # The library's tools act on the run's workflow and authenticate, like the engine's own.
         assert built == [
             (
                 "acme_render_tools",
                 "http://localhost:9001/mcp/libraries/acme_render_tools/",
                 frozenset({"_ListRendersRequest"}),
+                GTN_MCP_SERVER_TOKEN,
                 "wf-1",
             )
         ]

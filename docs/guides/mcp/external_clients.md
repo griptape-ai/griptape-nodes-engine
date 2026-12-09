@@ -18,6 +18,28 @@ When the engine starts, it logs the actual bound address, for example:
 INFO MCP server listening at http://127.0.0.1:8125/mcp/
 ```
 
+## Token
+
+Every request must carry a token, sent as an `Authorization` header:
+
+```
+Authorization: Bearer <token>
+```
+
+Choose the token yourself: any long random string works, for example the output of
+`openssl rand -hex 32`. Set it in the `GTN_MCP_SERVER_TOKEN` environment variable before starting
+the engine, and put the same value in your client's configuration (see
+[Client configuration](#client-configuration)). Keep it private: anything that has the token can
+drive the engine.
+
+If `GTN_MCP_SERVER_TOKEN` isn't set, the engine makes up a new token each time it starts and only
+the editor's own chat agent knows it, so external clients can't connect. A request without the
+right token gets `401 Unauthorized`.
+
+For a client that can't send headers, set `GTN_MCP_SERVER_REQUIRE_TOKEN=false` to turn the check
+off. Any program on your machine can then drive the engine, so only do this when you trust
+everything that runs there.
+
 ## Library tools
 
 Some node libraries provide their own MCP tools (see
@@ -42,19 +64,21 @@ http://localhost:8125/mcp/?libraries=acme_render_tools,paint_composite_tools
 
 ## Overrides
 
-The host and port are controlled by environment variables:
+The server is controlled by environment variables:
 
-| Variable                   | Default     | Description                                                              |
-| -------------------------- | ----------- | ------------------------------------------------------------------------ |
-| `GTN_MCP_SERVER_HOST`      | `localhost` | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN. |
-| `GTN_MCP_SERVER_PORT`      | `8125`      | TCP port. Set to `0` to let the OS assign a free port.                   |
-| `GTN_MCP_SERVER_LOG_LEVEL` | `ERROR`     | uvicorn log level for the MCP server.                                    |
+| Variable                       | Default        | Description                                                              |
+| ------------------------------ | -------------- | ------------------------------------------------------------------------ |
+| `GTN_MCP_SERVER_HOST`          | `localhost`    | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN. |
+| `GTN_MCP_SERVER_PORT`          | `8125`         | TCP port. Set to `0` to let the OS assign a free port.                   |
+| `GTN_MCP_SERVER_LOG_LEVEL`     | `ERROR`        | uvicorn log level for the MCP server.                                    |
+| `GTN_MCP_SERVER_TOKEN`         | new each start | The token clients send. See [Token](#token).                             |
+| `GTN_MCP_SERVER_REQUIRE_TOKEN` | `true`         | Set to `false` to accept requests without the token.                     |
 
 If the configured port is already in use, the engine falls back to an OS-assigned port. Check the startup log to see the actual URL.
 
 !!! warning "Local-only by default"
 
-    The engine binds to `localhost`, which means only processes on the same machine can reach it. The MCP server has no authentication. Do not bind to `0.0.0.0` or expose the port to the network unless you fully trust everything that can reach it.
+    The engine binds to `localhost`, which means only processes on the same machine can reach it. When bound to `localhost`, the server also refuses requests addressed to any other host name, which stops web pages from reaching it through DNS rebinding. Bound to `0.0.0.0` or another interface, the token is the only protection, and it travels unencrypted over plain HTTP. Only expose the port on a network you trust.
 
 ## Client configuration
 
@@ -67,7 +91,8 @@ Add to `~/.claude.json` (or use `claude mcp add`):
   "mcpServers": {
     "griptape-nodes": {
       "type": "streamable-http",
-      "url": "http://localhost:8125/mcp/"
+      "url": "http://localhost:8125/mcp/",
+      "headers": { "Authorization": "Bearer <token>" }
     }
   }
 }
@@ -81,7 +106,8 @@ Create `~/.cursor/mcp.json` for global access, or `.cursor/mcp.json` in a worksp
 {
   "mcpServers": {
     "griptape-nodes": {
-      "url": "http://localhost:8125/mcp/"
+      "url": "http://localhost:8125/mcp/",
+      "headers": { "Authorization": "Bearer <token>" }
     }
   }
 }
@@ -96,7 +122,8 @@ Create `.vscode/mcp.json` in your workspace, or open the user file via **MCP: Op
   "servers": {
     "griptape-nodes": {
       "type": "http",
-      "url": "http://localhost:8125/mcp/"
+      "url": "http://localhost:8125/mcp/",
+      "headers": { "Authorization": "Bearer <token>" }
     }
   }
 }
@@ -114,7 +141,7 @@ To point a client at one workflow, add its id as an `X-Griptape-Workflow-Id` hea
     "griptape-nodes": {
       "type": "streamable-http",
       "url": "http://localhost:8125/mcp/",
-      "headers": { "X-Griptape-Workflow-Id": "<workflow id>" }
+      "headers": { "Authorization": "Bearer <token>", "X-Griptape-Workflow-Id": "<workflow id>" }
     }
   }
 }
@@ -124,21 +151,22 @@ Cursor and VS Code take the same `headers` object beside `url`.
 
 ### Claude Desktop
 
-Claude Desktop's `claude_desktop_config.json` only supports `stdio` servers. To connect to a remote/HTTP MCP server, either:
-
-- Use **Settings → Connectors → Add custom connector** in the app and paste `http://localhost:8125/mcp/`, or
-- Wrap the URL with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) in the config file:
+Claude Desktop's `claude_desktop_config.json` only supports `stdio` servers, and **Settings → Connectors → Add custom connector** can't send the token. Wrap the URL with [`mcp-remote`](https://www.npmjs.com/package/mcp-remote) in the config file instead:
 
 ```json
 {
   "mcpServers": {
     "griptape-nodes": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "http://localhost:8125/mcp/"]
+      "args": ["-y", "mcp-remote", "http://localhost:8125/mcp/", "--header", "Authorization:${GTN_AUTH_HEADER}"],
+      "env": { "GTN_AUTH_HEADER": "Bearer <token>" }
     }
   }
 }
 ```
+
+The header value goes in `env`, with no spaces in `args`, because on Windows `npx` doesn't keep
+spaces inside an argument.
 
 ## Verifying the connection
 
@@ -146,7 +174,7 @@ The simplest non-interactive check is the [MCP Inspector](https://github.com/mod
 
 ```bash
 npx -y @modelcontextprotocol/inspector --cli http://localhost:8125/mcp/ \
-  --transport http --method tools/list
+  --transport http --method tools/list --header "Authorization: Bearer $GTN_MCP_SERVER_TOKEN"
 ```
 
 Without `--transport http` the inspector defaults to SSE and you'll see `SSE error: Non-200 status code (400)`, which is the engine refusing an SSE-style GET without an MCP session.
@@ -157,7 +185,7 @@ The inspector also has a browser UI:
 npx -y @modelcontextprotocol/inspector
 ```
 
-Paste `http://localhost:8125/mcp/` into the URL field and pick **Streamable HTTP** as the transport. If the connection fails with `TypeError: NetworkError when attempting to fetch resource`, it's almost always CORS: the engine's MCP server does not currently emit `Access-Control-Allow-Origin` headers, so cross-origin browser fetches are blocked. Use the CLI command above instead, or run the inspector with browser security relaxed.
+Paste `http://localhost:8125/mcp/` into the URL field, pick **Streamable HTTP** as the transport, and add the `Authorization` header. If the connection fails with `TypeError: NetworkError when attempting to fetch resource`, it's almost always CORS: the engine's MCP server does not currently emit `Access-Control-Allow-Origin` headers, so cross-origin browser fetches are blocked. Use the CLI command above instead, or run the inspector with browser security relaxed.
 
 ## Choose the workflow
 
