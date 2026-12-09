@@ -12,6 +12,46 @@ the engine's request API from working without edits. Migration steps live in
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.117.0] - 2026-12-09
+
+### Added
+
+- Scripts can now select nodes with `cmd.select(...)` and read the selection back with
+  `cmd.ls(selected=True)`. The editor and the MCP server can do the same through
+  `SetSelectionRequest` and `GetSelectionRequest`.
+  [#384](https://github.com/griptape-ai/griptape-nodes-engine/issues/384)
+
+### Deprecated
+
+- `ResolveToolApprovalsRequest`'s `additional_mcp_servers`, `library_mcp_servers`,
+  `provider_name`, and `model_name` are deprecated. A resolve continues with the paused run's
+  recorded configuration and ignores them, falling back to them only when the conversation has no
+  record of that run. Stop sending them; they will be removed in 0.118.0.
+  [#6554](https://github.com/griptape-ai/griptape-nodes-engine/issues/6554)
+
+### Fixed
+
+- A sidebar chat reply that continues after you approve a tool can change the workflow again. Each
+  edit it made after the approval used to fail after 30 seconds with a bare "returned an error",
+  then appear once the reply ended. `ResolveToolApprovalsRequest` now answers with
+  `ResolveToolApprovalsResultSuccess` and `ResolveToolApprovalsResultFailure`, which carry the
+  same fields as `RunAgentResultSuccess` and `RunAgentResultFailure`.
+  [#6544](https://github.com/griptape-ai/griptape-nodes-engine/issues/6544)
+- Updating a library or switching its ref in "Library Management" now restarts the library's
+  worker, so its nodes run the new code. Before, the worker kept running the code it had loaded,
+  and kept running on the engine `distributed_execution.library_engines` named when it started,
+  until the libraries were refreshed or the engine restarted.
+- Answering a sidebar chat's tool approval now continues the turn with the provider, model, and MCP
+  servers the paused run used. Before, a `ResolveToolApprovalsRequest` that named no servers
+  continued without them, so the approved call failed as "Unknown tool name", and one that named
+  no provider or model continued on the default ones.
+  [#6554](https://github.com/griptape-ai/griptape-nodes-engine/issues/6554)
+- A node that runs in its library's worker now runs with the values the editor shows, when setting
+  one of its parameters resets another. Before, a reopened workflow could run with a different
+  choice, such as `Build Pipeline` building `Wan2.1-I2V-14B-480P` when `Wan2.2-I2V-A14B` was
+  selected.
+  [#6561](https://github.com/griptape-ai/griptape-nodes-engine/issues/6561)
+
 ## [0.116.0] - 2026-12-09
 
 ### Added
@@ -1846,7 +1886,8 @@ the engine's request API from working without edits. Migration steps live in
   than a copy of it, and a value that refers to itself no longer fails the node with a
   `RecursionError`. Inline `{VAR}` substitution returns a value it did not rewrite unchanged.
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.116.0...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.117.0...HEAD
+[0.117.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.116.0...v0.117.0
 [0.116.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.115.0...v0.116.0
 [0.115.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.114.1...v0.115.0
 [0.114.1]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.114.0...v0.114.1
