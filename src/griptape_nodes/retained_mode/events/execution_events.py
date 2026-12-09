@@ -597,6 +597,14 @@ class ParameterValueUpdateEvent(ExecutionPayload):
 
 @dataclass
 @PayloadRegistry.register
+class SelectionChangedEvent(ExecutionPayload):
+    """The workflow's selection changed from a script or another client. `selection` is in selection order."""
+
+    selection: list[str]
+
+
+@dataclass
+@PayloadRegistry.register
 class NodeUnresolvedEvent(ExecutionPayload):
     node_name: str
 

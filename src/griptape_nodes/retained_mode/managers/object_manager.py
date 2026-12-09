@@ -1,4 +1,6 @@
+import glob
 import logging
+from fnmatch import filter as fnmatch_filter
 from re import Pattern
 from typing import Any
 
@@ -13,6 +15,7 @@ from griptape_nodes.retained_mode.events.base_events import (
     ResultDetails,
     ResultPayload,
 )
+from griptape_nodes.retained_mode.events.execution_events import SelectionChangedEvent
 from griptape_nodes.retained_mode.events.node_events import (
     DeleteNodeRequest,
 )
@@ -20,9 +23,15 @@ from griptape_nodes.retained_mode.events.object_events import (
     ClearAllObjectStateRequest,
     ClearAllObjectStateResultFailure,
     ClearAllObjectStateResultSuccess,
+    GetSelectionRequest,
+    GetSelectionResultSuccess,
     RenameObjectRequest,
     RenameObjectResultFailure,
     RenameObjectResultSuccess,
+    SelectionMode,
+    SetSelectionRequest,
+    SetSelectionResultFailure,
+    SetSelectionResultSuccess,
 )
 from griptape_nodes.retained_mode.events.parameter_events import (
     RemoveParameterFromNodeRequest,
@@ -126,6 +135,28 @@ class ObjectManager(EngineScoped):
         details = "Successfully cleared all object state (deleted everything)."
         return ClearAllObjectStateResultSuccess(result_details=details)
 
+    @handles(SetSelectionRequest)
+    def on_set_selection_request(self, request: SetSelectionRequest, workflow: WorkflowRuntime) -> ResultPayload:
+        try:
+            selection = self.update_selection(
+                workflow.objects,
+                request.names,
+                type_name=request.type_name,
+                add=request.mode == SelectionMode.ADD,
+                deselect=request.mode == SelectionMode.DESELECT,
+                toggle=request.mode == SelectionMode.TOGGLE,
+                clear=request.mode == SelectionMode.CLEAR,
+            )
+        except ValueError as e:
+            return SetSelectionResultFailure(result_details=str(e))
+        if request.notify_clients:
+            self.engine.event_manager.put_event(workflow.execution_event(SelectionChangedEvent(selection=selection)))
+        return SetSelectionResultSuccess(selection=selection, result_details="Selection updated.")
+
+    @handles(GetSelectionRequest)
+    def on_get_selection_request(self, _request: GetSelectionRequest, workflow: WorkflowRuntime) -> ResultPayload:
+        return GetSelectionResultSuccess(selection=workflow.objects.selection, result_details="Retrieved selection.")
+
     def get_filtered_subset[T](
         self,
         name: str | Pattern | None = None,
@@ -141,6 +172,53 @@ class ObjectManager(EngineScoped):
             A new filtered dictionary containing only matching key-value pairs
         """
         return self._objects_or_empty().get_filtered_subset(name=name, type=type)
+
+    def update_selection(  # noqa: PLR0913
+        self,
+        objects: WorkflowObjects,
+        patterns: list[str],
+        *,
+        type_name: str | None = None,
+        add: bool = False,
+        deselect: bool = False,
+        toggle: bool = False,
+        clear: bool = False,
+    ) -> list[str]:
+        """Change the open workflow's selection and return it.
+
+        Patterns are exact names or globs like "node*". With no patterns, `type_name` alone selects
+        every object of that class name. With neither, the selection is replaced by nothing.
+
+        Raises:
+            ValueError: More than one mode flag is set, or an exact name matches no object.
+        """
+        if sum([add, deselect, toggle, clear]) > 1:
+            msg = "Attempted to change the selection with more than one of add, deselect, toggle and clear. Failed because only one can be used at a time."
+            raise ValueError(msg)
+        if clear:
+            objects.replace_selection([])
+            return objects.selection
+
+        names = []
+        for pattern in patterns:
+            matches = fnmatch_filter(list(objects.get_filtered_subset()), pattern)
+            if not matches and not glob.has_magic(pattern):
+                msg = f"Attempted to select '{pattern}'. Failed because no object with that name exists."
+                raise ValueError(msg)
+            names.extend(matches)
+        if type_name is not None:
+            all_objects = objects.get_filtered_subset()
+            names.extend(n for n, o in all_objects.items() if type(o).__name__ == type_name)
+
+        if add:
+            objects.add_to_selection(names)
+        elif deselect:
+            objects.remove_from_selection(names)
+        elif toggle:
+            objects.toggle_selection(names)
+        else:
+            objects.replace_selection(names)
+        return objects.selection
 
     def generate_name_for_object(self, type_name: str, requested_name: str | None = None) -> str:
         return self._objects_or_empty().generate_name(type_name=type_name, requested_name=requested_name)

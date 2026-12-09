@@ -1,10 +1,12 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import StrEnum
 
 from griptape_nodes.retained_mode.events.base_events import (
     RequestPayload,
     ResultPayloadFailure,
     ResultPayloadSuccess,
     WorkflowAlteredMixin,
+    WorkflowNotAlteredMixin,
 )
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 
@@ -84,3 +86,79 @@ class ClearAllObjectStateResultSuccess(WorkflowAlteredMixin, ResultPayloadSucces
 @PayloadRegistry.register
 class ClearAllObjectStateResultFailure(ResultPayloadFailure):
     """Object state clearing failed. Common causes: confirmation not provided, clear operation failed."""
+
+
+class SelectionMode(StrEnum):
+    REPLACE = "replace"
+    ADD = "add"
+    DESELECT = "deselect"
+    TOGGLE = "toggle"
+    CLEAR = "clear"
+
+
+@dataclass
+@PayloadRegistry.register
+class SetSelectionRequest(RequestPayload):
+    """Change the ordered selection of objects in the open workflow.
+
+    Use when: Selecting nodes from the editor or a script, targeting later operations at the selection.
+
+    Args:
+        names: Object names or glob patterns such as "node*"
+        type_name: Select every object of this class name, such as "Agent"
+        mode: replace (default), add, deselect, toggle, or clear
+        notify_clients: Send SelectionChangedEvent so open editors follow. An editor reporting its own
+            canvas selection sets this False to avoid an echo
+
+    Results: SetSelectionResultSuccess (with the new selection) | SetSelectionResultFailure
+    """
+
+    names: list[str] = field(default_factory=list)
+    type_name: str | None = None
+    mode: SelectionMode = SelectionMode.REPLACE
+    notify_clients: bool = True
+
+
+@dataclass
+@PayloadRegistry.register
+class SetSelectionResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """Selection changed.
+
+    Args:
+        selection: The selected object names, in selection order
+    """
+
+    selection: list[str]
+
+
+@dataclass
+@PayloadRegistry.register
+class SetSelectionResultFailure(ResultPayloadFailure):
+    """Selection could not be changed. A name matched no object, or no workflow is open."""
+
+
+@dataclass
+@PayloadRegistry.register
+class GetSelectionRequest(RequestPayload):
+    """Get the ordered selection of objects in the open workflow.
+
+    Results: GetSelectionResultSuccess (with the selection) | GetSelectionResultFailure
+    """
+
+
+@dataclass
+@PayloadRegistry.register
+class GetSelectionResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """Selection retrieved.
+
+    Args:
+        selection: The selected object names, in selection order
+    """
+
+    selection: list[str]
+
+
+@dataclass
+@PayloadRegistry.register
+class GetSelectionResultFailure(ResultPayloadFailure):
+    """Selection could not be retrieved."""

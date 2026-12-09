@@ -65,7 +65,12 @@ from griptape_nodes.retained_mode.events.node_events import (
     SetNodeMetadataResultSuccess,
 )
 from griptape_nodes.retained_mode.events.object_events import (
+    GetSelectionRequest,
+    GetSelectionResultSuccess,
     RenameObjectRequest,
+    SelectionMode,
+    SetSelectionRequest,
+    SetSelectionResultSuccess,
 )
 from griptape_nodes.retained_mode.events.parameter_events import (
     AddParameterToNodeRequest,
@@ -1827,10 +1832,66 @@ class RetainedMode:
 
             # List objects with a specific filter
             filtered_objects = cmd.ls(type="node")
+
+            # List the selected objects, in selection order
+            selected = cmd.ls(selected=True)
         """
         rsl = GriptapeNodes.ObjectManager()
+        selected = kwargs.pop("selected", False)
         as_dict = rsl.get_filtered_subset(**kwargs)
+        if selected:
+            result = GriptapeNodes().handle_request(GetSelectionRequest())
+            if not isinstance(result, GetSelectionResultSuccess):
+                return []
+            return [name for name in result.selection if name in as_dict]
         return list(as_dict.keys())
+
+    @classmethod
+    def select(
+        cls,
+        *names: str,
+        type: str | None = None,  # noqa: A002
+        add: bool = False,
+        deselect: bool = False,
+        toggle: bool = False,
+        clear: bool = False,
+    ) -> list[str]:
+        """Changes the ordered selection of the open workflow and returns it.
+
+        Args:
+            *names: Object names or glob patterns such as "node*".
+            type: Select every object of this class name, such as "Agent".
+            add: Add to the current selection.
+            deselect: Remove from the current selection.
+            toggle: Flip the selection state of each object.
+            clear: Clear the selection.
+
+        With none of add, deselect, toggle or clear, the selection is replaced. Read it with
+        `cmd.ls(selected=True)`.
+
+        Example:
+            cmd.select("node1", "node2")
+            cmd.select("node3", add=True)
+            cmd.select(type="Agent")
+            cmd.select("node1", toggle=True)
+            cmd.select(clear=True)
+        """
+        if sum([add, deselect, toggle, clear]) > 1:
+            msg = "Attempted to change the selection with more than one of add, deselect, toggle and clear. Failed because only one can be used at a time."
+            raise ValueError(msg)
+        mode = SelectionMode.REPLACE
+        if add:
+            mode = SelectionMode.ADD
+        elif deselect:
+            mode = SelectionMode.DESELECT
+        elif toggle:
+            mode = SelectionMode.TOGGLE
+        elif clear:
+            mode = SelectionMode.CLEAR
+        result = GriptapeNodes().handle_request(SetSelectionRequest(names=list(names), type_name=type, mode=mode))
+        if not isinstance(result, SetSelectionResultSuccess):
+            raise ValueError(result.result_details)  # noqa: TRY004  # a failed request, not a wrong argument type
+        return result.selection
 
     @classmethod
     def help(cls, command_name: str | None = None) -> str:
