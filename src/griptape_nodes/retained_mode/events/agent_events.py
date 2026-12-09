@@ -189,8 +189,8 @@ class ResolveToolApprovalsRequest(RequestPayload):
 
     The turn continues with the provider, model, and MCP servers the paused run used,
     as the thread recorded them: the calls being answered were proposed by that model
-    through those servers. If that provider has since been removed, it continues on the
-    active provider and its default model.
+    through those servers. If that provider has since been removed, or its model is no
+    longer allowed, it continues on the active provider and its default model.
 
     Args:
         thread_id: Thread whose paused turn to continue.

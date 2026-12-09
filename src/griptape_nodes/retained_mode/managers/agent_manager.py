@@ -61,6 +61,7 @@ from griptape_nodes.agents.pydantic_ai.tool_approval import (
     TOOL_DENIED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_USER_MESSAGE,
     ToolApprovalDeps,
+    pending_response_index,
     pending_tool_calls,
 )
 from griptape_nodes.drivers.cloud_credentials import (
@@ -721,22 +722,27 @@ class AgentManager(EngineScoped):
         threading.Thread(target=start_mcp_server, args=(sock,), daemon=True, name="mcp-server").start()
 
     def _get_provider(self, name: str | None) -> ProviderConfig:
-        """Return the ProviderConfig for name, falling back to the active provider."""
-        lookup = name or self._active_provider_name
+        """Return the ProviderConfig for name, or the active provider's for None, falling back to Griptape Cloud."""
+        provider = self._find_provider(name or self._active_provider_name)
+        if provider is None:
+            return self._cloud_provider()
+        return provider
+
+    def _find_provider(self, name: str) -> ProviderConfig | None:
+        """The provider named `name`, or None if there is none. Griptape Cloud always exists, configured or not."""
+        if name == _PROTECTED_PROVIDER_NAME:
+            return self._cloud_provider()
         for p in self._providers:
-            if p.name == lookup:
+            if p.name == name:
                 return p
+        return None
+
+    def _cloud_provider(self) -> ProviderConfig:
+        """Griptape Cloud's provider: as configured, or with its default model when it isn't."""
         for p in self._providers:
             if p.name == _PROTECTED_PROVIDER_NAME:
                 return p
-        default_model = DEFAULT_CHAT_MODEL
-        return ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=default_model)
-
-    def _provider_exists(self, name: str) -> bool:
-        """Whether `_get_provider` returns the provider named `name` rather than falling back. Griptape Cloud always exists."""
-        if name == _PROTECTED_PROVIDER_NAME:
-            return True
-        return any(provider.name == name for provider in self._providers)
+        return ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=DEFAULT_CHAT_MODEL)
 
     def _update_provider_denial_message(self, existing: ProviderConfig, pd: UpdateProviderPayload) -> str | None:
         """The `OfferModel` refusal for an update's resulting type+model pair, or `None` when it's permitted.
@@ -982,8 +988,10 @@ class AgentManager(EngineScoped):
         # The turn continues as the paused run was configured, whatever the request names: the calls
         # being approved were proposed by that run's model through that run's toolsets, and without
         # them an approved call fails as an unknown tool.
-        # The paused run's record is the one for the message that holds the calls being answered.
-        config = self._paused_run_config(thread_id, paused_message_index=len(history) - 1)
+        config = None
+        response_index = pending_response_index(history)
+        if response_index is not None:
+            config = self._paused_run_config(thread_id, response_index=response_index)
         if config is None:
             # No record of the paused run: its runs file is missing or unreadable, or the write that
             # records it failed. The request's fields are the only other account of the run.
@@ -1015,32 +1023,60 @@ class AgentManager(EngineScoped):
             library_mcp_server_names=config.library_mcp_servers,
         )
 
-    def _paused_run_config(self, thread_id: str, *, paused_message_index: int) -> _PausedRunConfig | None:
-        """How the run that paused at `paused_message_index` was configured; None when the thread has no record of it."""
+    def _paused_run_config(self, thread_id: str, *, response_index: int) -> _PausedRunConfig | None:
+        """How the run whose response at `response_index` holds the waiting calls was configured; None without a record of it.
+
+        That run's record names the last message it saved: the response, or the results after it of
+        calls that ran without asking. A cancelled resume records no run, so the results it adds
+        after the response move nothing.
+        """
         runs = self._thread_storage.get_thread_metadata(thread_id).runs or []
         paused = None
         for run in runs:
-            if run.message_index == paused_message_index:
+            if run.message_index in (response_index, response_index + 1):
                 paused = run
         if paused is None:
             return None
-        provider_name: str | None = paused.provider_name
-        model_name = paused.model
-        if not self._provider_exists(paused.provider_name):
-            # The provider was removed since. The turn continues on the active provider and its
-            # default model: the removed provider's model means nothing to another provider.
+        mcp_servers = list(paused.mcp_servers or [])
+        library_mcp_servers = list(paused.library_mcp_servers or [])
+        provider = self._find_provider(paused.provider_name)
+        # A removed provider's model, or a model no longer allowed, would fail the turn on every answer:
+        # continue on the active provider and its default model instead.
+        if provider is None:
             logger.info(
                 "Continuing conversation %s on the active provider: its provider '%s' no longer exists.",
                 thread_id,
                 paused.provider_name,
             )
-            provider_name = None
-            model_name = None
+            return _PausedRunConfig(
+                provider_name=None,
+                model_name=None,
+                mcp_servers=mcp_servers,
+                library_mcp_servers=library_mcp_servers,
+            )
+        # The model the turn would run, as `_run_turn` works it out.
+        effective_model_name = paused.model or provider.model
+        denial_message = self.engine.access_manager.chat_model_denial(
+            action=CheckpointAction.INVOKE_MODEL, connection_id=provider.type, model_name=effective_model_name
+        )
+        if denial_message is not None:
+            logger.info(
+                "Continuing conversation %s on the active provider: its model '%s' is no longer allowed (%s).",
+                thread_id,
+                effective_model_name,
+                denial_message,
+            )
+            return _PausedRunConfig(
+                provider_name=None,
+                model_name=None,
+                mcp_servers=mcp_servers,
+                library_mcp_servers=library_mcp_servers,
+            )
         return _PausedRunConfig(
-            provider_name=provider_name,
-            model_name=model_name,
-            mcp_servers=list(paused.mcp_servers or []),
-            library_mcp_servers=list(paused.library_mcp_servers or []),
+            provider_name=paused.provider_name,
+            model_name=paused.model,
+            mcp_servers=mcp_servers,
+            library_mcp_servers=library_mcp_servers,
         )
 
     async def _run_turn(  # noqa: PLR0913

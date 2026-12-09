@@ -452,6 +452,74 @@ class TestResolving:
         assert isinstance(result, RunAgentResultSuccess), result
         assert continued_with == [(None, None)]
 
+    async def test_a_cancelled_resume_that_answered_some_calls_keeps_the_paused_runs_config(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cancelled resume saves the results it settled after the paused response, and records no run."""
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1"), (START, {}, "c2")], "Started."))
+        thread_id = harness.thread()
+        acquired: list[list[str]] = []
+        real_acquire = harness.manager._acquire_mcp_toolsets
+
+        async def record(server_names: list[str]) -> Any:
+            acquired.append(list(server_names))
+            return await real_acquire([])
+
+        monkeypatch.setattr(harness.manager, "_acquire_mcp_toolsets", record)
+        await harness.manager.on_handle_run_agent_request(
+            RunAgentRequest(
+                input="Run the flow.",
+                url_artifacts=[],
+                thread_id=thread_id,
+                additional_mcp_servers=["engine-kb"],
+            ),
+            None,
+        )
+        denial = ToolReturnPart(tool_name=START, content="The user declined.", tool_call_id="c1", outcome="denied")
+        harness.storage.save_history(
+            thread_id, [*harness.storage.load_history(thread_id), ModelRequest(parts=[denial])]
+        )
+
+        result = await harness.manager.on_handle_resolve_tool_approvals_request(
+            ResolveToolApprovalsRequest(
+                thread_id=thread_id,
+                decisions=[ToolApprovalDecision(tool_call_id="c2", decision="approve_once")],
+                additional_mcp_servers=["editor-kb"],
+            )
+        )
+
+        assert isinstance(result, RunAgentResultSuccess), result
+        assert acquired == [["engine-kb"], ["engine-kb"]]
+
+    async def test_a_resolve_whose_recorded_model_is_no_longer_allowed_continues_on_the_active_provider(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Otherwise every answer would fail on the refused model, and the conversation could not go on."""
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
+        thread_id = harness.thread()
+        await harness.send(thread_id, "Run the flow.")
+        _rewrite_runs(harness, thread_id, model="a-retired-model")
+
+        def refuses_the_retired_model(**kwargs: Any) -> str | None:
+            if kwargs["model_name"] == "a-retired-model":
+                return "that model is no longer offered"
+            return None
+
+        monkeypatch.setattr(harness.manager.engine.access_manager, "chat_model_denial", refuses_the_retired_model)
+        continued_with: list[tuple[str | None, str | None]] = []
+        real_run_turn = harness.manager._run_turn
+
+        async def record(**kwargs: Any) -> Any:
+            continued_with.append((kwargs["provider_name"], kwargs["model_name"]))
+            return await real_run_turn(**kwargs)
+
+        monkeypatch.setattr(harness.manager, "_run_turn", record)
+
+        result = await harness.resolve(thread_id, c1="approve_once")
+
+        assert isinstance(result, RunAgentResultSuccess), result
+        assert continued_with == [(None, None)]
+
 
 def _rewrite_runs(harness: _Harness, thread_id: str, **changes: Any) -> None:
     """Change every recorded run of `thread_id`, as a damaged or out-of-date runs file would hold it."""
