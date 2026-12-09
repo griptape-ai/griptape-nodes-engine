@@ -128,10 +128,11 @@ external clients such as Claude Code or Cursor alike.
 | `name`        | string | Always. The tool's name as MCP clients call it.                                                          |
 | `server_id`   | string | Always. The id of the server the tool is on. See [`MCPServer`](#mcpserver).                              |
 | `server_kind` | string | Always. `engine` for Griptape Nodes' own tools, `library` for a library's.                               |
-| `read_only`   | bool   | The engine or the library declares whether the tool changes anything.                                    |
+| `read_only`   | bool   | Always for the engine's and libraries' tools. `true` only for tools declared read-only.                  |
 
-`read_only` is the tool author's declaration, not a check the engine makes. A tool without it is
-unknown, so rules about read-only tools must guard it with `has`.
+`read_only` is the tool author's declaration, not a check the engine makes. A tool that doesn't
+declare it is `false`. The attribute is optional so a server whose declarations can't be trusted
+can leave it off. Rules about read-only tools must guard it with `has`.
 
 ## Entity hierarchy
 
@@ -275,6 +276,9 @@ The value of `@capability` is free-form, and Cedar does not validate it. Conside
 - `image-provenance`
 - `video-provenance`
 - `audio-provenance`
+- `mcp-server`
+- `mcp-tool`
+- `mcp-read-only`
 
 Don't use `artifact-provenance` as a label: it belongs to Griptape's grant of the feature.
 
@@ -390,7 +394,7 @@ tools count as read-only.
 
 ```cedar
 @id("mcp/acme-render-read-only")
-@capability("mcp-tools")
+@capability("mcp-read-only")
 @advice("Agents may only read from Acme Render on this license.")
 permit(principal, action == Action::"InvokeMCPTool", resource in MCPServer::"library:acme_render")
 when { resource has read_only && resource.read_only };
@@ -402,7 +406,7 @@ when { resource has read_only && resource.read_only };
 permit(principal, action, resource);
 
 @id("mcp/no-python")
-@capability("mcp-tools")
+@capability("mcp-tool")
 @advice("Running Python through an agent is not permitted on this license.")
 forbid(principal, action == Action::"InvokeMCPTool", resource)
 when { resource.name == "make_python_call" };
