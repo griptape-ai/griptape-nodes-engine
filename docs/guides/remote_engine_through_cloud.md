@@ -74,7 +74,7 @@ The ID stays the same when the engine restarts.
 gtn
 ```
 
-The remote engine has to be running whenever your workstation runs the library's nodes.
+Start the remote engine before Desktop, and leave it running whenever your workstation runs the library's nodes. Your workstation asks the remote engine to start the library's worker when Desktop opens a session. If the remote engine isn't running then, the library's nodes fail until you reload the library or restart Desktop.
 
 ## On the workstation
 
@@ -102,7 +102,13 @@ Add the library to `distributed_execution.library_engines` in a `griptape_nodes_
 }
 ```
 
-The library name must match the editor's Libraries list exactly. Put the setting in your workstation's own config file.
+The library name must match the editor's Libraries list exactly. A name that matches no loaded library is ignored without an error, and the library runs on your workstation.
+
+Put the setting in your workstation's own config file. Desktop keeps its engine's config in its own app data folder, not in `~/.config/griptape_nodes`:
+
+- macOS: `~/Library/Application Support/Griptape Nodes/xdg_config_home/griptape_nodes/griptape_nodes_config.json`
+- Windows: `%APPDATA%\Griptape Nodes\xdg_config_home\griptape_nodes\griptape_nodes_config.json`
+- Linux: `~/.config/Griptape Nodes/xdg_config_home/griptape_nodes/griptape_nodes_config.json`
 
 To share it through a project instead, put it in the `griptape_nodes_config.json` next to the project's `griptape-nodes-project.yml`. Both engines read that file while the project is open, and the remote computer sees its own ID there and runs the library itself. Without an open project, neither engine reads a config file in the workspace. Keep transport settings out of a shared file, as in step 4.
 
