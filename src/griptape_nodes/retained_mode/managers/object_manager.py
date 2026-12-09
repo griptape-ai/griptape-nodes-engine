@@ -1,6 +1,5 @@
 import logging
 import re
-from re import Pattern
 from typing import Any
 
 from griptape_nodes.exe_types.core_types import (
@@ -156,7 +155,7 @@ class ObjectManager(EngineScoped):
 
     def get_filtered_subset[T](
         self,
-        name: str | Pattern | None = None,
+        name: str | re.Pattern | None = None,
         type: type[T] | None = None,  # noqa: A002
     ) -> dict[str, T]:
         """Filter a dictionary by key pattern and/or value type.
