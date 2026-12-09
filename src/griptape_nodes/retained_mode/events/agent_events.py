@@ -187,16 +187,23 @@ class ResolveToolApprovalsRequest(RequestPayload):
     ``pending_approvals``. Streams the same events as ``RunAgentRequest`` and can
     be cancelled with ``CancelAgentRequest``.
 
+    The turn continues with the provider, model, and MCP servers the paused run used,
+    as the thread recorded them: the calls being answered were proposed by that model
+    through those servers. If that provider has since been removed or turned off, or its
+    model is no longer allowed, it continues on the active provider, or on Griptape Cloud
+    when the active provider is turned off too, with that provider's default model.
+
     Args:
         thread_id: Thread whose paused turn to continue.
         decisions: One decision per pending call. A call may be left out only
             when an "Approve for conversation" decision in the same request
             already covers its ``grant_keys``.
-        additional_mcp_servers: List of additional MCP server names to include
-        library_mcp_servers: Names of library MCP servers whose tools to include, as in
-            ``RunAgentRequest``.
-        provider_name: Chat provider to continue with, as in ``RunAgentRequest``.
-        model_name: Model to continue with, as in ``RunAgentRequest``.
+        additional_mcp_servers: Deprecated; removed in 0.118.0. Ignored whenever the thread
+            has a record of the paused run, and used only when it has none, such as when its
+            runs file is missing or unreadable.
+        library_mcp_servers: Deprecated, as ``additional_mcp_servers``.
+        provider_name: Deprecated, as ``additional_mcp_servers``.
+        model_name: Deprecated, as ``additional_mcp_servers``.
 
     Results: ResolveToolApprovalsResultSuccess (with output, which may list new ``pending_approvals``) |
         ResolveToolApprovalsResultFailure (no paused turn, unknown or missing decision, execution error)
