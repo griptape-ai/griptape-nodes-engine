@@ -108,7 +108,8 @@ class SetSelectionRequest(RequestPayload):
         type_name: Select every node of this class name, such as "Agent"
         mode: replace (default), add, deselect, toggle, or clear
         notify_clients: Send SelectionChangedEvent so open editors follow. An editor reporting its own
-            canvas selection sets this False to avoid an echo
+            canvas selection sets this False to avoid an echo. False silences every follower, which is
+            fine while the editor is the only one
 
     A name with no glob characters that matches no node fails the whole request and changes nothing.
 
@@ -143,6 +144,10 @@ class SetSelectionResultFailure(ResultPayloadFailure):
 @PayloadRegistry.register
 class GetSelectionRequest(RequestPayload):
     """Get the ordered selection of nodes in the open workflow.
+
+    The selection is a copy of what the user has selected on the canvas, kept for scripts and agents. It
+    is advisory: deleting or renaming a node, or undoing an edit, can change it without an event, so do
+    not build a follower on events alone. Read it again when it matters.
 
     Results: GetSelectionResultSuccess (with the selection) | GetSelectionResultFailure
     """
