@@ -1,10 +1,12 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from enum import StrEnum
 
 from griptape_nodes.retained_mode.events.base_events import (
     RequestPayload,
     ResultPayloadFailure,
     ResultPayloadSuccess,
     WorkflowAlteredMixin,
+    WorkflowNotAlteredMixin,
 )
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 
@@ -84,3 +86,92 @@ class ClearAllObjectStateResultSuccess(WorkflowAlteredMixin, ResultPayloadSucces
 @PayloadRegistry.register
 class ClearAllObjectStateResultFailure(ResultPayloadFailure):
     """Object state clearing failed. Common causes: confirmation not provided, clear operation failed."""
+
+
+class SelectionMode(StrEnum):
+    REPLACE = "replace"
+    ADD = "add"
+    DESELECT = "deselect"
+    TOGGLE = "toggle"
+    CLEAR = "clear"
+
+
+@dataclass
+@PayloadRegistry.register
+class SetSelectionRequest(RequestPayload):
+    """Change the ordered selection of nodes in the open workflow.
+
+    Use when: Selecting nodes from the editor or a script, targeting later operations at the selection.
+
+    Args:
+        names: Node names, or wildcard patterns where * matches any run of characters and ? any one character,
+            such as "node*". Brackets are not special: "Image [2]" means exactly that name
+        type_name: Select every node of this class name, such as "Agent". The bare class name, so subclasses
+            do not match and the same name in two libraries matches both unless library_name narrows it
+        library_name: Select every node from this library. With type_name, only that class from this library
+        mode: replace (default), add, deselect, toggle, or clear. Replace with no names, type_name or
+            library_name clears the selection, as an editor does when the canvas is clicked. Clear ignores them
+        notify_clients: Send SelectionChangedEvent so open editors follow. An editor reporting its own
+            canvas selection sets this False to avoid an echo. False silences every follower, which is
+            fine while the editor is the only one
+
+    A name with no * or ? that matches no node, or a type_name and library_name that match none, fails the whole
+    request and changes nothing. A wildcard that matches nothing is not an error.
+
+    Results: SetSelectionResultSuccess (with the new selection) | SetSelectionResultFailure
+    """
+
+    names: list[str] = field(default_factory=list)
+    type_name: str | None = None
+    library_name: str | None = None
+    mode: SelectionMode = SelectionMode.REPLACE
+    notify_clients: bool = True
+
+
+@dataclass
+@PayloadRegistry.register
+class SetSelectionResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """Selection changed.
+
+    Args:
+        selection: The selected node names, in selection order
+    """
+
+    selection: list[str]
+
+
+@dataclass
+@PayloadRegistry.register
+class SetSelectionResultFailure(ResultPayloadFailure):
+    """Selection could not be changed. A name matched no node, or no workflow is open."""
+
+
+@dataclass
+@PayloadRegistry.register
+class GetSelectionRequest(RequestPayload):
+    """Get the ordered selection of nodes in the open workflow.
+
+    The selection is a copy of what the user has selected on the canvas, kept for scripts and agents. It
+    is advisory: deleting or renaming a node, or undoing an edit, can change it without an event, so do
+    not build a follower on events alone. Read it again when it matters.
+
+    Results: GetSelectionResultSuccess (with the selection) | GetSelectionResultFailure
+    """
+
+
+@dataclass
+@PayloadRegistry.register
+class GetSelectionResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """Selection retrieved.
+
+    Args:
+        selection: The selected node names, in selection order
+    """
+
+    selection: list[str]
+
+
+@dataclass
+@PayloadRegistry.register
+class GetSelectionResultFailure(ResultPayloadFailure):
+    """Selection could not be retrieved."""

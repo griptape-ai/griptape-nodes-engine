@@ -1,5 +1,5 @@
 import logging
-from re import Pattern
+import re
 from typing import Any
 
 from griptape_nodes.exe_types.core_types import (
@@ -13,6 +13,7 @@ from griptape_nodes.retained_mode.events.base_events import (
     ResultDetails,
     ResultPayload,
 )
+from griptape_nodes.retained_mode.events.execution_events import SelectionChangedEvent
 from griptape_nodes.retained_mode.events.node_events import (
     DeleteNodeRequest,
 )
@@ -20,9 +21,15 @@ from griptape_nodes.retained_mode.events.object_events import (
     ClearAllObjectStateRequest,
     ClearAllObjectStateResultFailure,
     ClearAllObjectStateResultSuccess,
+    GetSelectionRequest,
+    GetSelectionResultSuccess,
     RenameObjectRequest,
     RenameObjectResultFailure,
     RenameObjectResultSuccess,
+    SelectionMode,
+    SetSelectionRequest,
+    SetSelectionResultFailure,
+    SetSelectionResultSuccess,
 )
 from griptape_nodes.retained_mode.events.parameter_events import (
     RemoveParameterFromNodeRequest,
@@ -126,9 +133,29 @@ class ObjectManager(EngineScoped):
         details = "Successfully cleared all object state (deleted everything)."
         return ClearAllObjectStateResultSuccess(result_details=details)
 
+    @handles(SetSelectionRequest)
+    def on_set_selection_request(self, request: SetSelectionRequest, workflow: WorkflowRuntime) -> ResultPayload:
+        try:
+            selection = self.update_selection(
+                workflow.objects,
+                request.names,
+                request.mode,
+                type_name=request.type_name,
+                library_name=request.library_name,
+            )
+        except ValueError as e:
+            return SetSelectionResultFailure(result_details=str(e))
+        if request.notify_clients:
+            self.engine.event_manager.put_event(workflow.execution_event(SelectionChangedEvent(selection=selection)))
+        return SetSelectionResultSuccess(selection=selection, result_details="Selection updated.")
+
+    @handles(GetSelectionRequest)
+    def on_get_selection_request(self, _request: GetSelectionRequest, workflow: WorkflowRuntime) -> ResultPayload:
+        return GetSelectionResultSuccess(selection=workflow.objects.selection, result_details="Retrieved selection.")
+
     def get_filtered_subset[T](
         self,
-        name: str | Pattern | None = None,
+        name: str | re.Pattern | None = None,
         type: type[T] | None = None,  # noqa: A002
     ) -> dict[str, T]:
         """Filter a dictionary by key pattern and/or value type.
@@ -141,6 +168,86 @@ class ObjectManager(EngineScoped):
             A new filtered dictionary containing only matching key-value pairs
         """
         return self._objects_or_empty().get_filtered_subset(name=name, type=type)
+
+    def update_selection(
+        self,
+        objects: WorkflowObjects,
+        patterns: list[str],
+        mode: SelectionMode,
+        *,
+        type_name: str | None = None,
+        library_name: str | None = None,
+    ) -> list[str]:
+        """Change the open workflow's selection and return it.
+
+        A pattern that is the name of a node selects that node, whatever characters the name has.
+        Any other pattern is a case-sensitive wildcard where `*` matches any run of characters and `?` any
+        one character, like "node*". Nothing else is special, so brackets match themselves. With no patterns, `type_name` alone
+        selects every node of that class name, `library_name` alone every node from that library, and both
+        the nodes of that class name from that library. With neither, the selection is replaced by nothing.
+
+        Raises:
+            ValueError: A pattern with no `*` or `?` matches no node, or `type_name` and `library_name` match none.
+        """
+        if mode == SelectionMode.CLEAR:
+            objects.replace_selection([])
+            return objects.selection
+
+        # Only nodes can be selected, not flows.
+        all_objects = objects.get_filtered_subset(type=BaseNode)
+        names = []
+        for pattern in patterns:
+            if pattern in all_objects:
+                names.append(pattern)
+                continue
+            if "*" not in pattern and "?" not in pattern:
+                msg = f"Attempted to select '{pattern}'. Failed because no node with that name exists."
+                raise ValueError(msg)
+            wildcard = self._wildcard_regex(pattern)
+            names.extend(n for n in all_objects if wildcard.fullmatch(n))
+        if type_name is not None or library_name is not None:
+            matching = [
+                n
+                for n, o in all_objects.items()
+                if (type_name is None or type(o).__name__ == type_name)
+                and (library_name is None or o.metadata.get("library") == library_name)
+            ]
+            if not matching:
+                msg = self._no_node_for_type_and_library_message(type_name, library_name)
+                raise ValueError(msg)
+            names.extend(matching)
+
+        match mode:
+            case SelectionMode.ADD:
+                objects.add_to_selection(names)
+            case SelectionMode.DESELECT:
+                objects.remove_from_selection(names)
+            case SelectionMode.TOGGLE:
+                objects.toggle_selection(names)
+            case _:
+                objects.replace_selection(names)
+        return objects.selection
+
+    @staticmethod
+    def _wildcard_regex(pattern: str) -> re.Pattern[str]:
+        """A regex for a wildcard pattern where only `*` and `?` are special, unlike fnmatch, which reads `[...]` as a set."""
+        parts = []
+        for char in pattern:
+            if char == "*":
+                parts.append(".*")
+            elif char == "?":
+                parts.append(".")
+            else:
+                parts.append(re.escape(char))
+        return re.compile("".join(parts), re.DOTALL)
+
+    @staticmethod
+    def _no_node_for_type_and_library_message(type_name: str | None, library_name: str | None) -> str:
+        if type_name is not None and library_name is not None:
+            return f"Attempted to select nodes of type '{type_name}' in library '{library_name}'. Failed because no node matches."
+        if type_name is not None:
+            return f"Attempted to select nodes of type '{type_name}'. Failed because no node has that type."
+        return f"Attempted to select nodes in library '{library_name}'. Failed because no node is in that library."
 
     def generate_name_for_object(self, type_name: str, requested_name: str | None = None) -> str:
         return self._objects_or_empty().generate_name(type_name=type_name, requested_name=requested_name)
