@@ -31,6 +31,7 @@ from griptape_nodes.retained_mode.events.agent_events import (
     ClearToolGrantsRequest,
     ClearToolGrantsResultFailure,
     ClearToolGrantsResultSuccess,
+    ProviderConfig,
     ResolveToolApprovalsRequest,
     RunAgentRequest,
     RunAgentResultFailure,
@@ -543,6 +544,32 @@ class TestResolving:
             return None
 
         monkeypatch.setattr(harness.manager.engine.access_manager, "chat_model_denial", refuses_the_retired_model)
+        continued_with: list[tuple[str | None, str | None]] = []
+        real_run_turn = harness.manager._run_turn
+
+        async def record(**kwargs: Any) -> Any:
+            continued_with.append((kwargs["provider_name"], kwargs["model_name"]))
+            return await real_run_turn(**kwargs)
+
+        monkeypatch.setattr(harness.manager, "_run_turn", record)
+
+        result = await harness.resolve(thread_id, c1="approve_once")
+
+        assert isinstance(result, RunAgentResultSuccess), result
+        assert continued_with == [(None, None)]
+
+    async def test_a_resolve_whose_provider_was_turned_off_continues_on_the_active_one(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The editor offers only enabled providers, so one turned off after the pause is not continued on."""
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
+        harness.manager._providers = [
+            ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
+            ProviderConfig(name="my-openai", type="openai", model="gpt-x", enabled=False),
+        ]
+        thread_id = harness.thread()
+        await harness.send(thread_id, "Run the flow.")
+        _rewrite_runs(harness, thread_id, provider_name="my-openai", model="gpt-x")
         continued_with: list[tuple[str | None, str | None]] = []
         real_run_turn = harness.manager._run_turn
 

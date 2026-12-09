@@ -988,10 +988,7 @@ class AgentManager(EngineScoped):
         # The turn continues as the paused run was configured, whatever the request names: the calls
         # being approved were proposed by that run's model through that run's toolsets, and without
         # them an approved call fails as an unknown tool.
-        config = None
-        response_index = pending_response_index(history)
-        if response_index is not None:
-            config = self._paused_run_config(thread_id, response_index=response_index)
+        config = self._paused_run_config(thread_id, history)
         if config is None:
             # No record of the paused run: its runs file is missing or unreadable, or the write that
             # records it failed. The request's fields are the only other account of the run.
@@ -1023,13 +1020,16 @@ class AgentManager(EngineScoped):
             library_mcp_server_names=config.library_mcp_servers,
         )
 
-    def _paused_run_config(self, thread_id: str, *, response_index: int) -> _PausedRunConfig | None:
-        """How the run whose response at `response_index` holds the waiting calls was configured; None without a record of it.
+    def _paused_run_config(self, thread_id: str, history: list[ModelMessage]) -> _PausedRunConfig | None:
+        """How the run whose response holds the calls `history` waits on was configured; None without a record of it.
 
         That run's record names the last message it saved: the response, or the results after it of
         calls that ran without asking. A cancelled resume records no run, so the results it adds
         after the response move nothing.
         """
+        response_index = pending_response_index(history)
+        if response_index is None:
+            return None
         runs = self._thread_storage.get_thread_metadata(thread_id).runs or []
         paused = None
         for run in runs:
@@ -1040,28 +1040,26 @@ class AgentManager(EngineScoped):
         mcp_servers = list(paused.mcp_servers or [])
         library_mcp_servers = list(paused.library_mcp_servers or [])
         provider = self._find_provider(paused.provider_name)
+        unavailable = None
         if provider is None:
             # The removed provider's model means nothing to another provider.
+            unavailable = f"its provider '{paused.provider_name}' was removed"
+        elif not provider.enabled:
+            # The editor offers only enabled providers, so the user turned this one off on purpose.
+            unavailable = f"its provider '{paused.provider_name}' is turned off"
+        else:
+            # Continuing on a refused model would fail every answer to the approval.
+            denial_message = self._invoke_denial(provider, paused.model)
+            if denial_message is not None:
+                unavailable = f"its model is no longer allowed: {denial_message}"
+        if unavailable is not None:
+            active = self._get_provider(None)
             logger.warning(
-                "Continuing conversation %s on the active provider and its default model: its provider '%s' "
-                "no longer exists.",
+                "Continuing conversation %s on provider '%s' with model '%s' because %s",
                 thread_id,
-                paused.provider_name,
-            )
-            return _PausedRunConfig(
-                provider_name=None,
-                model_name=None,
-                mcp_servers=mcp_servers,
-                library_mcp_servers=library_mcp_servers,
-            )
-        denial_message = self._invoke_denial(provider, paused.model)
-        if denial_message is not None:
-            # Continuing on the refused model would fail every answer to the approval.
-            logger.warning(
-                "Continuing conversation %s on the active provider and its default model: its model is no "
-                "longer allowed (%s).",
-                thread_id,
-                denial_message,
+                active.name,
+                active.model,
+                unavailable,
             )
             return _PausedRunConfig(
                 provider_name=None,
@@ -1074,15 +1072,6 @@ class AgentManager(EngineScoped):
             model_name=paused.model,
             mcp_servers=mcp_servers,
             library_mcp_servers=library_mcp_servers,
-        )
-
-    def _invoke_denial(self, provider: ProviderConfig, model_name: str | None) -> str | None:
-        """Why policy refuses running `model_name`, or else `provider`'s own model, on `provider`; None when it is allowed.
-
-        The `InvokeModel` gate every turn passes before it runs.
-        """
-        return self.engine.access_manager.chat_model_denial(
-            action=CheckpointAction.INVOKE_MODEL, connection_id=provider.type, model_name=model_name or provider.model
         )
 
     async def _run_turn(  # noqa: PLR0913
@@ -1151,6 +1140,15 @@ class AgentManager(EngineScoped):
                 approval=approval,
                 deferred_tool_results=deferred_tool_results,
             )
+
+    def _invoke_denial(self, provider: ProviderConfig, model_name: str | None) -> str | None:
+        """Why policy refuses running `model_name`, or else `provider`'s own model, on `provider`; None when it is allowed.
+
+        The `InvokeModel` gate every turn passes before it runs.
+        """
+        return self.engine.access_manager.chat_model_denial(
+            action=CheckpointAction.INVOKE_MODEL, connection_id=provider.type, model_name=model_name or provider.model
+        )
 
     async def _workflow_context(self, workflow: WorkflowRuntime | None) -> _WorkflowContext:
         """The available node types and the current flow, rendered for one run's instructions.
