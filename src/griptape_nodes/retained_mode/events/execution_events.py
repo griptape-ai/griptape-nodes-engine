@@ -162,8 +162,9 @@ class GetLoopPassForNodeRequest(RequestPayload):
 
     Use when: Recording which pass of a loop made something, such as a provenance capture hook
     naming the pass a save came from. A loop runs its body as copies of the nodes the artist
-    placed; this names the placed node and the pass of each loop around it. It answers from any
-    thread, including threads a node library starts itself.
+    placed; this names the placed node and the pass of each loop around it. Sent through the node's
+    workflow (`node.workflow.handle_request`), it answers from any thread, including threads a node
+    library starts itself.
 
     Args:
         node_name: Name of the running node, such as a loop body's copy.
@@ -180,7 +181,8 @@ class GetLoopPassForNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSucc
     """The loop pass the node is running in.
 
     Args:
-        loop_pass: The pass, or None when the node isn't running in a loop pass.
+        loop_pass: The pass, or None when the node isn't running in a loop pass. A node in the
+            workflow behind a Workflow node gets None even when the Workflow node runs in a loop.
     """
 
     loop_pass: LoopPassForNode | None
