@@ -100,6 +100,7 @@ from griptape_nodes.retained_mode.events.node_events import (
 )
 from griptape_nodes.retained_mode.events.object_events import (
     ClearAllObjectStateRequest,
+    FrameNodesRequest,
     GetSelectionRequest,
     RenameObjectRequest,
     SetSelectionRequest,
@@ -175,6 +176,8 @@ SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     # Selection: what the user has selected on the canvas, and selecting nodes for them
     "GetSelectionRequest": GetSelectionRequest,
     "SetSelectionRequest": SetSelectionRequest,
+    # Bring nodes into view in the editor, fit or center
+    "FrameNodesRequest": FrameNodesRequest,
     # Connections
     "CreateConnectionRequest": CreateConnectionRequest,
     "DeleteConnectionRequest": DeleteConnectionRequest,

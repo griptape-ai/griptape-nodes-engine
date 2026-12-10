@@ -13,7 +13,7 @@ from griptape_nodes.retained_mode.events.base_events import (
     ResultDetails,
     ResultPayload,
 )
-from griptape_nodes.retained_mode.events.execution_events import SelectionChangedEvent
+from griptape_nodes.retained_mode.events.execution_events import FrameNodesEvent, SelectionChangedEvent
 from griptape_nodes.retained_mode.events.node_events import (
     DeleteNodeRequest,
 )
@@ -21,6 +21,9 @@ from griptape_nodes.retained_mode.events.object_events import (
     ClearAllObjectStateRequest,
     ClearAllObjectStateResultFailure,
     ClearAllObjectStateResultSuccess,
+    FrameNodesRequest,
+    FrameNodesResultFailure,
+    FrameNodesResultSuccess,
     GetSelectionRequest,
     GetSelectionResultSuccess,
     RenameObjectRequest,
@@ -148,6 +151,26 @@ class ObjectManager(EngineScoped):
         if request.notify_clients:
             self.engine.event_manager.put_event(workflow.execution_event(SelectionChangedEvent(selection=selection)))
         return SetSelectionResultSuccess(selection=selection, result_details="Selection updated.")
+
+    @handles(FrameNodesRequest)
+    def on_frame_nodes_request(self, request: FrameNodesRequest, workflow: WorkflowRuntime) -> ResultPayload:
+        # An empty list means the same as none, as an agent may send either.
+        node_names = request.node_names or workflow.objects.selection
+        if not node_names:
+            details = (
+                "Attempted to frame nodes in the editor. Failed because no nodes were named and none are selected."
+            )
+            return FrameNodesResultFailure(result_details=details)
+        for name in node_names:
+            if workflow.objects.get_as_type(name, BaseNode) is None:
+                details = (
+                    f"Attempted to frame node '{name}' in the editor. Failed because no node with that name exists."
+                )
+                return FrameNodesResultFailure(result_details=details)
+        self.engine.event_manager.put_event(
+            workflow.execution_event(FrameNodesEvent(node_names=node_names, mode=request.mode))
+        )
+        return FrameNodesResultSuccess(node_names=node_names, result_details="Asked the editor to show the nodes.")
 
     @handles(GetSelectionRequest)
     def on_get_selection_request(self, _request: GetSelectionRequest, workflow: WorkflowRuntime) -> ResultPayload:
