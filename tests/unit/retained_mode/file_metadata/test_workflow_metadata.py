@@ -158,6 +158,29 @@ class TestParameterValuesOf:
         assert set(result.omitted) == {"api_password", "db_password"}
         assert result.values == {"prompt": "hello"}
 
+    def test_given_values_replace_the_nodes_own_under_the_same_rules(self) -> None:
+        prompt, _ = _make_param("prompt", value=None)
+        model, _ = _make_param("model", value=None)
+        secret, _ = _make_param("password", exclude_from_metadata=True, value=None)
+        image, _ = _make_param("output_image", value=None, modes={ParameterMode.OUTPUT})
+
+        own = {"prompt": "old prompt", "model": "gpt-4", "password": "old secret"}
+        node = Mock()
+        # A Mock answers truthy to everything; these values are not parked keys.
+        node.local_objects.contains_a_parked_object.return_value = False
+        node.parameters = [prompt, model, secret, image]
+        node._get_raw_parameter_value.side_effect = own.get
+
+        result = parameter_values_for_metadata(
+            "my_node",
+            node,
+            {"prompt": "new prompt", "password": "new secret", "output_image": "image.png"},
+        )
+
+        assert result is not None
+        assert result.values == {"prompt": "new prompt", "model": "gpt-4"}
+        assert result.omitted == ["password"]
+
 
 def _make_workflow(
     engine: Mock,

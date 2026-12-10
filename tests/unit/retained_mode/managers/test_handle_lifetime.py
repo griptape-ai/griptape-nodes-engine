@@ -426,6 +426,32 @@ class TestSaving:
         assert uuid_to_values == {}
         assert create_node_request.resolution == NodeResolutionState.UNRESOLVED.value
 
+    def test_a_handle_key_given_as_an_override_is_never_written_either(self, engine: Engine) -> None:
+        """A value from a run elsewhere goes through the same gate as the node's own, even on a saved parameter."""
+        producer = _Producer(name="Producer")
+        producer.parameter_output_values["latent"] = Held("latent")
+        key = _egress(producer)["latent"]
+        parameter = producer.get_parameter_by_name("steps")
+        assert parameter is not None
+        assert parameter.serializable is True
+        uuid_to_values: dict = {}
+        create_node_request = CreateNodeRequest(
+            node_type="_Producer", node_name="Producer", resolution=NodeResolutionState.RESOLVED.value
+        )
+
+        saved = engine.node_manager.handle_parameter_value_saving(
+            parameter=parameter,
+            node=producer,
+            unique_parameter_uuid_to_values=uuid_to_values,
+            serialized_parameter_value_tracker=SerializedParameterValueTracker(),
+            create_node_request=create_node_request,
+            parameter_value_overrides={"steps": key},
+        )
+
+        assert saved is None
+        assert uuid_to_values == {}
+        assert create_node_request.resolution == NodeResolutionState.UNRESOLVED.value
+
     def test_an_ordinary_value_still_serializes(self, engine: Engine) -> None:
         """The handle gate sits ahead of the hashing now, and must not have eaten everyone else's path."""
         producer = _Producer(name="Producer")

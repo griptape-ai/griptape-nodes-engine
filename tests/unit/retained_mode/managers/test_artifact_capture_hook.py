@@ -9,9 +9,10 @@ keeping its file.
 import asyncio
 import logging
 import threading
-from collections.abc import Generator
+from collections.abc import Generator, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -33,6 +34,7 @@ from griptape_nodes.retained_mode.file_metadata.provenance import (
     ProducingNodeIdentity,
     ProvenanceContent,
     ProvenanceWriteDetails,
+    hash_content,
 )
 from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent, SituationMetadata
 from griptape_nodes.retained_mode.managers.artifact_capture import (
@@ -58,14 +60,27 @@ class _Capture:
 
     facts: ArtifactWriteFacts
     provenance: ProvenanceContent
+    plan: ProvenanceCapturePlan
+    node_values: Mapping[str, Any] | None
     content_on_disk: bytes | None
 
 
 @dataclass
-class _RecordingHook:
-    """A capture hook that writes a real record file beside the store, through the engine.
+class _Rollback:
+    """One `rollback_capture` call."""
 
-    Set `plan_none`, `capture_error` or one of the `raise_in_*` flags to drive the failure paths.
+    plan: ProvenanceCapturePlan
+    facts: ArtifactWriteFacts
+
+
+@dataclass
+class _RecordingHook:
+    """A capture hook that writes a real record file in the store, through the engine.
+
+    Each plan names a new record id, and the record is the file `<record id>.yaml` in the store.
+    Capture writes the record before it acts on `capture_error`, `raise_in_capture` or
+    `cancel_in_capture`, so a failed capture leaves a record behind for rollback to remove. Set
+    `plan_none` or one of the other `raise_in_*` flags to drive the remaining failure paths.
     """
 
     engine: Engine
@@ -78,7 +93,7 @@ class _RecordingHook:
     raise_in_rollback: bool = False
     plans: list[ProvenanceContent] = field(default_factory=list)
     captures: list[_Capture] = field(default_factory=list)
-    rollbacks: list[ProvenanceWriteDetails] = field(default_factory=list)
+    rollbacks: list[_Rollback] = field(default_factory=list)
     workflows: list[WorkflowRuntime | None] = field(default_factory=list)
 
     async def plan_capture(
@@ -92,7 +107,9 @@ class _RecordingHook:
         if self.plan_none:
             return None
         assert artifact_path.is_absolute()
-        return ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY)
+        return ProvenanceCapturePlan(
+            capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, record_id=f"record-{len(self.plans)}"
+        )
 
     async def capture_artifact_save(
         self,
@@ -100,9 +117,22 @@ class _RecordingHook:
         provenance: ProvenanceContent,
         plan: ProvenanceCapturePlan,
         workflow: WorkflowRuntime | None,
+        *,
+        node_values: Mapping[str, Any] | None = None,
     ) -> ProvenanceCaptureResult:
         content_on_disk = facts.final_file_path.read_bytes() if facts.final_file_path.exists() else None
-        self.captures.append(_Capture(facts=facts, provenance=provenance, content_on_disk=content_on_disk))
+        self.captures.append(
+            _Capture(
+                facts=facts, provenance=provenance, plan=plan, node_values=node_values, content_on_disk=content_on_disk
+            )
+        )
+        record_path = self.record_path(plan)
+        # The hook's own write carries no provenance, so it never reaches the hook again.
+        result = await self.engine.ahandle_request(
+            WriteFileRequest(file_path=str(record_path), content="record", existing_file_policy=ExistingFilePolicy.FAIL)
+        )
+        assert isinstance(result, WriteFileResultSuccess), result.result_details
+        assert workflow is self.workflows[-1]
         if self.raise_in_capture:
             msg = "capture exploded"
             raise RuntimeError(msg)
@@ -110,28 +140,35 @@ class _RecordingHook:
             raise asyncio.CancelledError
         if self.capture_error is not None:
             return ProvenanceCaptureResult(error_message=self.capture_error)
-        record_path = self.store / f"{facts.final_file_path.name}.{len(self.captures)}.yaml"
-        # The hook's own write carries no provenance, so it never reaches the hook again.
-        result = await self.engine.ahandle_request(
-            WriteFileRequest(file_path=str(record_path), content="record", existing_file_policy=ExistingFilePolicy.FAIL)
-        )
-        assert isinstance(result, WriteFileResultSuccess), result.result_details
-        assert workflow is self.workflows[-1]
         return ProvenanceCaptureResult(
             details=ProvenanceWriteDetails(
-                record_id=str(len(self.captures)),
+                record_id=plan.record_id,
                 record_path=str(record_path),
-                content_hash=f"len:{len(facts.final_content_bytes)}",
+                content_hash=facts.content_hash,
                 capture_policy=plan.capture_policy,
             )
         )
 
-    async def rollback_capture(self, details: ProvenanceWriteDetails, workflow: WorkflowRuntime | None) -> None:  # noqa: ARG002
-        self.rollbacks.append(details)
+    async def rollback_capture(
+        self,
+        plan: ProvenanceCapturePlan,
+        facts: ArtifactWriteFacts,
+        workflow: WorkflowRuntime | None,  # noqa: ARG002
+    ) -> None:
+        self.rollbacks.append(_Rollback(plan=plan, facts=facts))
         if self.raise_in_rollback:
             msg = "rollback exploded"
             raise RuntimeError(msg)
-        await asyncio.to_thread(Path(details.record_path).unlink)
+        await asyncio.to_thread(self.record_path(plan).unlink, missing_ok=True)
+
+    def record_path(self, plan: ProvenanceCapturePlan) -> Path:
+        return self.store / f"{plan.record_id}.yaml"
+
+    def records(self) -> list[str]:
+        """The names of the record files in the store."""
+        if not self.store.exists():
+            return []
+        return sorted(p.name for p in self.store.iterdir())
 
 
 @pytest.fixture(autouse=True)
@@ -284,7 +321,21 @@ class TestCapture:
         assert result.provenance is not None
         assert Path(result.provenance.record_path).exists()
         assert len(hook.captures) == 1
-        assert hook.captures[0].facts.final_content_bytes == b"new content"
+        facts = hook.captures[0].facts
+        assert facts.content_hash == hash_content(b"new content")
+        assert facts.size_bytes == len(b"new content")
+
+    def test_the_record_is_written_under_the_planned_record_id(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        result = _write(engine, tmp_path / "a.png", provenance=_provenance())
+        assert isinstance(result, WriteFileResultSuccess)
+        assert hook.captures[0].plan.record_id == "record-1"
+        assert hook.records() == ["record-1.yaml"]
+
+    def test_an_engine_save_passes_no_node_values(self, engine: Engine, tmp_path: Path, hook: _RecordingHook) -> None:
+        _write(engine, tmp_path / "a.png", provenance=_provenance())
+        assert hook.captures[0].node_values is None
 
     def test_capture_names_the_collision_walked_path(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
@@ -359,6 +410,14 @@ class TestRecordFailure:
         assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ([file_path.name] if prior else [])
         if prior is not None:
             assert file_path.read_text() == prior
+        # A capture that wrote its record before failing is rolled back, by the plan's record id.
+        assert hook.records() == []
+        if failure == "raise_in_plan":
+            assert hook.rollbacks == []
+        else:
+            assert len(hook.rollbacks) == 1
+            assert hook.rollbacks[0].plan is hook.captures[0].plan
+            assert hook.rollbacks[0].facts is hook.captures[0].facts
         # Logged at ERROR, naming the file and the reason.
         logged = [
             r.getMessage() for r in caplog.records if r.levelno == logging.ERROR and "not saved" in r.getMessage()
@@ -423,7 +482,9 @@ class TestRecordFailure:
         assert result.failure_reason == FileIOFailureReason.IO_ERROR
         assert file_path.read_text() == "prior content"
         assert len(hook.rollbacks) == 1
-        assert not Path(hook.rollbacks[0].record_path).exists()
+        assert hook.rollbacks[0].plan.record_id == "record-1"
+        assert hook.rollbacks[0].facts.content_hash == hash_content(b"new content")
+        assert hook.records() == []
 
     def test_failed_rollback_still_returns_the_write_failure(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
@@ -457,6 +518,21 @@ class TestCancellation:
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(engine.ahandle_request(request))
         assert not file_path.exists()
+        assert len(hook.rollbacks) == 1
+        assert hook.records() == []
+
+    def test_a_cancelled_capture_before_an_overwrite_rolls_back_and_keeps_the_prior_file(
+        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    ) -> None:
+        hook.cancel_in_capture = True
+        file_path = tmp_path / "hero.png"
+        file_path.write_text("prior content")
+        request = WriteFileRequest(file_path=str(file_path), content="new content", provenance=_provenance())
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(engine.ahandle_request(request))
+        assert file_path.read_text() == "prior content"
+        assert len(hook.rollbacks) == 1
+        assert hook.records() == []
 
     def test_an_overwrite_whose_write_task_ends_cancelled_rolls_back_the_record_captured_before_it(
         self, engine: Engine, tmp_path: Path, hook: _RecordingHook
@@ -483,7 +559,7 @@ class TestCancellation:
             asyncio.run(engine.ahandle_request(request))
         assert len(hook.captures) == 1
         assert len(hook.rollbacks) == 1
-        assert not Path(hook.rollbacks[0].record_path).exists()
+        assert hook.records() == []
         assert file_path.read_text() == "prior content"
 
     @pytest.mark.parametrize("cancels", [1, 2])
@@ -501,7 +577,7 @@ class TestCancellation:
         assert len(hook.captures) == 1
         assert hook.rollbacks == []
         assert hook.captures[0].facts.final_file_path == file_path
-        assert any(hook.store.iterdir())
+        assert hook.records() == ["record-1.yaml"]
 
     @pytest.mark.parametrize("cancels", [1, 2])
     @pytest.mark.parametrize("policy", [ExistingFilePolicy.CREATE_NEW, ExistingFilePolicy.FAIL])
@@ -568,7 +644,7 @@ class TestAppend:
 class TestCapturePlan:
     def test_rejects_a_plan_that_records_nothing(self) -> None:
         with pytest.raises(ValueError, match="capture_policy"):
-            ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED)
+            ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED, record_id="record-1")
 
 
 class TestHookExceptions:

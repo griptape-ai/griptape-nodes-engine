@@ -16,6 +16,8 @@ from griptape_nodes.serialization.commands import encode_commands
 from griptape_nodes.serialization.values import ValueEncodeError, dump_json, encode_for_display
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
@@ -70,12 +72,17 @@ def _serialize_flow(workflow: WorkflowRuntime, flow_name: str | None = None) -> 
     return text
 
 
-def parameter_values_for_metadata(node_name: str, node: BaseNode | None) -> ParameterValueCollection | None:
+def parameter_values_for_metadata(
+    node_name: str, node: BaseNode | None, parameter_value_overrides: Mapping[str, Any] | None = None
+) -> ParameterValueCollection | None:
     """Collect current parameter values from a node's INPUT and PROPERTY parameters.
 
     Parameters marked exclude_from_metadata=True are excluded from the returned values and listed
     in the omitted field instead, so callers can surface the omission without revealing
     the value.
+
+    `parameter_value_overrides` holds values by parameter name to report in place of the node's own,
+    such as those of a copy of the node that ran elsewhere. Each is reported under the same rules.
 
     Returns:
         ParameterValueCollection with serialized values and omitted exclude_from_metadata parameter names,
@@ -99,7 +106,10 @@ def parameter_values_for_metadata(node_name: str, node: BaseNode | None) -> Para
             omitted.append(param.name)
             continue
 
-        value = node._get_raw_parameter_value(param.name)
+        if parameter_value_overrides is not None and param.name in parameter_value_overrides:
+            value = parameter_value_overrides[param.name]
+        else:
+            value = node._get_raw_parameter_value(param.name)
         if value is None:
             continue
         # A key into one process's memory is dead on reload, and this feeds image sidecar and PNG
