@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from griptape_nodes.common.loop_body_scope import LoopBodyScope, entered_loop_body_scope
+from griptape_nodes.common.loop_body_scope import LoopBodyScope, LoopPassRegistry, entered_loop_body_scope
 from griptape_nodes.common.node_executor import (
     NodeExecutor,
     current_executing_node_name,
@@ -397,9 +397,9 @@ class TestLoopBodyScope:
         executor = _make_executor()
         mock_engine = cast("MagicMock", executor.engine)
         mock_engine.test_workflow.nodes.parent_flow_name.side_effect = {"Body": "Canvas Flow"}.__getitem__
-        scope = LoopBodyScope(canvas_node_names={"Body_1": "Body"}, engine_node_names=frozenset())
+        scope = LoopBodyScope(canvas_node_names={"Body_1": "Body"}, engine_node_names=frozenset(), passes=())
 
-        with entered_loop_body_scope(scope):
+        with entered_loop_body_scope(scope, registry=LoopPassRegistry(), workflow_id="wf"):
             await executor.execute(_in_workflow_of(executor, _make_node(name="Body_1")))
 
         start, finish = _start_and_finish(executor)
@@ -411,9 +411,11 @@ class TestLoopBodyScope:
     async def test_engine_made_node_runs_without_events(self) -> None:
         executor = _make_executor()
         mock_engine = cast("MagicMock", executor.engine)
-        scope = LoopBodyScope(canvas_node_names={}, engine_node_names=frozenset({"Start_Package_MultiNode_1"}))
+        scope = LoopBodyScope(
+            canvas_node_names={}, engine_node_names=frozenset({"Start_Package_MultiNode_1"}), passes=()
+        )
 
-        with entered_loop_body_scope(scope):
+        with entered_loop_body_scope(scope, registry=LoopPassRegistry(), workflow_id="wf"):
             await executor.execute(_in_workflow_of(executor, _make_node(name="Start_Package_MultiNode_1")))
 
         mock_engine.ahandle_request.assert_awaited_once()

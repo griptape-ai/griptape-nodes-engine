@@ -57,6 +57,7 @@ class TestExecuteLoopIterationsLocally:
     @pytest.fixture
     def workflow(self, inner_failure: FailureTree) -> Mock:
         workflow = Mock(spec=WorkflowRuntime)
+        workflow.workflow_id = "wf"
         workflow.nodes = Mock(spec=WorkflowNodes)
         workflow.nodes.parent_flow_name.return_value = "Holding_flow"
         workflow.context = Mock()
