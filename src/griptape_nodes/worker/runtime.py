@@ -157,10 +157,14 @@ class WorkerSide:
         """Bound every later wait on the parent. Call once the parent has accepted this worker."""
         self._parent_timeout_s = PARENT_REQUEST_TIMEOUT_S
 
-    def record_provenance_with_parent(self) -> None:
-        """Have the parent record provenance for the files this worker saves. Call when its hello reply says it records it."""
+    def record_provenance_with_parent(self, parent_engine_name: str) -> None:
+        """Have the parent record provenance for the files this worker saves. Call when its hello reply says it records it.
+
+        Args:
+            parent_engine_name: The parent's name, from its hello reply.
+        """
         engine = self._require_engine()
-        engine.event_manager.set_artifact_capture_hook(ForwardingArtifactCaptureHook(engine))
+        engine.event_manager.set_artifact_capture_hook(ForwardingArtifactCaptureHook(engine, parent_engine_name))
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         """Start the channel. `loop` is the engine loop this worker handles its parent's requests on."""
@@ -448,7 +452,7 @@ async def _serve(side: WorkerSide, library_names: list[str], worker_engine_id: s
         raise WorkerStartupError(msg)
     # Before serving, so no node this worker runs saves a file before the hook is in place.
     if reply.get("records_provenance"):
-        side.record_provenance_with_parent()
+        side.record_provenance_with_parent(reply["engine_name"])
     side.begin_serving()
     logger.debug("Worker accepted: %s", reply.get("details"))
     await drain

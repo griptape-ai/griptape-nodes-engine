@@ -53,6 +53,7 @@ _NEVER_ANSWERS = "never answers"
 _SLOW_ANSWER_S = 0.5
 _BOUND_SHORTER_THAN_A_SLOW_ANSWER_S = 0.05
 _WORKER_ID = "the-workers-own-id"
+_PARENT_ENGINE_NAME = "artist-engine"
 
 
 class _Engine:
@@ -95,6 +96,7 @@ class _Engine:
                 "accepted": self._accept,
                 "details": "the test's engine decided.",
                 "records_provenance": self._records_provenance,
+                "engine_name": _PARENT_ENGINE_NAME,
             }
         if body["type"] == AUTHORIZATION_CHECKPOINT:
             self.checkpoints.append(body["payload"])
@@ -392,8 +394,10 @@ async def test_a_worker_forwards_provenance_only_when_its_engine_records_it(
             while side._parent_timeout_s != runtime.PARENT_REQUEST_TIMEOUT_S:  # noqa: ASYNC110 (nothing here to set an Event from)
                 await asyncio.sleep(0.01)
         hook = side._require_engine().event_manager.artifact_capture_hook
-        assert isinstance(hook, ForwardingArtifactCaptureHook) is records_provenance
-        if not records_provenance:
+        if records_provenance:
+            assert isinstance(hook, ForwardingArtifactCaptureHook)
+            assert hook._host_engine_name == _PARENT_ENGINE_NAME
+        else:
             assert hook is None
     finally:
         serving.cancel()

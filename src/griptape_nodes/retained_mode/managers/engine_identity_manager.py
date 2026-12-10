@@ -11,7 +11,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import platform
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -55,6 +57,18 @@ class EnginesStorage(BaseModel):
 
     engines: list[EngineData]
     default_engine_id: str | None = None
+
+
+@dataclass(frozen=True)
+class EngineIdentity:
+    """An engine and the computer it runs on, as a provenance record names them.
+
+    `hostname` is the computer's network name, empty when the computer reports none.
+    """
+
+    engine_id: str
+    engine_name: str
+    hostname: str
 
 
 class EngineIdentityManager:
@@ -137,6 +151,11 @@ class EngineIdentityManager:
         # Save updated engine data
         self._add_or_update_engine(self._current_engine_data)
         logger.debug("Updated engine name to: %s", engine_name)
+
+    @property
+    def identity(self) -> EngineIdentity:
+        """This engine and the computer it runs on."""
+        return EngineIdentity(engine_id=self.engine_id, engine_name=self.engine_name, hostname=platform.node())
 
     @property
     def all_engines(self) -> list[EngineData]:

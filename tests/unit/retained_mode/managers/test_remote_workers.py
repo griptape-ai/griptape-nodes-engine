@@ -61,6 +61,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointFailure,
     CheckpointSubjectType,
 )
+from griptape_nodes.retained_mode.managers.engine_identity_manager import EngineIdentity
 from griptape_nodes.retained_mode.managers.event_manager import (
     RemoteWorkerSecretAnswer,
     WorkerRequestGateDecision,
@@ -93,6 +94,7 @@ if TYPE_CHECKING:
 _TIMEOUT_S = 10.0
 _ARTIST = "artist-workstation"
 _SERVING = "gpu-01"
+_SERVING_NAME = "render-node"
 _SAVE_PROVENANCE = ProvenanceContent(producing_node=ProducingNodeIdentity(name="Saver", node_type="SaveImage"))
 _WORKER = "remote-worker-1"
 _LIBRARY = "Exec Library"
@@ -409,7 +411,9 @@ class TestTheArtistsEngineRecordsARemoteWorkersSave:
             worker_events.CaptureForwardedSaveRequest(
                 provenance=_SAVE_PROVENANCE,
                 plan=planned.plan,
-                facts=worker_events.ForwardedWriteFacts(artifact=artifact, content_hash="abc", size_bytes=3),
+                facts=worker_events.ForwardedWriteFacts(
+                    artifact=artifact, content_hash="abc", size_bytes=3, host_engine_name=_SERVING_NAME
+                ),
                 node_values={"seed": 9001},
             ),
         )
@@ -419,6 +423,9 @@ class TestTheArtistsEngineRecordsARemoteWorkersSave:
         assert capture.facts.final_file_path == Path("a.png")
         assert capture.facts.on_another_machine == PathOnAnotherMachine(
             machine=platform.node(), path="/home/artist/renders/a.png"
+        )
+        assert capture.facts.remote_worker_engine == EngineIdentity(
+            engine_id=_SERVING, engine_name=_SERVING_NAME, hostname=platform.node()
         )
         assert capture.node_values == {"seed": 9001}
         assert hook.records() == [f"{planned.plan.record_id}.yaml"]
@@ -433,7 +440,9 @@ class TestTheArtistsEngineRecordsARemoteWorkersSave:
         artist.event_manager.set_artifact_capture_hook(hook)
         artifact = worker_events.ForwardedArtifactPath(path="/home/artist/a.png", macro_path=None, machine="gpu-box")
         plan = ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, record_id="r1")
-        facts = worker_events.ForwardedWriteFacts(artifact=artifact, content_hash="abc", size_bytes=3)
+        facts = worker_events.ForwardedWriteFacts(
+            artifact=artifact, content_hash="abc", size_bytes=3, host_engine_name=_SERVING_NAME
+        )
         # The hook checks a capture runs in its plan's workflow; this plan was made with none.
         hook.workflows.append(None)
 
@@ -483,7 +492,9 @@ class TestTheArtistsEngineRecordsARemoteWorkersSave:
             worker_events.CaptureForwardedSaveRequest(
                 provenance=_SAVE_PROVENANCE,
                 plan=plan,
-                facts=worker_events.ForwardedWriteFacts(artifact=artifact, content_hash="abc", size_bytes=3),
+                facts=worker_events.ForwardedWriteFacts(
+                    artifact=artifact, content_hash="abc", size_bytes=3, host_engine_name=_SERVING_NAME
+                ),
             ),
         )
 
@@ -837,6 +848,22 @@ class TestAServedWorkerStillStartingWaitsOnTheArtist:
 
         assert reply["accepted"] is True
         assert reply["records_provenance"] is records
+
+    @pytest.mark.asyncio
+    async def test_its_reply_names_this_engine(self, serving: Engine) -> None:
+        """The artist's engine names this engine, which runs the worker, as the one a record's node ran in."""
+
+        async def ready(_engine_id: str, _request: RequestPayload, **_kwargs: Any) -> Any:
+            return worker_events.ReportRemoteWorkerReadyResultSuccess(result_details="The artist took it.")
+
+        serving.request = ready  # type: ignore[method-assign]
+        serving.worker_manager._workers[_WORKER] = _served()
+
+        reply = await serving.worker_manager._accept_served_hello(
+            _WORKER, WorkerHello(engine_version=engine_version, library_names=[_LIBRARY], loaded=True)
+        )
+
+        assert reply["engine_name"] == serving.engine_identity_manager.engine_name
 
     @pytest.mark.asyncio
     async def test_it_is_reported_ready_to_the_artist_without_a_bound(self, serving: Engine) -> None:

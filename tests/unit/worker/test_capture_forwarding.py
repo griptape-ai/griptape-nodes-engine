@@ -5,6 +5,7 @@ from __future__ import annotations
 import platform
 from pathlib import Path
 from typing import TYPE_CHECKING
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -27,8 +28,18 @@ from griptape_nodes.retained_mode.file_metadata.provenance import (
     ProvenanceContent,
     ProvenanceWriteDetails,
 )
-from griptape_nodes.retained_mode.managers.artifact_capture import PathOnAnotherMachine, ProvenanceCapturePlan
-from griptape_nodes.worker.capture_forwarding import ForwardedCaptureError, local_artifact
+from griptape_nodes.retained_mode.managers.artifact_capture import (
+    ArtifactWriteFacts,
+    PathOnAnotherMachine,
+    ProvenanceCapturePlan,
+)
+from griptape_nodes.retained_mode.managers.engine_identity_manager import EngineIdentity
+from griptape_nodes.worker.capture_forwarding import (
+    ForwardedCaptureError,
+    ForwardingArtifactCaptureHook,
+    LocalArtifact,
+    local_artifact,
+)
 from tests.simulated_worker import through_the_wire
 
 if TYPE_CHECKING:
@@ -37,7 +48,9 @@ if TYPE_CHECKING:
 _PLAN = ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, record_id="record-1")
 _PROVENANCE = ProvenanceContent(producing_node=ProducingNodeIdentity(name="Saver", node_type="SaveImage"))
 _ARTIFACT = ForwardedArtifactPath(path="/mnt/workspace/outputs/a.png", macro_path="{outputs}/a.png", machine="vm")
-_FACTS = ForwardedWriteFacts(artifact=_ARTIFACT, content_hash="abc123", size_bytes=7, extension_coerced_from=".jpg")
+_FACTS = ForwardedWriteFacts(
+    artifact=_ARTIFACT, content_hash="abc123", size_bytes=7, host_engine_name="gpu-box", extension_coerced_from=".jpg"
+)
 
 
 @pytest.mark.parametrize(
@@ -128,3 +141,33 @@ class TestAForwardedPathNamesTheFileHere:
                 engine,
                 "serving",
             )
+
+
+class TestTheFactsNameTheEngineTheNodeRanIn:
+    def test_a_save_from_a_remote_worker_names_the_engine_that_runs_it(self) -> None:
+        facts = LocalArtifact(path=Path("a.png")).facts(_FACTS, "serving")
+
+        assert facts.remote_worker_engine == EngineIdentity(engine_id="serving", engine_name="gpu-box", hostname="vm")
+
+    def test_a_save_from_this_engines_own_worker_names_no_other_engine(self) -> None:
+        """Its worker has this engine's identity, so the hook names this engine itself."""
+        facts = LocalArtifact(path=Path("a.png")).facts(_FACTS, None)
+
+        assert facts.remote_worker_engine is None
+
+    @pytest.mark.asyncio
+    async def test_the_worker_sends_the_name_its_engine_gave_it_with_each_save(self, engine: Engine) -> None:
+        hook = ForwardingArtifactCaptureHook(engine, "artist-engine")
+        ask = AsyncMock(return_value=CaptureForwardedSaveResultSuccess(details=None, result_details="recorded"))
+        engine.event_manager.request_from_orchestrator = ask  # type: ignore[method-assign]
+
+        await hook.capture_artifact_save(
+            ArtifactWriteFacts(final_file_path=Path("/elsewhere/a.png"), content_hash="abc", size_bytes=3),
+            _PROVENANCE,
+            _PLAN,
+            None,
+        )
+
+        assert ask.await_args is not None
+        [request, _workflow] = ask.await_args.args
+        assert request.facts.host_engine_name == "artist-engine"

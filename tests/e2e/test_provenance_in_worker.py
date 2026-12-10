@@ -84,7 +84,9 @@ def worker() -> Iterator[SimulatedWorker]:
     """A worker for every node of the library, forwarding its saves' provenance as a real one is told to."""
     with simulated_worker(current_engine(), WORKER_BEHAVIOR_LIBRARY_NAME) as simulated:
         _register_image_provider(simulated.engine)
-        simulated.engine.event_manager.set_artifact_capture_hook(ForwardingArtifactCaptureHook(simulated.engine))
+        simulated.engine.event_manager.set_artifact_capture_hook(
+            ForwardingArtifactCaptureHook(simulated.engine, current_engine().engine_identity_manager.engine_name)
+        )
         yield simulated
 
 
@@ -201,6 +203,8 @@ class TestAWorkerSaveIsRecordedWhereTheArtistWorks:
         assert capture_request.facts.artifact.macro_path is not None
         assert capture_request.facts.artifact.macro_path.startswith("{outputs}")
         assert hook.captures[0].facts.on_another_machine is None
+        # This engine started the worker, so the record names this engine as the one the node ran in.
+        assert hook.captures[0].facts.remote_worker_engine is None
 
     @pytest.mark.asyncio
     async def test_a_file_outside_every_project_directory_is_found_by_its_path(
