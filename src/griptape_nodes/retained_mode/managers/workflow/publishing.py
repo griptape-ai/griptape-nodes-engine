@@ -32,7 +32,7 @@ from griptape_nodes.retained_mode.events.workflow_events import (
     SaveWorkflowResultSuccess,
 )
 from griptape_nodes.retained_mode.request_handlers import handles
-from griptape_nodes.retained_mode.runtime.publishing_target import publishing_target
+from griptape_nodes.retained_mode.runtime.publishing_target import PublishingTarget, publishing_target
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -187,11 +187,12 @@ class WorkflowPublishing(EngineScoped):
         to the engine-registered workflow; the user must choose a save name first.
 
         `publishing_target` tells `WorkflowPackager` which Configuration node is this target's, so
-        the bundle it writes leaves out every other target's values; `asyncio.to_thread` carries it
-        into the publisher's thread.
+        the bundle it writes leaves out every other target's values, and which library's name to
+        write into the bundle's config; `asyncio.to_thread` carries it into the publisher's thread.
         """
         await workflow.ahandle_request(SaveWorkflowRequest(file_name=workflow_file_name))
-        target = event_data if isinstance(event_data, PublishWorkflowRegisteredEventData) else None
+        registered = event_data if isinstance(event_data, PublishWorkflowRegisteredEventData) else None
+        target = PublishingTarget(library_name=publish_request.publisher_name, event_data=registered)
         token = publishing_target.set(target)
         try:
             return await asyncio.to_thread(handler, publish_request)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import logging
 import os
 import traceback
@@ -38,6 +39,8 @@ from griptape_nodes.retained_mode.events.project_events import (
     SetCurrentProjectRequest,
 )
 from griptape_nodes.retained_mode.events.workflow_events import (
+    PublishWorkflowRegisteredEventData,
+    PublishWorkflowRequest,
     RunWorkflowFromScratchRequest,
     RunWorkflowFromScratchResultSuccess,
     SaveWorkflowFileFromSerializedFlowRequest,
@@ -65,6 +68,77 @@ class LocalExecutorError(Exception):
     """Exception raised during local workflow execution."""
 
 
+def _find_publish_target_event_data(
+    publish_target: str | None,
+) -> PublishWorkflowRegisteredEventData | None:
+    """The registered publish target matching `publish_target`, the library that owns this artifact's target.
+
+    A library registers at most one `PublishWorkflowRequest` handler, keyed by its own name (see
+    `LibraryManager.on_register_event_handler`), so the library's name alone identifies a publish
+    target.
+    """
+    if publish_target is None:
+        return None
+
+    registered_handlers = GriptapeNodes.LibraryManager().get_registered_event_handlers(
+        request_type=PublishWorkflowRequest
+    )
+    registered_handler = registered_handlers.get(publish_target)
+    if registered_handler is None:
+        return None
+    event_data = registered_handler.event_data
+    if not isinstance(event_data, PublishWorkflowRegisteredEventData):
+        return None
+    return event_data
+
+
+def _missing_publish_target_message(publish_target: str) -> str:
+    """Why `publish_target` has no registered match: the library isn't loaded, or it was renamed."""
+    return (
+        f"This artifact was published for the target registered by library '{publish_target}', but no "
+        "library by that name is registered in this run. The library may not be registered, or it may "
+        "have been renamed since this artifact was published."
+    )
+
+
+def _find_bundle_root(start: Path) -> Path | None:
+    """The nearest directory at or above `start` holding `griptape_nodes_config.json`, or None.
+
+    `WorkflowPackager.package_to_folder` always writes the entrypoint workflow file and
+    `griptape_nodes_config.json` as siblings at the bundle root, so `start` (the registered
+    workflow file's own directory) is normally the answer immediately. Searching upward instead
+    of assuming exactly that one level means a publisher that nests the entrypoint deeper still
+    resolves correctly, rather than this run silently acting as if it weren't bundled at all.
+    """
+    for candidate in (start, *start.parents):
+        if (candidate / "griptape_nodes_config.json").is_file():
+            return candidate
+    return None
+
+
+def _read_bundled_publish_target(bundle_root: Path) -> str | None:
+    """The `publish_target_library_name` `WorkflowPackager.write_config` wrote into this bundle, if any.
+
+    The engine binds the publishing library's name while its publisher runs (see
+    `publishing_target`), and the packager writes it here.
+
+    Raises:
+        LocalExecutorError: The bundle has a `griptape_nodes_config.json` but it couldn't be read
+            or parsed. A missing file is a run with no bundled target, not an error; a present but
+            broken one means the run would otherwise silently skip this target's hooks.
+    """
+    config_path = bundle_root / "griptape_nodes_config.json"
+    if not config_path.is_file():
+        return None
+    try:
+        config = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as e:
+        msg = f"Attempted to read this bundle's publish target from '{config_path}'. Failed because: {e}"
+        raise LocalExecutorError(msg) from e
+    library_name = config.get("publish_target_library_name")
+    return library_name if isinstance(library_name, str) else None
+
+
 class LocalWorkflowExecutor(WorkflowExecutor):
     def __init__(  # noqa: PLR0913
         self,
@@ -85,6 +159,8 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         self._workflows_to_register = workflows_to_register or []
         self._save_on_failure_path = save_on_failure_path
         self._workflow: WorkflowRuntime | None = None
+        # Resolved in `arun`, from the bundle's own config -- see `_resolve_publish_target`.
+        self._publish_target: str | None = None
 
     async def __aenter__(self) -> Self:
         """Async context manager entry: initialize queue and broadcast app initialization."""
@@ -200,7 +276,27 @@ class LocalWorkflowExecutor(WorkflowExecutor):
     def _submit_output(self, output: dict) -> None:
         self.output = output
 
+    async def _resolve_publish_target(self) -> None:
+        """Fill in `self._publish_target` from the `griptape_nodes_config.json` of this run's bundle.
+
+        `WorkflowPackager.write_config` writes it at publish time. The bundle root is found by
+        searching upward from the registered workflow file (see `_find_bundle_root`).
+        """
+        if not self._workflows_to_register:
+            return
+        workflow_dir = Path(self._workflows_to_register[0]).resolve().parent  # noqa: ASYNC240
+        bundle_root = _find_bundle_root(workflow_dir)
+        if bundle_root is None:
+            return
+        self._publish_target = _read_bundled_publish_target(bundle_root)
+
     async def _set_input_for_flow(self, flow_name: str, flow_input: dict[str, dict]) -> None:
+        event_data = _find_publish_target_event_data(self._publish_target)
+        if self._publish_target is not None and event_data is None:
+            raise LocalExecutorError(_missing_publish_target_message(self._publish_target))
+        if event_data is not None and event_data.library_pre_run_hook is not None:
+            flow_input = await event_data.library_pre_run_hook(flow_input)
+
         control_flow = GriptapeNodes.FlowManager().get_flow_by_name(flow_name)
         nodes = control_flow.nodes
         for node_name, node in nodes.items():
@@ -282,7 +378,24 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         result_event = event.wrapped_event
 
         if type(result_event.payload).__name__ == "ControlFlowResolvedEvent":
-            self._submit_output(self._get_output_for_flow(flow_name=flow_name))
+            # Failures below are returned, not raised: `arun`'s queue loop only logs a raise and
+            # waits for another event, which never comes once the flow has resolved.
+            output = self._get_output_for_flow(flow_name=flow_name)
+            event_data = _find_publish_target_event_data(self._publish_target)
+            if self._publish_target is not None and event_data is None:
+                msg = _missing_publish_target_message(self._publish_target)
+                logger.error(msg)
+                return True, LocalExecutorError(msg)
+            if event_data is not None and event_data.library_post_run_hook is not None:
+                try:
+                    output = await event_data.library_post_run_hook(output)
+                except Exception as e:
+                    msg = f"The publish target's post-run hook failed: {e}"
+                    logger.exception(msg)
+                    error = LocalExecutorError(msg)
+                    error.__cause__ = e
+                    return True, error
+            self._submit_output(output)
             logger.info("Workflow finished!")
             return True, None
         if type(result_event.payload).__name__ == "ControlFlowCancelledEvent":
@@ -473,6 +586,8 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         Returns:
             None
         """
+        await self._resolve_publish_target()
+
         flow_name = await self.aprepare_workflow_for_run(
             flow_input=flow_input,
             **kwargs,
