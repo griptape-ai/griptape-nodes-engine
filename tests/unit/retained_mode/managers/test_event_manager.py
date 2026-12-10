@@ -2839,4 +2839,5 @@ class TestResultContextFromRequest:
         assert context == ResultContext(
             response_topic="t", request_id="req-1", sender=sender, open_workflow_id="wf-1", origin_engine_id="w1"
         )
-        assert context.keys() == ResultContext.__annotations__.keys()
+        # Admitting a remote worker's request sets `remote_worker_host`; no envelope carries it.
+        assert context.keys() == ResultContext.__annotations__.keys() - {"remote_worker_host"}

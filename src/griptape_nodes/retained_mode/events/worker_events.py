@@ -9,6 +9,9 @@ from griptape_nodes.retained_mode.events.base_events import (
     WorkflowNotAlteredMixin,
 )
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
+from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent, ProvenanceWriteDetails
+from griptape_nodes.retained_mode.managers.artifact_capture import ProvenanceCapturePlan
+from griptape_nodes.serialization.values import Value
 
 
 class WorkerGoneError(Exception):
@@ -379,7 +382,14 @@ class ReportRemoteWorkerReadyRequest(RequestPayload):
 @dataclass
 @PayloadRegistry.register
 class ReportRemoteWorkerReadyResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
-    """The artist's engine took the worker into service."""
+    """The artist's engine took the worker into service.
+
+    Args:
+        records_provenance: Whether the artist's engine records provenance for the files the worker
+            saves, which the worker then forwards to it.
+    """
+
+    records_provenance: bool = False
 
 
 @dataclass
@@ -559,3 +569,134 @@ class DropLibraryNamedLocalObjectsResultSuccess(WorkflowNotAlteredMixin, ResultP
 @PayloadRegistry.register
 class DropLibraryNamedLocalObjectsResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
     """The worker failed while releasing what its libraries kept between runs."""
+
+
+@dataclass
+class ForwardedArtifactPath:
+    """A file a worker saved, in the forms the engine it works for can turn into a path of its own.
+
+    Args:
+        path: The absolute path the worker wrote to, as the worker's computer names it.
+        macro_path: The path's macro form, such as `{outputs}/hero.png`, when it is inside a project
+            directory. Another computer resolves it to its own path to the same file.
+        machine: The network name of the worker's computer, which a record names when the worker is
+            on another computer. It never decides whether the worker is: two computers can share a name.
+    """
+
+    path: str
+    macro_path: str | None
+    machine: str
+
+
+@dataclass
+class ForwardedWriteFacts:
+    """What a worker's write pipeline knows about a file it saved, as `ArtifactWriteFacts` holds it there."""
+
+    artifact: ForwardedArtifactPath
+    content_hash: str
+    size_bytes: int
+    extension_coerced_from: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
+class PlanForwardedCaptureRequest(RequestPayload):
+    """Sent by a library's worker before it saves a file, to plan the provenance record for it.
+
+    Handled by the engine the worker works for, which asks its artifact capture hook in the workflow
+    the request names.
+
+    Args:
+        provenance: What the save's request said about the node that made the file.
+        artifact: The file the worker is about to save.
+    """
+
+    provenance: ProvenanceContent
+    artifact: ForwardedArtifactPath
+    broadcast_result: bool = field(default=False, kw_only=True)
+
+
+@dataclass
+@PayloadRegistry.register
+class PlanForwardedCaptureResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """The plan for the save's record.
+
+    Args:
+        plan: The plan, or None when the save records nothing.
+    """
+
+    plan: ProvenanceCapturePlan | None
+
+
+@dataclass
+@PayloadRegistry.register
+class PlanForwardedCaptureResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """The record could not be planned, so the worker fails the save before any bytes move."""
+
+
+@dataclass
+@PayloadRegistry.register
+class CaptureForwardedSaveRequest(RequestPayload):
+    """Sent by a library's worker once a file it saves is ready to be recorded, to write its provenance record.
+
+    A capture that fails removes whatever record it wrote before answering.
+
+    Args:
+        provenance: What the save's request said about the node that made the file.
+        plan: The plan `PlanForwardedCaptureRequest` answered with.
+        facts: What the worker's write pipeline knows about the file.
+        node_values: The parameter values of the worker's copy of the node that made the file, which
+            the record uses in place of the older ones on the node in the workflow. None when the
+            save names no node, so the record uses the workflow's.
+    """
+
+    provenance: ProvenanceContent
+    plan: ProvenanceCapturePlan
+    facts: ForwardedWriteFacts
+    node_values: dict[str, Value] | None = None
+    broadcast_result: bool = field(default=False, kw_only=True)
+
+
+@dataclass
+@PayloadRegistry.register
+class CaptureForwardedSaveResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """The save's record was written, or the hook recorded nothing for it.
+
+    Args:
+        details: What the record says about the save, or None when nothing was recorded.
+    """
+
+    details: ProvenanceWriteDetails | None
+
+
+@dataclass
+@PayloadRegistry.register
+class CaptureForwardedSaveResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """The record could not be written, so the worker fails the save. `result_details` says why, for the artist."""
+
+
+@dataclass
+@PayloadRegistry.register
+class RollbackForwardedCaptureRequest(RequestPayload):
+    """Sent by a library's worker when a save whose record was captured does not keep its file, to remove the record.
+
+    Args:
+        plan: The plan the capture was made under.
+        facts: What the worker's write pipeline knew about the file.
+    """
+
+    plan: ProvenanceCapturePlan
+    facts: ForwardedWriteFacts
+    broadcast_result: bool = field(default=False, kw_only=True)
+
+
+@dataclass
+@PayloadRegistry.register
+class RollbackForwardedCaptureResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """The record is gone, or was never written."""
+
+
+@dataclass
+@PayloadRegistry.register
+class RollbackForwardedCaptureResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """The record could not be removed."""

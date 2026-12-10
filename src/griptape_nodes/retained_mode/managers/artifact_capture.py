@@ -34,9 +34,13 @@ A write with neither `provenance` nor `file_metadata` is never captured, and nei
 appended bytes cannot be taken back, and the media files that get records are never appended to. A `File` or `FileDestination` built on a `MacroPath` always sends `file_metadata`, so a
 hook writes its own records with a plain-path `WriteFileRequest` that sets neither.
 
-The hook is installed on one engine's `EventManager`, so it sees only that engine's writes. A library
-worker answers its file writes in its own engine, so saves from nodes running in a worker never reach
-a hook installed in the parent.
+The hook is installed on the engine the artist works in. A library worker writes files in its own
+engine, straight into the shared workspace, and forwards each step to that engine, whose
+`WorkerManager` calls the hook with the workflow the node ran in. Such a call passes `node_values`,
+because the worker's copy of the node holds the values the save was made with. A worker on another
+computer names a file inside a project directory by its macro path, which the hook's engine resolves
+to its own path for it. A file it saves outside every project directory names no file on the hook's
+computer, so its facts carry `on_another_machine`.
 
 Hook methods are coroutines, awaited on the engine's event loop by the write handler. Send engine
 requests with `workflow.ahandle_request`, and move blocking work (hashing a large file, rendering a
@@ -86,18 +90,32 @@ class ProvenanceCapturePlan:
 
 
 @dataclass(frozen=True)
+class PathOnAnotherMachine:
+    """A file a worker on another computer saved outside every project directory, as that computer names it.
+
+    `machine` is that computer's network name, and `path` the absolute path the file was written to there.
+    """
+
+    machine: str
+    path: str
+
+
+@dataclass(frozen=True)
 class ArtifactWriteFacts:
     """What the write pipeline knows about the artifact being captured.
 
     `final_file_path` is the path after the collision walk and extension coercion.
     `content_hash` is `hash_content` of exactly the bytes that land on disk, and `size_bytes` their length.
     `extension_coerced_from` is the requested suffix when the bytes forced a rename, else None.
+    `on_another_machine` is set when the file was saved on another computer outside every project
+    directory. `final_file_path` is then only the file's name: no path on this computer reaches it.
     """
 
     final_file_path: Path
     content_hash: str
     size_bytes: int
     extension_coerced_from: str | None = None
+    on_another_machine: PathOnAnotherMachine | None = None
 
 
 @dataclass(frozen=True)
@@ -133,7 +151,8 @@ class ArtifactCaptureHook(Protocol):
         Return None when the current project's template has no `save_artifact_provenance`
         situation: the project has nowhere to put records. The level the project asks for is
         `resolve_capture_policy(settings, artifact_kind=ArtifactManager.artifact_kind_for_path(artifact_path))`;
-        the engine calls only for paths that lookup gives a kind.
+        the engine calls only for paths that lookup gives a kind. For a save on another computer
+        outside every project directory, `artifact_path` is only the file's name.
         """
         raise NotImplementedError
 

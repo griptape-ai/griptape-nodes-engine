@@ -179,6 +179,15 @@
       }
     },
     {
+      "class_name": "SaveImageWithProvenanceNode",
+      "file_path": "worker_behavior_nodes.py",
+      "metadata": {
+        "category": "test",
+        "description": "Picks a new seed, then saves a PNG naming itself as the node that made it",
+        "display_name": "SaveImageWithProvenanceNode"
+      }
+    },
+    {
       "class_name": "DerivedStructureNode",
       "file_path": "worker_behavior_nodes.py",
       "metadata": {

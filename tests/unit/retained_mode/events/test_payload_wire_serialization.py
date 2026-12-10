@@ -211,10 +211,12 @@ def _build_default_instance(cls: type, depth: int = 0) -> Any:
 
     try:
         return cls(**constructor_kwargs)
-    except TypeError as error:
+    except (TypeError, ValueError) as error:
         # A handful of dataclasses (e.g. ResultDetails) define their own __init__ with a shape
         # that does not match their declared fields (variadic *args instead of one keyword per
-        # field). Treat that as unbuildable rather than letting it crash the sweep.
+        # field), and some validate their fields in __post_init__ (e.g. ProvenanceCapturePlan,
+        # which refuses the first enum member as its policy). Treat both as unbuildable rather
+        # than letting them crash the sweep.
         msg = f"cls(**constructor_kwargs) rejected the synthesized kwargs for {cls!r}: {error}"
         raise _CannotBuildDefaultError(msg) from error
 

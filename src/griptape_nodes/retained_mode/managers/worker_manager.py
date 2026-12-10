@@ -32,7 +32,11 @@ from griptape_nodes.retained_mode.events.generic_events import GenericResultFail
 from griptape_nodes.retained_mode.events.secrets_events import (
     GetSecretValueRequest,
 )
-from griptape_nodes.retained_mode.managers.event_manager import RemoteWorkerRequest, require_request_sender
+from griptape_nodes.retained_mode.managers.event_manager import (
+    RemoteWorkerRequest,
+    current_remote_worker_host,
+    require_request_sender,
+)
 from griptape_nodes.retained_mode.managers.external_environment import (
     WorkerCommand,
     WorkerCommandRefusal,
@@ -64,6 +68,7 @@ from griptape_nodes.retained_mode.topics import (
 from griptape_nodes.serialization.values import untag
 from griptape_nodes.servers.static import ORCHESTRATOR_STATIC_SERVER_BASE_URL_ENV
 from griptape_nodes.utils.version_utils import engine_version
+from griptape_nodes.worker.capture_forwarding import ForwardedCaptureError, local_artifact
 from griptape_nodes.worker.channel import ChannelClosedError, listen_for_worker
 from griptape_nodes.worker.parent import ParentEnd, apply_worker_notifications, decide_worker_checkpoint
 from griptape_nodes.worker.remote import RemoteWorkerEnd
@@ -82,6 +87,11 @@ if TYPE_CHECKING:
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.base_events import RequestPayload, RequestSender, ResultPayload
     from griptape_nodes.retained_mode.events.worker_events import LibraryLoadReport
+    from griptape_nodes.retained_mode.managers.artifact_capture import (
+        ArtifactCaptureHook,
+        ArtifactWriteFacts,
+        ProvenanceCapturePlan,
+    )
     from griptape_nodes.retained_mode.managers.event_manager import EventManager, ResultContext
     from griptape_nodes.retained_mode.managers.run_queue import Run
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -319,6 +329,9 @@ class WorkerManager(EngineScoped):
         # from sending the start until that engine reports the worker ready, the start fails, or it
         # is withdrawn.
         self._starts_asked_of_hosts: dict[str, _StartAskedOfHost] = {}
+        # Forwarded captures still running, by record id, set when each finishes. A worker that stops
+        # waiting for one rolls it back, and the rollback waits here so it removes what the capture writes.
+        self._forwarded_captures_running: dict[str, asyncio.Event] = {}
 
         # This engine's registration with each engine it sends work to, by (host_engine_id, session).
         self._engine_registrations: dict[tuple[str, str], asyncio.Task[ResultPayload]] = {}
@@ -451,6 +464,89 @@ class WorkerManager(EngineScoped):
         project_id = self.engine.project_manager.committed_project_id
         return worker_events.GetCommittedProjectResultSuccess(
             project_id=project_id, result_details=f"This engine is on project '{project_id}'."
+        )
+
+    @handles(worker_events.PlanForwardedCaptureRequest)
+    async def handle_plan_forwarded_capture_request(
+        self, request: worker_events.PlanForwardedCaptureRequest, workflow: WorkflowRuntime | None = None
+    ) -> worker_events.PlanForwardedCaptureResultSuccess | worker_events.PlanForwardedCaptureResultFailure:
+        """Plan the provenance record for a file a worker is about to save, with this engine's artifact capture hook."""
+        hook = self._event_manager.artifact_capture_hook
+        if hook is None:
+            return worker_events.PlanForwardedCaptureResultSuccess(
+                plan=None, result_details="This engine records no provenance."
+            )
+        try:
+            artifact = await local_artifact(request.artifact, workflow, self.engine, current_remote_worker_host())
+        except ForwardedCaptureError as e:
+            return worker_events.PlanForwardedCaptureResultFailure(result_details=str(e))
+        # Any exception from a hook method fails the step: the hook protocol says so, as FileWriter applies it.
+        try:
+            plan = await hook.plan_capture(request.provenance, artifact.path, workflow)
+        except Exception as e:
+            logger.exception("The artifact capture hook raised while planning provenance for '%s'", artifact.path)
+            return worker_events.PlanForwardedCaptureResultFailure(result_details=str(e))
+        return worker_events.PlanForwardedCaptureResultSuccess(
+            plan=plan, result_details=f"Planned provenance for '{artifact.path.name}'."
+        )
+
+    @handles(worker_events.CaptureForwardedSaveRequest)
+    async def handle_capture_forwarded_save_request(
+        self, request: worker_events.CaptureForwardedSaveRequest, workflow: WorkflowRuntime | None = None
+    ) -> worker_events.CaptureForwardedSaveResultSuccess | worker_events.CaptureForwardedSaveResultFailure:
+        """Write the provenance record for a file a worker saved, removing whatever it wrote if the capture fails."""
+        hook = self._event_manager.artifact_capture_hook
+        if hook is None:
+            return worker_events.CaptureForwardedSaveResultFailure(
+                result_details=(
+                    f"Attempted to write a provenance record for '{request.facts.artifact.path}'. Failed because "
+                    "the engine the worker works for stopped recording provenance."
+                )
+            )
+        finished = asyncio.Event()
+        self._forwarded_captures_running[request.plan.record_id] = finished
+        try:
+            return await self._capture_forwarded_save(hook, request, workflow)
+        finally:
+            self._forwarded_captures_running.pop(request.plan.record_id, None)
+            finished.set()
+
+    @handles(worker_events.RollbackForwardedCaptureRequest)
+    async def handle_rollback_forwarded_capture_request(
+        self, request: worker_events.RollbackForwardedCaptureRequest, workflow: WorkflowRuntime | None = None
+    ) -> worker_events.RollbackForwardedCaptureResultSuccess | worker_events.RollbackForwardedCaptureResultFailure:
+        """Remove the provenance record of a save a worker did not keep, with this engine's artifact capture hook."""
+        hook = self._event_manager.artifact_capture_hook
+        if hook is None:
+            return worker_events.RollbackForwardedCaptureResultSuccess(
+                result_details="This engine records no provenance, so there is no record to remove."
+            )
+        try:
+            artifact = await local_artifact(request.facts.artifact, workflow, self.engine, current_remote_worker_host())
+        except ForwardedCaptureError as e:
+            return worker_events.RollbackForwardedCaptureResultFailure(
+                result_details=(
+                    f"Attempted to remove the provenance record '{request.plan.record_id}'. Failed because {e}"
+                )
+            )
+        facts = artifact.facts(request.facts)
+        capture_running = self._forwarded_captures_running.get(request.plan.record_id)
+        if capture_running is not None:
+            await capture_running.wait()
+        # Any exception from a hook method fails the step: the hook protocol says so, as FileWriter applies it.
+        try:
+            await hook.rollback_capture(request.plan, facts, workflow)
+        except Exception as e:
+            logger.exception(
+                "The artifact capture hook raised while rolling back provenance for '%s'", facts.final_file_path
+            )
+            return worker_events.RollbackForwardedCaptureResultFailure(
+                result_details=(
+                    f"Attempted to remove the provenance record '{request.plan.record_id}'. Failed due to: {e}"
+                )
+            )
+        return worker_events.RollbackForwardedCaptureResultSuccess(
+            result_details=f"Removed provenance record '{request.plan.record_id}', if it was written."
         )
 
     def is_worker_running_or_starting(self, worker_key: str | None) -> bool:
@@ -630,7 +726,11 @@ class WorkerManager(EngineScoped):
         await self._note_libraries_loaded(worker_key, hello.libraries)
         if worker_key is None:
             self.note_library_loaded(None)
-        return {"accepted": True, "details": f"Started {_worker_described(worker_key)}."}
+        return {
+            "accepted": True,
+            "details": f"Started {_worker_described(worker_key)}.",
+            "records_provenance": self._event_manager.artifact_capture_hook is not None,
+        }
 
     async def _note_libraries_loaded(self, worker_key: str | None, libraries: list[LibraryLoadReport]) -> None:
         """Note each library a worker reports loading, as a per-library load report would be."""
@@ -660,6 +760,56 @@ class WorkerManager(EngineScoped):
         if not hello.loaded:
             return f"its worker process could not load it: {hello.failure_reason}"
         return None
+
+    async def _capture_forwarded_save(
+        self,
+        hook: ArtifactCaptureHook,
+        request: worker_events.CaptureForwardedSaveRequest,
+        workflow: WorkflowRuntime | None,
+    ) -> worker_events.CaptureForwardedSaveResultSuccess | worker_events.CaptureForwardedSaveResultFailure:
+        try:
+            artifact = await local_artifact(request.facts.artifact, workflow, self.engine, current_remote_worker_host())
+        except ForwardedCaptureError as e:
+            return worker_events.CaptureForwardedSaveResultFailure(
+                result_details=f"Attempted to write a provenance record for '{request.facts.artifact.path}'. Failed because {e}"
+            )
+        facts = artifact.facts(request.facts)
+        # Any exception from a hook method fails the step: the hook protocol says so, as FileWriter applies it.
+        try:
+            result = await hook.capture_artifact_save(
+                facts, request.provenance, request.plan, workflow, node_values=request.node_values
+            )
+        except Exception as e:
+            logger.exception(
+                "The artifact capture hook raised while capturing provenance for '%s'", facts.final_file_path
+            )
+            await self._roll_back_forwarded_capture(hook, request.plan, facts, workflow)
+            return worker_events.CaptureForwardedSaveResultFailure(
+                result_details=(
+                    f"Attempted to write a provenance record for '{facts.final_file_path.name}'. Failed due to: {e}"
+                )
+            )
+        if result.error_message is not None:
+            await self._roll_back_forwarded_capture(hook, request.plan, facts, workflow)
+            return worker_events.CaptureForwardedSaveResultFailure(result_details=result.error_message)
+        return worker_events.CaptureForwardedSaveResultSuccess(
+            details=result.details, result_details=f"Captured provenance for '{facts.final_file_path.name}'."
+        )
+
+    @staticmethod
+    async def _roll_back_forwarded_capture(
+        hook: ArtifactCaptureHook,
+        plan: ProvenanceCapturePlan,
+        facts: ArtifactWriteFacts,
+        workflow: WorkflowRuntime | None,
+    ) -> None:
+        """Remove what a failed capture of a worker's save wrote. Logged, not raised: the save fails either way."""
+        try:
+            await hook.rollback_capture(plan, facts, workflow)
+        except Exception:
+            logger.exception(
+                "The artifact capture hook raised while rolling back provenance for '%s'", facts.final_file_path
+            )
 
     def _start_forget_local_worker(self, worker_id: str) -> None:
         """As a local worker's channel ends: forget the worker."""
@@ -1638,7 +1788,10 @@ class WorkerManager(EngineScoped):
         await self._note_libraries_loaded(start.library_name, request.libraries)
         # It asked which project as it started; a switch since then reaches it only this way.
         self._send_notice(self._activate_project_on_worker(wid))
-        return worker_events.ReportRemoteWorkerReadyResultSuccess(result_details=f"Took worker {wid} into service.")
+        return worker_events.ReportRemoteWorkerReadyResultSuccess(
+            records_provenance=self._event_manager.artifact_capture_hook is not None,
+            result_details=f"Took worker {wid} into service.",
+        )
 
     @handles(
         worker_events.DeliverWorkerEventsRequest,
@@ -1726,6 +1879,7 @@ class WorkerManager(EngineScoped):
             "response_topic": result_context.get("response_topic"),
             "sender": None,
             "open_workflow_id": admitted.open_workflow_id,
+            "remote_worker_host": host_engine_id,
         }
         return RemoteWorkerRequest(request=admitted.request, result_context=context)
 
@@ -1986,7 +2140,12 @@ class WorkerManager(EngineScoped):
                     f"Engine {served.owning_engine_id} did not take worker {worker_engine_id}: {result.result_details}"
                 ),
             }
-        return {"accepted": True, "details": f"Started worker {worker_engine_id} for engine {served.owning_engine_id}."}
+        return {
+            "accepted": True,
+            "details": f"Started worker {worker_engine_id} for engine {served.owning_engine_id}.",
+            # The worker forwards its saves' provenance to the engine it works for, not to this one.
+            "records_provenance": result.records_provenance,
+        }
 
     def _start_end_served_worker(self, registration: WorkerRegistration) -> None:
         """As the channel to a worker this engine runs for another engine ends: end the worker."""
