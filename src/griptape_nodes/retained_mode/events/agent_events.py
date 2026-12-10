@@ -193,7 +193,7 @@ class ResolveToolApprovalsRequest(RequestPayload):
     model is no longer allowed, it continues on the active provider, or on Griptape Cloud
     when the active provider is turned off too, with that provider's default model. A thread
     with no record of the paused run, such as one whose runs file is missing or unreadable,
-    continues the same way, with no MCP servers.
+    can't be continued: the resolve fails, and a new message continues the conversation.
 
     Args:
         thread_id: Thread whose paused turn to continue.
@@ -202,7 +202,8 @@ class ResolveToolApprovalsRequest(RequestPayload):
             already covers its ``grant_keys``.
 
     Results: ResolveToolApprovalsResultSuccess (with output, which may list new ``pending_approvals``) |
-        ResolveToolApprovalsResultFailure (no paused turn, unknown or missing decision, execution error)
+        ResolveToolApprovalsResultFailure (no paused turn, no record of the run that paused, unknown or
+        missing decision, execution error)
     """
 
     thread_id: str

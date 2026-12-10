@@ -1039,18 +1039,14 @@ class AgentManager(EngineScoped):
         config = self._paused_run_config(thread_id, history)
         if config is None:
             # No record of the paused run: its runs file is missing or unreadable, or the write that
-            # records it failed. Nothing else says which servers the run had.
-            destination = self._fallback_provider()
-            logger.warning(
-                "Continuing conversation %s on provider '%s' with model '%s' and no MCP servers because it "
-                "has no record of the run that paused",
-                thread_id,
-                destination.name,
-                destination.model,
+            # records it failed. Nothing else says which servers the approved calls need, and without
+            # them they fail as unknown tools. A new message declines the waiting calls and runs with
+            # the chat's current settings.
+            details = (
+                f"Attempted to answer the approval request in conversation {thread_id}. Failed because this "
+                "conversation has no record of the run that paused. Send a new message to continue."
             )
-            config = _PausedRunConfig(
-                provider_name=destination.name, model_name=None, mcp_servers=[], library_mcp_servers=[]
-            )
+            return RunAgentResultFailure(error={"message": details}, result_details=details)
 
         try:
             result = await self._run_turn(

@@ -34,6 +34,7 @@ from griptape_nodes.retained_mode.events.agent_events import (
     ClearToolGrantsResultSuccess,
     ProviderConfig,
     ResolveToolApprovalsRequest,
+    ResolveToolApprovalsResultFailure,
     RunAgentRequest,
     RunAgentResultFailure,
     RunAgentResultSuccess,
@@ -331,61 +332,21 @@ class TestResolving:
         assert isinstance(result, RunAgentResultSuccess), result
         assert continued_with == [(paused[-1].provider_name, paused[-1].model)]
 
-    async def test_a_thread_with_no_recorded_run_continues_with_no_servers(
+    async def test_a_thread_with_no_recorded_run_fails_to_resume(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Its runs file is missing or unreadable, so nothing says which servers the run had. It goes on the active provider."""
-        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
-        thread_id = harness.thread()
-        acquired: list[list[str]] = []
-        real_acquire = harness.manager._acquire_mcp_toolsets
-
-        async def record(server_names: list[str]) -> Any:
-            acquired.append(list(server_names))
-            return await real_acquire([])
-
-        monkeypatch.setattr(harness.manager, "_acquire_mcp_toolsets", record)
-        await harness.manager.on_handle_run_agent_request(
-            RunAgentRequest(
-                input="Run the flow.",
-                url_artifacts=[],
-                thread_id=thread_id,
-                additional_mcp_servers=["engine-kb"],
-            ),
-            None,
-        )
-        harness.storage._runs_path(thread_id).unlink()
-        harness.manager._providers = [
-            ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
-            ProviderConfig(name="my-openai", type="openai", model="gpt-x"),
-        ]
-        harness.manager._active_provider_name = "my-openai"
-        continued_with = _record_continued_with(harness, monkeypatch)
-
-        result = await harness.resolve(thread_id, c1="approve_once")
-
-        assert isinstance(result, RunAgentResultSuccess), result
-        assert acquired == [["engine-kb"], []]
-        assert continued_with == [("my-openai", None)]
-
-    async def test_a_thread_with_no_recorded_run_skips_a_turned_off_active_provider(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
+        """Its runs file is missing or unreadable, so nothing says which servers the approved calls need."""
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
         thread_id = harness.thread()
         await harness.send(thread_id, "Run the flow.")
         harness.storage._runs_path(thread_id).unlink()
-        harness.manager._providers = [
-            ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
-            ProviderConfig(name="my-openai", type="openai", model="gpt-x", enabled=False),
-        ]
-        harness.manager._active_provider_name = "my-openai"
-        continued_with = _record_continued_with(harness, monkeypatch)
 
         result = await harness.resolve(thread_id, c1="approve_once")
 
-        assert isinstance(result, RunAgentResultSuccess), result
-        assert continued_with == [("griptape_cloud", None)]
+        assert isinstance(result, ResolveToolApprovalsResultFailure)
+        assert "no record of the run that paused" in result.error["message"]
+        assert "Send a new message to continue" in result.error["message"]
+        assert harness.ran == []
 
     async def test_a_failed_resume_is_explained_for_the_provider_it_ran_on(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -444,15 +405,11 @@ class TestResolving:
         )
         _rewrite_runs(harness, thread_id, message_index=0)
 
-        result = await harness.manager.on_handle_resolve_tool_approvals_request(
-            ResolveToolApprovalsRequest(
-                thread_id=thread_id,
-                decisions=[ToolApprovalDecision(tool_call_id="c1", decision="approve_once")],
-            )
-        )
+        result = await harness.resolve(thread_id, c1="approve_once")
 
-        assert isinstance(result, RunAgentResultSuccess)
-        assert acquired == [["engine-kb"], []]
+        assert isinstance(result, ResolveToolApprovalsResultFailure)
+        assert "no record of the run that paused" in result.error["message"]
+        assert acquired == [["engine-kb"]]
 
     async def test_a_resolve_whose_provider_was_removed_continues_on_the_active_one(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -631,19 +588,6 @@ class TestResolving:
 
         assert isinstance(result, RunAgentResultSuccess), result
         assert continued_with == [("griptape_cloud", None)]
-
-
-def _record_continued_with(harness: _Harness, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str | None, str | None]]:
-    """Record the provider and model each turn `harness` runs from now on continues with."""
-    continued_with: list[tuple[str | None, str | None]] = []
-    real_run_turn = harness.manager._run_turn
-
-    async def record(**kwargs: Any) -> Any:
-        continued_with.append((kwargs["provider_name"], kwargs["model_name"]))
-        return await real_run_turn(**kwargs)
-
-    monkeypatch.setattr(harness.manager, "_run_turn", record)
-    return continued_with
 
 
 def _rewrite_runs(harness: _Harness, thread_id: str, **changes: Any) -> None:
