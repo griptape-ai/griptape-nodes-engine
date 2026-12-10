@@ -34,9 +34,11 @@ from griptape_nodes.servers.mcp import (
     MCP_DOC_PAGE_LIMIT_CHARS,
     SUPPORTED_REQUEST_EVENTS,
     ServedTool,
+    ToolCall,
     ToolCallSender,
-    _build_batch_requests,
+    _build_batch_calls,
     _dispatch_to_engine,
+    _engine_served_tools,
     _event_request_batch_input_schema,
     _resolve_batch_timeout_ms,
     _summarize_result_details,
@@ -172,7 +174,7 @@ class TestBuildBatchPairs:
             },
         ]
 
-        requests = _build_batch_requests(raw, ENGINE_TOOLS)
+        requests = [call.build() for call in _build_batch_calls(raw, _engine_served_tools(), "batch")]
 
         assert [type(request).__name__ for request in requests] == ["CreateNodeRequest", "CreateConnectionRequest"]
         assert requests[0].node_type == "TextInput"  # type: ignore[attr-defined]
@@ -180,29 +182,34 @@ class TestBuildBatchPairs:
 
     def test_rejects_non_list_requests(self) -> None:
         with pytest.raises(TypeError, match="must be a list"):
-            _build_batch_requests("not a list", ENGINE_TOOLS)
+            _build_batch_calls("not a list", _engine_served_tools(), "batch")
 
     def test_rejects_empty_list(self) -> None:
         with pytest.raises(ValueError, match="empty"):
-            _build_batch_requests([], ENGINE_TOOLS)
+            _build_batch_calls([], _engine_served_tools(), "batch")
 
     def test_rejects_non_dict_entry(self) -> None:
         with pytest.raises(TypeError, match="entry 0"):
-            _build_batch_requests(["not a dict"], ENGINE_TOOLS)
+            _build_batch_calls(["not a dict"], _engine_served_tools(), "batch")
 
     def test_rejects_unknown_request_type(self) -> None:
         with pytest.raises(ValueError, match="is not a supported tool"):
-            _build_batch_requests([{"request_type": "NopeRequest", "request": {}}], ENGINE_TOOLS)
+            _build_batch_calls([{"request_type": "NopeRequest", "request": {}}], _engine_served_tools(), "batch")
 
     def test_rejects_non_dict_request_payload(self) -> None:
         with pytest.raises(TypeError, match="must be an object"):
-            _build_batch_requests([{"request_type": "ListRegisteredLibrariesRequest", "request": "bad"}], ENGINE_TOOLS)
-
-    def test_rejects_unknown_kwargs_in_inner_payload(self) -> None:
-        with pytest.raises(ValueError, match="Attempted to construct CreateNodeRequest"):
-            _build_batch_requests(
-                [{"request_type": "CreateNodeRequest", "request": {"node_type": "X", "bogus_field": 1}}], ENGINE_TOOLS
+            _build_batch_calls(
+                [{"request_type": "ListRegisteredLibrariesRequest", "request": "bad"}], _engine_served_tools(), "batch"
             )
+
+    def test_unknown_kwargs_fail_when_the_entry_is_built(self) -> None:
+        (call,) = _build_batch_calls(
+            [{"request_type": "CreateNodeRequest", "request": {"node_type": "X", "bogus_field": 1}}],
+            _engine_served_tools(),
+            "batch",
+        )
+        with pytest.raises(ValueError, match="Attempted to construct CreateNodeRequest"):
+            call.build()
 
 
 CALLER_LIMIT = 500
@@ -223,13 +230,11 @@ class TestLibraryDocsTools:
         seen: dict[str, object] = {}
 
         async def fake_dispatch(
-            payload: object,
+            call: ToolCall,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict[str, Any]:
-            seen["payload"] = payload
+            seen["payload"] = call.build()
             return {"result_type": "GetLibraryDocumentationPageResultSuccess", "result": {}}
 
         with patch.object(mcp_module, "_dispatch_to_engine", fake_dispatch):
@@ -247,13 +252,11 @@ class TestLibraryDocsTools:
         seen: dict[str, object] = {}
 
         async def fake_dispatch(
-            payload: object,
+            call: ToolCall,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict[str, Any]:
-            seen["payload"] = payload
+            seen["payload"] = call.build()
             return {"result_type": "GetNodeDocumentationResultSuccess", "result": {}}
 
         with patch.object(mcp_module, "_dispatch_to_engine", fake_dispatch):
@@ -267,16 +270,22 @@ class TestLibraryDocsTools:
         assert seen["payload"].limit == CALLER_LIMIT  # type: ignore[attr-defined]
 
     def test_a_batched_docs_read_gets_the_same_cap(self) -> None:
-        (request,) = _build_batch_requests(
-            [{"request_type": "GetNodeDocumentationRequest", "request": {"node_type": "Agent"}}], ENGINE_TOOLS
+        (call,) = _build_batch_calls(
+            [{"request_type": "GetNodeDocumentationRequest", "request": {"node_type": "Agent"}}],
+            _engine_served_tools(),
+            "batch",
         )
+        request = call.build()
 
         assert request.limit == MCP_DOC_PAGE_LIMIT_CHARS  # type: ignore[attr-defined]
 
     def test_the_listing_is_left_alone(self) -> None:
-        (request,) = _build_batch_requests(
-            [{"request_type": "ListLibraryDocumentationRequest", "request": {"library": "Lib"}}], ENGINE_TOOLS
+        (call,) = _build_batch_calls(
+            [{"request_type": "ListLibraryDocumentationRequest", "request": {"library": "Lib"}}],
+            _engine_served_tools(),
+            "batch",
         )
+        request = call.build()
 
         assert not hasattr(request, "limit")
 
@@ -424,11 +433,9 @@ class TestCallTool:
     @pytest.mark.asyncio
     async def test_returns_trimmed_payload_as_text_content(self) -> None:
         async def fake_dispatch(
-            _payload: object,
+            _call: object,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict[str, Any]:
             return {"result_type": "ListRegisteredLibrariesResultSuccess", "result": {"libraries": ["demo"]}}
 
@@ -445,13 +452,11 @@ class TestCallTool:
         seen: dict[str, object] = {}
 
         async def fake_dispatch(
-            payload: object,
+            call: ToolCall,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict[str, Any]:
-            seen["payload"] = payload
+            seen["payload"] = call.build()
             return {"result_type": "ListRegisteredLibrariesResultSuccess", "result": {}}
 
         with patch.object(mcp_module, "_dispatch_to_engine", fake_dispatch):
@@ -470,11 +475,9 @@ class TestCallTool:
         """
 
         async def timing_out(
-            _payload: object,
+            _call: object,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict[str, Any]:
             raise TimeoutError
 
@@ -492,11 +495,9 @@ class TestCallTool:
     @pytest.mark.asyncio
     async def test_an_exception_with_no_message_still_reports_its_type(self) -> None:
         async def failing(
-            _payload: object,
+            _call: object,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict[str, Any]:
             raise ValueError
 
@@ -529,11 +530,9 @@ class TestCallTool:
     @pytest.mark.asyncio
     async def test_reports_dispatch_timeout_as_error_result(self) -> None:
         async def timing_out_dispatch(
-            _payload: object,
+            _call: object,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict[str, Any]:
             raise TimeoutError
 
@@ -547,13 +546,11 @@ class TestCallTool:
     @pytest.mark.asyncio
     async def test_dispatches_the_batch_envelope(self) -> None:
         async def fake_batch_dispatch(
-            requests: list[RequestPayload],
+            calls: list[ToolCall],
             _sender: object,
             timeout_ms: int,  # noqa: ARG001
-            *,
-            tools: object,  # noqa: ARG001
         ) -> list[Any]:
-            return [{"result_type": "CreateNodeResultSuccess", "result": {"node_name": "A_1"}} for _ in requests]
+            return [{"result_type": "CreateNodeResultSuccess", "result": {"node_name": "A_1"}} for _ in calls]
 
         with patch.object(mcp_module, "_dispatch_batch_to_engine", fake_batch_dispatch):
             result = await call_tool(
@@ -587,10 +584,9 @@ class TestDispatchToEngineShield:
     """
 
     @staticmethod
-    def _a_request_payload() -> RequestPayload:
-        # _handle_request_on_engine_loop is patched in these tests, so the payload is never
-        # dispatched; any real RequestPayload satisfies the signature.
-        return SUPPORTED_REQUEST_EVENTS["ListRegisteredLibrariesRequest"]()
+    def _a_call() -> ToolCall:
+        # _handle_request_on_engine_loop is patched in these tests, so the call is never handled.
+        return ToolCall(served=_ENGINE_LIST_LIBRARIES, arguments={}, undo_group="test")
 
     @staticmethod
     def _run_engine_loop_in_thread() -> tuple[asyncio.AbstractEventLoop, threading.Thread]:
@@ -611,7 +607,7 @@ class TestDispatchToEngineShield:
         completed = threading.Event()
         cancelled = threading.Event()
 
-        async def slow_engine_handler(_payload: object, _sender: object, *, tool: object) -> dict[str, bool]:  # noqa: ARG001
+        async def slow_engine_handler(_call: object, _sender: object) -> dict[str, bool]:
             try:
                 await asyncio.sleep(0.5)
             except asyncio.CancelledError:
@@ -628,9 +624,7 @@ class TestDispatchToEngineShield:
                 patch.object(mcp_module, "_handle_request_on_engine_loop", slow_engine_handler),
             ):
                 with pytest.raises(TimeoutError):
-                    await _dispatch_to_engine(
-                        self._a_request_payload(), ToolCallSender(), timeout_ms=50, tool=_ENGINE_LIST_LIBRARIES
-                    )
+                    await _dispatch_to_engine(self._a_call(), ToolCallSender(), timeout_ms=50)
 
                 # The shielded engine coroutine keeps running on its own loop after the
                 # wait times out; wait long enough for its 0.5s body to finish.
@@ -645,7 +639,7 @@ class TestDispatchToEngineShield:
     async def test_returns_result_when_engine_finishes_before_timeout(self) -> None:
         engine_loop, thread = self._run_engine_loop_in_thread()
 
-        async def fast_engine_handler(_payload: object, _sender: object, *, tool: object) -> dict[str, bool]:  # noqa: ARG001
+        async def fast_engine_handler(_call: object, _sender: object) -> dict[str, bool]:
             return {"ok": True}
 
         event_manager = MagicMock()
@@ -655,9 +649,7 @@ class TestDispatchToEngineShield:
                 patch.object(mcp_module.GriptapeNodes, "EventManager", return_value=event_manager),
                 patch.object(mcp_module, "_handle_request_on_engine_loop", fast_engine_handler),
             ):
-                result = await _dispatch_to_engine(
-                    self._a_request_payload(), ToolCallSender(), timeout_ms=5000, tool=_ENGINE_LIST_LIBRARIES
-                )
+                result = await _dispatch_to_engine(self._a_call(), ToolCallSender(), timeout_ms=5000)
 
             assert result == {"ok": True}
         finally:
@@ -792,13 +784,11 @@ class TestLibraryTools:
         seen: dict[str, object] = {}
 
         async def fake_dispatch(
-            payload: object,
+            call: ToolCall,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict[str, Any]:
-            seen["payload"] = payload
+            seen["payload"] = call.build()
             return {"result_type": "ProbeStartRenderResultSuccess", "result": {}}
 
         with patch.object(mcp_module, "_dispatch_to_engine", fake_dispatch):
@@ -869,13 +859,11 @@ class TestToolCallWorkflow:
         """Run tool calls on the test's loop, which stands in for the engine loop, with no sessions."""
 
         async def dispatch_inline(
-            payload: RequestPayload,
+            call: ToolCall,
             sender: ToolCallSender,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: ServedTool,
         ) -> dict[str, Any]:
-            return await mcp_module._handle_request_on_engine_loop(payload, sender, tool=tool)
+            return await mcp_module._handle_request_on_engine_loop(call, sender)
 
         with (
             patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline),
@@ -1324,13 +1312,11 @@ class TestUndoGroups:
         seen: list[RequestPayload] = []
 
         async def fake_dispatch(
-            payload: RequestPayload,
+            call: ToolCall,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict:
-            seen.append(payload)
+            seen.append(call.build())
             return {"result_type": "SetNodeMetadataResultSuccess", "result": {}}
 
         params = CallToolRequestParams(name="SetNodeMetadataRequest", arguments={"node_name": "a", "metadata": {}})
@@ -1348,13 +1334,11 @@ class TestUndoGroups:
         seen: list[RequestPayload] = []
 
         async def fake_dispatch(
-            payload: RequestPayload,
+            call: ToolCall,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict:
-            seen.append(payload)
+            seen.append(call.build())
             return {"result_type": "SetNodeMetadataResultSuccess", "result": {}}
 
         inner = {"request_type": "SetNodeMetadataRequest", "request": {"node_name": "a", "metadata": {}}}
@@ -1371,13 +1355,11 @@ class TestUndoGroups:
         seen: list[RequestPayload] = []
 
         async def fake_dispatch(
-            payload: RequestPayload,
+            call: ToolCall,
             _sender: object,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: object,  # noqa: ARG001
         ) -> dict:
-            seen.append(payload)
+            seen.append(call.build())
             return {"result_type": "SetNodeMetadataResultSuccess", "result": {}}
 
         arguments = {"node_name": "a", "metadata": {}, "undo_group": "layout"}
@@ -1404,13 +1386,11 @@ class TestInvokeMCPToolPolicy:
     @pytest.fixture(autouse=True)
     def dispatch_on_this_loop(self) -> Iterator[None]:
         async def dispatch_inline(
-            payload: RequestPayload,
+            call: ToolCall,
             sender: ToolCallSender,
             timeout_ms: int | None = None,  # noqa: ARG001
-            *,
-            tool: ServedTool,
         ) -> dict[str, Any]:
-            return await mcp_module._handle_request_on_engine_loop(payload, sender, tool=tool)
+            return await mcp_module._handle_request_on_engine_loop(call, sender)
 
         with patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline):
             yield
@@ -1469,12 +1449,15 @@ class TestInvokeMCPToolPolicy:
         assert checkpoint.attributes[CheckpointAttribute.READ_ONLY] is True
 
     @pytest.mark.asyncio
-    async def test_a_denied_call_is_refused_with_the_policy_reason_and_never_handled(
+    async def test_a_denied_call_is_refused_with_the_policy_reason_and_never_built_or_handled(
         self, checkpoints: list[AuthorizationCheckpoint]
     ) -> None:
         self.denied_names = {"ListRegisteredLibrariesRequest"}
 
-        with patch.object(mcp_module.GriptapeNodes, "get_instance") as get_instance:
+        with (
+            patch.object(mcp_module.ToolCall, "build") as build,
+            patch.object(mcp_module.GriptapeNodes, "get_instance") as get_instance,
+        ):
             result = await call_tool(
                 _NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={})
             )
@@ -1485,6 +1468,7 @@ class TestInvokeMCPToolPolicy:
             "Attempted to run the MCP tool 'engine/ListRegisteredLibrariesRequest'. "
             "Failed because Arbitrary tools are off for this show."
         )
+        build.assert_not_called()
         get_instance.assert_not_called()
 
     @pytest.mark.asyncio

@@ -264,6 +264,32 @@ class ServedTool:
 
 
 @dataclass(frozen=True)
+class ToolCall:
+    """One tool call as the agent sent it, built into its request only once policy permits it.
+
+    Building runs the request class's own code, so a call the policy refuses is never built.
+    """
+
+    served: ServedTool
+    arguments: dict[str, Any]
+    undo_group: str
+
+    def build(self) -> RequestPayload:
+        """Build the request this call names, with the agent's limits and its undo group."""
+        request_type = self.served.tool.request_type
+        try:
+            request = _with_agent_limits(request_type(**self.arguments))
+        except TypeError as exc:
+            msg = (
+                f"Attempted to construct {request_type.__name__}. "
+                f"Failed with arguments {self.arguments!r} because of {exc}."
+            )
+            raise ValueError(msg) from exc
+        request.undo_group = request.undo_group or self.undo_group
+        return request
+
+
+@dataclass(frozen=True)
 class _ToolSelection:
     """Which tools the endpoint a request arrived on serves."""
 
@@ -429,12 +455,12 @@ def _event_request_batch_input_schema(tool_names: list[str]) -> dict[str, Any]:
     }
 
 
-def _build_batch_requests(raw_requests: object, tools: dict[str, MCPTool]) -> list[RequestPayload]:
-    """Validate the inner requests array and build the request for each entry.
+def _build_batch_calls(raw_requests: object, tools: dict[str, ServedTool], undo_group: str) -> list[ToolCall]:
+    """Validate the inner requests array and read each entry as a call, all in one undo group.
 
-    Mirrors the single-request dispatch: each inner request is validated by instantiating the
-    matching RequestPayload class so missing required fields and unknown kwargs fail fast,
-    before anything reaches the wire.
+    The shape of the array and of each entry is checked here, so a malformed batch fails before
+    anything runs. Each request is built only when it is handled (see `ToolCall`), so an entry
+    with arguments its request rejects fails in its own slot.
     """
     if not isinstance(raw_requests, list):
         msg = "Attempted to dispatch EventRequestBatch. Failed because 'requests' must be a list."
@@ -443,7 +469,7 @@ def _build_batch_requests(raw_requests: object, tools: dict[str, MCPTool]) -> li
         msg = "Attempted to dispatch EventRequestBatch. Failed because 'requests' was empty."
         raise ValueError(msg)
 
-    requests: list[RequestPayload] = []
+    calls: list[ToolCall] = []
     for index, entry in enumerate(raw_requests):
         if not isinstance(entry, dict):
             msg = f"Attempted to dispatch EventRequestBatch entry {index}. Failed because the entry was not an object."
@@ -463,19 +489,9 @@ def _build_batch_requests(raw_requests: object, tools: dict[str, MCPTool]) -> li
             )
             raise TypeError(msg)
 
-        payload_cls = tools[request_type].request_type
-        try:
-            payload_obj = _with_agent_limits(payload_cls(**inner))
-        except TypeError as exc:
-            msg = (
-                f"Attempted to construct {request_type} for EventRequestBatch entry {index}. "
-                f"Failed with arguments {inner!r} because of {exc}."
-            )
-            raise ValueError(msg) from exc
+        calls.append(ToolCall(served=tools[request_type], arguments=inner, undo_group=undo_group))
 
-        requests.append(payload_obj)
-
-    return requests
+    return calls
 
 
 def _resolve_batch_timeout_ms(override: object, num_requests: int) -> int:
@@ -513,13 +529,11 @@ def _trim_batch_results(raw_results: list[Any]) -> list[dict[str, Any]]:
     return trimmed
 
 
-async def _handle_request_on_engine_loop(
-    request_payload: RequestPayload, sender: ToolCallSender, *, tool: ServedTool
-) -> dict[str, Any]:
-    """Handle a request on the engine loop and serialize the result to the wire shape.
+async def _handle_request_on_engine_loop(call: ToolCall, sender: ToolCallSender) -> dict[str, Any]:
+    """Handle a tool call on the engine loop and serialize the result to the wire shape.
 
-    The license policy is asked first whether `tool`, the tool the request was called as, may run;
-    a denied request raises PermissionError and is never handled.
+    The license policy is asked first whether the call's tool may run; a denied call raises
+    PermissionError and its request is never built or handled.
 
     Must be scheduled onto the engine's event loop (see _dispatch_to_engine). The request goes
     through the same in-memory entry point the engine's own inbound path uses: it dispatches to the
@@ -529,7 +543,8 @@ async def _handle_request_on_engine_loop(
     producing the same dict shape the WebSocket transport delivered, which _trim_response already
     knows how to collapse.
     """
-    _raise_if_policy_denies(tool)
+    _raise_if_policy_denies(call.served)
+    request_payload = call.build()
     result_context = ResultContext(open_workflow_id=_workflow_id_for_sender(sender))
     result_payload = await GriptapeNodes.get_instance().ahandle_request(request_payload, result_context=result_context)
     _remember_session_workflow(sender, result_payload)
@@ -604,10 +619,8 @@ def _forget_session_workflow_the_session_closed(
     del _session_workflow_ids[sender.session_id]
 
 
-async def _dispatch_to_engine(
-    request_payload: RequestPayload, sender: ToolCallSender, timeout_ms: int | None = None, *, tool: ServedTool
-) -> dict[str, Any]:
-    """Dispatch a request from the MCP server's loop onto the engine loop and await the result.
+async def _dispatch_to_engine(call: ToolCall, sender: ToolCallSender, timeout_ms: int | None = None) -> dict[str, Any]:
+    """Dispatch a tool call from the MCP server's loop onto the engine loop and await the result.
 
     The MCP server runs uvicorn on its own event loop in a daemon thread, so `call_tool` is not
     on the engine's loop and cannot simply `await ahandle_request` (that would run the handler
@@ -633,9 +646,7 @@ async def _dispatch_to_engine(
         )
         raise RuntimeError(msg)
     response_future = asyncio.wrap_future(
-        asyncio.run_coroutine_threadsafe(
-            _handle_request_on_engine_loop(request_payload, sender, tool=tool), engine_loop
-        )
+        asyncio.run_coroutine_threadsafe(_handle_request_on_engine_loop(call, sender), engine_loop)
     )
     if timeout_ms:
         return await asyncio.wait_for(asyncio.shield(response_future), timeout=timeout_ms / 1000)
@@ -711,9 +722,10 @@ async def _call_tool_payload(
 ) -> str:
     """Dispatch one tool call and return its JSON text payload."""
     if name == EVENT_REQUEST_BATCH_TOOL_NAME:
-        requests = _build_batch_requests(arguments.get("requests"), {key: served.tool for key, served in tools.items()})
-        timeout_ms = _resolve_batch_timeout_ms(arguments.get("timeout_ms"), len(requests))
-        raw_results = await _dispatch_batch_to_engine(requests, sender, timeout_ms, tools=tools)
+        # A batch is one action, so it undoes as one step.
+        calls = _build_batch_calls(arguments.get("requests"), tools, uuid.uuid4().hex)
+        timeout_ms = _resolve_batch_timeout_ms(arguments.get("timeout_ms"), len(calls))
+        raw_results = await _dispatch_batch_to_engine(calls, sender, timeout_ms)
         mcp_server_logger.debug("Got %d batch results", len(raw_results))
         return json.dumps(_trim_batch_results(raw_results))
 
@@ -721,17 +733,14 @@ async def _call_tool_payload(
         msg = f"Unsupported tool: {name}"
         raise ValueError(msg)
 
-    request_payload = _with_agent_limits(tools[name].tool.request_type(**arguments))
     # Each tool call is an action of its own, so what an agent changes can be undone.
-    request_payload.undo_group = request_payload.undo_group or uuid.uuid4().hex
-    result = await _dispatch_to_engine(request_payload, sender, timeout_ms=_SINGLE_REQUEST_TIMEOUT_MS, tool=tools[name])
+    call = ToolCall(served=tools[name], arguments=arguments, undo_group=uuid.uuid4().hex)
+    result = await _dispatch_to_engine(call, sender, timeout_ms=_SINGLE_REQUEST_TIMEOUT_MS)
     mcp_server_logger.debug("Got result: %s", result)
     return json.dumps(_trim_response(result))
 
 
-async def _dispatch_batch_to_engine(
-    requests: list[RequestPayload], sender: ToolCallSender, timeout_ms: int, *, tools: dict[str, ServedTool]
-) -> list[Any]:
+async def _dispatch_batch_to_engine(calls: list[ToolCall], sender: ToolCallSender, timeout_ms: int) -> list[Any]:
     """Dispatch a batch of requests concurrently onto the engine loop.
 
     Mirrors the single-request path, but gathers the per-request futures. Every inner request acts
@@ -739,11 +748,7 @@ async def _dispatch_batch_to_engine(
     semantics) so one bad inner request does not abort the rest; _trim_batch_results maps those
     exceptions to ok=false responses.
     """
-    # A batch is one action, so it undoes as one step.
-    undo_group = uuid.uuid4().hex
-    for request in requests:
-        request.undo_group = request.undo_group or undo_group
-    coros = [_dispatch_to_engine(request, sender, tool=tools[type(request).__name__]) for request in requests]
+    coros = [_dispatch_to_engine(call, sender) for call in calls]
     gather = asyncio.gather(*coros, return_exceptions=True)
     return await asyncio.wait_for(gather, timeout=timeout_ms / 1000)
 
