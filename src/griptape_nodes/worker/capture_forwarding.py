@@ -9,7 +9,8 @@ into one of its own paths with `local_artifact` and calls its artifact capture h
 A worker on another computer writes the workspace through its own path to it, so a path crosses as
 its macro form when it is inside a project directory, and that engine resolves the macro to its own
 path. A file saved outside every project directory on another computer reaches no file on the
-engine's computer, so the hook gets it as a `PathOnAnotherMachine`.
+engine's computer, so the hook gets it as a `PathOnAnotherMachine`. The hook also gets the
+identity of the engine on that computer, which ran the node, as `remote_worker_engine`.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ from griptape_nodes.retained_mode.managers.artifact_capture import (
     ProvenanceCapturePlan,
     ProvenanceCaptureResult,
 )
+from griptape_nodes.retained_mode.managers.engine_identity_manager import EngineIdentity
 from griptape_nodes.serialization.values import Unencodable, try_encode
 from griptape_nodes.worker.channel import ChannelClosedError, ChannelRequestError
 
@@ -74,14 +76,29 @@ class LocalArtifact:
     path: Path
     on_another_machine: PathOnAnotherMachine | None = None
 
-    def facts(self, forwarded: ForwardedWriteFacts) -> ArtifactWriteFacts:
-        """The write facts for the hook, from what the worker's write pipeline sent."""
+    def facts(self, forwarded: ForwardedWriteFacts, remote_worker_host: str | None) -> ArtifactWriteFacts:
+        """The write facts for the hook, from what the worker's write pipeline sent.
+
+        Args:
+            forwarded: What the worker's write pipeline sent.
+            remote_worker_host: The id of the engine that runs the worker, when that is another
+                engine (`current_remote_worker_host`), which the facts then name as the engine
+                that ran the node. None for this engine's own worker.
+        """
+        remote_worker_engine = None
+        if remote_worker_host is not None:
+            remote_worker_engine = EngineIdentity(
+                engine_id=remote_worker_host,
+                engine_name=forwarded.host_engine_name,
+                hostname=forwarded.artifact.machine,
+            )
         return ArtifactWriteFacts(
             final_file_path=self.path,
             content_hash=forwarded.content_hash,
             size_bytes=forwarded.size_bytes,
             extension_coerced_from=forwarded.extension_coerced_from,
             on_another_machine=self.on_another_machine,
+            remote_worker_engine=remote_worker_engine,
         )
 
 
@@ -97,8 +114,15 @@ class ForwardingArtifactCaptureHook:
     from here, because the capture may still have written its record.
     """
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, host_engine_name: str) -> None:
+        """Forward captures to the engine that started this worker.
+
+        Args:
+            engine: This worker's engine.
+            host_engine_name: The name of the engine that started this worker, from its hello reply.
+        """
         self._engine = engine
+        self._host_engine_name = host_engine_name
         # The record ids of captures the parent rolled back itself, until the save's rollback.
         self._settled_by_parent: set[str] = set()
 
@@ -158,6 +182,7 @@ class ForwardingArtifactCaptureHook:
             artifact=await self._forwarded_path(facts.final_file_path, workflow),
             content_hash=facts.content_hash,
             size_bytes=facts.size_bytes,
+            host_engine_name=self._host_engine_name,
             extension_coerced_from=facts.extension_coerced_from,
         )
 
