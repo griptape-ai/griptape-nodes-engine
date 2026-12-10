@@ -24,7 +24,7 @@ from griptape_nodes.common.strict_mode import (
 from griptape_nodes.exe_types.local_objects import cache_outputs_for_egress
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from griptape_nodes.node_library.library_declarations import LibraryDeclaration, NodeDeclaration
     from griptape_nodes.node_library.library_registry import LibrarySchema
@@ -4989,6 +4989,7 @@ class NodeManager(EngineScoped):
                     create_node_request=create_node_request,
                     serialize_all_parameter_values=request.serialize_all_parameter_values,
                     include_run_results=request.include_run_results,
+                    parameter_value_overrides=request.parameter_value_overrides,
                 )
                 if set_param_value_requests is not None:
                     set_value_commands.extend(set_param_value_requests)
@@ -5966,6 +5967,7 @@ class NodeManager(EngineScoped):
         *,
         serialize_all_parameter_values: bool = False,
         include_run_results: bool = True,
+        parameter_value_overrides: Mapping[str, Any] | None = None,
     ) -> list[SerializedNodeCommands.IndirectSetParameterValueCommand] | None:
         """Generates code to save a parameter value for a node in a Griptape workflow.
 
@@ -5985,6 +5987,8 @@ class NodeManager(EngineScoped):
             create_node_request (CreateNodeRequest): The node creation request that will be modified if serialization fails
             serialize_all_parameter_values (bool): If True, save all parameter values regardless of whether they were explicitly set or match defaults
             include_run_results (bool): If False, leave out the output value
+            parameter_value_overrides (Mapping[str, Any] | None): Set values to save in place of the node's own,
+                by parameter name. An overridden parameter's value is saved whether or not the node has one.
 
         Returns:
             None (if no value to be serialized) or an IndirectSetParameterValueCommand linking the value to the unique value map
@@ -6004,11 +6008,13 @@ class NodeManager(EngineScoped):
             # The node reads a connected list as the connected items, then its rows' items. The rows are
             # saved on their own, so saving what the node reads would add them again on every load.
             effective_value = node.parameter_values[parameter.name]
-        # Save the value if it was explicitly set OR if it equals the default value.
+        # Save the value if it was overridden, explicitly set, OR equal to the default value.
         # The latter ensures the default is preserved when loading workflows,
         # even if the code's default value changes later.
         # If serialize_all_parameter_values is True, save all parameter values regardless.
-        if (
+        if parameter_value_overrides is not None and parameter.name in parameter_value_overrides:
+            internal_value = parameter_value_overrides[parameter.name]
+        elif (
             serialize_all_parameter_values
             or parameter.name in node.parameter_values
             or (parameter.default_value is not None and effective_value == parameter.default_value)

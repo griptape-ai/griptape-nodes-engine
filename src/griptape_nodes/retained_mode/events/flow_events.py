@@ -500,12 +500,16 @@ class SerializeFlowToCommandsRequest(RequestPayload, GraphAccessMixin):
             Copy/paste can make use of this.
         include_run_results (bool): If set to False, leaves out what a run produced: every node is written as
             unresolved, without its output values.
+        parameter_value_overrides (dict[str, dict[str, Any]] | None): Values to save in place of nodes' own
+            set values, by node name and then parameter name, for nodes in the flow or its sub-flows. See
+            `SerializeNodeToCommandsRequest.parameter_value_overrides`.
     """
 
     broadcast_result: bool = False
     flow_name: str | None = None
     include_create_flow_command: bool = True
     include_run_results: bool = True
+    parameter_value_overrides: dict[str, dict[str, Any]] | None = None
 
 
 @dataclass
