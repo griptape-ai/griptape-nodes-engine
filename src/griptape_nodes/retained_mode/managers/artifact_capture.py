@@ -39,10 +39,11 @@ engine, straight into the shared workspace, and forwards each step to that engin
 `WorkerManager` calls the hook with the workflow the node ran in. Such a call passes `node_values`,
 because the worker's copy of the node holds the values the save was made with. A forwarded capture
 that fails is rolled back by that engine before it replies, and the worker sends no rollback after
-it, so the hook still sees one rollback per save. A worker on another computer names a file inside a
-project directory by its macro path, which the hook's engine resolves to its own path for it. A file
-it saves outside every project directory names no file on the hook's computer, so its facts carry
-`on_another_machine`.
+it. A capture whose reply never reaches the worker is rolled back from the worker too, since it may
+have written its record; if that capture had failed, the second call finds no record. A worker on
+another computer names a file inside a project directory by its macro path, which the hook's engine
+resolves to its own path for it. A file it saves outside every project directory names no file on
+the hook's computer, so its facts carry `on_another_machine`.
 
 Hook methods are coroutines, awaited on the engine's event loop by the write handler. Send engine
 requests with `workflow.ahandle_request`, and move blocking work (hashing a large file, rendering a

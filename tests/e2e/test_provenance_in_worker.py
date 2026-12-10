@@ -47,6 +47,7 @@ from griptape_nodes.testing.libraries.worker_behavior_library.worker_behavior_no
     SaveImageWithProvenanceNode,
 )
 from griptape_nodes.worker.capture_forwarding import ForwardingArtifactCaptureHook
+from griptape_nodes.worker.wire import event_request_envelope, request_failure
 from tests.capture_hooks import RecordingHook
 from tests.simulated_worker import SimulatedWorker, sent_from_open_workflow, simulated_worker
 
@@ -143,6 +144,22 @@ def _failing(worker: SimulatedWorker, request_type: type, *, after_sending: bool
             await carry(event_request)
         msg = "no reply"
         raise TimeoutError(msg)
+
+    return patch.object(worker, "request_from_worker", side_effect=request_from_worker)
+
+
+def _relayed_as_failure(worker: SimulatedWorker, request_type: type) -> Any:
+    """Patch `worker`'s channel so a `request_type` request reaches the orchestrator, then comes back as a generic failure.
+
+    A remote worker's host engine answers that way when the orchestrator misses its relay timeout.
+    """
+    carry = worker.request_from_worker
+
+    async def request_from_worker(event_request: EventRequest) -> dict[str, Any]:
+        if not isinstance(event_request.request, request_type):
+            return await carry(event_request)
+        await carry(event_request)
+        return request_failure(event_request_envelope(event_request), "did not answer in time")
 
     return patch.object(worker, "request_from_worker", side_effect=request_from_worker)
 
@@ -275,6 +292,22 @@ class TestAWorkerSaveThatCannotBeRecordedKeepsNoFile:
         assert not (out_dir / f"{_SAVER}.png").exists()
         assert _forwarded(worker, RollbackForwardedCaptureRequest)
         assert len(hook.rollbacks) == 1
+        assert hook.records() == []
+
+    @pytest.mark.asyncio
+    async def test_a_capture_whose_relay_gives_up_leaves_no_record(
+        self, hook: RecordingHook, worker: SimulatedWorker, out_dir: Path
+    ) -> None:
+        """A remote host's failure reply doesn't say the orchestrator rolled back, so the worker's rollback removes it."""
+        _create_saver(directory=str(out_dir))
+
+        with _relayed_as_failure(worker, CaptureForwardedSaveRequest):
+            result = await _run_saver()
+
+        assert isinstance(result, ExecuteNodeResultFailure), result
+        assert len(hook.captures) == 1
+        assert not (out_dir / f"{_SAVER}.png").exists()
+        assert _forwarded(worker, RollbackForwardedCaptureRequest)
         assert hook.records() == []
 
 

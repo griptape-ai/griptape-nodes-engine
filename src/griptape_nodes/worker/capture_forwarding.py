@@ -30,6 +30,7 @@ from griptape_nodes.retained_mode.events.project_events import (
 )
 from griptape_nodes.retained_mode.events.worker_events import (
     CaptureForwardedSaveRequest,
+    CaptureForwardedSaveResultFailure,
     CaptureForwardedSaveResultSuccess,
     ForwardedArtifactPath,
     ForwardedWriteFacts,
@@ -90,14 +91,15 @@ class ForwardingArtifactCaptureHook:
     A failure the parent reports, or a parent that can't be asked, fails the step, so a save the
     parent can't record doesn't keep its file.
 
-    A capture the parent reports as failed needs no rollback there: the parent rolled it back
-    itself, or never reached its hook. So the save's rollback after it sends nothing, and the
-    parent's hook sees one rollback per save. A capture whose reply never came is still rolled back.
+    A `CaptureForwardedSaveResultFailure` needs no rollback on the parent: its `WorkerManager`
+    rolled the capture back itself, or never reached its hook. So the save's rollback after it sends
+    nothing. Any other failure, such as no reply or a remote host's relay giving up, is rolled back
+    from here, because the capture may still have written its record.
     """
 
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
-        # The record ids of captures the parent reported as failed, until the save's rollback.
+        # The record ids of captures the parent rolled back itself, until the save's rollback.
         self._settled_by_parent: set[str] = set()
 
     async def plan_capture(
@@ -125,8 +127,9 @@ class ForwardingArtifactCaptureHook:
             node_values=self._producing_node_values(provenance, workflow),
         )
         result = await self._ask_parent(request, workflow)
-        if not isinstance(result, CaptureForwardedSaveResultSuccess):
+        if isinstance(result, CaptureForwardedSaveResultFailure):
             self._settled_by_parent.add(plan.record_id)
+        if not isinstance(result, CaptureForwardedSaveResultSuccess):
             return ProvenanceCaptureResult(error_message=str(result.result_details))
         return ProvenanceCaptureResult(details=result.details)
 
