@@ -203,7 +203,7 @@ SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     "GetEngineSourceInfoRequest": GetEngineSourceInfoRequest,
 }
 # Engine tools that only read state. License policy and MCP clients both trust this list, so a
-# request belongs here only if handling it never changes anything.
+# request belongs here only if handling it never changes a workflow or saved files.
 READ_ONLY_ENGINE_REQUESTS: frozenset[str] = frozenset(
     {
         "ListAllWorkflowsRequest",

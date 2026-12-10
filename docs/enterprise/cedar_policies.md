@@ -136,6 +136,9 @@ checked.
 declare it is `false`. The attribute is optional so a server whose declarations can't be trusted
 can leave it off. Rules about read-only tools must guard it with `has`.
 
+A read-only tool changes nothing in a workflow or in saved files. It can still run library code
+while it reads, for example to convert a node's values for the response.
+
 ## Entity hierarchy
 
 ### `ModelProvider`
@@ -400,6 +403,18 @@ tools count as read-only.
 @advice("Agents may only read from Acme Render on this license.")
 permit(principal, action == Action::"InvokeMCPTool", resource in MCPServer::"library:acme_render")
 when { resource has read_only && resource.read_only };
+```
+
+This permit limits agents while a project is open. With no project open, Griptape Nodes allows
+operations that no `permit` names and only a `forbid` blocks them. To keep agents from changing
+anything through Acme Render there too, add a `forbid`:
+
+```cedar
+@id("mcp/acme-render-no-changes")
+@capability("mcp-changes-state")
+@advice("Agents may only read from Acme Render on this license.")
+forbid(principal, action == Action::"InvokeMCPTool", resource in MCPServer::"library:acme_render")
+unless { resource has read_only && resource.read_only };
 ```
 
 ### Block one MCP tool everywhere
