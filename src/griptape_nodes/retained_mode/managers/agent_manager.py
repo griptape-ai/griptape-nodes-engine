@@ -763,7 +763,11 @@ class AgentManager(EngineScoped):
                 self._on_config_changed,
             )
 
-    def on_app_initialization_complete(self, _payload: AppInitializationComplete) -> None:
+    def on_app_initialization_complete(self, payload: AppInitializationComplete) -> None:
+        # Clients and the chat agent reach the orchestrator's server; a worker's would sit on a
+        # random port that nothing knows.
+        if payload.is_worker:
+            return
         sock = bind_free_socket(GTN_MCP_SERVER_HOST, GTN_MCP_SERVER_PORT)
         self._mcp_server_port = sock.getsockname()[1]
         threading.Thread(target=start_mcp_server, args=(sock,), daemon=True, name="mcp-server").start()
