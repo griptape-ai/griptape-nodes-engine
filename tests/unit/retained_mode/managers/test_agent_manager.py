@@ -127,7 +127,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointFailure,
 )
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
-from griptape_nodes.servers.mcp import LibraryMCPTools
+from griptape_nodes.servers.mcp import LibraryMCPTools, start_mcp_server
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, BudgetExceededError, refusal_from_body
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
 from tests.unit.utils.test_budget_refusal import a_refusal_body
@@ -2352,33 +2352,31 @@ class TestGetThreadMetadataHandler:
 
 class TestMCPServerStart:
     @staticmethod
-    def _bound(monkeypatch: pytest.MonkeyPatch) -> list[object]:
-        """Record every socket bind for the MCP server instead of opening a port."""
-        bound: list[object] = []
-
-        def bind(host: str, port: int) -> MagicMock:
-            bound.append((host, port))
-            sock = MagicMock()
-            sock.getsockname.return_value = (host, 9123)
-            return sock
-
-        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.bind_free_socket", bind)
-        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.threading.Thread", MagicMock())
-        return bound
+    def _patch_startup(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, MagicMock]:
+        """Replace the socket bind and the server thread, returning the bound socket and the thread class."""
+        sock = MagicMock()
+        sock.getsockname.return_value = ("localhost", 9123)
+        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.bind_free_socket", lambda _host, _port: sock)
+        thread_class = MagicMock()
+        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.threading.Thread", thread_class)
+        return sock, thread_class
 
     def test_the_orchestrator_starts_the_server(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        bound = self._bound(monkeypatch)
+        sock, thread_class = self._patch_startup(monkeypatch)
         manager = AgentManager.__new__(AgentManager)
 
         manager.on_app_initialization_complete(AppInitializationComplete())
 
-        assert len(bound) == 1
+        thread_class.assert_called_once()
+        assert thread_class.call_args.kwargs["target"] is start_mcp_server
+        assert thread_class.call_args.kwargs["args"] == (sock,)
+        thread_class.return_value.start.assert_called_once_with()
         assert manager._mcp_server_port == 9123  # noqa: PLR2004
 
     def test_a_worker_starts_no_server(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        bound = self._bound(monkeypatch)
+        _, thread_class = self._patch_startup(monkeypatch)
         manager = AgentManager.__new__(AgentManager)
 
         manager.on_app_initialization_complete(AppInitializationComplete(is_worker=True))
 
-        assert bound == []
+        thread_class.assert_not_called()
