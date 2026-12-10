@@ -672,7 +672,11 @@ class CaptureForwardedSaveResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSu
 @dataclass
 @PayloadRegistry.register
 class CaptureForwardedSaveResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
-    """The record could not be written, so the worker fails the save. `result_details` says why, for the artist."""
+    """The record could not be written, so the worker fails the save. `result_details` says why, for the artist.
+
+    The orchestrator has already removed whatever the capture wrote, so the worker sends no
+    `RollbackForwardedCaptureRequest` for this save.
+    """
 
 
 @dataclass

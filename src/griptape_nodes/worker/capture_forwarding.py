@@ -89,10 +89,16 @@ class ForwardingArtifactCaptureHook:
 
     A failure the parent reports, or a parent that can't be asked, fails the step, so a save the
     parent can't record doesn't keep its file.
+
+    A capture the parent reports as failed needs no rollback there: the parent rolled it back
+    itself, or never reached its hook. So the save's rollback after it sends nothing, and the
+    parent's hook sees one rollback per save. A capture whose reply never came is still rolled back.
     """
 
     def __init__(self, engine: Engine) -> None:
         self._engine = engine
+        # The record ids of captures the parent reported as failed, until the save's rollback.
+        self._settled_by_parent: set[str] = set()
 
     async def plan_capture(
         self, provenance: ProvenanceContent, artifact_path: Path, workflow: WorkflowRuntime | None
@@ -120,12 +126,16 @@ class ForwardingArtifactCaptureHook:
         )
         result = await self._ask_parent(request, workflow)
         if not isinstance(result, CaptureForwardedSaveResultSuccess):
+            self._settled_by_parent.add(plan.record_id)
             return ProvenanceCaptureResult(error_message=str(result.result_details))
         return ProvenanceCaptureResult(details=result.details)
 
     async def rollback_capture(
         self, plan: ProvenanceCapturePlan, facts: ArtifactWriteFacts, workflow: WorkflowRuntime | None
     ) -> None:
+        if plan.record_id in self._settled_by_parent:
+            self._settled_by_parent.discard(plan.record_id)
+            return
         request = RollbackForwardedCaptureRequest(plan=plan, facts=await self._forwarded_facts(facts, workflow))
         result = await self._ask_parent(request, workflow)
         if not isinstance(result, RollbackForwardedCaptureResultSuccess):

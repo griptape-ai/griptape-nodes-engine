@@ -254,10 +254,11 @@ class TestAWorkerSaveThatCannotBeRecordedKeepsNoFile:
 
         assert isinstance(result, ExecuteNodeResultFailure), result
         assert not (out_dir / f"{_SAVER}.png").exists()
-        # The record the capture wrote before failing is gone, whatever the worker does next.
+        # The orchestrator rolled back the record the capture wrote, so the worker asks for no second rollback.
         assert hook.records() == []
-        assert hook.rollbacks
+        assert len(hook.rollbacks) == 1
         assert _forwarded(worker, CaptureForwardedSaveRequest)
+        assert not _forwarded(worker, RollbackForwardedCaptureRequest)
 
     @pytest.mark.asyncio
     async def test_a_capture_whose_reply_is_lost_leaves_no_record(
@@ -273,6 +274,7 @@ class TestAWorkerSaveThatCannotBeRecordedKeepsNoFile:
         assert len(hook.captures) == 1
         assert not (out_dir / f"{_SAVER}.png").exists()
         assert _forwarded(worker, RollbackForwardedCaptureRequest)
+        assert len(hook.rollbacks) == 1
         assert hook.records() == []
 
 
