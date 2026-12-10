@@ -334,7 +334,7 @@ class TestResolving:
     async def test_a_thread_with_no_recorded_run_continues_with_no_servers(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Its runs file is missing or unreadable, so nothing says which servers the run had."""
+        """Its runs file is missing or unreadable, so nothing says which servers the run had. It goes on the active provider."""
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
         thread_id = harness.thread()
         acquired: list[list[str]] = []
@@ -355,13 +355,18 @@ class TestResolving:
             None,
         )
         harness.storage._runs_path(thread_id).unlink()
+        harness.manager._providers = [
+            ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
+            ProviderConfig(name="my-openai", type="openai", model="gpt-x"),
+        ]
+        harness.manager._active_provider_name = "my-openai"
         continued_with = _record_continued_with(harness, monkeypatch)
 
         result = await harness.resolve(thread_id, c1="approve_once")
 
         assert isinstance(result, RunAgentResultSuccess), result
         assert acquired == [["engine-kb"], []]
-        assert continued_with == [("griptape_cloud", None)]
+        assert continued_with == [("my-openai", None)]
 
     async def test_a_thread_with_no_recorded_run_skips_a_turned_off_active_provider(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
