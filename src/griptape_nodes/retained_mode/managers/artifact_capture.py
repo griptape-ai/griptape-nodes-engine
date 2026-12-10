@@ -116,7 +116,7 @@ class ArtifactWriteFacts:
     directory. `final_file_path` is then only the file's name: no path on this computer reaches it.
     `remote_worker_engine` is the engine that ran the node, when that engine is not this one: a
     library worker it runs for this engine saved the file. None when the node ran in this engine or
-    in a worker this engine started, which both have this engine's identity.
+    in a worker this engine started: records name this engine for both.
     """
 
     final_file_path: Path

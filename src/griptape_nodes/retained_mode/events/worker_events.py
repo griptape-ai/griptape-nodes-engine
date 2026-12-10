@@ -597,7 +597,8 @@ class ForwardedWriteFacts:
         content_hash: The hash of the bytes that landed on disk.
         size_bytes: How many bytes landed.
         host_engine_name: The name of the engine that started the worker, as its hello reply gave
-            it. For a worker on another computer, that engine is the one a record says ran the node.
+            it when the worker started. For a worker on another computer, that engine is the one a
+            record says ran the node.
         extension_coerced_from: The extension the save asked for, when the bytes forced another.
     """
 

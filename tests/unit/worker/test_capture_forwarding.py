@@ -150,7 +150,7 @@ class TestTheFactsNameTheEngineTheNodeRanIn:
         assert facts.remote_worker_engine == EngineIdentity(engine_id="serving", engine_name="gpu-box", hostname="vm")
 
     def test_a_save_from_this_engines_own_worker_names_no_other_engine(self) -> None:
-        """Its worker has this engine's identity, so the hook names this engine itself."""
+        """A worker this engine started saves as this engine, so no other engine is named."""
         facts = LocalArtifact(path=Path("a.png")).facts(_FACTS, None)
 
         assert facts.remote_worker_engine is None
