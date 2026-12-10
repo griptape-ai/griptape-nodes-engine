@@ -115,6 +115,20 @@ class SettledResume:
     added_parts: list[ToolReturnPart]
 
 
+def pending_response_index(history: Sequence[ModelMessage]) -> int | None:
+    """The index in ``history`` of the response holding the calls a paused turn waits on, or None.
+
+    The response is the last message, or the one before the request holding the results of calls
+    that already ran, whether the paused run or a cancelled resume answered them.
+    """
+    tail = _tool_call_tail(history)
+    if tail is None:
+        return None
+    if tail.results is None:
+        return len(history) - 1
+    return len(history) - 2
+
+
 def settle_cancelled_resume(
     history: Sequence[ModelMessage],
     deferred_tool_results: DeferredToolResults,

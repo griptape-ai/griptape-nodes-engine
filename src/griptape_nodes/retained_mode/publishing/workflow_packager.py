@@ -16,6 +16,7 @@ import posixpath
 import re
 import shutil
 import subprocess
+import tempfile
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -314,10 +315,14 @@ class WorkflowPackager:
 
         commands = serialize_result.serialized_flow_commands
         target = publishing_target.get()
+        target_event_data = None
+        if target is not None:
+            target_event_data = target.event_data
         withheld_node_names = {
             node.name
             for node in cls.collect_all_nodes()
-            if isinstance(node, ConfigurationNode) and (target is None or not target.owns_configuration_node(node))
+            if isinstance(node, ConfigurationNode)
+            and (target_event_data is None or not target_event_data.owns_configuration_node(node))
         }
         cls._withhold_node_values(commands, withheld_node_names)
 
@@ -396,9 +401,19 @@ class WorkflowPackager:
 
     # -- Config writing --
 
-    @staticmethod
-    def write_config(destination: Path, library_paths: list[str]) -> None:
-        """Write griptape_nodes_config.json to the destination."""
+    def write_config(self, destination: Path, library_paths: list[str]) -> None:
+        """Write griptape_nodes_config.json to the destination.
+
+        During a publish for a target with a run hook (see `publishing_target`), the target's library
+        name is written at the top level as `publish_target_library_name`, so a run of the bundle can
+        look up that target's hooks (see `LocalWorkflowExecutor`) without a publisher baking the name
+        into its entry-point script. A hook's target is always bundled: registering one requires a
+        Configuration node (see `LibraryManager.on_register_event_handler`), and the engine adds that
+        node, which references the target's library, before packaging. A target with no hook isn't
+        bundled by this mechanism, so its name is left out; otherwise a workflow that doesn't use the
+        target's library would record a name with nothing backing it, and fail to run.
+        """
+        target = publishing_target.get()
         config: dict[str, Any] = {
             "workspace_directory": ".",
             "enable_workspace_file_watching": False,
@@ -409,6 +424,11 @@ class WorkflowPackager:
                 }
             },
         }
+        if target is not None and target.event_data is not None:
+            event_data = target.event_data
+            has_hook = event_data.library_pre_run_hook is not None or event_data.library_post_run_hook is not None
+            if has_hook:
+                config["publish_target_library_name"] = target.library_name
         config_path = destination / "griptape_nodes_config.json"
         result = GriptapeNodes.handle_request(
             WriteFileRequest(file_path=str(config_path), content=json.dumps(config, indent=4), encoding="utf-8")
@@ -1145,6 +1165,48 @@ dependencies = [
             raise TypeError(msg)
         return True
 
+    def write_templated_file(
+        self,
+        template_path: Path,
+        destination: Path,
+        replacements: dict[str, str],
+    ) -> None:
+        """Read a caller-owned template, substitute placeholder tokens, and write it into a bundle.
+
+        A sibling of `write_download_models_script`, generalized for publishers that bring their
+        own template rather than the engine's bundled `DOWNLOAD_MODELS_TEMPLATE_NAME` one. The
+        caller picks the placeholder tokens; each `(key, value)` in `replacements` is substituted
+        with a plain string replace, same as `write_download_models_script` does with
+        `["REPLACE_DOWNLOAD_COMMANDS"]`.
+
+        Args:
+            template_path: The template file to read.
+            destination: The bundle directory to write into. The output keeps the template's
+                own filename.
+            replacements: Placeholder token -> substitution value.
+        """
+        read_result = GriptapeNodes.handle_request(
+            ReadFileRequest(file_path=str(template_path), workspace_only=False, encoding="utf-8")
+        )
+        if not isinstance(read_result, ReadFileResultSuccess):
+            msg = f"Failed to read template file from '{template_path}'."
+            raise TypeError(msg)
+        template = read_result.content
+        if not isinstance(template, str):
+            msg = f"Expected text content for template file at '{template_path}'."
+            raise TypeError(msg)
+
+        content = template
+        for key, value in replacements.items():
+            content = content.replace(key, value)
+
+        write_result = GriptapeNodes.handle_request(
+            WriteFileRequest(file_path=str(destination / template_path.name), content=content, encoding="utf-8")
+        )
+        if not isinstance(write_result, WriteFileResultSuccess):
+            msg = f"Failed to write templated file to '{destination}'."
+            raise TypeError(msg)
+
     @staticmethod
     def _remove_stale_download_models_script(destination: Path) -> None:
         """Delete a model download script left by an earlier publish of the same bundle."""
@@ -1396,6 +1458,40 @@ dependencies = [
             entrypoint_workflow_path=entrypoint_workflow_path,
             library_paths=tuple(Path(library_path) for library_path in library_paths),
         )
+
+    def package_to_zip(
+        self,
+        destination_zip: Path,
+        workflow: Workflow,
+        additional_reserved_paths: Iterable[Path] | None = None,
+    ) -> PackagedBundle:
+        """Bundle a workflow into a single zip file, for targets that need a single-file artifact.
+
+        Builds the standard folder bundle (see `package_to_folder`) into a temporary directory,
+        then zips that directory's contents into `destination_zip`. The returned `PackagedBundle`
+        is unchanged from `package_to_folder`: its paths are bundle-relative, so they still locate
+        the entrypoint workflow and libraries once the bundle is unzipped.
+
+        Args:
+            destination_zip: Where to write the zip file. Any existing file at this path is
+                overwritten.
+            workflow: The workflow to bundle.
+            additional_reserved_paths: Forwarded to `package_to_folder`.
+
+        Returns:
+            The bundle's contents, as reported by `package_to_folder`.
+        """
+        with tempfile.TemporaryDirectory() as temp_dir:
+            bundle = self.package_to_folder(Path(temp_dir), workflow, additional_reserved_paths)
+            archive_path = shutil.make_archive(
+                base_name=str(destination_zip.with_suffix("")),
+                format="zip",
+                root_dir=temp_dir,
+            )
+            if Path(archive_path) != destination_zip:
+                Path(archive_path).replace(destination_zip)
+
+        return bundle
 
     # -- Reserved bundle path collisions --
 

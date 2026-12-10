@@ -62,6 +62,7 @@ from griptape_nodes.agents.pydantic_ai.tool_approval import (
     TOOL_DENIED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_USER_MESSAGE,
     ToolApprovalDeps,
+    pending_response_index,
     pending_tool_calls,
 )
 from griptape_nodes.drivers.cloud_credentials import (
@@ -141,6 +142,8 @@ from griptape_nodes.retained_mode.events.agent_events import (
     RenameThreadResultFailure,
     RenameThreadResultSuccess,
     ResolveToolApprovalsRequest,
+    ResolveToolApprovalsResultFailure,
+    ResolveToolApprovalsResultSuccess,
     RunAgentRequest,
     RunAgentRequestArtifact,
     RunAgentResultFailure,
@@ -465,6 +468,25 @@ def _reply_in_progress_failure(attempted: str) -> RunAgentResultFailure:
     return RunAgentResultFailure(error={"message": details}, result_details=details)
 
 
+def _as_resolve_tool_approvals_result(result: ResultPayload) -> ResultPayload:
+    """`result`, a continued turn's `RunAgentResult*`, as the result a `ResolveToolApprovalsRequest` answers with.
+
+    A continued turn is finished by the same code as a `RunAgentRequest` turn. Its result has to be
+    the request's own type: undo finds a request's results by name to tell, before the request runs,
+    that it changes no workflow (`never_alters_workflow`). Without them, answering an approval opens
+    an undo step for the rest of the turn, and every edit the turn sends waits for that step to end.
+    """
+    if isinstance(result, RunAgentResultFailure):
+        return ResolveToolApprovalsResultFailure(
+            error=result.error, result_details=result.result_details, exception=result.exception
+        )
+    if isinstance(result, RunAgentResultSuccess):
+        return ResolveToolApprovalsResultSuccess(
+            output=result.output, thread_id=result.thread_id, result_details=result.result_details
+        )
+    return result
+
+
 def _cloud_http_status_of(exc: BaseException, cloud_host: str) -> int | None:
     """Return the HTTP status of a Griptape Cloud failure, or None if it isn't one.
 
@@ -623,6 +645,15 @@ class ChatModelDeniedError(Exception):
     """An agent run refused because policy denies its provider and model."""
 
 
+class _PausedRunConfig(NamedTuple):
+    """How the run a resolve continues was configured: its provider, model, and MCP servers."""
+
+    provider_name: str | None
+    model_name: str | None
+    mcp_servers: list[str]
+    library_mcp_servers: list[str]
+
+
 class _RunnerCacheKey(NamedTuple):
     """Everything baked into an agent at construction time.
 
@@ -738,16 +769,27 @@ class AgentManager(EngineScoped):
         threading.Thread(target=start_mcp_server, args=(sock,), daemon=True, name="mcp-server").start()
 
     def _get_provider(self, name: str | None) -> ProviderConfig:
-        """Return the ProviderConfig for name, falling back to the active provider."""
-        lookup = name or self._active_provider_name
+        """Return the ProviderConfig for name, or the active provider's for None, falling back to Griptape Cloud."""
+        provider = self._find_provider(name or self._active_provider_name)
+        if provider is None:
+            return self._cloud_provider()
+        return provider
+
+    def _find_provider(self, name: str) -> ProviderConfig | None:
+        """The provider named `name`, or None if there is none. Griptape Cloud always exists, configured or not."""
+        if name == _PROTECTED_PROVIDER_NAME:
+            return self._cloud_provider()
         for p in self._providers:
-            if p.name == lookup:
+            if p.name == name:
                 return p
+        return None
+
+    def _cloud_provider(self) -> ProviderConfig:
+        """Griptape Cloud's provider: as configured, or with its default model when it isn't."""
         for p in self._providers:
             if p.name == _PROTECTED_PROVIDER_NAME:
                 return p
-        default_model = DEFAULT_CHAT_MODEL
-        return ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=default_model)
+        return ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=DEFAULT_CHAT_MODEL)
 
     def _update_provider_denial_message(self, existing: ProviderConfig, pd: UpdateProviderPayload) -> str | None:
         """The `OfferModel` refusal for an update's resulting type+model pair, or `None` when it's permitted.
@@ -844,9 +886,10 @@ class AgentManager(EngineScoped):
     ) -> ResultPayload:
         """Resume a chat turn whose instructions describe `workflow`'s current flow, when there is one."""
         try:
-            return await self._resolve_tool_approvals(request, workflow)
+            result = await self._resolve_tool_approvals(request, workflow)
         except Exception as e:
-            return self._agent_run_failure(e, request.provider_name)
+            result = self._agent_run_failure(e, request.provider_name)
+        return _as_resolve_tool_approvals_result(result)
 
     def _agent_run_failure(self, exc: Exception, provider_name: str | None) -> RunAgentResultFailure:
         """Log a failed agent turn and turn it into the result the editor shows."""
@@ -974,7 +1017,8 @@ class AgentManager(EngineScoped):
     ) -> ResultPayload:
         # Read from the saved conversation rather than anything held in memory, so
         # an approval card still works after the engine restarts.
-        waiting = pending_tool_calls(self._thread_storage.load_history(thread_id))
+        history = self._thread_storage.load_history(thread_id)
+        waiting = pending_tool_calls(history)
         if not waiting:
             details = f"Attempted to answer the approval request in conversation {thread_id}. Failed because the agent is not waiting for approval there."
             return RunAgentResultFailure(error={"message": details}, result_details=details)
@@ -989,13 +1033,27 @@ class AgentManager(EngineScoped):
         if plan.granted != granted_before:
             self._thread_storage.update_thread_metadata(thread_id, tool_grants=sorted(plan.granted))
 
+        # The turn continues as the paused run was configured, whatever the request names: the calls
+        # being approved were proposed by that run's model through that run's toolsets, and without
+        # them an approved call fails as an unknown tool.
+        config = self._paused_run_config(thread_id, history)
+        if config is None:
+            # No record of the paused run: its runs file is missing or unreadable, or the write that
+            # records it failed. The request's fields are the only other account of the run.
+            config = _PausedRunConfig(
+                provider_name=request.provider_name,
+                model_name=request.model_name,
+                mcp_servers=request.additional_mcp_servers,
+                library_mcp_servers=request.library_mcp_servers,
+            )
+
         result = await self._run_turn(
             thread_id=thread_id,
             active=active,
-            provider_name=request.provider_name,
-            model_name=request.model_name,
-            mcp_server_names=request.additional_mcp_servers,
-            library_mcp_server_names=request.library_mcp_servers,
+            provider_name=config.provider_name,
+            model_name=config.model_name,
+            mcp_server_names=config.mcp_servers,
+            library_mcp_server_names=config.library_mcp_servers,
             prompt=None,
             persist_prompt=None,
             approval=ToolApprovalDeps(granted=plan.granted),
@@ -1004,10 +1062,65 @@ class AgentManager(EngineScoped):
         )
         return self._finish_turn(
             result,
-            provider_name=request.provider_name,
-            model_name=request.model_name,
-            mcp_server_names=request.additional_mcp_servers,
-            library_mcp_server_names=request.library_mcp_servers,
+            provider_name=config.provider_name,
+            model_name=config.model_name,
+            mcp_server_names=config.mcp_servers,
+            library_mcp_server_names=config.library_mcp_servers,
+        )
+
+    def _paused_run_config(self, thread_id: str, history: list[ModelMessage]) -> _PausedRunConfig | None:
+        """How the run whose response holds the calls `history` waits on was configured; None without a record of it.
+
+        That run's record names the last message it saved: the response, or the results after it of
+        calls that ran without asking. A cancelled resume records no run, so the results it adds
+        after the response move nothing.
+        """
+        response_index = pending_response_index(history)
+        if response_index is None:
+            return None
+        runs = self._thread_storage.get_thread_metadata(thread_id).runs or []
+        paused = None
+        for run in runs:
+            if run.message_index in (response_index, response_index + 1):
+                paused = run
+        if paused is None:
+            return None
+        mcp_servers = list(paused.mcp_servers or [])
+        library_mcp_servers = list(paused.library_mcp_servers or [])
+        provider = self._find_provider(paused.provider_name)
+        unavailable = None
+        if provider is None:
+            # The removed provider's model means nothing to another provider.
+            unavailable = f"its provider '{paused.provider_name}' was removed"
+        elif not provider.enabled:
+            # The editor offers only enabled providers, so the user turned this one off on purpose.
+            unavailable = f"its provider '{paused.provider_name}' is turned off"
+        else:
+            # Continuing on a refused model would fail every answer to the approval.
+            unavailable = self._invoke_denial(provider, paused.model)
+        if unavailable is not None:
+            destination = self._get_provider(None)
+            if not destination.enabled:
+                # The active provider can be turned off too; Griptape Cloud can't.
+                destination = self._cloud_provider()
+            logger.warning(
+                "Continuing conversation %s on provider '%s' with model '%s' because %s",
+                thread_id,
+                destination.name,
+                destination.model,
+                unavailable,
+            )
+            return _PausedRunConfig(
+                provider_name=destination.name,
+                model_name=None,
+                mcp_servers=mcp_servers,
+                library_mcp_servers=library_mcp_servers,
+            )
+        return _PausedRunConfig(
+            provider_name=paused.provider_name,
+            model_name=paused.model,
+            mcp_servers=mcp_servers,
+            library_mcp_servers=library_mcp_servers,
         )
 
     async def _run_turn(  # noqa: PLR0913
@@ -1032,11 +1145,7 @@ class AgentManager(EngineScoped):
 
         The `InvokeModel` gate runs here, before `_build_runner`.
         """
-        provider = self._get_provider(provider_name)
-        effective_model_name = model_name or provider.model
-        denial_message = self.engine.access_manager.chat_model_denial(
-            action=CheckpointAction.INVOKE_MODEL, connection_id=provider.type, model_name=effective_model_name
-        )
+        denial_message = self._invoke_denial(self._get_provider(provider_name), model_name)
         if denial_message is not None:
             msg = f"Attempted to run the agent. Failed because {denial_message}"
             raise ChatModelDeniedError(msg)
@@ -1080,6 +1189,15 @@ class AgentManager(EngineScoped):
                 approval=approval,
                 deferred_tool_results=deferred_tool_results,
             )
+
+    def _invoke_denial(self, provider: ProviderConfig, model_name: str | None) -> str | None:
+        """Why policy refuses running `model_name`, or else `provider`'s own model, on `provider`; None when it is allowed.
+
+        The `InvokeModel` gate every turn passes before it runs.
+        """
+        return self.engine.access_manager.chat_model_denial(
+            action=CheckpointAction.INVOKE_MODEL, connection_id=provider.type, model_name=model_name or provider.model
+        )
 
     async def _workflow_context(self, workflow: WorkflowRuntime | None) -> _WorkflowContext:
         """The available node types and the current flow, rendered for one run's instructions.

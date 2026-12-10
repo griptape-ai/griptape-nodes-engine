@@ -257,6 +257,11 @@ class LibraryManager(EngineScoped):
                 node type but no library for it. A library providing a Configuration node must
                 name the library that provides it; there's no way to recover that from the node
                 type alone once more than one library can provide one.
+            ValueError: event_data is a PublishWorkflowRegisteredEventData with a
+                library_pre_run_hook or library_post_run_hook but no configuration_node_type. A
+                bundle includes the libraries its workflow's nodes come from, and the Configuration
+                node the engine adds before publishing is what puts the target's own library, and
+                so its hooks, into the bundle.
         """
         if (
             isinstance(event_data, PublishWorkflowRegisteredEventData)
@@ -268,6 +273,18 @@ class LibraryManager(EngineScoped):
                 f"configuration_node_type '{event_data.configuration_node_type}' but no "
                 "configuration_node_library_name. Set configuration_node_library_name to the "
                 "library that provides that Configuration node type."
+            )
+            raise ValueError(msg)
+        if (
+            isinstance(event_data, PublishWorkflowRegisteredEventData)
+            and event_data.configuration_node_type is None
+            and (event_data.library_pre_run_hook is not None or event_data.library_post_run_hook is not None)
+        ):
+            msg = (
+                f"Library '{library_data.name}' registered a publish target with a pre-run or "
+                "post-run hook but no configuration_node_type. Hooks only run when the published "
+                "bundle includes the library, so give the target a Configuration node with "
+                "configuration_node_type and configuration_node_library_name."
             )
             raise ValueError(msg)
         if self._library_event_handler_mappings.get(request_type) is None:

@@ -326,7 +326,7 @@ class WorkerManager(EngineScoped):
         # Artists' sessions on other engines registered here, by session id.
         self._sessions: dict[str, _SessionRegistration] = {}
 
-        # Requests telling an engine to stop a worker whose start was withdrawn, held so they are
+        # Requests telling an engine to stop a worker this engine no longer uses, held so they are
         # not garbage-collected while they wait for the answer.
         self._stop_requests: set[asyncio.Task] = set()
 
@@ -844,17 +844,23 @@ class WorkerManager(EngineScoped):
         # library's claim, and a claim surviving the reset refuses the reload's own spawn for it.
         self._spawns_in_flight.clear()
 
-    async def stop_worker_for_library(self, library_name: str) -> None:
+    async def stop_worker_for_library(self, library_name: str, *, action: str) -> None:
         """Terminate the worker serving one library and forget it, leaving every other worker running.
 
         A spawn already under way is waited out first and its process stopped with the rest, so once
-        this returns no worker for the library is running or about to start.
+        this returns no worker for the library is running or about to start. `action` is the verb
+        the reasons give, as in "shut down to reset library 'X'".
         """
         claim = self._spawns_in_flight.get(library_name)
         if claim is not None:
             await claim.wait()
-        await self._stop_workers(library_names={library_name}, action="reset")
-        self.note_worker_unavailable(library_name, "its worker process was stopped while the library is being reset.")
+        # Stopping only forgets a worker another engine runs, which would keep it running there for the
+        # rest of the session, holding one of that engine's workers, after the library moved elsewhere.
+        for wid, registration in self._own_workers().items():
+            if registration.worker_key == library_name and registration.host_engine_id is not None:
+                self._schedule_ask_host_to_stop_remote_worker(wid, registration.host_engine_id)
+        await self._stop_workers(library_names={library_name}, action=action)
+        self.note_worker_unavailable(library_name, f"its worker process was stopped to {action} the library.")
 
     async def stop_general_purpose_worker(self, reason: str) -> None:
         """Terminate the general-purpose worker and forget it, leaving every library worker running.
@@ -1434,7 +1440,7 @@ class WorkerManager(EngineScoped):
         return result
 
     def _schedule_ask_host_to_stop_remote_worker(self, worker_engine_id: str, host_engine_id: str) -> None:
-        """Forget a start withdrawn while `host_engine_id` was answering it, and tell that engine to stop that worker."""
+        """Tell `host_engine_id` to stop a worker this engine no longer uses, forgetting its start if one is pending."""
         self._starts_asked_of_hosts.pop(worker_engine_id, None)
         task = create_task_bound_to_no_workflow(
             asyncio.get_running_loop(), self._ask_host_to_stop_remote_worker(worker_engine_id, host_engine_id)
@@ -1448,7 +1454,7 @@ class WorkerManager(EngineScoped):
             result = await self.engine.request(host_engine_id, request, timeout_s=ENGINE_REQUEST_TIMEOUT_S)
         except EngineNotFoundError as e:
             logger.warning(
-                "Could not tell %s to stop worker %s, whose start was withdrawn: %s",
+                "Could not tell %s to stop worker %s, which this engine no longer uses: %s",
                 host_engine_id,
                 worker_engine_id,
                 e,
@@ -1456,7 +1462,7 @@ class WorkerManager(EngineScoped):
             return
         if not isinstance(result, worker_events.StopWorkerForEngineResultSuccess):
             logger.warning(
-                "%s did not stop worker %s, whose start was withdrawn: %s",
+                "%s did not stop worker %s, which this engine no longer uses: %s",
                 host_engine_id,
                 worker_engine_id,
                 result.result_details,
