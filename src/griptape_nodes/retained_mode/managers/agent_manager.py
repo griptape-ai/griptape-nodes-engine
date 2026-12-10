@@ -888,7 +888,7 @@ class AgentManager(EngineScoped):
         try:
             result = await self._resolve_tool_approvals(request, workflow)
         except Exception as e:
-            result = self._agent_run_failure(e, request.provider_name)
+            result = self._agent_run_failure(e, None)
         return _as_resolve_tool_approvals_result(result)
 
     def _agent_run_failure(self, exc: Exception, provider_name: str | None) -> RunAgentResultFailure:
@@ -1033,33 +1033,42 @@ class AgentManager(EngineScoped):
         if plan.granted != granted_before:
             self._thread_storage.update_thread_metadata(thread_id, tool_grants=sorted(plan.granted))
 
-        # The turn continues as the paused run was configured, whatever the request names: the calls
-        # being approved were proposed by that run's model through that run's toolsets, and without
-        # them an approved call fails as an unknown tool.
+        # The turn continues as the paused run was configured: the calls being approved were proposed
+        # by that run's model through that run's toolsets, and without them an approved call fails as
+        # an unknown tool.
         config = self._paused_run_config(thread_id, history)
         if config is None:
             # No record of the paused run: its runs file is missing or unreadable, or the write that
-            # records it failed. The request's fields are the only other account of the run.
+            # records it failed. Nothing else says which servers the run had.
+            destination = self._fallback_provider()
+            logger.warning(
+                "Continuing conversation %s on provider '%s' with model '%s' and no MCP servers because it "
+                "has no record of the run that paused",
+                thread_id,
+                destination.name,
+                destination.model,
+            )
             config = _PausedRunConfig(
-                provider_name=request.provider_name,
-                model_name=request.model_name,
-                mcp_servers=request.additional_mcp_servers,
-                library_mcp_servers=request.library_mcp_servers,
+                provider_name=destination.name, model_name=None, mcp_servers=[], library_mcp_servers=[]
             )
 
-        result = await self._run_turn(
-            thread_id=thread_id,
-            active=active,
-            provider_name=config.provider_name,
-            model_name=config.model_name,
-            mcp_server_names=config.mcp_servers,
-            library_mcp_server_names=config.library_mcp_servers,
-            prompt=None,
-            persist_prompt=None,
-            approval=ToolApprovalDeps(granted=plan.granted),
-            deferred_tool_results=plan.results,
-            workflow=workflow,
-        )
+        try:
+            result = await self._run_turn(
+                thread_id=thread_id,
+                active=active,
+                provider_name=config.provider_name,
+                model_name=config.model_name,
+                mcp_server_names=config.mcp_servers,
+                library_mcp_server_names=config.library_mcp_servers,
+                prompt=None,
+                persist_prompt=None,
+                approval=ToolApprovalDeps(granted=plan.granted),
+                deferred_tool_results=plan.results,
+                workflow=workflow,
+            )
+        except Exception as e:
+            # Explained for the provider the turn ran on, which the handler that would catch it doesn't know.
+            return self._agent_run_failure(e, config.provider_name)
         return self._finish_turn(
             result,
             provider_name=config.provider_name,
@@ -1099,10 +1108,7 @@ class AgentManager(EngineScoped):
             # Continuing on a refused model would fail every answer to the approval.
             unavailable = self._invoke_denial(provider, paused.model)
         if unavailable is not None:
-            destination = self._get_provider(None)
-            if not destination.enabled:
-                # The active provider can be turned off too; Griptape Cloud can't.
-                destination = self._cloud_provider()
+            destination = self._fallback_provider()
             logger.warning(
                 "Continuing conversation %s on provider '%s' with model '%s' because %s",
                 thread_id,
@@ -1122,6 +1128,14 @@ class AgentManager(EngineScoped):
             mcp_servers=mcp_servers,
             library_mcp_servers=library_mcp_servers,
         )
+
+    def _fallback_provider(self) -> ProviderConfig:
+        """The provider a resumed turn continues on when it can't continue on the paused run's: the active one, or Griptape Cloud when that is turned off."""
+        active = self._get_provider(None)
+        if active.enabled:
+            return active
+        # The active provider can be turned off too; Griptape Cloud can't.
+        return self._cloud_provider()
 
     async def _run_turn(  # noqa: PLR0913
         self,
