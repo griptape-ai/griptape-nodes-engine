@@ -1314,8 +1314,48 @@ class TestStaticFilesManagerCreateUploadUrl:
 
         assert isinstance(result, CreateStaticFileUploadUrlResultSuccess)
         mock_static_files_manager.storage_driver.create_signed_upload_url.assert_called_once_with(
-            resolved_path, file_metadata=mock_metadata
+            resolved_path, ExistingFilePolicy.OVERWRITE, file_metadata=mock_metadata
         )
+
+    @pytest.mark.parametrize("policy", [ExistingFilePolicy.CREATE_NEW, ExistingFilePolicy.FAIL])
+    def test_upload_url_passes_resolved_policy_and_returns_drivers_final_path(
+        self, mock_static_files_manager: StaticFilesManager, policy: ExistingFilePolicy
+    ) -> None:
+        """The resolved collision policy reaches create_signed_upload_url.
+
+        The result's file_url must come from the path the driver actually claimed, not the
+        requested name, so the editor points at the file that was really created.
+        """
+        from griptape_nodes.retained_mode.events.static_file_events import (
+            CreateStaticFileUploadUrlRequest,
+            CreateStaticFileUploadUrlResultSuccess,
+        )
+        from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
+        from griptape_nodes.retained_mode.managers.static_files_manager import ResolvedStaticFilePath
+
+        resolved_path = Path("inputs/clip.mp4")
+        mock_metadata = SidecarContent()
+        resolved = ResolvedStaticFilePath(path=resolved_path, policy=policy, file_metadata=mock_metadata)
+
+        mock_static_files_manager.storage_driver.create_signed_upload_url.return_value = {
+            "url": "https://example.com/upload",
+            "headers": {},
+            "method": "PUT",
+            "file_path": "inputs/clip_1.mp4",
+        }
+        mock_static_files_manager.storage_driver.get_asset_url.return_value = "https://example.com/clip_1.mp4"
+
+        with patch.object(mock_static_files_manager, "_resolve_static_file_path", return_value=resolved):
+            result = mock_static_files_manager.on_handle_create_static_file_upload_url_request(
+                CreateStaticFileUploadUrlRequest(file_name="clip.mp4")
+            )
+
+        assert isinstance(result, CreateStaticFileUploadUrlResultSuccess)
+        mock_static_files_manager.storage_driver.create_signed_upload_url.assert_called_once_with(
+            resolved_path, policy, file_metadata=mock_metadata
+        )
+        mock_static_files_manager.storage_driver.get_asset_url.assert_called_once_with(Path("inputs/clip_1.mp4"))
+        assert result.file_url == "https://example.com/clip_1.mp4"
 
 
 class TestStaticFilesManagerBaseUrlTrailingSlash:
