@@ -182,7 +182,8 @@ class GetLoopPassForNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSucc
 
     Args:
         loop_pass: The pass, or None when the node isn't running in a loop pass. A node in the
-            workflow behind a Workflow node gets None even when the Workflow node runs in a loop.
+            workflow behind a Workflow node sees no loop outside that Workflow node: it gets None,
+            or only the passes of loops inside that workflow.
     """
 
     loop_pass: LoopPassForNode | None
