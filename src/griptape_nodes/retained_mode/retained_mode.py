@@ -1862,7 +1862,9 @@ class RetainedMode:
             cmd.select("Agent*")
             cmd.frame(center=True)
         """
-        mode = FrameMode.CENTER if center else FrameMode.FIT
+        mode = FrameMode.FIT
+        if center:
+            mode = FrameMode.CENTER
         node_names = list(names) or None
         result = GriptapeNodes().handle_request(FrameNodesRequest(node_names=node_names, mode=mode))
         if not isinstance(result, FrameNodesResultSuccess):
