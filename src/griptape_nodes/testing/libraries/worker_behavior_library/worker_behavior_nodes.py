@@ -67,7 +67,9 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from griptape_nodes.common.macro_parser import ParsedMacro
@@ -96,6 +98,7 @@ from griptape_nodes.retained_mode.events.parameter_events import (
 )
 from griptape_nodes.retained_mode.events.project_events import MacroPath
 from griptape_nodes.retained_mode.events.secrets_events import GetSecretValueRequest, GetSecretValueResultSuccess
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 
 if TYPE_CHECKING:
@@ -845,6 +848,71 @@ class WriteProjectFileNode(DataNode):
             self.parameter_output_values["saved_as"] = location.parsed_macro.template
         else:
             self.parameter_output_values["saved_as"] = str(location)
+
+
+class SaveImageWithProvenanceNode(DataNode):
+    """Picks a new seed while it runs, then saves a PNG naming itself as the node that made it.
+
+    The seed it picks exists only in the copy of the node that ran, so a provenance record holding
+    ``RUN_SEED`` was written from that copy's values. ``directory`` saves to that folder instead
+    of the project's outputs; ``from_own_thread`` saves from a thread the node starts, as nodes
+    that hand work to a pool do.
+    """
+
+    RUN_SEED = 9001
+    PAYLOAD = b"\x89PNG\r\n\x1a\n provenance-payload"
+
+    def __init__(self, name: str, metadata: dict[Any, Any] | None = None) -> None:
+        super().__init__(name, metadata=metadata)
+        self.add_parameter(Parameter(name="seed", type="int", default_value=42, tooltip="The seed the run used"))
+        self.add_parameter(
+            Parameter(name="directory", type="str", default_value="", tooltip="Save here instead of the outputs")
+        )
+        self.add_parameter(
+            Parameter(name="from_own_thread", type="bool", default_value=False, tooltip="Save from a thread")
+        )
+        self.add_parameter(
+            Parameter(
+                name="saved_to",
+                type="str",
+                default_value="",
+                tooltip="The absolute path of the saved file",
+                allowed_modes={ParameterMode.OUTPUT},
+            )
+        )
+
+    def process(self) -> None:
+        self.set_parameter_value("seed", self.RUN_SEED)
+        if not self.get_parameter_value("from_own_thread"):
+            self._save()
+            return
+        failures: list[BaseException] = []
+
+        def save_and_keep_failure() -> None:
+            try:
+                self._save()
+            except Exception as e:
+                failures.append(e)
+
+        thread = threading.Thread(target=save_and_keep_failure)
+        thread.start()
+        thread.join()
+        if failures:
+            raise failures[0]
+
+    def _save(self) -> None:
+        file_name = f"{self.name}.png"
+        directory = self.get_parameter_value("directory")
+        if directory:
+            file_name = str(Path(directory) / file_name)
+        destination = ProjectFileDestination.from_situation(
+            file_name,
+            BuiltInSituation.SAVE_NODE_OUTPUT,
+            producing_node=ProducingNodeIdentity(name=self.name, node_type=type(self).__name__),
+            node_name=self.name,
+        )
+        saved = destination.write_bytes(self.PAYLOAD)
+        self.parameter_output_values["saved_to"] = saved.resolve()
 
 
 class EditsTheGraphWhileLoadingNode(DataNode):

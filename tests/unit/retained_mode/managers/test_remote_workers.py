@@ -17,15 +17,18 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import platform
 import threading
 import uuid
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import pytest_asyncio
 
+from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
 from griptape_nodes.drivers.cloud_credentials import API_KEY_SECRET_NAME, LICENSE_SECRET_NAME
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.engine_transports import EngineNotFoundError
@@ -49,6 +52,8 @@ from griptape_nodes.retained_mode.events.execution_events import (
 from griptape_nodes.retained_mode.events.generic_events import GenericResultFailure
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.events.secrets_events import GetSecretValueRequest, GetSecretValueResultSuccess
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProvenanceContent
+from griptape_nodes.retained_mode.managers.artifact_capture import PathOnAnotherMachine, ProvenanceCapturePlan
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     AuthorizationCheckpoint,
     CheckpointAction,
@@ -59,6 +64,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
 from griptape_nodes.retained_mode.managers.event_manager import (
     RemoteWorkerSecretAnswer,
     WorkerRequestGateDecision,
+    current_remote_worker_host,
     read_forwarded_result,
 )
 from griptape_nodes.retained_mode.managers.worker_manager import (
@@ -78,6 +84,7 @@ from griptape_nodes.worker.wire import (
     event_body,
     event_request_envelope,
 )
+from tests.capture_hooks import RecordingHook
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
@@ -86,6 +93,7 @@ if TYPE_CHECKING:
 _TIMEOUT_S = 10.0
 _ARTIST = "artist-workstation"
 _SERVING = "gpu-01"
+_SAVE_PROVENANCE = ProvenanceContent(producing_node=ProducingNodeIdentity(name="Saver", node_type="SaveImage"))
 _WORKER = "remote-worker-1"
 _LIBRARY = "Exec Library"
 _LEASE = "lease-1"
@@ -303,6 +311,30 @@ class TestTheArtistsEngineAdmitsTheWorkersRequests:
         assert "license policy refused it" in str(result.result_details)
 
     @pytest.mark.asyncio
+    async def test_its_handler_is_told_the_engine_that_runs_the_worker_and_the_requests_it_sends_are_not(
+        self, artist: Engine
+    ) -> None:
+        """Only the relayed request comes from a worker on another computer; one its handler sends does not."""
+        hosts: list[str | None] = []
+
+        async def handle(request: RemoteProbeRequest) -> RemoteProbeResultSuccess:  # noqa: ARG001
+            hosts.append(current_remote_worker_host())
+            if len(hosts) == 1:
+                await artist.event_manager.ahandle_request(RemoteProbeRequest())
+            return RemoteProbeResultSuccess(answered_by="artist", result_details="ok")
+
+        artist.event_manager.assign_manager_to_request_type(RemoteProbeRequest, handle)
+        artist.event_manager.add_worker_request_gate(
+            lambda envelope: WorkerRequestGateDecision(forward=envelope, denials=[])
+        )
+
+        result = await _from_the_worker(artist, RemoteProbeRequest())
+
+        assert isinstance(result, RemoteProbeResultSuccess), result.result_details
+        assert hosts == [_SERVING, None]
+        assert current_remote_worker_host() is None
+
+    @pytest.mark.asyncio
     async def test_a_request_relayed_by_an_engine_that_does_not_run_the_worker_is_refused(self, artist: Engine) -> None:
         gate = MagicMock(side_effect=AssertionError("must not run"))
         artist.event_manager.assign_manager_to_request_type(RemoteProbeRequest, _answer_as("artist"))
@@ -353,6 +385,111 @@ class TestTheArtistsEngineAdmitsTheWorkersRequests:
         )
 
         assert not result.succeeded()
+
+
+class TestTheArtistsEngineRecordsARemoteWorkersSave:
+    """A remote worker's capture requests arrive relayed by the serving engine, and run on the artist's hook."""
+
+    @pytest.mark.asyncio
+    async def test_the_plan_and_record_are_the_artists(self, artist: Engine, tmp_path: Path) -> None:
+        hook = RecordingHook(engine=artist, store=tmp_path / "store")
+        artist.event_manager.set_artifact_capture_hook(hook)
+        # The same network name as this computer's: the relay, not the name, says the worker is elsewhere.
+        artifact = worker_events.ForwardedArtifactPath(
+            path="/home/artist/renders/a.png", macro_path=None, machine=platform.node()
+        )
+
+        planned = await _from_the_worker(
+            artist, worker_events.PlanForwardedCaptureRequest(provenance=_SAVE_PROVENANCE, artifact=artifact)
+        )
+        assert isinstance(planned, worker_events.PlanForwardedCaptureResultSuccess), planned.result_details
+        assert planned.plan is not None
+        recorded = await _from_the_worker(
+            artist,
+            worker_events.CaptureForwardedSaveRequest(
+                provenance=_SAVE_PROVENANCE,
+                plan=planned.plan,
+                facts=worker_events.ForwardedWriteFacts(artifact=artifact, content_hash="abc", size_bytes=3),
+                node_values={"seed": 9001},
+            ),
+        )
+
+        assert isinstance(recorded, worker_events.CaptureForwardedSaveResultSuccess), recorded.result_details
+        [capture] = hook.captures
+        assert capture.facts.final_file_path == Path("a.png")
+        assert capture.facts.on_another_machine == PathOnAnotherMachine(
+            machine=platform.node(), path="/home/artist/renders/a.png"
+        )
+        assert capture.node_values == {"seed": 9001}
+        assert hook.records() == [f"{planned.plan.record_id}.yaml"]
+
+    @pytest.mark.asyncio
+    async def test_a_rollback_that_arrives_while_its_capture_still_runs_removes_what_the_capture_writes(
+        self, artist: Engine, tmp_path: Path
+    ) -> None:
+        """A worker stops waiting on a slow capture and rolls it back; the record it then writes must not stay."""
+        capture_held = asyncio.Event()
+        hook = RecordingHook(engine=artist, store=tmp_path / "store", capture_held=capture_held)
+        artist.event_manager.set_artifact_capture_hook(hook)
+        artifact = worker_events.ForwardedArtifactPath(path="/home/artist/a.png", macro_path=None, machine="gpu-box")
+        plan = ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, record_id="r1")
+        facts = worker_events.ForwardedWriteFacts(artifact=artifact, content_hash="abc", size_bytes=3)
+        # The hook checks a capture runs in its plan's workflow; this plan was made with none.
+        hook.workflows.append(None)
+
+        capture = asyncio.create_task(
+            _from_the_worker(
+                artist,
+                worker_events.CaptureForwardedSaveRequest(provenance=_SAVE_PROVENANCE, plan=plan, facts=facts),
+            )
+        )
+        await asyncio.wait_for(hook.capture_started.wait(), _TIMEOUT_S)
+        rollback = asyncio.create_task(
+            _from_the_worker(artist, worker_events.RollbackForwardedCaptureRequest(plan=plan, facts=facts))
+        )
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert hook.rollbacks == []
+
+        capture_held.set()
+        rolled_back = await asyncio.wait_for(rollback, _TIMEOUT_S)
+        await asyncio.wait_for(capture, _TIMEOUT_S)
+
+        assert isinstance(rolled_back, worker_events.RollbackForwardedCaptureResultSuccess), rolled_back.result_details
+        assert [r.plan for r in hook.rollbacks] == [plan]
+        assert hook.records() == []
+
+    @pytest.mark.parametrize("failure", ["error", "raise"])
+    @pytest.mark.asyncio
+    async def test_a_capture_that_fails_there_leaves_no_record(
+        self, artist: Engine, tmp_path: Path, failure: str
+    ) -> None:
+        """The serving engine may lose the worker before its rollback arrives, so the artist's engine rolls back."""
+        hook = RecordingHook(engine=artist, store=tmp_path / "store")
+        if failure == "error":
+            hook.capture_error = "the store is full"
+        else:
+            hook.raise_in_capture = True
+        artist.event_manager.set_artifact_capture_hook(hook)
+        artifact = worker_events.ForwardedArtifactPath(
+            path=str(tmp_path / "a.png"), macro_path=None, machine=platform.node()
+        )
+        plan = ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, record_id="r1")
+        # The hook checks a capture runs in its plan's workflow; this plan was made with none.
+        hook.workflows.append(None)
+
+        recorded = await _from_the_worker(
+            artist,
+            worker_events.CaptureForwardedSaveRequest(
+                provenance=_SAVE_PROVENANCE,
+                plan=plan,
+                facts=worker_events.ForwardedWriteFacts(artifact=artifact, content_hash="abc", size_bytes=3),
+            ),
+        )
+
+        assert isinstance(recorded, worker_events.CaptureForwardedSaveResultFailure)
+        assert [rollback.plan for rollback in hook.rollbacks] == [plan]
+        assert hook.records() == []
 
 
 class TestAStartingWorkerAsksTheArtistsEngine:
@@ -677,6 +814,29 @@ class TestAServedWorkerStillStartingWaitsOnTheArtist:
             ("RemoteProbeRequest", _TIMEOUT_S),
             ("DecideWorkerCheckpointRequest", _TIMEOUT_S),
         ]
+
+    @pytest.mark.parametrize("records", [True, False])
+    @pytest.mark.asyncio
+    async def test_its_reply_says_whether_the_artists_engine_records_provenance(
+        self, serving: Engine, *, records: bool
+    ) -> None:
+        """Not whether this engine does: the worker forwards its saves' provenance to the artist's engine."""
+
+        async def ready(_engine_id: str, _request: RequestPayload, **_kwargs: Any) -> Any:
+            return worker_events.ReportRemoteWorkerReadyResultSuccess(
+                result_details="The artist took it.", records_provenance=records
+            )
+
+        serving.request = ready  # type: ignore[method-assign]
+        serving.event_manager.set_artifact_capture_hook(None if records else MagicMock())
+        serving.worker_manager._workers[_WORKER] = _served()
+
+        reply = await serving.worker_manager._accept_served_hello(
+            _WORKER, WorkerHello(engine_version=engine_version, library_names=[_LIBRARY], loaded=True)
+        )
+
+        assert reply["accepted"] is True
+        assert reply["records_provenance"] is records
 
     @pytest.mark.asyncio
     async def test_it_is_reported_ready_to_the_artist_without_a_bound(self, serving: Engine) -> None:
@@ -1067,6 +1227,27 @@ class TestTheArtistsEngineRoutesToTheWorker:
         assert registration.host_engine_id == _SERVING
         assert registration.worker_key == _LIBRARY
         assert _WORKER not in artist.worker_manager._starts_asked_of_hosts
+
+    @pytest.mark.parametrize("records", [True, False])
+    @pytest.mark.asyncio
+    async def test_the_reply_says_whether_the_artists_engine_records_provenance(self, *, records: bool) -> None:
+        """The serving engine passes this on in its hello reply, since the worker forwards to the artist's engine."""
+        artist = Engine()
+        artist.worker_manager._starts_asked_of_hosts[_WORKER] = _remote_start()
+        artist.request = _record_requests()  # type: ignore[method-assign]
+        if records:
+            artist.event_manager.set_artifact_capture_hook(MagicMock())
+
+        result = await _from_the_serving_engine(
+            artist,
+            worker_events.ReportRemoteWorkerReadyRequest(
+                worker_engine_id=_WORKER,
+                libraries=[worker_events.LibraryLoadReport(library_name=_LIBRARY, fitness="GOOD")],
+            ),
+        )
+
+        assert isinstance(result, worker_events.ReportRemoteWorkerReadyResultSuccess)
+        assert result.records_provenance is records
 
     @pytest.mark.asyncio
     async def test_a_worker_this_engine_did_not_ask_for_is_refused(self) -> None:

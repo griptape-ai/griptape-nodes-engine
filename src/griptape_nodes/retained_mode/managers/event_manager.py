@@ -135,6 +135,10 @@ _active_request_sender: ContextVar[RequestSender | None] = ContextVar(
 
 _active_request_id: ContextVar[str | None] = ContextVar("_event_manager_active_request_id", default=None)
 
+_active_remote_worker_host: ContextVar[str | None] = ContextVar(
+    "_event_manager_active_remote_worker_host", default=None
+)
+
 # The node the current logical chain is rebuilding as a worker's copy, if any. Per chain rather than
 # process-wide, unlike the node-execution refcount: another node's aprocess can run in this process at the
 # same time, and its requests still go to the orchestrator while this chain's are answered here.
@@ -277,6 +281,15 @@ def current_request_id() -> str | None:
     return _active_request_id.get()
 
 
+def current_remote_worker_host() -> str | None:
+    """Return the engine that runs the worker the request being dispatched came from, or None if no other engine runs it.
+
+    Set only for a request another engine relayed from a worker it runs for this one, which is a
+    worker on another computer.
+    """
+    return _active_remote_worker_host.get()
+
+
 def require_request_sender() -> RequestSender:
     """Return the engine that sent the request being dispatched, in a handler marked to require one.
 
@@ -321,6 +334,10 @@ class ResultContext(TypedDict, total=False):
     # The engine this request started at, which `sender` relayed. Today that is a remote worker
     # this one runs for the engine that sent it.
     origin_engine_id: str | None
+    # The engine that runs the worker this request came from (see `current_remote_worker_host`).
+    # Not an envelope field: only `WorkerManager.admit_remote_worker_request` sets it, so no client
+    # can claim it.
+    remote_worker_host: str | None
 
 
 def result_context_from_request(event: EventRequest) -> ResultContext:
@@ -1499,6 +1516,22 @@ class EventManager(EngineScoped):
             engine_id=self.engine.get_engine_id(),
         )
 
+    async def request_from_orchestrator(
+        self, request: RequestPayload, workflow: WorkflowRuntime | None
+    ) -> ResultPayload:
+        """Send `request` from this worker to the engine it works for, and return that engine's result.
+
+        The request runs there in the workflow `workflow` stands in for: `workflow` is one of this
+        worker's runtimes for that engine's workflows, or None for no workflow.
+
+        Raises:
+            ChannelClosedError: The channel to that engine closed before it answered.
+            ChannelRequestError: That engine could not handle the request.
+            TimeoutError: That engine did not answer in time.
+        """
+        response_payload = await self._send_from_worker(request, open_workflow_id=self._worker_workflow_id(workflow))
+        return read_forwarded_result(request, response_payload)
+
     async def _send_from_worker(self, request: RequestPayload, *, open_workflow_id: str | None = None) -> dict:
         """Send `request` from this worker to the engine it works for and await the raw reply.
 
@@ -1524,9 +1557,15 @@ class EventManager(EngineScoped):
         bound = bound_workflow.get()
         if bound is None or bound is NO_WORKFLOW:
             return None
-        if self.engine.worker_workflows.find(bound.workflow_id) is not bound:
+        return self._worker_workflow_id(bound)
+
+    def _worker_workflow_id(self, workflow: WorkflowRuntime | None) -> str | None:
+        """The orchestrator workflow id `workflow` is this worker's runtime for, else None."""
+        if workflow is None:
             return None
-        return bound.workflow_id
+        if self.engine.worker_workflows.find(workflow.workflow_id) is not workflow:
+            return None
+        return workflow.workflow_id
 
     def _refusal_for_sender(
         self, request: RequestPayload, result_context: ResultContext
@@ -1952,6 +1991,7 @@ class EventManager(EngineScoped):
         token = _active_request_type.set(request_type)
         sender_token = _active_request_sender.set(result_context.get("sender"))
         request_id_token = _active_request_id.set(result_context.get("request_id"))
+        remote_worker_host_token = _active_remote_worker_host.set(result_context.get("remote_worker_host"))
         # Act on the workflow the request names, in the handler and every task it spawns.
         binding_token = self._bind_request_workflow(handler_call.request_workflow)
         try:
@@ -1974,6 +2014,7 @@ class EventManager(EngineScoped):
                 request_workflow=handler_call.request_workflow,
             )
         finally:
+            _active_remote_worker_host.reset(remote_worker_host_token)
             _active_request_id.reset(request_id_token)
             _active_request_sender.reset(sender_token)
             _active_request_type.reset(token)
@@ -2096,6 +2137,7 @@ class EventManager(EngineScoped):
         token = _active_request_type.set(request_type)
         sender_token = _active_request_sender.set(result_context.get("sender"))
         request_id_token = _active_request_id.set(result_context.get("request_id"))
+        remote_worker_host_token = _active_remote_worker_host.set(result_context.get("remote_worker_host"))
         # Act on the workflow the request names, in the handler and every task it spawns.
         binding_token = self._bind_request_workflow(handler_call.request_workflow)
         try:
@@ -2115,6 +2157,7 @@ class EventManager(EngineScoped):
                 request_workflow=handler_call.request_workflow,
             )
         finally:
+            _active_remote_worker_host.reset(remote_worker_host_token)
             _active_request_id.reset(request_id_token)
             _active_request_sender.reset(sender_token)
             _active_request_type.reset(token)
