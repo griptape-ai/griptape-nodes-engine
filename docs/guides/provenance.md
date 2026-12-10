@@ -66,7 +66,7 @@ The location comes from your project: the `griptape-nodes-provenance` [directory
 1. Each `.yaml` file there is a pointer. Its `record` field is the record's path inside `griptape-nodes-provenance`:
 
     ```yaml
-    "schema_version": "1.0.0"
+    "schema_version": "1.2.0"
     "record": "by-path/outputs/images/edited_image_v001.png/20261204T211852892729Z-c82241b9.yaml"
     "artifact_path": "{outputs}/images/edited_image_v001.png"
     ```
@@ -78,17 +78,30 @@ If the folder doesn't exist, no record in this provenance folder matches the fil
 This record is for an image saved at **Full workflow**, the default. In its workflow, a **Make Image** node paints a square and an **Edit Image** node blurs it; the record is for the blurred image. Paths on the capturing machine are shortened to `{workspace_dir}`, and the payload is cut short where it says `...`:
 
 ```yaml
-# Griptape Nodes artifact provenance record (schema 1.0.0).
+# Griptape Nodes artifact provenance record (schema 1.2.0).
 # One immutable record per save event; never edited or overwritten.
 # The 'payload' block is the ONLY faithful representation of node/workflow state.
 # Everything else is identity, lineage, and display-level context.
-"schema_version": "1.0.0"
+"schema_version": "1.2.0"
 "record_id": "20261204T211852892729Z-c82241b9"
 "saved_at": "2026-12-04T21:18:52.897205+00:00"
 "capture_policy": "full_workflow_snapshot"
 "relationship": "produced"
 "engine_version": "v0.114.0"
 "summary_line": "Edit Image [EditImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — output_file='edited_image.png' → {outputs}/images/edited_image_v001.png"
+
+# The engine that wrote this record, and the computer it runs on.
+"recorded_by":
+  "engine_id": "3f1c9a2e-5b7d-4e8a-9c61-0d2f7b4e8a15"
+  "engine_name": "Studio Mac"
+  "hostname": "studio-mac.local"
+
+# The engine that saved the file, and its computer: recorded_by itself, or the
+# engine on another computer whose library worker saved it.
+"ran_on":
+  "engine_id": "3f1c9a2e-5b7d-4e8a-9c61-0d2f7b4e8a15"
+  "engine_name": "Studio Mac"
+  "hostname": "studio-mac.local"
 
 # The saved file's identity: final on-disk truth for this save event.
 "artifact":
@@ -184,6 +197,7 @@ This record is for an image saved at **Full workflow**, the default. In its work
 | `record_id`, `saved_at` | Which save this is, and when it happened (UTC).                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `capture_policy`        | How much the record holds, as the project file value of its [capture level](#capture-levels).                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `summary_line`          | One line naming the node, its library, the workflow and the saved file.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `recorded_by`, `ran_on` | Which engine wrote the record, and which engine saved the file, each with its ID, its name, and the network name of the computer it runs on. They are the same engine unless a node running in a library worker on another computer saved the file; `ran_on` then names that computer's engine. An engine's name can change later, so the record keeps the name it had at save time. Missing in records from before schema 1.2.0.                                                                              |
 | `artifact`              | The saved file: where it landed, its project path (such as `{outputs}/...`, which works on any machine with the same project), its name, size and content hash. `extension_coerced_from` appears when Griptape Nodes changed the file's extension to match its contents, and holds the extension the node asked for. `machine` appears when a node on another computer saved the file outside every project directory: it names that computer, `path_at_save` is the path there, and there is no project path. |
 | `producing_node`        | The node that saved the file, its type, and the library and version it came from. `identity_source` is `explicit` when the node named itself, or `inferred_resolving_node` when the save didn't say and the record names the node that was running; that guess can be wrong when several nodes run at once, and it has no library or version. Missing when no node could be identified; the record then has no preview, no `sources` and no copy of the node.                                                  |
 | `parameters_preview`    | The node's settings at save time, such as the prompt, model, seed or blur radius, in a form that is easy to read. It is for reading only: the payload holds the exact values.                                                                                                                                                                                                                                                                                                                                  |
