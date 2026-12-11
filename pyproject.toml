@@ -16,8 +16,6 @@ dependencies = [
   "tomlkit>=0.13.2",
   # TODO: https://github.com/griptape-ai/griptape-nodes-engine/issues/833
   "uv>=0.6.16",
-  "fastapi>=0.115.12",
-  "uvicorn>=0.34.2",
   "packaging>=25.0",
   "json-repair>=0.46.1",
   # 2.x is required, not just preferred: servers/mcp.py uses the constructor-registered

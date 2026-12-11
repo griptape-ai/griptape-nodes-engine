@@ -10,13 +10,7 @@ By default the engine listens on:
 http://localhost:8125/mcp/
 ```
 
-The transport is **Streamable HTTP**. The trailing slash is recommended; the server redirects `/mcp` to `/mcp/` for clients that drop it.
-
-When the engine starts, it logs the actual bound address, for example:
-
-```
-INFO MCP server listening at http://127.0.0.1:8125/mcp/
-```
+The transport is **Streamable HTTP**. The trailing slash is recommended; the server also answers at `/mcp` for clients that drop it.
 
 ## Token
 
@@ -38,9 +32,10 @@ saved secret, and the editor can't change it. Any long random string works, for 
 output of `openssl rand -hex 32`. Keep it private: anything that has the token can drive the
 engine.
 
-Until a token is set, external clients can't connect: the engine makes up a token each time it
-starts that only the editor's own chat agent knows. A request without the right token gets
-`401 Unauthorized`.
+An engine started with no token makes one and saves it as that secret, so there is always one to
+copy. The editor's own chat agent uses the same token. A request without the right token gets
+`401 Unauthorized`. A web page can't connect either: a browser request is refused unless it comes
+from a Griptape Nodes editor or an origin listed in `transport_allowed_origins`.
 
 For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` to turn the check
 off. Any program on your machine can then drive the engine, so only do this when you trust
@@ -72,21 +67,20 @@ http://localhost:8125/mcp/?libraries=acme_render_tools,paint_composite_tools
 
 The server is controlled by environment variables:
 
-| Variable                          | Default        | Description                                                              |
-| --------------------------------- | -------------- | ------------------------------------------------------------------------ |
-| `GTN_MCP_SERVER_HOST`             | `localhost`    | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN. |
-| `GTN_MCP_SERVER_PORT`             | `8125`         | TCP port. Set to `0` to let the OS assign a free port.                   |
-| `GTN_MCP_SERVER_LOG_LEVEL`        | `ERROR`        | uvicorn log level for the MCP server.                                    |
-| `GTN_ENGINE_ACCESS_TOKEN`         | new each start | The token clients send. See [Token](#token).                             |
-| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`         | Set to `false` to accept requests without the token.                     |
+| Variable                          | Default       | Description                                                              |
+| --------------------------------- | ------------- | ------------------------------------------------------------------------ |
+| `GTN_MCP_SERVER_HOST`             | `localhost`   | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN. |
+| `GTN_MCP_SERVER_PORT`             | `8125`        | TCP port. Each engine on the computer needs its own.                     |
+| `GTN_ENGINE_ACCESS_TOKEN`         | made at start | The token clients send. See [Token](#token).                             |
+| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`        | Set to `false` to accept requests without the token.                     |
 
 The engine reads every variable except `GTN_ENGINE_ACCESS_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from. An entry in a `.env` file or on the Secrets page has no effect.
 
-If the configured port is already in use, the engine falls back to an OS-assigned port. Check the startup log to see the actual URL.
+The engine listens on exactly this address. If the port is already in use, usually by another engine, the engine stops at startup with an "Address In Use" message. To run more than one engine on a computer, give each its own port, such as `GTN_MCP_SERVER_PORT=8135`, and point that engine's MCP clients at it.
 
 !!! warning "Local-only by default"
 
-    The engine binds to `localhost`, which means only processes on the same machine can reach it. When bound to `localhost`, the server also refuses requests addressed to any other host name, which stops web pages from reaching it through DNS rebinding. Bound to `0.0.0.0` or another interface, the token is the only protection, and it travels unencrypted over plain HTTP. Only expose the port on a network you trust.
+    The engine binds to `localhost`, which means only processes on the same machine can reach it. The server refuses browser requests from pages other than the Griptape Nodes editors and the origins in `transport_allowed_origins`, which stops web pages from reaching it, through DNS rebinding or otherwise. Bound to `0.0.0.0` or another interface, the token is the only protection, and it travels unencrypted over plain HTTP. Only expose the port on a network you trust.
 
 ## Client configuration
 

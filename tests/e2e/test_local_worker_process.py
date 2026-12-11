@@ -3,7 +3,7 @@
 A library's worker is started the way the engine starts every local worker:
 `python -m griptape_nodes.worker --library-name NAME`, a child process on a private channel. It boots an
 engine of its own, loads its library from the config it shares with this engine, and says hello. Everything it asks for while booting reaches this
-engine: its secrets pass this engine's worker request gate as the wire envelope a client's request is,
+engine: its secrets pass this engine's request gate as the wire envelope a client's request is,
 and its library load's checkpoints are decided by this engine's authorization hook.
 
 No sleeps: every wait is on the worker's own replies, bounded by timeouts generous enough for a cold
@@ -28,7 +28,7 @@ from griptape_nodes.retained_mode.events.library_events import (
     RegisterLibraryFromFileResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import AuthorizationCheckpoint, CheckpointAction
-from griptape_nodes.retained_mode.managers.event_manager import WorkerRequestGateDecision
+from griptape_nodes.retained_mode.managers.event_manager import RequestGateDecision
 from griptape_nodes.utils.engine_dirs import CONFIG_DIR_ENV_VAR, DATA_DIR_ENV_VAR, STATE_DIR_ENV_VAR
 
 if TYPE_CHECKING:
@@ -72,14 +72,14 @@ async def test_a_local_worker_runs_as_this_engines_child_and_asks_it_for_everyth
     gated: list[dict] = []
     checkpoints: list[AuthorizationCheckpoint] = []
 
-    def record_request(envelope: dict) -> WorkerRequestGateDecision:
+    def record_request(envelope: dict) -> RequestGateDecision:
         gated.append(envelope)
-        return WorkerRequestGateDecision(forward=envelope, denials=[])
+        return RequestGateDecision(forward=envelope, denials=[])
 
     def record_checkpoint(checkpoint: AuthorizationCheckpoint) -> None:
         checkpoints.append(checkpoint)
 
-    engine.event_manager.add_worker_request_gate(record_request)
+    engine.event_manager.add_request_gate(record_request)
     engine.event_manager.add_authorization_hook(record_checkpoint)
     worker_manager = engine.worker_manager
     # No static server runs in a test; waiting for one to be decided would only delay the spawn.
