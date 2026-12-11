@@ -115,6 +115,7 @@ def _manager_on(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AgentManager:
     manager = AgentManager.__new__(AgentManager)
+    manager._mcp_server_boot_token = "boot-token"  # noqa: S105
     manager._active_runs = {}
     manager._mcp_toolsets = MCPToolsetCache()
     manager._thread_storage = storage

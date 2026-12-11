@@ -2,6 +2,7 @@
   "mcpServers": {
     "griptape-nodes": {
       "url": "http://localhost:8125/mcp/",
+      "headers": { "Authorization": "Bearer ${GTN_ENGINE_ACCESS_TOKEN:-}" },
       "lifecycle": "lazy",
       "directTools": true
     }
