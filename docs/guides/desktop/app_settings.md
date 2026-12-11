@@ -103,6 +103,19 @@ reach. Change it only if your engine listens somewhere else, then restart
 the engine to apply it. The engine side of this connection is the
 `websocket_direct` transport; see [Transports](../transports.md).
 
+## Engine Access Token
+
+Griptape Nodes Desktop generates a token for the engine it runs and sets it so the engine
+requires that token (or a Griptape Cloud connect grant) on every direct connection — the editor
+itself, `websocket_direct`, `http_direct`, and MCP. Being on the same computer no longer admits a
+connection by itself. Copy the token to connect a script, DCC panel, or MCP client; see
+[Connect Other Apps](../mcp/external_clients.md#token) for how those clients use it, and
+[Credentials](../transports.md#credentials) for the transports it covers.
+
+**Show** reveals the token and **Copy** puts it on your clipboard. **Regenerate** replaces it,
+which restarts the engine: any workflow running on it stops, and any app still using the old
+token needs the new one before it can reconnect.
+
 ## License
 
 ![The License section](../../assets/img/desktop/app_settings-license.png)
