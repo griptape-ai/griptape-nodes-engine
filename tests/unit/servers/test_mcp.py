@@ -1566,6 +1566,20 @@ class TestRequestGates:
         )
         get_instance.assert_not_called()
 
+    @pytest.mark.usefixtures("probe_library")
+    @pytest.mark.asyncio
+    async def test_an_unregistered_request_type_is_reported_as_such_not_as_a_refusal(self, gated: list[dict]) -> None:
+        result = await call_tool(
+            _context_for(f"/mcp/libraries/{_PROBE_LIBRARY_SLUG}/"),
+            CallToolRequestParams(name="ProbeListRendersRequest", arguments={}),
+        )
+
+        assert gated == []
+        assert result.is_error is True
+        text = result.content[0].text  # type: ignore[union-attr]
+        assert "'ProbeListRendersRequest' is not a registered request type" in text
+        assert "refused" not in text
+
     @pytest.mark.asyncio
     async def test_each_batch_entry_is_gated_and_a_refused_one_fails_in_its_slot(self, gated: list[dict]) -> None:
         self.refused = {"ListRegisteredLibrariesRequest"}

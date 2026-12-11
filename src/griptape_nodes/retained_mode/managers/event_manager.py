@@ -1202,7 +1202,7 @@ class EventManager(EngineScoped):
                 decision = hook(forward)
             except Exception as exc:
                 logging.getLogger("griptape_nodes").exception(
-                    "Worker request gate '%s' raised; refusing the request.", getattr(hook, "__name__", hook)
+                    "Request gate '%s' raised; refusing the request.", getattr(hook, "__name__", hook)
                 )
                 return RequestGateDecision(
                     forward=None, denials=[f"The license policy could not be evaluated: {type(exc).__name__}: {exc}"]

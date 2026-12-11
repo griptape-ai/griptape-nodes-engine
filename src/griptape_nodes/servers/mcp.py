@@ -111,6 +111,7 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     GetParameterValueRequest,
     SetParameterValueRequest,
 )
+from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.events.undo_events import RedoRequest, UndoRequest
 from griptape_nodes.retained_mode.events.validation_events import ValidateFlowDependenciesRequest
 from griptape_nodes.retained_mode.events.workflow_events import (
@@ -573,11 +574,19 @@ def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
     """The request the engine's request gates admit, as they forward it.
 
     Raises:
+        ValueError: The request's type isn't registered, so the gates can't read it.
         PermissionError: A gate refused it, saying why.
     """
+    request_type = type(request).__name__
+    if PayloadRegistry.get_type(request_type) is not type(request):
+        msg = (
+            f"Attempted to run '{request_type}' from an MCP tool call. Failed because '{request_type}' is not a "
+            "registered request type, so the engine can't check it against the license policy. The library that "
+            "defines it must register it with @PayloadRegistry.register."
+        )
+        raise ValueError(msg)
     decision = GriptapeNodes.EventManager().evaluate_request_gate(event_request_envelope(EventRequest(request=request)))
     if decision.forward is None:
-        request_type = type(request).__name__
         msg = f"Attempted to run '{request_type}' from an MCP tool call. Failed because the license policy refused it."
         if decision.denials:
             msg = f"{msg} {' '.join(decision.denials)}"
@@ -585,7 +594,7 @@ def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
     try:
         return read_event_request(decision.forward).request
     except WireFormatError as e:
-        msg = f"Attempted to run '{type(request).__name__}' from an MCP tool call. Failed because {e}."
+        msg = f"Attempted to run '{request_type}' from an MCP tool call. Failed because {e}."
         raise PermissionError(msg) from e
 
 
