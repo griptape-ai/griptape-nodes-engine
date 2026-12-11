@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 from griptape_nodes.node_library.advanced_node_library import AdvancedNodeLibrary, MCPTool
 from griptape_nodes.node_library.library_registry import Library, LibraryRegistry, LibrarySchema
 from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
+from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.managers.fitness_problems.libraries import MCPToolRegistrationProblem
 from griptape_nodes.retained_mode.managers.library_manager import LibraryManager
 
@@ -17,11 +18,13 @@ if TYPE_CHECKING:
     from griptape_nodes.retained_mode.engine import Engine
 
 
+@PayloadRegistry.register
 @dataclass
 class _HandledRequest(RequestPayload):
     pass
 
 
+@PayloadRegistry.register
 @dataclass
 class _OtherHandledRequest(RequestPayload):
     pass
@@ -32,10 +35,16 @@ class _UnhandledRequest(RequestPayload):
     pass
 
 
+@dataclass
+class _UnregisteredHandledRequest(RequestPayload):
+    """Handled by _HandlingLib but never passed to @PayloadRegistry.register."""
+
+
 class _NoSchema:
     pass
 
 
+@PayloadRegistry.register
 @dataclass
 class _UnschemableRequest(RequestPayload):
     thing: _NoSchema | None = None
@@ -52,7 +61,12 @@ class _HandlingLib(AdvancedNodeLibrary):
         self._tools = tools
 
     def get_request_handlers(self) -> list:
-        return [(_HandledRequest, _handler), (_OtherHandledRequest, _handler), (_UnschemableRequest, _handler)]
+        return [
+            (_HandledRequest, _handler),
+            (_OtherHandledRequest, _handler),
+            (_UnschemableRequest, _handler),
+            (_UnregisteredHandledRequest, _handler),
+        ]
 
     def get_mcp_tools(self) -> list:
         return self._tools
@@ -116,6 +130,17 @@ class TestMCPToolRegistration:
         problem = next(p for p in library_info.problems if isinstance(p, MCPToolRegistrationProblem))
         assert "_UnhandledRequest" in problem.error_message
         assert "get_request_handlers()" in problem.error_message
+
+    def test_tool_for_unregistered_request_exposes_no_tools(self, engine: Engine) -> None:
+        library = _make_library(_HandlingLib([MCPTool(_HandledRequest), MCPTool(_UnregisteredHandledRequest)]))
+        library_info = _make_library_info()
+
+        _load(engine, library, library_info)
+
+        assert library.get_mcp_tools() == []
+        problem = next(p for p in library_info.problems if isinstance(p, MCPToolRegistrationProblem))
+        assert "_UnregisteredHandledRequest" in problem.error_message
+        assert "PayloadRegistry.register" in problem.error_message
 
     def test_tool_without_a_json_schema_exposes_no_tools(self, engine: Engine) -> None:
         library = _make_library(_HandlingLib([MCPTool(_HandledRequest), MCPTool(_UnschemableRequest)]))
