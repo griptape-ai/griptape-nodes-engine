@@ -30,8 +30,10 @@ The editor authenticates itself automatically; there's nothing to set up there. 
 section is for your own scripts, DCC panels, and custom frontends.
 
 Every connection to `websocket_direct` or `http_direct` must present a credential: the engine
-access token, or a Griptape Cloud connect grant. Being on the same computer no longer admits a
-connection by itself.
+access token, or a Griptape Cloud connect grant. This keeps out web pages open in your browser
+and other computers. It doesn't keep out programs on your computer: when the editor server is bound
+to `127.0.0.1`, any program on the computer, including one run by another user account, can read
+the token from it.
 
 Get a token from the editor's **Settings > MCP Servers > Connect Other Apps** (see
 [Token](mcp/external_clients.md#token)) — it works for every transport, not only MCP.
@@ -106,11 +108,11 @@ GTN_CONFIG_TRANSPORTS__WEBSOCKET_DIRECT__PORT=19125 gtn
 
     The default host, `127.0.0.1`, only accepts connections from the same machine. Setting `host` to `0.0.0.0` or a network address lets any machine that can reach that port send requests to your engine. Only do this on a network you trust.
 
-    Even on `127.0.0.1`, any program running on your machine can connect to the local transports. Turn on only the ones you use.
+    Even on `127.0.0.1`, any program running on your machine can get the engine access token and connect to the local transports. Turn on only the ones you use.
 
 ### When a setting is wrong
 
-The engine checks each transport's settings at startup. A transport with a bad value, such as a port out of range or an `allowed_origins` entry that isn't an origin, is **turned off** and the engine logs a warning naming the transport and the problem. The other transports still start. A misspelled setting name, or a transport name the engine doesn't know, is ignored with a warning.
+The engine checks each transport's settings at startup. A transport with a bad value, such as a port out of range, is **turned off** and the engine logs a warning naming the transport and the problem. A `transport_allowed_origins` entry that isn't an origin is dropped with a warning, and the transports stay on. The other transports still start. A misspelled setting name, or a transport name the engine doesn't know, is ignored with a warning.
 
 `websocket_api` stays off if you enable it without a Griptape Cloud API key, again with a warning.
 
