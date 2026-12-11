@@ -39,6 +39,7 @@ class CheckpointAction(StrEnum):
     ACTIVATE_PROJECT = "ActivateProject"
     READ_VIDEO_CODEC = "ReadVideoCodec"
     WRITE_VIDEO_CODEC = "WriteVideoCodec"
+    INVOKE_MCP_TOOL = "InvokeMCPTool"
 
 
 class CheckpointSubjectType(StrEnum):
@@ -49,6 +50,7 @@ class CheckpointSubjectType(StrEnum):
     MODEL = "Model"
     PROJECT = "Project"
     VIDEO_CODEC = "VideoCodec"
+    MCP_TOOL = "MCPTool"
 
 
 class CheckpointAttribute(StrEnum):
@@ -76,6 +78,9 @@ class CheckpointAttribute(StrEnum):
     MODEL_FAMILIES = "model_families"
     NODE_TYPE = "node_type"
     CONTAINER_FORMAT = "container_format"
+    SERVER_ID = "server_id"
+    SERVER_KIND = "server_kind"
+    READ_ONLY = "read_only"
 
 
 @dataclass(frozen=True)

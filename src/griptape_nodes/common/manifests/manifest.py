@@ -101,6 +101,41 @@ class ModelManifestEntry(BaseModel):
     terms_url: str | None = None
 
 
+class MCPServerManifestEntry(BaseModel):
+    """An MCP server whose tools the engine serves.
+
+    Attributes:
+        server_id: Policy handle for the server (matched by policies as
+            ``MCPServer::"<server_id>"``): ``engine`` for the engine's own tools,
+            ``library:<slug>`` for a loaded library's. Consumers must not parse or
+            construct it.
+        kind: Where the server's tools come from: ``engine`` or ``library``.
+        display_name: Human-readable server name: "Griptape Nodes", or the library's name.
+    """
+
+    server_id: str
+    kind: str
+    display_name: str | None = None
+
+
+class MCPToolManifestEntry(BaseModel):
+    """One tool an MCP server in the manifest serves.
+
+    Attributes:
+        tool_id: Policy handle for the tool (matched by policies as ``resource.id``),
+            ``<server_id>/<name>``. Consumers must not parse or construct it.
+        server_id: The server serving the tool, matchable against an
+            ``MCPServerManifestEntry.server_id``.
+        name: The tool's name as MCP clients call it.
+        read_only: Whether the engine or library declares the tool changes nothing.
+    """
+
+    tool_id: str
+    server_id: str
+    name: str
+    read_only: bool
+
+
 class Manifest(BaseModel):
     """A snapshot of the engine's registered libraries and project templates.
 
@@ -116,6 +151,9 @@ class Manifest(BaseModel):
             catalogs, deduplicated by ``provider_id``.
         models: Models aggregated from loaded libraries' model catalogs,
             deduplicated by ``model_id``.
+        mcp_servers: The engine's MCP server and each loaded library that
+            exposes MCP tools.
+        mcp_tools: Every tool those servers serve.
     """
 
     schema_version: str = MANIFEST_SCHEMA_VERSION
@@ -126,3 +164,5 @@ class Manifest(BaseModel):
     project_templates: list[ProjectTemplateManifestEntry] = Field(default_factory=list)
     model_providers: list[ModelProviderManifestEntry] = Field(default_factory=list)
     models: list[ModelManifestEntry] = Field(default_factory=list)
+    mcp_servers: list[MCPServerManifestEntry] = Field(default_factory=list)
+    mcp_tools: list[MCPToolManifestEntry] = Field(default_factory=list)

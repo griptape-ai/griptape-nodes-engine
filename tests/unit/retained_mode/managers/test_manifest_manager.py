@@ -1,12 +1,16 @@
 """Tests for ManifestManager.on_generate_manifest_request."""
 
+from dataclasses import dataclass
 from typing import cast
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from griptape_nodes.common.manifests.manifest import MCPServerManifestEntry, MCPToolManifestEntry
+from griptape_nodes.node_library.advanced_node_library import MCPTool
 from griptape_nodes.node_library.library_registry import LibraryMetadata
 from griptape_nodes.retained_mode.events.app_events import GetEngineVersionResultSuccess
+from griptape_nodes.retained_mode.events.base_events import RequestPayload
 from griptape_nodes.retained_mode.events.library_events import (
     GetLibraryMetadataResultFailure,
     GetLibraryMetadataResultSuccess,
@@ -24,8 +28,20 @@ from griptape_nodes.retained_mode.events.project_events import (
     ListProjectTemplatesResultSuccess,
     ProjectTemplateInfo,
 )
+from griptape_nodes.retained_mode.managers import manifest_manager as manifest_manager_module
 from griptape_nodes.retained_mode.managers.manifest_manager import ManifestManager
 from griptape_nodes.retained_mode.managers.project_manager import SYSTEM_DEFAULTS_KEY
+from griptape_nodes.servers.mcp import ENGINE_TOOLS, LibraryMCPTools
+
+
+@dataclass
+class ProbeListShotsRequest(RequestPayload):
+    """List the probe library's shots."""
+
+
+@dataclass
+class ProbeRenderShotRequest(RequestPayload):
+    """Render one of the probe library's shots."""
 
 
 def _library_metadata() -> LibraryMetadata:
@@ -254,13 +270,18 @@ class TestManifestManager:
 
         result = await manifest_manager.on_generate_manifest_request(
             GenerateManifestRequest(
-                include_libraries=False, include_project_templates=False, include_model_catalog=False
+                include_libraries=False,
+                include_project_templates=False,
+                include_model_catalog=False,
+                include_mcp_tools=False,
             )
         )
 
         assert isinstance(result, GenerateManifestResultSuccess)
         assert result.manifest.libraries == []
         assert result.manifest.project_templates == []
+        assert result.manifest.mcp_servers == []
+        assert result.manifest.mcp_tools == []
         assert result.manifest.engine_version == "2.0.0"
         assert mock_engine.ahandle_request.await_count == 1
 
@@ -383,3 +404,50 @@ class TestManifestManager:
         # Each provider/model id appears exactly once even though both catalogs declare it.
         assert [p.provider_id for p in result.manifest.model_providers].count("anthropic") == 1
         assert [m.model_id for m in result.manifest.models].count("gtc_claude_sonnet_5") == 1
+
+    @pytest.mark.asyncio
+    async def test_generate_manifest_lists_mcp_servers_and_tools_by_policy_id(
+        self, manifest_manager: ManifestManager
+    ) -> None:
+        """The engine's server and each library serving tools are listed under the ids policies match."""
+        mock_engine = cast("MagicMock", manifest_manager.engine)
+        mock_engine.engine_identity_manager.engine_id = "engine-uuid-1"
+        mock_engine.ahandle_request = AsyncMock(
+            side_effect=[GetEngineVersionResultSuccess(major=2, minor=0, patch=0, result_details="ok")]
+        )
+        library = LibraryMCPTools(
+            library_name="Probe Shots",
+            slug="probe_shots",
+            tools=[MCPTool(ProbeListShotsRequest, read_only=True), MCPTool(ProbeRenderShotRequest)],
+        )
+
+        with patch.object(manifest_manager_module, "list_library_mcp_tools", return_value=[library]):
+            result = await manifest_manager.on_generate_manifest_request(
+                GenerateManifestRequest(
+                    include_libraries=False, include_project_templates=False, include_model_catalog=False
+                )
+            )
+
+        assert isinstance(result, GenerateManifestResultSuccess)
+        assert result.manifest.mcp_servers == [
+            MCPServerManifestEntry(server_id="engine", kind="engine", display_name="Griptape Nodes"),
+            MCPServerManifestEntry(server_id="library:probe_shots", kind="library", display_name="Probe Shots"),
+        ]
+        engine_tools = [tool for tool in result.manifest.mcp_tools if tool.server_id == "engine"]
+        assert [tool.name for tool in engine_tools] == list(ENGINE_TOOLS)
+        assert engine_tools[0].tool_id == f"engine/{engine_tools[0].name}"
+        library_tools = [tool for tool in result.manifest.mcp_tools if tool.server_id == "library:probe_shots"]
+        assert library_tools == [
+            MCPToolManifestEntry(
+                tool_id="library:probe_shots/ProbeListShotsRequest",
+                server_id="library:probe_shots",
+                name="ProbeListShotsRequest",
+                read_only=True,
+            ),
+            MCPToolManifestEntry(
+                tool_id="library:probe_shots/ProbeRenderShotRequest",
+                server_id="library:probe_shots",
+                name="ProbeRenderShotRequest",
+                read_only=False,
+            ),
+        ]
