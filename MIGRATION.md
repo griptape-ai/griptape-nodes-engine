@@ -1,5 +1,75 @@
 # Unreleased
 
+## `websocket_direct` and `http_direct` need a credential
+
+Affects custom `websocket_direct` or `http_direct` clients — scripts, DCC panels, dashboards,
+farm hooks — that connect with no credential. The editor and Griptape Nodes Desktop aren't
+affected; they send one automatically.
+
+A connection with no credential now fails. `http_direct` refuses it with `401 Unauthorized`.
+`websocket_direct` accepts the upgrade, then closes the connection with code `4401` unless its
+first frame, within 5 seconds, is an `authenticate` frame with a valid credential. A wrong
+credential in the `Authorization` header is refused before any WebSocket opens, with an HTTP `401`,
+or `403` for a connect grant that has expired or is for another engine or organization.
+
+Get a token from the editor's **Settings > MCP Servers > Connect Other Apps**, or, when Griptape
+Nodes Desktop runs the engine, from its own **Settings > Engine Access Token**. Then send it:
+
+- A client outside a browser (a script, a DCC panel): add an `Authorization: Bearer <token>`
+    header to the WebSocket upgrade or the HTTP request.
+
+- A browser connecting to `websocket_direct`: send the credential as the connection's first
+    frame instead, since browsers can't set headers on a WebSocket upgrade:
+
+    ```json
+    {"type": "authenticate", "payload": {"credential": "<token>"}}
+    ```
+
+    A browser POSTing to `http_direct` sends the `Authorization` header like any other client.
+
+See [Credentials](docs/guides/transports.md#credentials) for the full reference.
+
+## `http_direct`'s allowed origins moved to `transport_allowed_origins`
+
+Affects anyone who set `transports.http_direct.allowed_origins` in a `griptape_nodes_config.json`
+file.
+
+That key is gone. The replacement, `transport_allowed_origins`, is shared by `websocket_direct`,
+`http_direct` and the engine's MCP server, and sits at the top level of the config file instead of nested under
+`transports.http_direct`:
+
+Before:
+
+```json
+{
+    "transports": {
+        "http_direct": {
+            "enabled": true,
+            "allowed_origins": ["https://dashboard.example.com"]
+        }
+    }
+}
+```
+
+After:
+
+```json
+{
+    "transports": {
+        "http_direct": {"enabled": true}
+    },
+    "transport_allowed_origins": ["https://dashboard.example.com"]
+}
+```
+
+Move the origin list to the new key. For `http_direct` this only renames the setting: it already
+refused a browser page from an origin that wasn't listed. For `websocket_direct` it's new:
+before, the upgrade checked no `Origin` at all; now a browser page's upgrade is refused with
+`403`, before any credential is checked, unless its origin is a Griptape Nodes editor or listed
+in `transport_allowed_origins`. The browser sees this only as a failed connection, with no
+`4401`. A client that sends no `Origin` header, such as a script or DCC panel, is unaffected —
+only a browser page sends one.
+
 ## Thumbnail generator imports
 
 Startup registers the built-in `Image` provider with the standard thumbnail backend for the

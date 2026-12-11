@@ -24,6 +24,47 @@ You can run several transports at once. The engine answers on all of them.
 
 The local transports (`local_socket`, `websocket_direct`, `http_direct`) only start when the engine has a license or a Griptape Cloud API key (`GT_CLOUD_API_KEY`, which `gtn init` sets up). Without either, the engine logs that the transport needs one and leaves it off.
 
+## Credentials
+
+The editor authenticates itself automatically; there's nothing to set up there. The rest of this
+section is for your own scripts, DCC panels, and custom frontends.
+
+Every connection to `websocket_direct` or `http_direct` must present a credential: the engine
+access token, or a Griptape Cloud connect grant. This keeps out web pages open in your browser
+and other computers. It doesn't keep out programs on your computer: when the editor server is bound
+to `127.0.0.1`, any program on the computer, including one run by another user account, can read
+the token from it.
+
+Get a token from the editor's **Settings > MCP Servers > Connect Other Apps** (see
+[Token](mcp/external_clients.md#token)) — it works for every transport, not only MCP.
+
+- **Any client outside a browser** (a script, a DCC panel, a custom frontend) sends it as an
+    `Authorization: Bearer <token>` header, on the WebSocket upgrade or the HTTP request.
+
+- **A browser connecting to `websocket_direct`** can't set a header on a WebSocket upgrade, so it
+    sends the credential as the connection's first frame instead:
+
+    ```json
+    {"type": "authenticate", "payload": {"credential": "<token>"}}
+    ```
+
+    The engine answers `{"type": "authenticated"}` and processes no other frame until then. A
+    browser POSTing to `http_direct` isn't a WebSocket upgrade, so it sends the `Authorization`
+    header like any other client.
+
+| Where the credential is sent               | Refusal                                                                                                                                                                                                                                                                             |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `websocket_direct`, upgrade `Origin`       | The upgrade is refused with `403` before any credential is checked, when the upgrade names an `Origin` (a browser page) that isn't a Griptape Nodes editor or listed in `transport_allowed_origins`. A client that sends no `Origin`, such as a script or DCC panel, is unaffected. |
+| `http_direct`, `Authorization` header      | `401`, with `WWW-Authenticate: Bearer`, for a missing or invalid credential. `403` for a connect grant that has expired or is for another engine or organization, or one the engine can't check yet.                                                                                |
+| `websocket_direct`, `Authorization` header | The upgrade is refused with an HTTP response, before any WebSocket opens: `401` or `403`, as for `http_direct`.                                                                                                                                                                     |
+| `websocket_direct`, `authenticate` frame   | The connection closes with `4401`: a missing, invalid or refused credential, a frame other than `authenticate` sent first, or no frame within 5s.                                                                                                                                   |
+| `websocket_direct`, `authenticate` frame   | The connection closes with `1013` when the engine can't check the credential yet: a connect grant before the engine has registered with Griptape Cloud, or a token it couldn't read. Retry the connection.                                                                          |
+
+For a client that can't send a credential at all, `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` admits
+a connection with none from this computer; one from another computer still needs a credential.
+This is unsafe: any program on this computer can then drive the engine. The origin check below
+still applies.
+
 ## Turning transports on and off
 
 Transports are set under the `transports` key of a `griptape_nodes_config.json` file, keyed by transport name. Name only the transports you want to change; the rest keep their defaults. For example, to turn on both direct transports:
@@ -46,22 +87,22 @@ GTN_CONFIG_TRANSPORTS__HTTP_DIRECT__ENABLED=true gtn
 GTN_CONFIG_TRANSPORTS__WEBSOCKET_DIRECT__PORT=19125 gtn
 ```
 
-`allowed_origins` is a list, so like other list settings it can only be set in a config file. Setting it from the environment turns `http_direct` off with a warning.
+`transport_allowed_origins` is a list, so like other list settings it can only be set in a config file. A value set from the environment isn't a list, so it's ignored with an error in the log, and the transports allow only the editor's own origins.
 
 ### Settings
 
-| Setting                                     | Default                              | What it does                                                                                                                                                |
-| ------------------------------------------- | ------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `transports.local_socket.enabled`           | `true`                               | Serve the local socket (a named pipe on Windows).                                                                                                           |
-| `transports.websocket_direct.enabled`       | `false`                              | Serve the local WebSocket.                                                                                                                                  |
-| `transports.websocket_direct.host`          | `127.0.0.1`                          | Address to listen on.                                                                                                                                       |
-| `transports.websocket_direct.port`          | `18125`                              | Port to listen on.                                                                                                                                          |
-| `transports.websocket_direct.advertise_url` | none                                 | The `ws://` or `wss://` address other programs should use to reach this engine, when that differs from the listen address (see below).                      |
-| `transports.http_direct.enabled`            | `false`                              | Serve the local HTTP endpoint.                                                                                                                              |
-| `transports.http_direct.host`               | `127.0.0.1`                          | Address to listen on.                                                                                                                                       |
-| `transports.http_direct.port`               | `18126`                              | Port to listen on.                                                                                                                                          |
-| `transports.http_direct.allowed_origins`    | `[]`                                 | Web pages allowed to call `http_direct` from a browser, in addition to the Griptape Nodes editors. See [Calling from a web page](#calling-from-a-web-page). |
-| `transports.websocket_api.enabled`          | `true` with an API key, else `false` | Connect to Griptape Cloud so a remote editor can reach this engine. Needs `GT_CLOUD_API_KEY`.                                                               |
+| Setting                                     | Default                              | What it does                                                                                                                                                                                                                                                                                                           |
+| ------------------------------------------- | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `transports.local_socket.enabled`           | `true`                               | Serve the local socket (a named pipe on Windows).                                                                                                                                                                                                                                                                      |
+| `transports.websocket_direct.enabled`       | `false`                              | Serve the local WebSocket.                                                                                                                                                                                                                                                                                             |
+| `transports.websocket_direct.host`          | `127.0.0.1`                          | Address to listen on.                                                                                                                                                                                                                                                                                                  |
+| `transports.websocket_direct.port`          | `18125`                              | Port to listen on.                                                                                                                                                                                                                                                                                                     |
+| `transports.websocket_direct.advertise_url` | none                                 | The `ws://` or `wss://` address other programs should use to reach this engine, when that differs from the listen address (see below).                                                                                                                                                                                 |
+| `transports.http_direct.enabled`            | `false`                              | Serve the local HTTP endpoint.                                                                                                                                                                                                                                                                                         |
+| `transports.http_direct.host`               | `127.0.0.1`                          | Address to listen on.                                                                                                                                                                                                                                                                                                  |
+| `transports.http_direct.port`               | `18126`                              | Port to listen on.                                                                                                                                                                                                                                                                                                     |
+| `transports.websocket_api.enabled`          | `true` with an API key, else `false` | Connect to Griptape Cloud so a remote editor can reach this engine. Needs `GT_CLOUD_API_KEY`.                                                                                                                                                                                                                          |
+| `transport_allowed_origins`                 | `[]`                                 | Web pages allowed to call `websocket_direct`, `http_direct` or the engine's [MCP server](mcp/external_clients.md) from a browser, in addition to the Griptape Nodes editors. All three use this one list. A top-level setting, not nested under `transports`. See [Calling from a web page](#calling-from-a-web-page). |
 
 `advertise_url` matters when the engine listens on one address but is reached at another, such as when it runs in a container, behind port mapping, or listens on `0.0.0.0`. For example, `"advertise_url": "ws://render-node-12.local:18125"`.
 
@@ -69,11 +110,11 @@ GTN_CONFIG_TRANSPORTS__WEBSOCKET_DIRECT__PORT=19125 gtn
 
     The default host, `127.0.0.1`, only accepts connections from the same machine. Setting `host` to `0.0.0.0` or a network address lets any machine that can reach that port send requests to your engine. Only do this on a network you trust.
 
-    Even on `127.0.0.1`, any program running on your machine can connect to the local transports. Turn on only the ones you use.
+    Even on `127.0.0.1`, any program running on your machine can get the engine access token and connect to the local transports. Turn on only the ones you use.
 
 ### When a setting is wrong
 
-The engine checks each transport's settings at startup. A transport with a bad value, such as a port out of range or an `allowed_origins` entry that isn't an origin, is **turned off** and the engine logs a warning naming the transport and the problem. The other transports still start. A misspelled setting name, or a transport name the engine doesn't know, is ignored with a warning.
+The engine checks each transport's settings at startup. A transport with a bad value, such as a port out of range, is **turned off** and the engine logs a warning naming the transport and the problem. A `transport_allowed_origins` entry that isn't an origin is dropped with an error in the log, and the transports stay on. The other transports still start. A misspelled setting name, or a transport name the engine doesn't know, is ignored with a warning.
 
 `websocket_api` stays off if you enable it without a Griptape Cloud API key, again with a warning.
 
@@ -205,11 +246,12 @@ Put the request's fields beside `request_type`. This is the simplest way to try 
 
 ### Kick off a workflow from a pipeline script
 
-A render-farm post-job script, a publish hook, or a webhook usually only needs to say "go". With `http_direct` turned on, that is one `curl` call:
+A render-farm post-job script, a publish hook, or a webhook usually only needs to say "go". With `http_direct` turned on, that is one `curl` call (see [Credentials](#credentials) for `<token>`):
 
 ```bash
 curl -X POST http://127.0.0.1:18126/events \
   -H "Content-Type: application/json" \
+  -H "Authorization: Bearer <token>" \
   -d '{
         "type": "EventRequest",
         "payload": {
@@ -234,7 +276,7 @@ This runs the flow that's currently open in the engine. To run a different loade
 
 ### Connect a DCC panel or custom frontend
 
-A panel inside Nuke, Maya, Houdini, or your own app can hold a `websocket_direct` connection open, send requests, and receive results and progress as they happen. A minimal Python client, using the `websockets` package:
+A panel inside Nuke, Maya, Houdini, or your own app can hold a `websocket_direct` connection open, send requests, and receive results and progress as they happen. A minimal Python client, using the `websockets` package, with the credential from [Credentials](#credentials) on the upgrade:
 
 ```python
 import asyncio
@@ -244,7 +286,10 @@ import websockets
 
 
 async def main():
-    async with websockets.connect("ws://127.0.0.1:18125") as ws:
+    async with websockets.connect(
+        "ws://127.0.0.1:18125",
+        additional_headers={"Authorization": "Bearer <token>"},
+    ) as ws:
         await ws.send(json.dumps({"type": "subscribe", "topic": "my-panel/response", "payload": {}}))
         await ws.send(
             json.dumps(
@@ -274,27 +319,25 @@ Turn on `websocket_direct` first. The [local editor](local_editor.md) and Gripta
 
 ### Calling from a web page
 
-A browser page, such as a small studio dashboard with a "Run" button, can POST to `http_direct`. Browsers only allow this from origins the engine trusts. The Griptape Nodes editors are always trusted; add your own page's origin to `allowed_origins`:
+A browser page, such as a small studio dashboard with a "Run" button, can POST to `http_direct`. Browsers only allow this from origins the engine trusts. The Griptape Nodes editors are always trusted; add your own page's origin to `transport_allowed_origins`:
 
 ```json
 {
     "transports": {
-        "http_direct": {
-            "enabled": true,
-            "allowed_origins": ["http://localhost:3000", "https://dashboard.example.com"]
-        }
-    }
+        "http_direct": {"enabled": true}
+    },
+    "transport_allowed_origins": ["http://localhost:3000", "https://dashboard.example.com"]
 }
 ```
 
-An origin is the scheme, host, and port only (`https://dashboard.example.com`, not `https://dashboard.example.com/admin/`). `*` is not allowed, since it would let any web page you visit send requests to your engine. An entry that isn't a plain origin, including `*` or one with a path, turns `http_direct` off with a warning.
+An origin is the scheme, host, and port only (`https://dashboard.example.com`, not `https://dashboard.example.com/admin/`). `*` is not allowed, since it would let any web page you visit send requests to your engine. An entry that isn't a plain origin, including `*` or one with a path, is left out with an error in the log, so it allows nothing. The rest of the list still applies.
 
-From the page:
+From the page, with a credential from [Credentials](#credentials):
 
 ```javascript
 await fetch("http://127.0.0.1:18126/events", {
   method: "POST",
-  headers: {"Content-Type": "application/json"},
+  headers: {"Content-Type": "application/json", "Authorization": "Bearer <token>"},
   body: JSON.stringify({
     type: "EventRequest",
     payload: {
@@ -308,7 +351,7 @@ await fetch("http://127.0.0.1:18126/events", {
 });
 ```
 
-The engine refuses a page from any other origin with `403`. The browser reports this to the page as a network error; the browser's developer tools show the `403` and the setting that would allow the page. Scripts and programs outside a browser, such as `curl`, aren't affected by `allowed_origins`.
+The engine refuses a page from any other origin with `403`. The browser reports this to the page as a network error; the browser's developer tools show the `403` and the setting that would allow the page. Scripts and programs outside a browser, such as `curl`, aren't affected by `transport_allowed_origins`, but still need the credential described in [Credentials](#credentials).
 
 ### Reach an engine on another machine
 
@@ -318,17 +361,18 @@ To drive an engine on a workstation or server from an editor somewhere else, use
 
 `http_direct` accepts `POST /` or `POST /events` with `Content-Type: application/json`. The body must be the full request message shown in [Sending requests](#sending-requests), not the shorter form `gtn request` takes. A body in another shape still gets `202`, but nothing runs and the engine logs an error.
 
-| Response | Meaning                                                                                                                                 |
-| -------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `202`    | Accepted. The body lists any requests your license refused, as `{"denials": [...]}`.                                                    |
-| `400`    | The body isn't valid JSON, isn't a JSON object, or is a `subscribe` message, which only the two-way transports accept.                  |
-| `403`    | Refused: the page's origin isn't in `allowed_origins`, your license refused the connection, or it refused every request in the message. |
-| `404`    | The path isn't `/` or `/events`.                                                                                                        |
-| `405`    | The method isn't `POST`.                                                                                                                |
-| `408`    | The body took more than 30 seconds to arrive.                                                                                           |
-| `413`    | The body is larger than 64 MiB.                                                                                                         |
-| `415`    | `Content-Type` isn't `application/json`.                                                                                                |
-| `503`    | The engine couldn't take the request right now. Try again.                                                                              |
+| Response | Meaning                                                                                                                                                                                                                                          |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `202`    | Accepted. The body lists any requests your license refused, as `{"denials": [...]}`.                                                                                                                                                             |
+| `400`    | The body isn't valid JSON, isn't a JSON object, or is a `subscribe` message, which only the two-way transports accept.                                                                                                                           |
+| `401`    | Missing or invalid credential. See [Credentials](#credentials). The response carries `WWW-Authenticate: Bearer`.                                                                                                                                 |
+| `403`    | Refused. The page's origin isn't in `transport_allowed_origins`; the connect grant has expired, is for another engine or organization, or can't be checked yet; your license refused the connection; or it refused every request in the message. |
+| `404`    | The path isn't `/` or `/events`.                                                                                                                                                                                                                 |
+| `405`    | The method isn't `POST`.                                                                                                                                                                                                                         |
+| `408`    | The body took more than 30 seconds to arrive.                                                                                                                                                                                                    |
+| `413`    | The body is larger than 64 MiB.                                                                                                                                                                                                                  |
+| `415`    | `Content-Type` isn't `application/json`.                                                                                                                                                                                                         |
+| `503`    | The engine couldn't take the request right now. Try again.                                                                                                                                                                                       |
 
 ## Related pages
 
