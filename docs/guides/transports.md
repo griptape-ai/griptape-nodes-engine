@@ -82,7 +82,7 @@ GTN_CONFIG_TRANSPORTS__HTTP_DIRECT__ENABLED=true gtn
 GTN_CONFIG_TRANSPORTS__WEBSOCKET_DIRECT__PORT=19125 gtn
 ```
 
-`transport_allowed_origins` is a list, so like other list settings it can only be set in a config file. Setting it from the environment turns off the transports it governs (`websocket_direct` and `http_direct`) with a warning.
+`transport_allowed_origins` is a list, so like other list settings it can only be set in a config file. A value set from the environment isn't a list, so it's ignored with an error in the log, and the transports allow only the editor's own origins.
 
 ### Settings
 
@@ -325,7 +325,7 @@ A browser page, such as a small studio dashboard with a "Run" button, can POST t
 }
 ```
 
-An origin is the scheme, host, and port only (`https://dashboard.example.com`, not `https://dashboard.example.com/admin/`). `*` is not allowed, since it would let any web page you visit send requests to your engine. An entry that isn't a plain origin, including `*` or one with a path, turns off the transports `transport_allowed_origins` governs with a warning.
+An origin is the scheme, host, and port only (`https://dashboard.example.com`, not `https://dashboard.example.com/admin/`). `*` is not allowed, since it would let any web page you visit send requests to your engine. An entry that isn't a plain origin, including `*` or one with a path, is left out with an error in the log, so it allows nothing. The rest of the list still applies.
 
 From the page, with a credential from [Credentials](#credentials):
 
