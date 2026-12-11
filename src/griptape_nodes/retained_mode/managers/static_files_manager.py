@@ -402,8 +402,9 @@ class StaticFilesManager(EngineScoped):
                 resolved.path, resolved.policy, file_metadata=resolved.file_metadata
             )
         except FileExistsError as e:
-            # The driver could not claim the destination; `e` carries the artist-readable cause.
-            msg = f"Attempted to upload '{file_name}'. {e}"
+            # The driver's claim write failed (collision under the fail policy, permissions, ...);
+            # `e` is the file writer's complete artist-readable sentence, so pass it through as-is.
+            msg = str(e)
             return CreateStaticFileUploadUrlResultFailure(error=msg, result_details=msg)
         except Exception as e:
             msg = f"Failed to create presigned URL for file {file_name}: {e}"

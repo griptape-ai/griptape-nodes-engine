@@ -1368,7 +1368,7 @@ class TestStaticFilesManagerCreateUploadUrl:
             )
 
         assert isinstance(result, CreateStaticFileUploadUrlResultFailure)
-        assert result.error == f"Attempted to upload 'clip.mp4'. {cause}"
+        assert result.error == cause
 
 
 class TestStaticFilesManagerBaseUrlTrailingSlash:
