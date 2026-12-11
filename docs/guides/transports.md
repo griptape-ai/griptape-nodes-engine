@@ -112,7 +112,7 @@ GTN_CONFIG_TRANSPORTS__WEBSOCKET_DIRECT__PORT=19125 gtn
 
 ### When a setting is wrong
 
-The engine checks each transport's settings at startup. A transport with a bad value, such as a port out of range, is **turned off** and the engine logs a warning naming the transport and the problem. A `transport_allowed_origins` entry that isn't an origin is dropped with a warning, and the transports stay on. The other transports still start. A misspelled setting name, or a transport name the engine doesn't know, is ignored with a warning.
+The engine checks each transport's settings at startup. A transport with a bad value, such as a port out of range, is **turned off** and the engine logs a warning naming the transport and the problem. A `transport_allowed_origins` entry that isn't an origin is dropped with an error in the log, and the transports stay on. The other transports still start. A misspelled setting name, or a transport name the engine doesn't know, is ignored with a warning.
 
 `websocket_api` stays off if you enable it without a Griptape Cloud API key, again with a warning.
 
