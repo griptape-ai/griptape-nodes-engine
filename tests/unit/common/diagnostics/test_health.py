@@ -7,10 +7,14 @@ counts as merely worth warning about, and that a broken check never takes the ru
 from __future__ import annotations
 
 import asyncio
+import contextlib
+from typing import TYPE_CHECKING, Any
 
 import pytest
+import truststore
 from websockets.exceptions import InvalidHandshake
 
+from griptape_nodes.common.diagnostics import health as health_module
 from griptape_nodes.common.diagnostics.health import (
     CLOUD_API_KEY_NAME,
     CloudConnectionCheck,
@@ -40,6 +44,9 @@ from griptape_nodes.common.diagnostics.report import (
     SecretDiagnostics,
 )
 from griptape_nodes.retained_mode.managers.library_manager import LibraryManager
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 def _report(**overrides: object) -> DiagnosticsReport:
@@ -686,3 +693,22 @@ class TestRedactHealthReport:
         assert redacted.results[0].remedy is None
         assert redacted.results[0].name == "Workspace"
         assert redacted.status is HealthStatus.PASS
+
+
+class TestCloudConnectionTls:
+    @pytest.mark.asyncio
+    async def test_secure_connection_verifies_against_the_os_store(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The check trusts what the engine's connection trusts, so a proxy's CA passes in both."""
+        monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+        monkeypatch.delenv("SSL_CERT_DIR", raising=False)
+        connect_kwargs: dict[str, Any] = {}
+
+        @contextlib.asynccontextmanager
+        async def fake_connect(_url: str, **kwargs: Any) -> AsyncIterator[None]:
+            connect_kwargs.update(kwargs)
+            yield
+
+        monkeypatch.setattr(health_module, "connect", fake_connect)
+        await CloudConnectionCheck()._connect_and_disconnect("wss://api.nodes.griptape.ai/ws", {})
+
+        assert isinstance(connect_kwargs.get("ssl"), truststore.SSLContext)
