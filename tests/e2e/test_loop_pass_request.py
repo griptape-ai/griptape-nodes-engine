@@ -2,8 +2,8 @@
 
 Each test runs a real loop whose body node, while it runs, sends the request for its own name, once
 from the thread it runs on and once from a thread it starts itself, the way a library's save code
-might. Covers loop groups in both execution modes, nested loop groups, and Start/End loops, plus a
-pass that fails.
+might. Covers loop groups in both execution modes, nested loop groups, and Start/End loops, a loop
+whose body is in a Subflow Node Group, plus a pass that fails.
 """
 
 from __future__ import annotations
@@ -52,12 +52,16 @@ GROUP_LIBRARY_DIR = FIXTURES_DIR / "iterative_group_library"
 GROUP_NODE_FILE = GROUP_LIBRARY_DIR / "iterative_group_nodes.py"
 START_END_LIBRARY_DIR = FIXTURES_DIR / "loop_library"
 START_END_NODE_FILE = START_END_LIBRARY_DIR / "loop_nodes.py"
+SUBFLOW_LIBRARY_DIR = FIXTURES_DIR / "subflow_library"
+SUBFLOW_NODE_FILE = SUBFLOW_LIBRARY_DIR / "subflow_echo_node.py"
+SUBFLOW_LIBRARY_NAME = "Loop Pass Subflow Library"
 # The packager asks for its StartFlow/EndFlow endpoints from a library with this name.
 LIBRARY_NAME = "Griptape Nodes Library"
 
 OUTER_GROUP_NAME = "ForEachGroup"
 INNER_GROUP_NAME = "InnerGroup"
 BODY_NODE_NAME = "Body"
+SUBFLOW_GROUP_NAME = "Subflow Group"
 START_NODE_NAME = "Loop Start"
 # Both fixture loops iterate a fixed three-item list.
 ITEMS_PER_LOOP = 3
@@ -149,6 +153,17 @@ def _register_library(
     assert isinstance(register_result, RegisterLibraryFromFileResultSuccess), register_result
 
 
+def _register_subflow_library(engine: Engine, materialize_library: Callable[..., Path], tmp_path: Path) -> None:
+    library_json = materialize_library(
+        tmp_path / "subflow_library",
+        template=SUBFLOW_LIBRARY_DIR / "griptape_nodes_library.json",
+        node_file=SUBFLOW_NODE_FILE,
+        name=SUBFLOW_LIBRARY_NAME,
+    )
+    register_result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
+    assert isinstance(register_result, RegisterLibraryFromFileResultSuccess), register_result
+
+
 def _create_flow(engine: Engine, workflow_name: str) -> str:
     engine.context_manager.push_workflow(workflow_name=workflow_name)
     flow_result = engine.handle_request(
@@ -165,6 +180,22 @@ def _create_node(engine: Engine, node_type: str, node_name: str, parent_group_na
             node_type=node_type,
             specific_library_name=LIBRARY_NAME,
             node_name=node_name,
+            parent_group_name=parent_group_name,
+            metadata={"position": {"x": 0, "y": 0}},
+        )
+    )
+    assert isinstance(result, CreateNodeResultSuccess), result
+    return result.node_name
+
+
+def _create_subflow_group(engine: Engine, member_names: list[str], parent_group_name: str | None = None) -> str:
+    """Put the members in a Subflow Node Group that runs locally."""
+    result = engine.handle_request(
+        CreateNodeRequest(
+            node_type="SubflowGroupNode",
+            specific_library_name=SUBFLOW_LIBRARY_NAME,
+            node_name=SUBFLOW_GROUP_NAME,
+            node_names_to_add=member_names,
             parent_group_name=parent_group_name,
             metadata={"position": {"x": 0, "y": 0}},
         )
@@ -285,8 +316,11 @@ async def _run_start_end_loop(  # noqa: PLR0913 (fixtures plus the knobs that sh
     *,
     body_node_type: str,
     run_in_order: bool,
+    body_in_subflow_group: bool = False,
 ) -> None:
     _register_library(engine, materialize_library, START_END_NODE_FILE, tmp_path)
+    if body_in_subflow_group:
+        _register_subflow_library(engine, materialize_library, tmp_path)
     pass_lookups.watch(body_node_type)
     flow_name = _create_flow(engine, "loop_pass_start_end_wf")
     with engine.context_manager.flow(flow_name):
@@ -303,6 +337,8 @@ async def _run_start_end_loop(  # noqa: PLR0913 (fixtures plus the knobs that sh
         _connect(engine, start_name, "exec_out", body_name, "exec_in")
         _connect(engine, body_name, "exec_out", end_node.name, "add_item")
         _connect(engine, body_name, "result", end_node.name, "new_item_to_add")
+        if body_in_subflow_group:
+            _create_subflow_group(engine, [body_name])
 
         await engine.ahandle_request(StartFlowRequest(flow_name=flow_name))
 
@@ -327,6 +363,72 @@ async def test_a_start_end_loop_pass_is_named_by_its_start_node(
     assert Counter(loop_pass.passes for loop_pass in found) == Counter(
         [(LoopPass(loop_node_name=START_NODE_NAME, index=index),) for index in range(ITEMS_PER_LOOP)]
     )
+    pass_lookups.assert_threads_agree()
+    pass_lookups.assert_none_still_registered(engine)
+
+
+@pytest.mark.parametrize("run_in_order", [True, False])
+@pytest.mark.asyncio
+async def test_a_start_end_loop_whose_body_is_a_subflow_group_names_the_placed_child(
+    tmp_path: Path,
+    engine: Engine,
+    materialize_library: Callable[..., Path],
+    pass_lookups: PassLookups,
+    *,
+    run_in_order: bool,
+) -> None:
+    """A loop whose whole body is one Subflow Node Group copies the group's children, which find the placed child."""
+    await _run_start_end_loop(
+        engine,
+        materialize_library,
+        tmp_path,
+        pass_lookups,
+        body_node_type="LoopBodyNode",
+        run_in_order=run_in_order,
+        body_in_subflow_group=True,
+    )
+
+    found = pass_lookups.found
+    assert {loop_pass.placed_node_name for loop_pass in found} == {BODY_NODE_NAME}
+    assert Counter(loop_pass.passes for loop_pass in found) == Counter(
+        [(LoopPass(loop_node_name=START_NODE_NAME, index=index),) for index in range(ITEMS_PER_LOOP)]
+    )
+    pass_lookups.assert_threads_agree()
+    pass_lookups.assert_none_still_registered(engine)
+
+
+@pytest.mark.parametrize("execution_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
+@pytest.mark.asyncio
+async def test_a_subflow_group_in_a_loop_group_names_the_placed_child(
+    tmp_path: Path,
+    engine: Engine,
+    materialize_library: Callable[..., Path],
+    pass_lookups: PassLookups,
+    execution_mode: str,
+) -> None:
+    """A node in a Subflow Node Group inside a loop group finds the placed child, and the group maps back too."""
+    _register_library(engine, materialize_library, GROUP_NODE_FILE, tmp_path)
+    _register_subflow_library(engine, materialize_library, tmp_path)
+    pass_lookups.watch("LoopBodyControlNode")
+    flow_name = _create_flow(engine, "loop_pass_subflow_in_group_wf")
+    with engine.context_manager.flow(flow_name):
+        loop_name = _create_group_loop(engine, OUTER_GROUP_NAME, execution_mode)
+        body_name = _create_node(engine, "LoopBodyControlNode", BODY_NODE_NAME)
+        subflow_name = _create_subflow_group(engine, [body_name], parent_group_name=loop_name)
+        _connect(engine, subflow_name, "on_start", body_name, "exec_in")
+        _connect(engine, body_name, "exec_out", subflow_name, "group_complete")
+        _connect(engine, loop_name, "on_each", subflow_name, "group_exec_in")
+        _connect(engine, subflow_name, "group_exec_out", loop_name, "loop_complete")
+
+        await engine.ahandle_request(StartFlowRequest(flow_name=flow_name, flow_node_name=loop_name))
+
+    found = pass_lookups.found
+    assert {loop_pass.placed_node_name for loop_pass in found} == {BODY_NODE_NAME}
+    assert Counter(loop_pass.passes for loop_pass in found) == Counter(
+        [(LoopPass(loop_node_name=OUTER_GROUP_NAME, index=index),) for index in range(ITEMS_PER_LOOP)]
+    )
+    for loop_pass in found:
+        assert set(loop_pass.body_node_names.values()) == {BODY_NODE_NAME, SUBFLOW_GROUP_NAME}
     pass_lookups.assert_threads_agree()
     pass_lookups.assert_none_still_registered(engine)
 
