@@ -6,8 +6,11 @@ Affects custom `websocket_direct` or `http_direct` clients — scripts, DCC pane
 farm hooks — that connect with no credential. The editor and Griptape Nodes Desktop aren't
 affected; they send one automatically.
 
-A connection with no credential now fails: `http_direct` refuses with `401 Unauthorized`, and
-`websocket_direct` closes the connection with code `4401`.
+A connection with no credential now fails. `http_direct` refuses it with `401 Unauthorized`.
+`websocket_direct` accepts the upgrade, then closes the connection with code `4401` unless its
+first frame, within 5 seconds, is an `authenticate` frame with a valid credential. A wrong
+credential in the `Authorization` header is refused before any WebSocket opens, with an HTTP `401`,
+or `403` for a connect grant that has expired or is for another engine or organization.
 
 Get a token from the editor's **Settings > MCP Servers > Connect Other Apps**, or, when Griptape
 Nodes Desktop runs the engine, from its own **Settings > Engine Access Token**. Then send it:
@@ -31,8 +34,8 @@ See [Credentials](docs/guides/transports.md#credentials) for the full reference.
 Affects anyone who set `transports.http_direct.allowed_origins` in a `griptape_nodes_config.json`
 file.
 
-That key is gone. The replacement, `transport_allowed_origins`, is shared by `websocket_direct`
-and `http_direct`, and sits at the top level of the config file instead of nested under
+That key is gone. The replacement, `transport_allowed_origins`, is shared by `websocket_direct`,
+`http_direct` and the engine's MCP server, and sits at the top level of the config file instead of nested under
 `transports.http_direct`:
 
 Before:

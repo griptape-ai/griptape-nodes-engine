@@ -84,14 +84,13 @@ The server is controlled by environment variables:
 | Variable                          | Default      | Description                                                                                          |
 | --------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------- |
 | `GTN_MCP_SERVER_HOST`             | `localhost`  | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN.                             |
-| `GTN_MCP_SERVER_PORT`             | `8125`       | TCP port. Set to `0` to let the OS assign a free port.                                               |
-| `GTN_MCP_SERVER_LOG_LEVEL`        | `ERROR`      | uvicorn log level for the MCP server.                                                                |
+| `GTN_MCP_SERVER_PORT`             | `8125`       | TCP port. Each engine on the computer needs its own.                                                 |
 | `GTN_ENGINE_ACCESS_TOKEN`         | created once | The token clients send to this server, `websocket_direct`, and `http_direct`. See [Token](#token).   |
 | `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`       | Set to `false` to accept requests without the token, on this server and the other direct transports. |
 
 The engine reads every variable except `GTN_ENGINE_ACCESS_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from. An entry in a `.env` file or on the Secrets page has no effect.
 
-If the configured port is already in use, the engine falls back to an OS-assigned port. Check the startup log to see the actual URL.
+The engine listens on exactly this address. If the port is already in use, usually by another engine, the engine stops at startup with an "Address In Use" message. To run more than one engine on a computer, give each its own port, such as `GTN_MCP_SERVER_PORT=8135`, and point that engine's MCP clients at it.
 
 !!! warning "Local-only by default"
 
