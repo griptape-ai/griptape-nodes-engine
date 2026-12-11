@@ -62,7 +62,13 @@ After:
 }
 ```
 
-Move the origin list to the new key; the origins themselves don't change.
+Move the origin list to the new key. For `http_direct` this only renames the setting: it already
+refused a browser page from an origin that wasn't listed. For `websocket_direct` it's new:
+before, the upgrade checked no `Origin` at all; now a browser page's upgrade is refused with
+`403`, before any credential is checked, unless its origin is a Griptape Nodes editor or listed
+in `transport_allowed_origins`. The browser sees this only as a failed connection, with no
+`4401`. A client that sends no `Origin` header, such as a script or DCC panel, is unaffected —
+only a browser page sends one.
 
 ## Thumbnail generator imports
 

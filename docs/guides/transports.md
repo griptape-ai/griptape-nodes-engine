@@ -52,16 +52,18 @@ Get a token from the editor's **Settings > MCP Servers > Connect Other Apps** (s
     browser POSTing to `http_direct` isn't a WebSocket upgrade, so it sends the `Authorization`
     header like any other client.
 
-| Where the credential is sent               | Refusal                                                                                                                                                                                                    |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `http_direct`, `Authorization` header      | `401`, with `WWW-Authenticate: Bearer`, for a missing or invalid credential. `403` for a connect grant that has expired or is for another engine or organization, or one the engine can't check yet.       |
-| `websocket_direct`, `Authorization` header | The upgrade is refused with an HTTP response, before any WebSocket opens: `401` or `403`, as for `http_direct`.                                                                                            |
-| `websocket_direct`, `authenticate` frame   | The connection closes with `4401`: a missing, invalid or refused credential, a frame other than `authenticate` sent first, or no frame within 5s.                                                          |
-| `websocket_direct`, `authenticate` frame   | The connection closes with `1013` when the engine can't check the credential yet: a connect grant before the engine has registered with Griptape Cloud, or a token it couldn't read. Retry the connection. |
+| Where the credential is sent               | Refusal                                                                                                                                                                                                                                                                             |
+| ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `websocket_direct`, upgrade `Origin`       | The upgrade is refused with `403` before any credential is checked, when the upgrade names an `Origin` (a browser page) that isn't a Griptape Nodes editor or listed in `transport_allowed_origins`. A client that sends no `Origin`, such as a script or DCC panel, is unaffected. |
+| `http_direct`, `Authorization` header      | `401`, with `WWW-Authenticate: Bearer`, for a missing or invalid credential. `403` for a connect grant that has expired or is for another engine or organization, or one the engine can't check yet.                                                                                |
+| `websocket_direct`, `Authorization` header | The upgrade is refused with an HTTP response, before any WebSocket opens: `401` or `403`, as for `http_direct`.                                                                                                                                                                     |
+| `websocket_direct`, `authenticate` frame   | The connection closes with `4401`: a missing, invalid or refused credential, a frame other than `authenticate` sent first, or no frame within 5s.                                                                                                                                   |
+| `websocket_direct`, `authenticate` frame   | The connection closes with `1013` when the engine can't check the credential yet: a connect grant before the engine has registered with Griptape Cloud, or a token it couldn't read. Retry the connection.                                                                          |
 
 For a client that can't send a credential at all, `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` admits
-connections with none. This is unsafe: anything that can reach the transport can then drive the
-engine. The origin check below still applies.
+a connection with none from this computer; one from another computer still needs a credential.
+This is unsafe: any program on this computer can then drive the engine. The origin check below
+still applies.
 
 ## Turning transports on and off
 
