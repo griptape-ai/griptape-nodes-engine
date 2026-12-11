@@ -100,7 +100,7 @@ GTN_CONFIG_TRANSPORTS__WEBSOCKET_DIRECT__PORT=19125 gtn
 | `transports.http_direct.host`               | `127.0.0.1`                          | Address to listen on.                                                                                                                                                                                                                                                                                                  |
 | `transports.http_direct.port`               | `18126`                              | Port to listen on.                                                                                                                                                                                                                                                                                                     |
 | `transports.websocket_api.enabled`          | `true` with an API key, else `false` | Connect to Griptape Cloud so a remote editor can reach this engine. Needs `GT_CLOUD_API_KEY`.                                                                                                                                                                                                                          |
-| `transport_allowed_origins`                 | `[]`                                 | Web pages allowed to call `websocket_direct`, `http_direct` or the engine's [MCP server](mcp/external_clients.md) from a browser, in addition to the Griptape Nodes editors. All three use this one list, and the static server that serves workspace files honors it too. A top-level setting, not nested under `transports`. See [Calling from a web page](#calling-from-a-web-page). |
+| `transport_allowed_origins`                 | `[]`                                 | Web pages allowed to call `websocket_direct`, `http_direct` or the engine's [MCP server](mcp/external_clients.md) from a browser, in addition to the Griptape Nodes editors. All three use this one list. A top-level setting, not nested under `transports`. See [Calling from a web page](#calling-from-a-web-page). |
 
 `advertise_url` matters when the engine listens on one address but is reached at another, such as when it runs in a container, behind port mapping, or listens on `0.0.0.0`. For example, `"advertise_url": "ws://render-node-12.local:18125"`.
 
@@ -112,7 +112,7 @@ GTN_CONFIG_TRANSPORTS__WEBSOCKET_DIRECT__PORT=19125 gtn
 
 ### When a setting is wrong
 
-The engine checks each transport's settings at startup. A transport with a bad value, such as a port out of range, is **turned off** and the engine logs a warning naming the transport and the problem. A `transport_allowed_origins` entry that isn't an origin is dropped with an error in the log, and the transports stay on. The other transports still start. A misspelled setting name, or a transport name the engine doesn't know, is ignored with a warning.
+The engine checks each transport's settings at startup. A transport with a bad value, such as a port out of range, is **turned off** and the engine logs a warning naming the transport and the problem. A `transport_allowed_origins` entry that isn't an origin is dropped with a warning, and the transports stay on. The other transports still start. A misspelled setting name, or a transport name the engine doesn't know, is ignored with a warning.
 
 `websocket_api` stays off if you enable it without a Griptape Cloud API key, again with a warning.
 
