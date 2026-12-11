@@ -40,6 +40,7 @@ from griptape_nodes.drivers.cloud_models import (
     IMAGE_MODEL_CHOICES,
     MODEL_CHOICES,
     PROVIDER_CATALOG,
+    RECOMMENDED_CHAT_MODELS,
     ProviderCatalogEntry,
     provider_catalog_entries,
 )
@@ -532,6 +533,44 @@ class TestOnHandleListAgentModelsRequest:
 
         assert isinstance(result, ListAgentModelsResultSuccess)
         assert "claude-sonnet-5" not in result.prompt_models
+
+    def test_reports_the_default_chat_model_and_recommendations(self, agent_manager: AgentManager) -> None:
+        result = agent_manager.on_handle_list_agent_models_request(ListAgentModelsRequest())
+
+        assert isinstance(result, ListAgentModelsResultSuccess)
+        assert result.default_prompt_model == DEFAULT_CHAT_MODEL
+        assert result.recommended_prompt_models == RECOMMENDED_CHAT_MODELS
+        assert DEFAULT_CHAT_MODEL in result.recommended_prompt_models
+
+    def test_denied_default_falls_back_to_the_first_offered_model_and_drops_its_recommendation(
+        self, agent_manager: AgentManager, engine: Engine
+    ) -> None:
+        def deny_haiku(checkpoint: AuthorizationCheckpoint) -> CheckpointDenial | None:
+            if checkpoint.attributes.get("id") == "gtc_claude_haiku_5_5":
+                return CheckpointDenial(failures=(CheckpointFailure(detail="Haiku is not in your plan."),))
+            return None
+
+        engine.event_manager.add_authorization_hook(deny_haiku)
+
+        result = agent_manager.on_handle_list_agent_models_request(ListAgentModelsRequest())
+
+        assert isinstance(result, ListAgentModelsResultSuccess)
+        assert result.default_prompt_model == result.prompt_models[0]
+        assert "claude-haiku-5-5" not in result.recommended_prompt_models
+
+    def test_every_model_denied_reports_no_default_or_recommendation(
+        self, agent_manager: AgentManager, engine: Engine
+    ) -> None:
+        def deny_everything(_checkpoint: AuthorizationCheckpoint) -> CheckpointDenial:
+            return CheckpointDenial(failures=(CheckpointFailure(detail="Closed policy."),))
+
+        engine.event_manager.add_authorization_hook(deny_everything)
+
+        result = agent_manager.on_handle_list_agent_models_request(ListAgentModelsRequest())
+
+        assert isinstance(result, ListAgentModelsResultSuccess)
+        assert result.default_prompt_model == ""
+        assert result.recommended_prompt_models == {}
 
 
 class TestOnHandleCancelAgentRequest:

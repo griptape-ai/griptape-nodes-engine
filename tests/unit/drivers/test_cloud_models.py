@@ -14,6 +14,7 @@ from griptape_nodes.drivers.cloud_models import (
     MODEL_CHOICES_ARGS,
     MODEL_SETTINGS,
     O_SERIES_MODELS,
+    RECOMMENDED_CHAT_MODELS,
     VISION_MODEL_CHOICES,
     ProviderID,
     _PresetKeyKind,
@@ -55,6 +56,14 @@ class TestModelChoices:
 
     def test_default_model_is_a_live_choice(self) -> None:
         assert DEFAULT_CHAT_MODEL in MODEL_CHOICES
+
+    def test_default_model_is_recommended(self) -> None:
+        assert DEFAULT_CHAT_MODEL in RECOMMENDED_CHAT_MODELS
+
+    def test_recommended_models_are_live_choices_with_a_note(self) -> None:
+        for name, note in RECOMMENDED_CHAT_MODELS.items():
+            assert name in MODEL_CHOICES
+            assert note
 
     def test_claude_haiku_5_5_accepts_images(self) -> None:
         assert "claude-haiku-5-5" in VISION_MODEL_CHOICES

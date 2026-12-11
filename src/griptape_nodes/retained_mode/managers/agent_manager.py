@@ -81,6 +81,7 @@ from griptape_nodes.drivers.cloud_models import (
     IMAGE_MODEL_CHOICES,
     MODEL_CHOICES,
     PROVIDER_CATALOG,
+    RECOMMENDED_CHAT_MODELS,
     ProviderID,
     provider_accepts_customer_key,
     provider_catalog_entries,
@@ -1650,6 +1651,14 @@ class AgentManager(EngineScoped):
     def on_handle_list_agent_models_request(self, _: ListAgentModelsRequest) -> ResultPayload:
         prompt_split = self._offer_split(MODEL_CHOICES)
         image_split = self._offer_split(IMAGE_MODEL_CHOICES)
+        default_prompt_model = ""
+        if DEFAULT_CHAT_MODEL in prompt_split.allowed:
+            default_prompt_model = DEFAULT_CHAT_MODEL
+        elif prompt_split.allowed:
+            default_prompt_model = prompt_split.allowed[0]
+        recommended_prompt_models = {
+            name: note for name, note in RECOMMENDED_CHAT_MODELS.items() if name in prompt_split.allowed
+        }
         return ListAgentModelsResultSuccess(
             prompt_models=prompt_split.allowed,
             image_models=image_split.allowed,
@@ -1657,6 +1666,8 @@ class AgentManager(EngineScoped):
             denied_image_models=image_split.denied,
             deprecated_models={**DEPRECATED_MODELS, **IMAGE_DEPRECATED_MODELS},
             providers=provider_catalog_entries(),
+            default_prompt_model=default_prompt_model,
+            recommended_prompt_models=recommended_prompt_models,
             result_details="Agent model lists retrieved successfully.",
         )
 
