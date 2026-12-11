@@ -18,6 +18,7 @@ from griptape_nodes.common import failure_trees
 from griptape_nodes.common.isolated_execution_scope import isolated_execution_scope
 from griptape_nodes.common.loop_body_scope import (
     LoopBodyScope,
+    LoopPassRegistry,
     current_loop_body_scope,
     entered_loop_body_scope,
     loop_body_scope_for,
@@ -145,6 +146,7 @@ if TYPE_CHECKING:
 
     from griptape_nodes.common.directed_graph import DirectedGraph
     from griptape_nodes.exe_types.connections import Connections
+    from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.managers.event_manager import EventManager
     from griptape_nodes.retained_mode.managers.library_manager import LibraryManager
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -262,6 +264,11 @@ class LoopBodyNodes(NamedTuple):
 
 class NodeExecutor(EngineScoped):
     """Executes nodes dynamically. One instance per engine, owned by FlowManager."""
+
+    def __init__(self, engine: Engine | None = None) -> None:
+        super().__init__(engine)
+        # The loop pass each running body copy belongs to, answered by GetLoopPassForNodeRequest.
+        self.loop_pass_registry = LoopPassRegistry()
 
     def get_workflow_handler(self, library_name: str) -> LibraryManager.RegisteredEventHandler:
         """Get the PublishWorkflowRequest handler for a library, or None if not available."""
@@ -1377,8 +1384,6 @@ class NodeExecutor(EngineScoped):
             reverse_node_mapping = {
                 packaged_name: original_name for original_name, packaged_name in node_name_mappings.items()
             }
-            loop_body_scope = self._loop_body_scope(package_result, node_name_mappings)
-
             if packaged_start_node_name is None:
                 msg = f"Could not find deserialized Start node (original: '{start_node_name}') for sequential loop"
                 raise TypeError(msg)
@@ -1420,9 +1425,15 @@ class NodeExecutor(EngineScoped):
                     flow_name,
                     packaged_start_node_name,
                 )
+                # One copy of the body runs every pass, so each pass gets its own scope.
+                loop_body_scope = self._loop_body_scope(
+                    package_result, node_name_mappings, loop=end_loop_node, pass_index=iteration_index
+                )
                 with (
                     EventTranslationContext(event_manager, reverse_node_mapping),
-                    entered_loop_body_scope(loop_body_scope),
+                    entered_loop_body_scope(
+                        loop_body_scope, registry=self.loop_pass_registry, workflow_id=workflow.workflow_id
+                    ),
                     EventSuppressionContext(event_manager, LOOP_EVENTS_TO_SUPPRESS),
                 ):
                     start_subflow_request = StartLocalSubflowRequest(
@@ -1908,7 +1919,7 @@ class NodeExecutor(EngineScoped):
                 resolved_upstream_values=resolved_upstream_values,
                 iteration_startflow_params=iteration_startflow_params,
                 reverse_node_mapping=reverse_node_mapping,
-                loop_body_scope=self._loop_body_scope(package_result, node_name_mappings),
+                package_result=package_result,
                 event_manager=event_manager,
                 max_iterations=max_iterations,
                 total_iterations=total_iterations,
@@ -2010,7 +2021,7 @@ class NodeExecutor(EngineScoped):
         resolved_upstream_values: dict[str, Any],
         iteration_startflow_params: list[str],
         reverse_node_mapping: dict[str, str],
-        loop_body_scope: LoopBodyScope,
+        package_result: PackageNodesAsSerializedFlowResultSuccess,
         event_manager: Any,
         max_iterations: int,
         total_iterations: int,
@@ -2044,9 +2055,12 @@ class NodeExecutor(EngineScoped):
             )
 
             # Execute the subflow
+            loop_body_scope = self._loop_body_scope(package_result, node_name_mappings, loop=node, pass_index=iteration)
             with (
                 EventTranslationContext(event_manager, reverse_node_mapping),
-                entered_loop_body_scope(loop_body_scope),
+                entered_loop_body_scope(
+                    loop_body_scope, registry=self.loop_pass_registry, workflow_id=workflow.workflow_id
+                ),
                 EventSuppressionContext(event_manager, LOOP_EVENTS_TO_SUPPRESS),
             ):
                 start_subflow_request = StartLocalSubflowRequest(
@@ -3155,13 +3169,40 @@ class NodeExecutor(EngineScoped):
         raise ValueError(msg)
 
     def _loop_body_scope(
-        self, package_result: PackageNodesAsSerializedFlowResultSuccess, node_name_mappings: dict[str, str]
+        self,
+        package_result: PackageNodesAsSerializedFlowResultSuccess,
+        node_name_mappings: dict[str, str],
+        *,
+        loop: BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup,
+        pass_index: int,
     ) -> LoopBodyScope:
-        """The scope naming one deserialized copy of a loop body by the canvas nodes it stands for.
+        """The scope for one pass of a deserialized copy of a loop body.
 
-        Entered around each iteration, so the node events it sends name canvas nodes rather than
-        the copies, and leave out the Start and End nodes the engine adds to the body.
+        Entered around the pass, so the node events it sends name canvas nodes rather than the
+        copies and leave out the Start and End nodes the engine adds to the body, and so a lookup
+        by a copy's name finds the pass.
+
+        Args:
+            package_result: The packaged loop body.
+            node_name_mappings: Maps each packaged name to its copy in this deserialized body.
+            loop: The node that runs the loop: a loop group, or the End node of a Start/End loop,
+                whose Start node is the loop the pass is recorded under.
+            pass_index: The pass's position, starting at 0.
+
+        Raises:
+            ValueError: If a Start/End loop's End node has no Start node.
         """
+        if isinstance(loop, BaseIterativeEndNode):
+            start_node = loop.start_node
+            if start_node is None:
+                msg = (
+                    f"Attempted to run pass {pass_index + 1} of the loop ending at '{loop.name}'. "
+                    "Failed because the loop has no Start node."
+                )
+                raise ValueError(msg)
+            loop_node_name = start_node.name
+        else:
+            loop_node_name = loop.name
         engine_made_node_names = {
             self.get_node_parameter_mappings(package_result, "start").node_name,
             self.get_node_parameter_mappings(package_result, "end").node_name,
@@ -3169,6 +3210,8 @@ class NodeExecutor(EngineScoped):
         return loop_body_scope_for(
             node_name_mappings,
             engine_made_node_names=engine_made_node_names,
+            loop_node_name=loop_node_name,
+            pass_index=pass_index,
             enclosing_scope=current_loop_body_scope.get(),
         )
 
@@ -3439,7 +3482,9 @@ class NodeExecutor(EngineScoped):
                 ) -> failure_trees.IterationOutcome:
                     """Run a single iteration flow and report whether it finished, and why not."""
                     async with concurrency_gate:
-                        with entered_loop_body_scope(loop_body_scope):
+                        with entered_loop_body_scope(
+                            loop_body_scope, registry=self.loop_pass_registry, workflow_id=workflow.workflow_id
+                        ):
                             start_subflow_request = StartLocalSubflowRequest(
                                 flow_name=flow_name,
                                 start_node=start_node_name,
@@ -3518,7 +3563,9 @@ class NodeExecutor(EngineScoped):
                             flow_name,
                             iteration_index,
                             node_name_mappings.get(packaged_start_node_name),
-                            self._loop_body_scope(package_result, node_name_mappings),
+                            self._loop_body_scope(
+                                package_result, node_name_mappings, loop=end_loop_node, pass_index=iteration_index
+                            ),
                         )
                     )
                     for iteration_index, flow_name, node_name_mappings in deserialized_flows

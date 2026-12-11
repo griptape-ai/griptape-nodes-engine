@@ -68,6 +68,9 @@ from griptape_nodes.retained_mode.events.execution_events import (
     GetIsFlowRunningRequest,
     GetIsFlowRunningResultFailure,
     GetIsFlowRunningResultSuccess,
+    GetLoopPassForNodeRequest,
+    GetLoopPassForNodeResultFailure,
+    GetLoopPassForNodeResultSuccess,
     InvolvedNodesEvent,
     ListRunsRequest,
     ListRunsResultSuccess,
@@ -1801,6 +1804,22 @@ class FlowManager(EngineScoped):
         except ValueError as err:
             details = f"Cannot start subflow '{flow_name}'. Start node '{start_node_name}' not found: {err}"
             return StartLocalSubflowResultFailure(result_details=details)
+
+    @handles(GetLoopPassForNodeRequest)
+    def on_get_loop_pass_for_node_request(
+        self, request: GetLoopPassForNodeRequest, workflow: WorkflowRuntime
+    ) -> ResultPayload:
+        node_name = request.node_name
+        if workflow.objects.get_as_type(node_name, BaseNode) is None:
+            details = f"Attempted to find the loop pass node '{node_name}' is running in. Failed because no node with that name exists."
+            return GetLoopPassForNodeResultFailure(result_details=details)
+
+        loop_pass = self._node_executor.loop_pass_registry.loop_pass_for(workflow.workflow_id, node_name)
+        if loop_pass is None:
+            details = f"Node '{node_name}' isn't running in a loop pass."
+        else:
+            details = f"Node '{node_name}' is running in pass {loop_pass.passes[-1].index + 1} of '{loop_pass.passes[-1].loop_node_name}'."
+        return GetLoopPassForNodeResultSuccess(loop_pass=loop_pass, result_details=details)
 
     @handles(StartLocalSubflowRequest)
     async def on_start_local_subflow_request(  # noqa: C901, PLR0911

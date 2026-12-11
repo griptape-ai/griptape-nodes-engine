@@ -2,6 +2,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Required, TypedDict
 
+from griptape_nodes.common.loop_body_scope import LoopPassForNode
 from griptape_nodes.retained_mode.events.base_events import (
     ExecutionEvent,
     ExecutionPayload,
@@ -152,6 +153,46 @@ class StartLocalSubflowResultFailure(ResultPayloadFailure, CarriesFailureTree):
 
     ``failure_tree`` says what failed inside the subflow, when a node in it did.
     """
+
+
+@dataclass
+@PayloadRegistry.register
+class GetLoopPassForNodeRequest(RequestPayload):
+    """Find which loop pass a node is running in.
+
+    Use when: Recording which pass of a loop made something, such as a provenance capture hook
+    naming the pass a save came from. A loop runs its body as copies of the nodes the artist
+    placed; this names the placed node and the pass of each loop around it. Sent through the node's
+    workflow (`node.workflow.handle_request`), it answers from any thread, including threads a node
+    library starts itself.
+
+    Args:
+        node_name: Name of the running node, such as a loop body's copy.
+
+    Results: GetLoopPassForNodeResultSuccess | GetLoopPassForNodeResultFailure (no node by that name)
+    """
+
+    node_name: str
+
+
+@dataclass
+@PayloadRegistry.register
+class GetLoopPassForNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """The loop pass the node is running in.
+
+    Args:
+        loop_pass: The pass, or None when the node isn't running in a loop pass. A node in the
+            workflow behind a Workflow node sees no loop outside that Workflow node: it gets None,
+            or only the passes of loops inside that workflow.
+    """
+
+    loop_pass: LoopPassForNode | None
+
+
+@dataclass
+@PayloadRegistry.register
+class GetLoopPassForNodeResultFailure(ResultPayloadFailure):
+    """The loop pass could not be looked up. Check result_details for the reason."""
 
 
 @dataclass

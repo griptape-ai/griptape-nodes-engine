@@ -15,7 +15,12 @@ from griptape_nodes.common.isolated_execution_scope import (
     current_isolated_execution_scope,
     isolated_execution_scope,
 )
-from griptape_nodes.common.loop_body_scope import LoopBodyScope, current_loop_body_scope, entered_loop_body_scope
+from griptape_nodes.common.loop_body_scope import (
+    LoopBodyScope,
+    LoopPassRegistry,
+    current_loop_body_scope,
+    entered_loop_body_scope,
+)
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import EndNode, StartNode
 from griptape_nodes.exe_types.workflow_node import (
@@ -593,7 +598,7 @@ class TestAprocess:
 
     @pytest.fixture
     def enclosing_scope(self) -> LoopBodyScope:
-        return LoopBodyScope(canvas_node_names={"Shout It_1": "Shout It"}, engine_node_names=frozenset())
+        return LoopBodyScope(canvas_node_names={"Shout It_1": "Shout It"}, engine_node_names=frozenset(), passes=())
 
     @pytest.fixture
     def scope_seen_by_subflow(self) -> list[LoopBodyScope | None]:
@@ -623,7 +628,7 @@ class TestAprocess:
         enclosing_scope: LoopBodyScope,
         scope_seen_by_subflow: list[LoopBodyScope | None],
     ) -> None:
-        with entered_loop_body_scope(enclosing_scope):
+        with entered_loop_body_scope(enclosing_scope, registry=LoopPassRegistry(), workflow_id="wf"):
             await workflow_node.aprocess()
 
         run_subflow.assert_awaited_once()
@@ -633,7 +638,7 @@ class TestAprocess:
     async def test_enclosing_loop_scope_is_restored_afterwards(
         self, workflow_node: WorkflowNode, run_subflow: AsyncMock, enclosing_scope: LoopBodyScope
     ) -> None:
-        with entered_loop_body_scope(enclosing_scope):
+        with entered_loop_body_scope(enclosing_scope, registry=LoopPassRegistry(), workflow_id="wf"):
             await workflow_node.aprocess()
 
             assert current_loop_body_scope.get() is enclosing_scope
