@@ -118,34 +118,11 @@ class TestLocalStorageDriverCreateSignedUploadUrl:
         mock_os_manager.engine.handle_request.return_value = mock_write_failure_result
 
         # Call create_signed_upload_url with FAIL policy on existing file
-        with pytest.raises(FileExistsError, match="WriteFileRequest failed"):
+        with pytest.raises(FileExistsError, match="File already exists"):
             local_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.FAIL)
 
         # Verify OSManager was called but HTTP request was not made
         mock_os_manager.engine.handle_request.assert_called_once()
-
-    def test_create_signed_upload_url_default_overwrite_policy(
-        self,
-        local_storage_driver: LocalStorageDriver,
-        mock_os_manager: Mock,
-        mock_write_success_result: Any,
-    ) -> None:
-        """Test that create_signed_upload_url defaults to OVERWRITE policy."""
-        with patch("griptape_nodes.drivers.storage.local_storage_driver.httpx2.post") as mock_post:
-            # Setup mocks
-            mock_os_manager.engine.handle_request.return_value = mock_write_success_result
-            mock_post_response = Mock()
-            mock_post_response.raise_for_status.return_value = None
-            mock_post_response.json.return_value = {"url": "http://test.com/upload"}
-            mock_post.return_value = mock_post_response
-
-            # Call create_signed_upload_url WITHOUT policy parameter
-            local_storage_driver.create_signed_upload_url(TEST_FILE_PATH)
-
-            # Verify OSManager was called with default OVERWRITE policy
-            mock_os_manager.engine.handle_request.assert_called_once()
-            call_args = mock_os_manager.engine.handle_request.call_args[0][0]
-            assert call_args.existing_file_policy == ExistingFilePolicy.OVERWRITE
 
 
 class TestLocalStorageDriverCreateSignedDownloadUrl:

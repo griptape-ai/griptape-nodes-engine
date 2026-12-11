@@ -68,7 +68,7 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
     def create_signed_upload_url(
         self,
         path: Path,
-        existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
+        existing_file_policy: ExistingFilePolicy,
         *,
         file_metadata: SidecarContent | None = None,  # noqa: ARG002
     ) -> CreateSignedUploadUrlResponse:

@@ -52,7 +52,7 @@ class BaseStorageDriver(ABC):
     def create_signed_upload_url(
         self,
         path: Path,
-        existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
+        existing_file_policy: ExistingFilePolicy,
         *,
         file_metadata: SidecarContent | None = None,
     ) -> CreateSignedUploadUrlResponse:
@@ -60,7 +60,8 @@ class BaseStorageDriver(ABC):
 
         Args:
             path: Workspace-relative path of the file (e.g., ``outputs/image.png``).
-            existing_file_policy: How to handle existing files. Defaults to OVERWRITE for backward compatibility.
+            existing_file_policy: How to handle existing files. Required so a caller that resolves
+                a collision policy cannot silently drop it and fall back to overwriting.
             file_metadata: Optional caller-provided context for sidecar metadata generation.
 
         Returns:
