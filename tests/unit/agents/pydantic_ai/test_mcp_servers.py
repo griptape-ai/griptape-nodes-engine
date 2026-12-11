@@ -225,6 +225,15 @@ def test_streamable_http_local_without_a_workflow_sends_only_the_token() -> None
     assert transport.headers == {"Authorization": f"Bearer {_TOKEN}"}
 
 
+def test_streamable_http_local_with_no_token_sends_no_authorization() -> None:
+    """Under the opt-out the engine has no token, and the agent sends none."""
+    transport = _mcp_toolset(
+        streamable_http_local("http://localhost:9/mcp/", token=None, workflow_id=None)
+    ).client.transport
+    assert isinstance(transport, StreamableHttpTransport)
+    assert transport.headers == {}
+
+
 def test_streamable_http_library_names_the_workflow_in_a_header() -> None:
     """A library's tools act on the run's workflow, like the engine's own."""
     composed = streamable_http_library(

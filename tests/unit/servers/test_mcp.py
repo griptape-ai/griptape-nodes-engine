@@ -6,7 +6,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -24,6 +24,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointFailure,
     CheckpointSubjectType,
 )
+from griptape_nodes.retained_mode.managers.event_manager import RequestGateDecision
 from griptape_nodes.retained_mode.managers.mcp_tool_policy import ENGINE_MCP_SERVER
 from griptape_nodes.servers import mcp as mcp_module
 from griptape_nodes.servers.mcp import (
@@ -33,6 +34,7 @@ from griptape_nodes.servers.mcp import (
     EVENT_REQUEST_BATCH_TOOL_NAME,
     MCP_DOC_PAGE_LIMIT_CHARS,
     SUPPORTED_REQUEST_EVENTS,
+    MCPEndpoint,
     ServedTool,
     ToolCall,
     ToolCallSender,
@@ -54,6 +56,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from mcp.server.context import ServerRequestContext
+    from starlette.types import Message
 
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -1498,3 +1501,169 @@ class TestInvokeMCPToolPolicy:
             "Failed because Arbitrary tools are off for this show.",
         }
         assert permitted["ok"] is True
+
+
+class TestRequestGates:
+    """Every tool call's request passes the engine's request gates, as a worker's request does."""
+
+    @pytest.fixture(autouse=True)
+    def dispatch_on_this_loop(self) -> Iterator[None]:
+        async def dispatch_inline(
+            call: ToolCall,
+            sender: ToolCallSender,
+            timeout_ms: int | None = None,  # noqa: ARG001
+        ) -> dict[str, Any]:
+            return await mcp_module._handle_request_on_engine_loop(call, sender)
+
+        with patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline):
+            yield
+
+    @pytest.fixture
+    def gated(self, engine: Engine) -> Iterator[list[dict]]:
+        """Record every envelope the gate sees, refusing the request types in `refused`."""
+        seen: list[dict] = []
+
+        def gate(envelope: dict) -> RequestGateDecision:
+            seen.append(envelope)
+            request_type = envelope["payload"]["request_type"]
+            if request_type in self.refused:
+                return RequestGateDecision(forward=None, denials=[f"{request_type} is off for this show."])
+            return RequestGateDecision(forward=self.rewrite(envelope), denials=[])
+
+        self.refused: set[str] = set()
+        self.rewrite: Callable[[dict], dict] = lambda envelope: envelope
+        engine.event_manager.add_request_gate(gate)
+        yield seen
+        engine.event_manager.remove_request_gate(gate)
+
+    @pytest.mark.asyncio
+    async def test_a_tool_calls_request_reaches_the_gate_as_its_wire_envelope(self, gated: list[dict]) -> None:
+        result = await call_tool(
+            _NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={})
+        )
+
+        assert result.is_error is False
+        [envelope] = gated
+        assert envelope["type"] == "EventRequest"
+        assert envelope["payload"]["request_type"] == "ListRegisteredLibrariesRequest"
+
+    @pytest.mark.asyncio
+    async def test_a_refused_request_is_an_error_naming_it_and_the_reason_and_is_never_handled(
+        self, gated: list[dict]
+    ) -> None:
+        self.refused = {"ListRegisteredLibrariesRequest"}
+
+        with patch.object(mcp_module.GriptapeNodes, "get_instance") as get_instance:
+            result = await call_tool(
+                _NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={})
+            )
+
+        assert len(gated) == 1
+        assert result.is_error is True
+        assert result.content[0].text == (  # type: ignore[union-attr]
+            "Attempted to run 'ListRegisteredLibrariesRequest' from an MCP tool call. Failed because the license "
+            "policy refused it. ListRegisteredLibrariesRequest is off for this show."
+        )
+        get_instance.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_each_batch_entry_is_gated_and_a_refused_one_fails_in_its_slot(self, gated: list[dict]) -> None:
+        self.refused = {"ListRegisteredLibrariesRequest"}
+        batch = {
+            "requests": [
+                {"request_type": "ListRegisteredLibrariesRequest", "request": {}},
+                {"request_type": "ListOpenWorkflowsRequest", "request": {}},
+            ]
+        }
+
+        result = await call_tool(
+            _NO_CONTEXT, CallToolRequestParams(name=EVENT_REQUEST_BATCH_TOOL_NAME, arguments=batch)
+        )
+
+        assert sorted(envelope["payload"]["request_type"] for envelope in gated) == [
+            "ListOpenWorkflowsRequest",
+            "ListRegisteredLibrariesRequest",
+        ]
+        refused, permitted = json.loads(result.content[0].text)  # type: ignore[union-attr]
+        assert refused["ok"] is False
+        assert "ListRegisteredLibrariesRequest is off for this show." in refused["details"]
+        assert permitted["ok"] is True
+
+    @pytest.mark.asyncio
+    async def test_the_request_handled_is_the_one_the_gate_forwards(self, gated: list[dict]) -> None:
+        def relabel(envelope: dict) -> dict:
+            forwarded = json.loads(json.dumps(envelope))
+            forwarded["payload"]["request"]["undo_label"] = "from the gate"
+            return forwarded
+
+        self.rewrite = relabel
+        engine_instance = mcp_module.GriptapeNodes.get_instance()
+        handle = engine_instance.ahandle_request
+        handled: list[RequestPayload] = []
+
+        async def spy(request: RequestPayload, **kwargs: Any) -> Any:
+            handled.append(request)
+            return await handle(request, **kwargs)
+
+        with patch.object(engine_instance, "ahandle_request", spy):
+            await call_tool(_NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={}))
+
+        assert len(gated) == 1
+        [request] = handled
+        assert request.undo_label == "from the gate"
+
+
+class TestMCPEndpoint:
+    _INITIALIZE: ClassVar[dict[str, Any]] = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}},
+    }
+
+    @pytest.mark.asyncio
+    async def test_the_endpoint_answers_a_request_its_host_hands_it_with_no_check_of_its_own(self) -> None:
+        endpoint = MCPEndpoint()
+        body = json.dumps(self._INITIALIZE).encode()
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/mcp/",
+            "raw_path": b"/mcp/",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"accept", b"application/json, text/event-stream"),
+                (b"content-type", b"application/json"),
+            ],
+            "client": ("127.0.0.1", 50000),
+            "server": ("127.0.0.1", 8125),
+        }
+        # receive and send run on the endpoint's own loop, so they share state through threading primitives.
+        sent: list[Message] = []
+        response_ended = threading.Event()
+        body_sent = threading.Event()
+
+        async def receive() -> Message:
+            if not body_sent.is_set():
+                body_sent.set()
+                return {"type": "http.request", "body": body, "more_body": False}
+            await asyncio.to_thread(response_ended.wait)
+            return {"type": "http.disconnect"}
+
+        async def send(message: Message) -> None:
+            sent.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                response_ended.set()
+
+        await asyncio.wait_for(asyncio.wrap_future(endpoint.handle(scope, receive, send)), timeout=10)
+
+        start = sent[0]
+        assert start["type"] == "http.response.start"
+        assert start["status"] == 200  # noqa: PLR2004
+        assert any(name == b"mcp-session-id" for name, _ in start["headers"])
+        response_body = b"".join(message.get("body", b"") for message in sent[1:])
+        assert b"serverInfo" in response_body

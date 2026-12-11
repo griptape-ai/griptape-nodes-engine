@@ -87,7 +87,6 @@ from griptape_nodes.retained_mode.events.agent_events import (
     UpdateAgentProviderResultSuccess,
     UpdateProviderPayload,
 )
-from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
 from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultDetails
 from griptape_nodes.retained_mode.events.budget_events import (
     GetAttributionContextResultFailure,
@@ -130,7 +129,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
 )
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
-from griptape_nodes.servers.mcp import GTN_ENGINE_ACCESS_TOKEN_SECRET, LibraryMCPTools, start_mcp_server
+from griptape_nodes.servers.mcp import GTN_ENGINE_ACCESS_TOKEN_SECRET, LibraryMCPTools
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, BudgetExceededError, refusal_from_body
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
 from tests.unit.utils.test_budget_refusal import a_refusal_body
@@ -163,7 +162,6 @@ def providers_manager(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> AgentM
     manager._active_provider_name = "griptape_cloud"
     manager._runner_cache = {}
     manager._image_model_name = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-1-mini"
-    manager._mcp_server_boot_token = "boot-token"  # noqa: S105
     monkeypatch.setattr(engine, "_secrets_manager", _FakeSecrets())
     monkeypatch.setattr(manager, "_persist_providers", lambda: None)
     return manager
@@ -351,9 +349,8 @@ class TestLibraryMCPServers:
     def _manager(monkeypatch: pytest.MonkeyPatch) -> AgentManager:
         manager = AgentManager.__new__(AgentManager)
         manager._mcp_server_port = 9001
-        manager._mcp_server_boot_token = "boot-token"  # noqa: S105
         monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.list_library_mcp_tools", lambda: [_ACME])
-        manager._engine = SimpleNamespace(secrets_manager=_FakeSecrets())  # type: ignore[assignment]
+        manager._engine = SimpleNamespace(secrets_manager=_FakeSecrets(resolved="engine-token"))  # type: ignore[assignment]
         return manager
 
     def test_lists_each_library_at_the_bound_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -389,7 +386,7 @@ class TestLibraryMCPServers:
                 "acme_render_tools",
                 "http://localhost:9001/mcp/libraries/acme_render_tools/",
                 frozenset({"_ListRendersRequest"}),
-                "boot-token",
+                "engine-token",
                 "wf-1",
             )
         ]
@@ -1837,23 +1834,36 @@ class TestEngineMcpToolset:
         assert isinstance(transport, StreamableHttpTransport)
         return transport
 
-    def test_names_the_run_workflow_in_the_header(self, providers_manager: AgentManager) -> None:
+    def test_names_the_run_workflow_in_the_header(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         providers_manager._mcp_server_port = 1234
+        monkeypatch.setattr(providers_manager._engine, "_secrets_manager", _FakeSecrets(resolved="engine-token"))
         workflow = WorkflowRuntime("tab-workflow", MagicMock())
 
         transport = self._transport(providers_manager._engine_mcp_toolset(workflow))
 
         assert transport.url == "http://localhost:1234/mcp/"
         assert transport.headers == {
-            "Authorization": "Bearer boot-token",
+            "Authorization": "Bearer engine-token",
             GTN_WORKFLOW_ID_HEADER: "tab-workflow",
         }
 
-    def test_a_run_from_no_workflow_sends_only_the_token(self, providers_manager: AgentManager) -> None:
+    def test_a_run_from_no_workflow_sends_only_the_token(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        providers_manager._mcp_server_port = 1234
+        monkeypatch.setattr(providers_manager._engine, "_secrets_manager", _FakeSecrets(resolved="engine-token"))
+
+        headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
+        assert headers == {"Authorization": "Bearer engine-token"}
+
+    def test_with_no_token_set_the_run_sends_none(self, providers_manager: AgentManager) -> None:
+        """Only under `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` does an engine have no token, and then none is needed."""
         providers_manager._mcp_server_port = 1234
 
         headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
-        assert headers == {"Authorization": "Bearer boot-token"}
+        assert headers == {}
 
 
 class TestBuildRunnerCredential:
@@ -2114,7 +2124,6 @@ class TestRunAgentInvokeGate:
     ) -> tuple[AgentManager, MagicMock]:
         """A manager whose `InvokeModel` check answers with `denial_message`, and a spy on `_build_runner`."""
         manager = AgentManager.__new__(AgentManager)
-        manager._mcp_server_boot_token = "boot-token"  # noqa: S105
         manager._active_runs = {}
         manager._mcp_toolsets = MCPToolsetCache()
         manager._mcp_server_port = 1234
@@ -2223,7 +2232,6 @@ class TestRunAgentResultPayloadContract:
     def _manager(monkeypatch: pytest.MonkeyPatch, result: AgentRunResult) -> AgentManager:
         """An AgentManager whose runner returns `result` and whose I/O is stubbed."""
         manager = AgentManager.__new__(AgentManager)
-        manager._mcp_server_boot_token = "boot-token"  # noqa: S105
         manager._active_runs = {}
         manager._mcp_toolsets = MCPToolsetCache()
         manager._mcp_server_port = 1234
@@ -2392,36 +2400,18 @@ class TestGetThreadMetadataHandler:
         assert result.thread is thread
 
 
-class TestMCPServerStart:
-    @staticmethod
-    def _patch_startup(monkeypatch: pytest.MonkeyPatch) -> tuple[MagicMock, MagicMock]:
-        """Replace the socket bind and the server thread, returning the bound socket and the thread class."""
-        sock = MagicMock()
-        sock.getsockname.return_value = ("localhost", 9123)
-        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.bind_free_socket", lambda _host, _port: sock)
-        thread_class = MagicMock()
-        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.threading.Thread", thread_class)
-        return sock, thread_class
-
-    def test_the_orchestrator_starts_the_server(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        sock, thread_class = self._patch_startup(monkeypatch)
+class TestMCPEndpoint:
+    def test_the_endpoint_starts_once_for_its_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        endpoint_class = MagicMock()
+        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.MCPEndpoint", endpoint_class)
         manager = AgentManager.__new__(AgentManager)
+        manager._mcp_endpoint = None
 
-        manager.on_app_initialization_complete(AppInitializationComplete())
+        first = manager.mcp_endpoint()
+        second = manager.mcp_endpoint()
 
-        thread_class.assert_called_once()
-        assert thread_class.call_args.kwargs["target"] is start_mcp_server
-        assert thread_class.call_args.kwargs["args"] == (sock,)
-        thread_class.return_value.start.assert_called_once_with()
-        assert manager._mcp_server_port == 9123  # noqa: PLR2004
-
-    def test_a_worker_starts_no_server(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        _, thread_class = self._patch_startup(monkeypatch)
-        manager = AgentManager.__new__(AgentManager)
-
-        manager.on_app_initialization_complete(AppInitializationComplete(is_worker=True))
-
-        thread_class.assert_not_called()
+        assert first is second is endpoint_class.return_value
+        endpoint_class.assert_called_once_with()
 
 
 class TestEngineAccess:
@@ -2429,11 +2419,10 @@ class TestEngineAccess:
     def _manager(secrets: _FakeSecrets) -> AgentManager:
         manager = AgentManager.__new__(AgentManager)
         manager._mcp_server_port = 9001
-        manager._mcp_server_boot_token = "boot-token"  # noqa: S105
         manager._engine = SimpleNamespace(secrets_manager=secrets)  # type: ignore[assignment]
         return manager
 
-    def test_with_no_token_set_reports_none_and_keeps_the_boot_token_private(self) -> None:
+    def test_with_no_token_set_reports_none(self) -> None:
         manager = self._manager(_FakeSecrets())
 
         result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
@@ -2443,8 +2432,7 @@ class TestEngineAccess:
         assert result.token is None
         assert result.token_source is None
         assert result.token_secret_name == GTN_ENGINE_ACCESS_TOKEN_SECRET
-        # The chat agent still authenticates, with a token no one else is shown.
-        assert manager._mcp_server_token() == "boot-token"
+        assert manager._configured_mcp_server_token() is None
 
     def test_a_token_saved_as_a_secret_is_reported_from_secrets(self) -> None:
         secrets = _FakeSecrets(resolved="saved", global_env={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
@@ -2455,7 +2443,7 @@ class TestEngineAccess:
         assert isinstance(result, GetEngineAccessResultSuccess)
         assert result.token == "saved"  # noqa: S105
         assert result.token_source == "secrets"  # noqa: S105
-        assert manager._mcp_server_token() == "saved"
+        assert manager._configured_mcp_server_token() == "saved"
 
     def test_a_saved_token_shadowed_by_the_workspace_file_is_still_reported_from_secrets(self) -> None:
         secrets = _FakeSecrets(
@@ -2473,7 +2461,7 @@ class TestEngineAccess:
     def test_whitespace_around_a_saved_token_is_not_part_of_it(self) -> None:
         manager = self._manager(_FakeSecrets(resolved=" saved\n"))
 
-        assert manager._mcp_server_token() == "saved"
+        assert manager._configured_mcp_server_token() == "saved"
 
     def test_a_token_that_differs_from_the_env_files_is_reported_from_the_environment(self) -> None:
         secrets = _FakeSecrets(resolved="from-env", global_env={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})

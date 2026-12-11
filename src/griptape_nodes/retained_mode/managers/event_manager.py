@@ -83,8 +83,8 @@ if TYPE_CHECKING:
     PostDispatchHook = Callable[[Any, ResultPayload], None] | Callable[[Any, ResultPayload], Awaitable[None]]
 
 
-class WorkerRequestGateDecision(NamedTuple):
-    """What a worker request gate decides about one request a library's worker process sent this engine.
+class RequestGateDecision(NamedTuple):
+    """What a request gate decides about one request that reaches this engine without crossing the app's transports.
 
     `forward` is the envelope to dispatch, possibly rewritten, or None to refuse the request. `denials`
     says why, one entry per refusal.
@@ -486,9 +486,9 @@ class EventManager(EngineScoped):
         # The engine itself registers nothing here; the app installs the policy.
         self._authorization_hooks: list[Callable[[AuthorizationCheckpoint], CheckpointDenial | None]] = []
         self._authorization_hooks_lock = threading.Lock()
-        # Screens each request a library's worker process sends this engine. See add_worker_request_gate.
-        self._worker_request_gates: list[Callable[[dict], WorkerRequestGateDecision]] = []
-        self._worker_request_gates_lock = threading.Lock()
+        # Screens each request a library's worker process or an MCP tool call makes. See add_request_gate.
+        self._request_gates: list[Callable[[dict], RequestGateDecision]] = []
+        self._request_gates_lock = threading.Lock()
         # Decides secret reads from workers other engines run for this one. See set_remote_worker_secret_policy.
         self._remote_worker_secret_policy: Callable[[str], RemoteWorkerSecretAnswer | None] | None = None
         # Captures provenance around file writes. See set_artifact_capture_hook.
@@ -1122,22 +1122,24 @@ class EventManager(EngineScoped):
         with self._authorization_hooks_lock:
             return hook in self._authorization_hooks
 
-    def add_worker_request_gate(self, hook: Callable[[dict], WorkerRequestGateDecision]) -> None:
-        """Register a hook that screens each request a library's worker process sends this engine.
+    def add_request_gate(self, hook: Callable[[dict], RequestGateDecision]) -> None:
+        """Register a hook that screens each request reaching this engine without crossing the app's transports.
 
-        Hooks run in registration order, each over the wire envelope (`{"type", "topic", "payload"}`)
-        the one before it forwarded, and return the envelope to dispatch or None with the denials;
-        the first denial wins. With no hook registered every request is allowed, so this is how the
-        app applies its license wire policy to worker traffic. Registering the same hook twice is a no-op.
+        Those are the requests a library's worker process sends this engine and the ones an MCP tool
+        call makes. Hooks run in registration order, each over the wire envelope
+        (`{"type", "topic", "payload"}`) the one before it forwarded, and return the envelope to
+        dispatch or None with the denials; the first denial wins. With no hook registered every
+        request is allowed, so this is how the app applies its license wire policy to them as it does
+        to its transports' traffic. Registering the same hook twice is a no-op.
         """
-        with self._worker_request_gates_lock:
-            if hook not in self._worker_request_gates:
-                self._worker_request_gates.append(hook)
+        with self._request_gates_lock:
+            if hook not in self._request_gates:
+                self._request_gates.append(hook)
 
-    def remove_worker_request_gate(self, hook: Callable[[dict], WorkerRequestGateDecision]) -> None:
-        with self._worker_request_gates_lock:
+    def remove_request_gate(self, hook: Callable[[dict], RequestGateDecision]) -> None:
+        with self._request_gates_lock:
             try:
-                self._worker_request_gates.remove(hook)
+                self._request_gates.remove(hook)
             except ValueError:
                 return
 
@@ -1188,10 +1190,10 @@ class EventManager(EngineScoped):
             raise ValueError(msg)
         self._admit_remote_worker_request = admit
 
-    def evaluate_worker_request_gate(self, envelope: dict) -> WorkerRequestGateDecision:
-        """Run the registered worker request gates over `envelope`. Fails closed: a hook that raises denies."""
-        with self._worker_request_gates_lock:
-            hooks = list(self._worker_request_gates)
+    def evaluate_request_gate(self, envelope: dict) -> RequestGateDecision:
+        """Run the registered request gates over `envelope`. Fails closed: a hook that raises denies."""
+        with self._request_gates_lock:
+            hooks = list(self._request_gates)
 
         forward = envelope
         denials: list[str] = []
@@ -1202,14 +1204,14 @@ class EventManager(EngineScoped):
                 logging.getLogger("griptape_nodes").exception(
                     "Worker request gate '%s' raised; refusing the request.", getattr(hook, "__name__", hook)
                 )
-                return WorkerRequestGateDecision(
+                return RequestGateDecision(
                     forward=None, denials=[f"The license policy could not be evaluated: {type(exc).__name__}: {exc}"]
                 )
             denials.extend(decision.denials)
             if decision.forward is None:
-                return WorkerRequestGateDecision(forward=None, denials=denials)
+                return RequestGateDecision(forward=None, denials=denials)
             forward = decision.forward
-        return WorkerRequestGateDecision(forward=forward, denials=denials)
+        return RequestGateDecision(forward=forward, denials=denials)
 
     def evaluate_authorization_checkpoint(self, checkpoint: AuthorizationCheckpoint) -> CheckpointDenial | None:
         """Ask registered hooks whether a resolved operation is permitted.
