@@ -23,6 +23,7 @@ from griptape_nodes.retained_mode.events.connection_events import (
 from griptape_nodes.retained_mode.events.execution_events import (
     CancelFlowRequest,
     ContinueExecutionStepRequest,
+    FrameMode,
     GetFlowStateRequest,
     ResolveNodeRequest,
     SingleExecutionStepRequest,
@@ -65,6 +66,8 @@ from griptape_nodes.retained_mode.events.node_events import (
     SetNodeMetadataResultSuccess,
 )
 from griptape_nodes.retained_mode.events.object_events import (
+    FrameNodesRequest,
+    FrameNodesResultSuccess,
     GetSelectionRequest,
     GetSelectionResultSuccess,
     RenameObjectRequest,
@@ -1845,6 +1848,28 @@ class RetainedMode:
                 raise ValueError(result.result_details)  # a failed request, not a wrong argument type
             return [name for name in result.selection if name in as_dict]
         return list(as_dict.keys())
+
+    @classmethod
+    def frame(cls, *names: str, center: bool = False) -> list[str]:
+        """Brings nodes into view in the editor and returns their names.
+
+        Args:
+            *names: The nodes to show. With none, the current selection.
+            center: Pan to the nodes at the current zoom instead of zooming to fit them.
+
+        Example:
+            cmd.frame("node1", "node2")
+            cmd.select("Agent*")
+            cmd.frame(center=True)
+        """
+        mode = FrameMode.FIT
+        if center:
+            mode = FrameMode.CENTER
+        node_names = list(names) or None
+        result = GriptapeNodes().handle_request(FrameNodesRequest(node_names=node_names, mode=mode))
+        if not isinstance(result, FrameNodesResultSuccess):
+            raise ValueError(result.result_details)  # noqa: TRY004  # a failed request, not a wrong argument type
+        return result.node_names
 
     @classmethod
     def select(  # noqa: PLR0913
