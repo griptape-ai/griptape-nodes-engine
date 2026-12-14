@@ -930,11 +930,14 @@ class StaticFilesManager(EngineScoped):
                 reason=f"the '{situation_name}' situation's path '{situation.macro}' is not valid: {e}",
             )
 
+        # One dict feeds the resolver, the forwarded MacroPath, and the sidecar metadata,
+        # so the three can't drift apart.
+        variables: MacroVariables = {"file_name_base": parts.stem, "file_extension": parts.extension}
         macro_result = self.engine.project_manager.get_path_for_macro_in(
             workflow,
             GetPathForMacroRequest(
                 parsed_macro=parsed_macro,
-                variables={"file_name_base": parts.stem, "file_extension": parts.extension},
+                variables=variables,
             ),
         )
         if not isinstance(macro_result, GetPathForMacroResultSuccess):
@@ -944,7 +947,6 @@ class StaticFilesManager(EngineScoped):
             )
 
         workspace_dir = self.config_manager.workspace_path
-        variables: MacroVariables = {"file_name_base": parts.stem, "file_extension": parts.extension}
         try:
             # Resolve both sides to ensure drive letters match on Windows (drive-relative vs absolute paths).
             workspace_relative_path = macro_result.absolute_path.resolve().relative_to(workspace_dir.resolve())
