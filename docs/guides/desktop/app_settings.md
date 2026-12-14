@@ -105,11 +105,10 @@ the engine to apply it. The engine side of this connection is the
 
 ## Engine Access Token
 
-Griptape Nodes Desktop generates the token the engine it runs accepts. The engine requires a
-credential (that token, or a Griptape Cloud connect grant) by default on every direct
-connection — the editor itself, `websocket_direct`, `http_direct`, and MCP — whoever starts it;
-being on the same computer no longer admits a connection by itself, unless
-`GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` opts a same-computer connection back out of needing one.
+Griptape Nodes Desktop generates the token the engine it runs accepts. Like any engine, it
+requires that token or a Griptape Cloud connect grant on every direct connection: the editor
+itself, `websocket_direct`, `http_direct`, and MCP. Being on the same computer doesn't admit a
+connection by itself unless `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`.
 Copy the token to connect a script, DCC panel, or MCP client; see
 [Connect Other Apps](../mcp/external_clients.md#token) for how those clients use it, and
 [Credentials](../transports.md#credentials) for the transports it covers.

@@ -11,8 +11,8 @@ A connection with no credential now fails. `http_direct` refuses it with `401 Un
 first frame, within 5 seconds, is an `authenticate` frame with a valid credential. A wrong
 credential in the `Authorization` header is refused before any WebSocket opens, with an HTTP `401`,
 or `403` for a connect grant that has expired or is for another engine or organization. A connect
-grant the engine can't check yet (for example, before it has registered with Griptape Cloud) closes
-the WebSocket with `1013` instead — try the connection again — or answers `403` over HTTP.
+grant the engine can't check yet, for example before it has registered with Griptape Cloud, closes
+the WebSocket with `1013` (try again later), or gets `403` over HTTP.
 
 Get a token from the editor's **Settings > MCP Servers > Connect Other Apps**, or, when Griptape
 Nodes Desktop runs the engine, from its own **Settings > Engine Access Token**. Then send it:
