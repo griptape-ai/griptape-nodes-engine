@@ -585,12 +585,22 @@ def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
             "defines it must register it with @PayloadRegistry.register."
         )
         raise ValueError(msg)
-    decision = GriptapeNodes.EventManager().evaluate_request_gate(event_request_envelope(EventRequest(request=request)))
+    event_manager = GriptapeNodes.EventManager()
+    if not event_manager.has_request_gates():
+        # No gate to admit through, so there's nothing to round-trip the request for.
+        return request
+    envelope = event_request_envelope(EventRequest(request=request))
+    decision = event_manager.evaluate_request_gate(envelope)
     if decision.forward is None:
         msg = f"Attempted to run '{request_type}' from an MCP tool call. Failed because the license policy refused it."
         if decision.denials:
             msg = f"{msg} {' '.join(decision.denials)}"
         raise PermissionError(msg)
+    if decision.forward is envelope:
+        # No gate rewrote the envelope, so the original request object is still correct. Re-reading
+        # it through the wire format here would round-trip it for no reason, and that round-trip
+        # loses fidelity for request types with nested-dataclass or union fields.
+        return request
     try:
         return read_event_request(decision.forward).request
     except WireFormatError as e:

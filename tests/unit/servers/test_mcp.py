@@ -16,6 +16,7 @@ from starlette.requests import Request
 
 from griptape_nodes.node_library.advanced_node_library import MCPTool
 from griptape_nodes.retained_mode.events.base_events import RequestPayload
+from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     AuthorizationCheckpoint,
     CheckpointAction,
@@ -669,6 +670,20 @@ class ProbeStartRenderRequest(RequestPayload):
     """Start a probe render."""
 
     frame: int = 1
+
+
+@dataclass
+class _ProbeOpts:
+    """A nested dataclass field, the shape an MCP tool's generated schema produces as a plain dict."""
+
+    a: int = 0
+
+
+@dataclass
+class ProbeOptsRequest(RequestPayload):
+    """A request whose field is a nested dataclass the request's own class does not structure."""
+
+    opts: _ProbeOpts | None = None
 
 
 _PROBE_LIBRARY_NAME = "Probe Render Library"
@@ -1625,6 +1640,61 @@ class TestRequestGates:
         assert len(gated) == 1
         [request] = handled
         assert request.undo_label == "from the gate"
+
+    @pytest.mark.asyncio
+    async def test_the_request_handled_is_the_one_built_when_no_gate_rewrites_it(self, gated: list[dict]) -> None:
+        built: list[RequestPayload] = []
+        original_build = mcp_module.ToolCall.build
+
+        def spy_build(self: ToolCall) -> RequestPayload:
+            request = original_build(self)
+            built.append(request)
+            return request
+
+        engine_instance = mcp_module.GriptapeNodes.get_instance()
+        handle = engine_instance.ahandle_request
+        handled: list[RequestPayload] = []
+
+        async def spy_handle(request: RequestPayload, **kwargs: Any) -> Any:
+            handled.append(request)
+            return await handle(request, **kwargs)
+
+        with (
+            patch.object(mcp_module.ToolCall, "build", spy_build),
+            patch.object(engine_instance, "ahandle_request", spy_handle),
+        ):
+            await call_tool(_NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={}))
+
+        assert len(gated) == 1
+        [request] = built
+        [handled_request] = handled
+        assert handled_request is request
+
+
+class TestAdmitThroughRequestGatesPreservesUnstructuredFields:
+    """A request a gate doesn't rewrite, or no gate is registered for, is handed on as built.
+
+    `ToolCall.build` never structures `opts` into `_ProbeOpts`: it's whatever dict the MCP tool
+    call's arguments carried, the same shape a nested-dataclass or union field has from any library
+    tool. Round-tripping it through the wire format fails to unstructure that dict as `_ProbeOpts`,
+    so `_admit_through_request_gates` must hand back the built request unchanged rather than
+    re-reading it.
+    """
+
+    @pytest.fixture(autouse=True)
+    def registered(self) -> Iterator[None]:
+        PayloadRegistry.register(ProbeOptsRequest)
+        try:
+            yield
+        finally:
+            del PayloadRegistry._registry[ProbeOptsRequest.__name__]
+
+    def test_admitted_without_a_gate_registered(self) -> None:
+        request = ProbeOptsRequest(opts={"a": 1})  # type: ignore[arg-type]
+
+        admitted = mcp_module._admit_through_request_gates(request)
+
+        assert admitted is request
 
 
 class TestMCPEndpoint:

@@ -1122,6 +1122,11 @@ class EventManager(EngineScoped):
         with self._authorization_hooks_lock:
             return hook in self._authorization_hooks
 
+    def has_request_gates(self) -> bool:
+        """Whether any hook is registered with `add_request_gate`."""
+        with self._request_gates_lock:
+            return bool(self._request_gates)
+
     def add_request_gate(self, hook: Callable[[dict], RequestGateDecision]) -> None:
         """Register a hook that screens each request reaching this engine without crossing the app's transports.
 
