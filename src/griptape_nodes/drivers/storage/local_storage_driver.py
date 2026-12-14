@@ -17,9 +17,12 @@ from griptape_nodes.servers.static import STATIC_SERVER_HOST, STATIC_SERVER_PORT
 from griptape_nodes.utils import resolve_workspace_path
 
 if TYPE_CHECKING:
+    from griptape_nodes.retained_mode.events.base_events import ResultPayload
+    from griptape_nodes.retained_mode.events.project_events import MacroPath
     from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
     from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
     from griptape_nodes.retained_mode.managers.os_manager import OSManager
+    from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -77,21 +80,20 @@ class LocalStorageDriver(BaseStorageDriver):
         existing_file_policy: ExistingFilePolicy,
         *,
         file_metadata: SidecarContent | None = None,  # noqa: ARG002
+        macro_path: MacroPath | None,
+        workflow: WorkflowRuntime | None,
     ) -> CreateSignedUploadUrlResponse:
-        # WriteFileRequest seems to work most reliably with an absolute path.
-        absolute_path = resolve_workspace_path(path, self.workspace_directory)
-
         # Always delegate the write for file path resolution and policy handling.
         # Creating an empty file before the upload url gives us a chance to claim ownership
         # of that particular file when creating the upload url. The file policy is not
         # checked when actually uploading the file, it will always overwrite.
         write_request = WriteFileRequest(
-            file_path=str(absolute_path),
+            file_path=self._write_target(path, macro_path),
             content=b"",  # Empty content for URL generation
             existing_file_policy=existing_file_policy,
             skip_metadata_injection=True,
         )
-        result = self._os_manager.engine.handle_request(write_request)
+        result = self._dispatch_write(write_request, workflow)
 
         if not result.succeeded():
             # result_details already carries the artist-readable cause from the file writer.
@@ -128,23 +130,29 @@ class LocalStorageDriver(BaseStorageDriver):
             "file_path": str(resolved_path),
         }
 
-    def save_file(
+    def save_file(  # noqa: PLR0913
         self,
         path: Path,
         file_content: bytes,
-        existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
+        existing_file_policy: ExistingFilePolicy,
         *,
         skip_metadata_injection: bool = False,
         file_metadata: SidecarContent | None = None,
+        macro_path: MacroPath | None,
+        workflow: WorkflowRuntime | None,
     ) -> str:
         """Save a file to local storage by writing directly to disk.
 
         Args:
             path: The path of the file to save.
             file_content: The file content as bytes.
-            existing_file_policy: How to handle existing files. Defaults to OVERWRITE.
+            existing_file_policy: How to handle existing files. Required; see the base driver.
             skip_metadata_injection: If True, skip automatic workflow metadata injection.
             file_metadata: Optional caller-provided context for sidecar metadata generation.
+            macro_path: The situation macro `path` was resolved from, index slot unbound; when
+                present it becomes the write's `file_path` so CREATE_NEW walks the macro's
+                padded index.
+            workflow: The workflow `macro_path` resolves for; see `_dispatch_write`.
 
         Returns:
             The absolute file path where the file was saved.
@@ -153,16 +161,15 @@ class LocalStorageDriver(BaseStorageDriver):
             FileExistsError: When existing_file_policy is FAIL and file already exists.
             RuntimeError: If file write fails.
         """
-        absolute_path = resolve_workspace_path(path, self.workspace_directory)
-
-        result = self._os_manager.engine.handle_request(
+        result = self._dispatch_write(
             WriteFileRequest(
-                file_path=str(absolute_path),
+                file_path=self._write_target(path, macro_path),
                 content=file_content,
                 existing_file_policy=existing_file_policy,
                 skip_metadata_injection=skip_metadata_injection,
                 file_metadata=file_metadata,
-            )
+            ),
+            workflow,
         )
 
         if not isinstance(result, WriteFileResultSuccess):
@@ -170,6 +177,37 @@ class LocalStorageDriver(BaseStorageDriver):
             raise ValueError(msg)  # noqa: TRY004
 
         return result.final_file_path
+
+    def _write_target(self, path: Path, macro_path: MacroPath | None) -> str | MacroPath:
+        """Pick what the claim/save write's `file_path` should be.
+
+        The macro, when the caller has one, keeps the index slot open so FileWriter walks the
+        macro's padded index on a CREATE_NEW collision. A plain path is absolutized because
+        WriteFileRequest works most reliably with absolute paths.
+
+        `macro_path` and `path` must describe the same file: `path` is the macro's own resolution
+        with the index slot unbound. The pair exists because not every driver can resolve a macro
+        (Griptape Cloud cannot), so callers always supply the plain path and capable drivers
+        prefer the macro. Build both from one source, as `_resolve_static_file_path` does.
+        """
+        if macro_path is not None:
+            return macro_path
+        return str(resolve_workspace_path(path, self.workspace_directory))
+
+    def _dispatch_write(self, write_request: WriteFileRequest, workflow: WorkflowRuntime | None) -> ResultPayload:
+        """Send the write through `workflow`, or as the calling code is bound.
+
+        A caller on a plain thread or in a thread pool carries no ambient workflow binding, so a
+        macro-path write dispatched bare would resolve workflow-scoped variables against nothing.
+        Dispatching through the caller's workflow handle binds it, mirroring `handle_request_in`.
+
+        The binding covers every workflow-scoped step of the write, not just macro resolution:
+        metadata injection, the sidecar, and provenance capture all follow `workflow`, including
+        for plain-path writes.
+        """
+        if workflow is not None:
+            return workflow.handle_request(write_request)
+        return self._os_manager.engine.handle_request(write_request)
 
     def create_signed_download_url(self, path: Path) -> str:
         # Resolve path, treating relative paths as workspace-relative

@@ -10,8 +10,10 @@ from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from griptape_nodes.retained_mode.events.project_events import MacroPath
     from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
     from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
+    from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 
 class CreateSignedUploadUrlResponse(TypedDict):
@@ -55,6 +57,8 @@ class BaseStorageDriver(ABC):
         existing_file_policy: ExistingFilePolicy,
         *,
         file_metadata: SidecarContent | None = None,
+        macro_path: MacroPath | None,
+        workflow: WorkflowRuntime | None,
     ) -> CreateSignedUploadUrlResponse:
         """Create a signed upload URL for the given path.
 
@@ -63,6 +67,14 @@ class BaseStorageDriver(ABC):
             existing_file_policy: How to handle existing files. Required so a caller that resolves
                 a collision policy cannot silently drop it and fall back to overwriting.
             file_metadata: Optional caller-provided context for sidecar metadata generation.
+            macro_path: The situation macro `path` was resolved from, index slot unbound. Drivers
+                that claim the target through `WriteFileRequest` pass it as the write's
+                `file_path` so a CREATE_NEW collision walks the macro's padded index
+                (`foo_001.png`) instead of synthesizing `foo_1.png`. Ignored by drivers that
+                cannot resolve macros.
+            workflow: The workflow `macro_path` resolves for. Callers on a plain thread or in a
+                thread pool carry no ambient workflow binding, so macro-claiming drivers dispatch
+                the write through this handle. Ignored by drivers that cannot resolve macros.
 
         Returns:
             CreateSignedUploadUrlResponse: A dictionary containing the signed URL, headers, and operation type.
@@ -116,24 +128,30 @@ class BaseStorageDriver(ABC):
         ...
 
     @abstractmethod
-    def save_file(
+    def save_file(  # noqa: PLR0913
         self,
         path: Path,
         file_content: bytes,
-        existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
+        existing_file_policy: ExistingFilePolicy,
         *,
         skip_metadata_injection: bool = False,
         file_metadata: SidecarContent | None = None,
+        macro_path: MacroPath | None,
+        workflow: WorkflowRuntime | None,
     ) -> str:
         """Save a file to storage.
 
         Args:
             path: Workspace-relative path of the file (e.g., ``outputs/image.png``).
             file_content: The file content as bytes.
-            existing_file_policy: How to handle existing files. Defaults to OVERWRITE.
+            existing_file_policy: How to handle existing files. Required so a caller that
+                resolves a collision policy cannot silently drop it and fall back to overwriting.
             skip_metadata_injection: If True, skip automatic workflow metadata injection.
             file_metadata: Optional caller-provided context for sidecar metadata generation.
                            Passed through to WriteFileRequest; ignored by cloud storage drivers.
+            macro_path: The situation macro `path` was resolved from, index slot unbound; see
+                `create_signed_upload_url`. Ignored by drivers that cannot resolve macros.
+            workflow: The workflow `macro_path` resolves for; see `create_signed_upload_url`.
 
         Returns:
             The absolute file path where the file was saved.
@@ -167,7 +185,7 @@ class BaseStorageDriver(ABC):
         """
         try:
             # Get signed upload URL
-            upload_response = self.create_signed_upload_url(path, existing_file_policy)
+            upload_response = self.create_signed_upload_url(path, existing_file_policy, macro_path=None, workflow=None)
 
             # Upload the file using the signed URL
             response = httpx2.request(

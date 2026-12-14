@@ -45,7 +45,9 @@ class TestGriptapeCloudStorageDriverCreateSignedUploadUrl:
             caplog.set_level(logging.WARNING)
 
             # Call create_signed_upload_url with FAIL policy (not OVERWRITE)
-            cloud_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.FAIL)
+            cloud_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.FAIL, macro_path=None, workflow=None
+            )
 
             # Verify warning was logged
             assert len(caplog.records) == 1
@@ -71,7 +73,9 @@ class TestGriptapeCloudStorageDriverCreateSignedUploadUrl:
             caplog.set_level(logging.WARNING)
 
             # Call create_signed_upload_url with CREATE_NEW policy (not OVERWRITE)
-            cloud_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW)
+            cloud_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW, macro_path=None, workflow=None
+            )
 
             # Verify warning was logged
             assert len(caplog.records) == 1
@@ -97,7 +101,9 @@ class TestGriptapeCloudStorageDriverCreateSignedUploadUrl:
             caplog.set_level(logging.WARNING)
 
             # Call create_signed_upload_url with OVERWRITE policy (supported)
-            cloud_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE)
+            cloud_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE, macro_path=None, workflow=None
+            )
 
             # Verify NO warning was logged
             assert len(caplog.records) == 0
@@ -118,10 +124,71 @@ class TestGriptapeCloudStorageDriverCreateSignedUploadUrl:
             caplog.set_level(logging.WARNING)
 
             # OVERWRITE is the one policy cloud storage supports, so no warning is logged
-            cloud_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE)
+            cloud_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE, macro_path=None, workflow=None
+            )
 
             # Verify NO warning was logged
             assert len(caplog.records) == 0
+
+
+class TestGriptapeCloudStorageDriverSaveFile:
+    """Test GriptapeCloudStorageDriver.save_file() — the claim-URL-then-PUT upload sequence."""
+
+    @pytest.fixture
+    def cloud_storage_driver(self) -> GriptapeCloudStorageDriver:
+        """Create GriptapeCloudStorageDriver instance for testing."""
+        return GriptapeCloudStorageDriver(
+            Mock(workspace_path=Path("/workspace")),
+            bucket_id=TEST_BUCKET_ID,
+            api_key=TEST_API_KEY,
+        )
+
+    def test_save_file_claims_url_then_puts_content(self, cloud_storage_driver: GriptapeCloudStorageDriver) -> None:
+        """save_file gets a signed upload URL, PUTs the bytes to it, and returns the asset URL."""
+        mock_url_response = Mock()
+        mock_url_response.json.return_value = {"url": "http://test.com/upload", "headers": {"x-h": "1"}}
+
+        with (
+            patch.object(cloud_storage_driver, "_create_asset") as mock_create_asset,
+            patch.object(cloud_storage_driver, "_request", return_value=mock_url_response) as mock_request,
+        ):
+            asset_url = cloud_storage_driver.save_file(
+                TEST_FILE_PATH,
+                b"file bytes",
+                ExistingFilePolicy.OVERWRITE,
+                macro_path=None,
+                workflow=None,
+            )
+
+        mock_create_asset.assert_called_once_with(TEST_FILE_PATH.as_posix())
+        upload_call = mock_request.call_args_list[-1]
+        assert upload_call.args[0] == "PUT"
+        assert upload_call.args[1] == "http://test.com/upload"
+        assert upload_call.kwargs["content"] == b"file bytes"
+        assert upload_call.kwargs["headers"] == {"x-h": "1"}
+        assert asset_url.endswith(f"/buckets/{TEST_BUCKET_ID}/assets/{TEST_FILE_PATH.as_posix()}")
+
+    def test_save_file_upload_failure_raises_runtime_error(
+        self, cloud_storage_driver: GriptapeCloudStorageDriver
+    ) -> None:
+        """An HTTP error on the PUT surfaces as RuntimeError naming the file."""
+        mock_url_response = Mock()
+        mock_url_response.json.return_value = {"url": "http://test.com/upload", "headers": {}}
+        put_error = httpx2.HTTPStatusError("boom", request=Mock(), response=Mock(status_code=500))
+
+        with (
+            patch.object(cloud_storage_driver, "_create_asset"),
+            patch.object(cloud_storage_driver, "_request", side_effect=[mock_url_response, put_error]),
+            pytest.raises(RuntimeError, match=f"Failed to upload file {TEST_FILE_PATH}"),
+        ):
+            cloud_storage_driver.save_file(
+                TEST_FILE_PATH,
+                b"file bytes",
+                ExistingFilePolicy.OVERWRITE,
+                macro_path=None,
+                workflow=None,
+            )
 
 
 class TestGriptapeCloudStorageDriverParseCloudAssetPath:

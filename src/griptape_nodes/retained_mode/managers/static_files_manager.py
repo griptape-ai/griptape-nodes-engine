@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, NamedTuple
 import anyio
 import anyio.to_thread
 
-from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
+from griptape_nodes.common.macro_parser import MacroSyntaxError, MacroVariables, ParsedMacro
 from griptape_nodes.common.project_templates.situation import BuiltInSituation, SituationFilePolicy
 from griptape_nodes.drivers.cloud_credentials import MISSING_CREDENTIAL_MESSAGE, resolve_cloud_credential
 from griptape_nodes.drivers.storage import StorageBackend
@@ -87,11 +87,15 @@ class ResolvedStaticFilePath(NamedTuple):
         path: Absolute path where the static file should be written.
         policy: How to handle an existing file at that path.
         file_metadata: Situation context to pass to WriteFileRequest for sidecar generation.
+        macro_path: The situation's macro with the same variables bound, index slot left open, so a
+            CREATE_NEW write walks the macro's padded index (`foo_001.png`) instead of synthesizing
+            `foo_1.png`. None when the out-of-workspace fallback replaced the macro's target.
     """
 
     path: Path
     policy: ExistingFilePolicy
     file_metadata: SidecarContent | None = None
+    macro_path: MacroPath | None = None
 
 
 class StaticFilePathFailure(NamedTuple):
@@ -399,7 +403,11 @@ class StaticFilesManager(EngineScoped):
         driver = self.storage_driver
         try:
             response = driver.create_signed_upload_url(
-                resolved.path, resolved.policy, file_metadata=resolved.file_metadata
+                resolved.path,
+                resolved.policy,
+                file_metadata=resolved.file_metadata,
+                macro_path=resolved.macro_path,
+                workflow=workflow,
             )
         except FileExistsError as e:
             # The driver's claim write failed (collision under the fail policy, permissions, ...);
@@ -821,6 +829,8 @@ class StaticFilesManager(EngineScoped):
             effective_policy,
             skip_metadata_injection=skip_metadata_injection,
             file_metadata=resolved.file_metadata,
+            macro_path=resolved.macro_path,
+            workflow=workflow,
         )
 
     def save_workspace_static_file(
@@ -847,9 +857,11 @@ class StaticFilesManager(EngineScoped):
             existing_file_policy,
             skip_metadata_injection=skip_metadata_injection,
             file_metadata=None,
+            macro_path=None,
+            workflow=None,
         )
 
-    def _save_to_storage(
+    def _save_to_storage(  # noqa: PLR0913
         self,
         file_path: Path,
         data: bytes,
@@ -857,6 +869,8 @@ class StaticFilesManager(EngineScoped):
         *,
         skip_metadata_injection: bool,
         file_metadata: SidecarContent | None,
+        macro_path: MacroPath | None,
+        workflow: "WorkflowRuntime | None",
     ) -> str:
         """Write `data` through the storage driver at `file_path` and return a download URL for what it wrote.
 
@@ -872,6 +886,8 @@ class StaticFilesManager(EngineScoped):
                 existing_file_policy,
                 skip_metadata_injection=skip_metadata_injection,
                 file_metadata=file_metadata,
+                macro_path=macro_path,
+                workflow=workflow,
             )
         except FileExistsError:
             raise
@@ -914,11 +930,14 @@ class StaticFilesManager(EngineScoped):
                 reason=f"the '{situation_name}' situation's path '{situation.macro}' is not valid: {e}",
             )
 
+        # One dict feeds the resolver, the forwarded MacroPath, and the sidecar metadata,
+        # so the three can't drift apart.
+        variables: MacroVariables = {"file_name_base": parts.stem, "file_extension": parts.extension}
         macro_result = self.engine.project_manager.get_path_for_macro_in(
             workflow,
             GetPathForMacroRequest(
                 parsed_macro=parsed_macro,
-                variables={"file_name_base": parts.stem, "file_extension": parts.extension},
+                variables=variables,
             ),
         )
         if not isinstance(macro_result, GetPathForMacroResultSuccess):
@@ -934,6 +953,8 @@ class StaticFilesManager(EngineScoped):
         except ValueError:
             static_files_dir = self.config_manager.get_config_value("static_files_directory", default="staticfiles")
             workspace_relative_path = Path(static_files_dir) / file_name
+            # The macro's target was replaced, so the macro no longer describes the write.
+            macro_path = None
             logger.warning(
                 "Resolved %s situation path %s is outside workspace %s. "
                 "Falling back to workspace staticfiles directory: %s",
@@ -942,9 +963,10 @@ class StaticFilesManager(EngineScoped):
                 workspace_dir,
                 workspace_relative_path,
             )
+        else:
+            macro_path = MacroPath(parsed_macro=parsed_macro, variables=variables)
 
         policy = self._map_situation_policy(situation.policy.on_collision)
-        variables = {"file_name_base": parts.stem, "file_extension": parts.extension}
         metadata = SidecarContent(
             situation=SituationMetadata(
                 name=situation_name,
@@ -956,7 +978,9 @@ class StaticFilesManager(EngineScoped):
                 variables={k: str(v) for k, v in variables.items()},
             ),
         )
-        return ResolvedStaticFilePath(path=workspace_relative_path, policy=policy, file_metadata=metadata)
+        return ResolvedStaticFilePath(
+            path=workspace_relative_path, policy=policy, file_metadata=metadata, macro_path=macro_path
+        )
 
     @staticmethod
     def _map_situation_policy(situation_policy: SituationFilePolicy) -> ExistingFilePolicy:
