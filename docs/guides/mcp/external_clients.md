@@ -51,9 +51,10 @@ If no token is set, the engine creates one the first time it starts and saves it
 `GTN_ENGINE_ACCESS_TOKEN` secret, so Connect Other Apps always has one to show. A request without
 the right token gets `401 Unauthorized`.
 
-For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` to turn the check
-off, for MCP and the other direct transports alike. Any program on your machine can then drive the
-engine, so only do this when you trust everything that runs there.
+For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`. MCP and the
+other direct transports then accept a request without the token from this computer; one from another
+computer still needs it. Any program on your machine can then drive the engine, so only do this when
+you trust everything that runs there.
 
 ## Library tools
 
@@ -81,12 +82,12 @@ http://localhost:8125/mcp/?libraries=acme_render_tools,paint_composite_tools
 
 The server is controlled by environment variables:
 
-| Variable                          | Default      | Description                                                                                          |
-| --------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------- |
-| `GTN_MCP_SERVER_HOST`             | `localhost`  | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN.                             |
-| `GTN_MCP_SERVER_PORT`             | `8125`       | TCP port. Each engine on the computer needs its own.                                                 |
-| `GTN_ENGINE_ACCESS_TOKEN`         | created once | The token clients send to this server, `websocket_direct`, and `http_direct`. See [Token](#token).   |
-| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`       | Set to `false` to accept requests without the token, on this server and the other direct transports. |
+| Variable                          | Default      | Description                                                                                                             |
+| --------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `GTN_MCP_SERVER_HOST`             | `localhost`  | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN.                                                |
+| `GTN_MCP_SERVER_PORT`             | `8125`       | TCP port. Each engine on the computer needs its own.                                                                    |
+| `GTN_ENGINE_ACCESS_TOKEN`         | created once | The token clients send to this server, `websocket_direct`, and `http_direct`. See [Token](#token).                      |
+| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`       | Set to `false` to accept requests without the token from this computer, on this server and the other direct transports. |
 
 The engine reads every variable except `GTN_ENGINE_ACCESS_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from. An entry in a `.env` file or on the Secrets page has no effect.
 
