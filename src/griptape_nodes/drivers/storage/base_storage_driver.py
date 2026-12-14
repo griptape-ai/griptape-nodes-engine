@@ -57,8 +57,8 @@ class BaseStorageDriver(ABC):
         existing_file_policy: ExistingFilePolicy,
         *,
         file_metadata: SidecarContent | None = None,
-        macro_path: MacroPath | None = None,
-        workflow: WorkflowRuntime | None = None,
+        macro_path: MacroPath | None,
+        workflow: WorkflowRuntime | None,
     ) -> CreateSignedUploadUrlResponse:
         """Create a signed upload URL for the given path.
 
@@ -132,19 +132,20 @@ class BaseStorageDriver(ABC):
         self,
         path: Path,
         file_content: bytes,
-        existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
+        existing_file_policy: ExistingFilePolicy,
         *,
         skip_metadata_injection: bool = False,
         file_metadata: SidecarContent | None = None,
-        macro_path: MacroPath | None = None,
-        workflow: WorkflowRuntime | None = None,
+        macro_path: MacroPath | None,
+        workflow: WorkflowRuntime | None,
     ) -> str:
         """Save a file to storage.
 
         Args:
             path: Workspace-relative path of the file (e.g., ``outputs/image.png``).
             file_content: The file content as bytes.
-            existing_file_policy: How to handle existing files. Defaults to OVERWRITE.
+            existing_file_policy: How to handle existing files. Required so a caller that
+                resolves a collision policy cannot silently drop it and fall back to overwriting.
             skip_metadata_injection: If True, skip automatic workflow metadata injection.
             file_metadata: Optional caller-provided context for sidecar metadata generation.
                            Passed through to WriteFileRequest; ignored by cloud storage drivers.
@@ -184,7 +185,7 @@ class BaseStorageDriver(ABC):
         """
         try:
             # Get signed upload URL
-            upload_response = self.create_signed_upload_url(path, existing_file_policy)
+            upload_response = self.create_signed_upload_url(path, existing_file_policy, macro_path=None, workflow=None)
 
             # Upload the file using the signed URL
             response = httpx2.request(

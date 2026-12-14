@@ -45,7 +45,9 @@ class TestGriptapeCloudStorageDriverCreateSignedUploadUrl:
             caplog.set_level(logging.WARNING)
 
             # Call create_signed_upload_url with FAIL policy (not OVERWRITE)
-            cloud_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.FAIL)
+            cloud_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.FAIL, macro_path=None, workflow=None
+            )
 
             # Verify warning was logged
             assert len(caplog.records) == 1
@@ -71,7 +73,9 @@ class TestGriptapeCloudStorageDriverCreateSignedUploadUrl:
             caplog.set_level(logging.WARNING)
 
             # Call create_signed_upload_url with CREATE_NEW policy (not OVERWRITE)
-            cloud_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW)
+            cloud_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW, macro_path=None, workflow=None
+            )
 
             # Verify warning was logged
             assert len(caplog.records) == 1
@@ -97,7 +101,9 @@ class TestGriptapeCloudStorageDriverCreateSignedUploadUrl:
             caplog.set_level(logging.WARNING)
 
             # Call create_signed_upload_url with OVERWRITE policy (supported)
-            cloud_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE)
+            cloud_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE, macro_path=None, workflow=None
+            )
 
             # Verify NO warning was logged
             assert len(caplog.records) == 0
@@ -118,7 +124,9 @@ class TestGriptapeCloudStorageDriverCreateSignedUploadUrl:
             caplog.set_level(logging.WARNING)
 
             # OVERWRITE is the one policy cloud storage supports, so no warning is logged
-            cloud_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE)
+            cloud_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE, macro_path=None, workflow=None
+            )
 
             # Verify NO warning was logged
             assert len(caplog.records) == 0

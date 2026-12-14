@@ -73,8 +73,8 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
         existing_file_policy: ExistingFilePolicy,
         *,
         file_metadata: SidecarContent | None = None,  # noqa: ARG002
-        macro_path: MacroPath | None = None,  # noqa: ARG002
-        workflow: WorkflowRuntime | None = None,  # noqa: ARG002
+        macro_path: MacroPath | None,  # noqa: ARG002
+        workflow: WorkflowRuntime | None,  # noqa: ARG002
     ) -> CreateSignedUploadUrlResponse:
         normalized_path = path
 
@@ -180,12 +180,12 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
         self,
         path: Path,
         file_content: bytes,
-        existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
+        existing_file_policy: ExistingFilePolicy,
         *,
         skip_metadata_injection: bool = False,  # noqa: ARG002
         file_metadata: SidecarContent | None = None,  # noqa: ARG002
-        macro_path: MacroPath | None = None,  # noqa: ARG002
-        workflow: WorkflowRuntime | None = None,  # noqa: ARG002
+        macro_path: MacroPath | None,  # noqa: ARG002
+        workflow: WorkflowRuntime | None,  # noqa: ARG002
     ) -> str:
         """Save a file to cloud storage via HTTP upload.
 
@@ -214,7 +214,7 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
             )
 
         # Get signed upload URL
-        upload_response = self.create_signed_upload_url(path, existing_file_policy)
+        upload_response = self.create_signed_upload_url(path, existing_file_policy, macro_path=None, workflow=None)
 
         # Upload the file using the signed URL
         try:

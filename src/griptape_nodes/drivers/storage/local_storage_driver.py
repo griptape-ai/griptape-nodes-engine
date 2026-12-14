@@ -80,8 +80,8 @@ class LocalStorageDriver(BaseStorageDriver):
         existing_file_policy: ExistingFilePolicy,
         *,
         file_metadata: SidecarContent | None = None,  # noqa: ARG002
-        macro_path: MacroPath | None = None,
-        workflow: WorkflowRuntime | None = None,
+        macro_path: MacroPath | None,
+        workflow: WorkflowRuntime | None,
     ) -> CreateSignedUploadUrlResponse:
         # Always delegate the write for file path resolution and policy handling.
         # Creating an empty file before the upload url gives us a chance to claim ownership
@@ -134,19 +134,19 @@ class LocalStorageDriver(BaseStorageDriver):
         self,
         path: Path,
         file_content: bytes,
-        existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
+        existing_file_policy: ExistingFilePolicy,
         *,
         skip_metadata_injection: bool = False,
         file_metadata: SidecarContent | None = None,
-        macro_path: MacroPath | None = None,
-        workflow: WorkflowRuntime | None = None,
+        macro_path: MacroPath | None,
+        workflow: WorkflowRuntime | None,
     ) -> str:
         """Save a file to local storage by writing directly to disk.
 
         Args:
             path: The path of the file to save.
             file_content: The file content as bytes.
-            existing_file_policy: How to handle existing files. Defaults to OVERWRITE.
+            existing_file_policy: How to handle existing files. Required; see the base driver.
             skip_metadata_injection: If True, skip automatic workflow metadata injection.
             file_metadata: Optional caller-provided context for sidecar metadata generation.
             macro_path: The situation macro `path` was resolved from, index slot unbound; when
@@ -184,6 +184,11 @@ class LocalStorageDriver(BaseStorageDriver):
         The macro, when the caller has one, keeps the index slot open so FileWriter walks the
         macro's padded index on a CREATE_NEW collision. A plain path is absolutized because
         WriteFileRequest works most reliably with absolute paths.
+
+        `macro_path` and `path` must describe the same file: `path` is the macro's own resolution
+        with the index slot unbound. The pair exists because not every driver can resolve a macro
+        (Griptape Cloud cannot), so callers always supply the plain path and capable drivers
+        prefer the macro. Build both from one source, as `_resolve_static_file_path` does.
         """
         if macro_path is not None:
             return macro_path
@@ -198,7 +203,7 @@ class LocalStorageDriver(BaseStorageDriver):
 
         The binding covers every workflow-scoped step of the write, not just macro resolution:
         metadata injection, the sidecar, and provenance capture all follow `workflow`, including
-        for plain-path writes. Don't narrow this to macro-path writes only.
+        for plain-path writes.
         """
         if workflow is not None:
             return workflow.handle_request(write_request)

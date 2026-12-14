@@ -79,7 +79,9 @@ class TestLocalStorageDriverCreateSignedUploadUrl:
             mock_post.return_value = mock_post_response
 
             # Call create_signed_upload_url with FAIL policy
-            local_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.FAIL)
+            local_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.FAIL, macro_path=None, workflow=None
+            )
 
             # Verify OSManager was called with correct WriteFileRequest
             mock_os_manager.engine.handle_request.assert_called_once()
@@ -108,7 +110,9 @@ class TestLocalStorageDriverCreateSignedUploadUrl:
             mock_post.return_value = mock_post_response
 
             # Call create_signed_upload_url with CREATE_NEW policy (will get resolved filename)
-            local_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW)
+            local_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW, macro_path=None, workflow=None
+            )
 
             # Verify resolved path was used in HTTP request
             mock_post.assert_called_once()
@@ -126,7 +130,9 @@ class TestLocalStorageDriverCreateSignedUploadUrl:
 
         # Call create_signed_upload_url with FAIL policy on existing file
         with pytest.raises(FileExistsError) as exc_info:
-            local_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.FAIL)
+            local_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.FAIL, macro_path=None, workflow=None
+            )
 
         # Exact match: the writer's result_details must come through unwrapped, with no jargon prefix
         assert str(exc_info.value) == "File already exists"
@@ -153,7 +159,7 @@ class TestLocalStorageDriverCreateSignedUploadUrl:
             mock_post.return_value = mock_post_response
 
             local_storage_driver.create_signed_upload_url(
-                TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW, macro_path=macro_path
+                TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW, macro_path=macro_path, workflow=None
             )
 
         write_request = mock_os_manager.engine.handle_request.call_args[0][0]
@@ -175,7 +181,7 @@ class TestLocalStorageDriverCreateSignedUploadUrl:
             mock_post.return_value = mock_post_response
 
             local_storage_driver.create_signed_upload_url(
-                TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW, workflow=workflow
+                TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW, workflow=workflow, macro_path=None
             )
 
         workflow.handle_request.assert_called_once()
@@ -546,10 +552,10 @@ class TestLocalStorageDriverMacroPathWrites:
         )
 
         first = driver.save_file(
-            Path("inputs/clip.png"), b"first", ExistingFilePolicy.CREATE_NEW, macro_path=macro_path
+            Path("inputs/clip.png"), b"first", ExistingFilePolicy.CREATE_NEW, macro_path=macro_path, workflow=None
         )
         second = driver.save_file(
-            Path("inputs/clip.png"), b"second", ExistingFilePolicy.CREATE_NEW, macro_path=macro_path
+            Path("inputs/clip.png"), b"second", ExistingFilePolicy.CREATE_NEW, macro_path=macro_path, workflow=None
         )
 
         assert Path(first).name == "clip.png"
