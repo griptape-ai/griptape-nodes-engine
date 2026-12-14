@@ -23,12 +23,13 @@ import asyncio
 import json
 import logging
 import mimetypes
+import secrets
 import textwrap
 import threading
 from dataclasses import asdict, dataclass, replace
 from http import HTTPStatus
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 from urllib.parse import urlsplit
 
 import anthropic
@@ -178,18 +179,22 @@ from griptape_nodes.retained_mode.events.library_events import (
 from griptape_nodes.retained_mode.events.mcp_events import (
     GetEnabledMCPServersRequest,
     GetEnabledMCPServersResultSuccess,
+    GetEngineAccessRequest,
+    GetEngineAccessResultSuccess,
     LibraryMCPServer,
     ListLibraryMCPServersRequest,
     ListLibraryMCPServersResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointAction
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
-from griptape_nodes.retained_mode.managers.secrets_manager import SecretsManager
+from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.servers import bind_free_socket
 from griptape_nodes.servers.mcp import (
+    GTN_ENGINE_ACCESS_TOKEN_SECRET,
     GTN_MCP_SERVER_HOST,
     GTN_MCP_SERVER_PORT,
+    GTN_REQUIRE_ENGINE_ACCESS_TOKEN,
     LIBRARIES_PATH_SEGMENT,
     list_library_mcp_tools,
     start_mcp_server,
@@ -728,6 +733,9 @@ class AgentManager(EngineScoped):
         super().__init__(engine)
         self.static_files_manager = static_files_manager
         self._mcp_server_port = GTN_MCP_SERVER_PORT
+        # Authenticates the chat agent to the engine's MCP server while no token is configured.
+        # Never shown to anyone, so an external client can't be set up with a token that changes on restart.
+        self._mcp_server_boot_token = secrets.token_urlsafe(32)
 
         self._providers: list[ProviderConfig] = []
         self._active_provider_name: str = _PROTECTED_PROVIDER_NAME
@@ -763,10 +771,20 @@ class AgentManager(EngineScoped):
                 self._on_config_changed,
             )
 
-    def on_app_initialization_complete(self, _payload: AppInitializationComplete) -> None:
+    def on_app_initialization_complete(self, payload: AppInitializationComplete) -> None:
+        # Clients and the chat agent reach the orchestrator's server; a worker's would sit on a
+        # random port that nothing knows.
+        if payload.is_worker:
+            return
         sock = bind_free_socket(GTN_MCP_SERVER_HOST, GTN_MCP_SERVER_PORT)
         self._mcp_server_port = sock.getsockname()[1]
-        threading.Thread(target=start_mcp_server, args=(sock,), daemon=True, name="mcp-server").start()
+        threading.Thread(
+            target=start_mcp_server,
+            args=(sock,),
+            kwargs={"token": self._mcp_server_token},
+            daemon=True,
+            name="mcp-server",
+        ).start()
 
     def _get_provider(self, name: str | None) -> ProviderConfig:
         """Return the ProviderConfig for name, or the active provider's for None, falling back to Griptape Cloud."""
@@ -888,7 +906,7 @@ class AgentManager(EngineScoped):
         try:
             result = await self._resolve_tool_approvals(request, workflow)
         except Exception as e:
-            result = self._agent_run_failure(e, request.provider_name)
+            result = self._agent_run_failure(e, None)
         return _as_resolve_tool_approvals_result(result)
 
     def _agent_run_failure(self, exc: Exception, provider_name: str | None) -> RunAgentResultFailure:
@@ -1033,33 +1051,38 @@ class AgentManager(EngineScoped):
         if plan.granted != granted_before:
             self._thread_storage.update_thread_metadata(thread_id, tool_grants=sorted(plan.granted))
 
-        # The turn continues as the paused run was configured, whatever the request names: the calls
-        # being approved were proposed by that run's model through that run's toolsets, and without
-        # them an approved call fails as an unknown tool.
+        # The turn continues as the paused run was configured: the calls being approved were proposed
+        # by that run's model through that run's toolsets, and without them an approved call fails as
+        # an unknown tool.
         config = self._paused_run_config(thread_id, history)
         if config is None:
             # No record of the paused run: its runs file is missing or unreadable, or the write that
-            # records it failed. The request's fields are the only other account of the run.
-            config = _PausedRunConfig(
-                provider_name=request.provider_name,
-                model_name=request.model_name,
-                mcp_servers=request.additional_mcp_servers,
-                library_mcp_servers=request.library_mcp_servers,
+            # records it failed. Nothing else says which servers the approved calls need, and without
+            # them they fail as unknown tools. A new message declines the waiting calls and runs with
+            # the chat's current settings.
+            details = (
+                f"Attempted to answer the approval request in conversation {thread_id}. Failed because this "
+                "conversation has no record of the run that paused. Send a new message to continue."
             )
+            return RunAgentResultFailure(error={"message": details}, result_details=details)
 
-        result = await self._run_turn(
-            thread_id=thread_id,
-            active=active,
-            provider_name=config.provider_name,
-            model_name=config.model_name,
-            mcp_server_names=config.mcp_servers,
-            library_mcp_server_names=config.library_mcp_servers,
-            prompt=None,
-            persist_prompt=None,
-            approval=ToolApprovalDeps(granted=plan.granted),
-            deferred_tool_results=plan.results,
-            workflow=workflow,
-        )
+        try:
+            result = await self._run_turn(
+                thread_id=thread_id,
+                active=active,
+                provider_name=config.provider_name,
+                model_name=config.model_name,
+                mcp_server_names=config.mcp_servers,
+                library_mcp_server_names=config.library_mcp_servers,
+                prompt=None,
+                persist_prompt=None,
+                approval=ToolApprovalDeps(granted=plan.granted),
+                deferred_tool_results=plan.results,
+                workflow=workflow,
+            )
+        except Exception as e:
+            # Explained for the provider the turn ran on, which the handler that would catch it doesn't know.
+            return self._agent_run_failure(e, config.provider_name)
         return self._finish_turn(
             result,
             provider_name=config.provider_name,
@@ -1099,10 +1122,7 @@ class AgentManager(EngineScoped):
             # Continuing on a refused model would fail every answer to the approval.
             unavailable = self._invoke_denial(provider, paused.model)
         if unavailable is not None:
-            destination = self._get_provider(None)
-            if not destination.enabled:
-                # The active provider can be turned off too; Griptape Cloud can't.
-                destination = self._cloud_provider()
+            destination = self._fallback_provider()
             logger.warning(
                 "Continuing conversation %s on provider '%s' with model '%s' because %s",
                 thread_id,
@@ -1122,6 +1142,14 @@ class AgentManager(EngineScoped):
             mcp_servers=mcp_servers,
             library_mcp_servers=library_mcp_servers,
         )
+
+    def _fallback_provider(self) -> ProviderConfig:
+        """The provider a resumed turn continues on when it can't continue on the paused run's: the active one, or Griptape Cloud when that is turned off."""
+        active = self._get_provider(None)
+        if active.enabled:
+            return active
+        # The active provider can be turned off too; Griptape Cloud can't.
+        return self._cloud_provider()
 
     async def _run_turn(  # noqa: PLR0913
         self,
@@ -1373,6 +1401,21 @@ class AgentManager(EngineScoped):
         ]
         return ListLibraryMCPServersResultSuccess(
             servers=servers, result_details=f"Listed {len(servers)} library MCP server(s)."
+        )
+
+    @handles(GetEngineAccessRequest)
+    def on_handle_get_engine_access_request(self, _: GetEngineAccessRequest) -> ResultPayload:
+        token = self._configured_mcp_server_token()
+        token_source = None
+        if token is not None:
+            token_source = self._mcp_server_token_source(token)
+        return GetEngineAccessResultSuccess(
+            url=f"http://localhost:{self._mcp_server_port}/mcp/",
+            token=token,
+            token_source=token_source,
+            token_secret_name=GTN_ENGINE_ACCESS_TOKEN_SECRET,
+            require_token=GTN_REQUIRE_ENGINE_ACCESS_TOKEN,
+            result_details="Got the engine's MCP server connection details.",
         )
 
     @handles(ClearToolGrantsRequest)
@@ -1769,7 +1812,9 @@ class AgentManager(EngineScoped):
         workflow_id = None
         if workflow is not None:
             workflow_id = workflow.workflow_id
-        return streamable_http_local(f"http://localhost:{self._mcp_server_port}/mcp/", workflow_id=workflow_id)
+        return streamable_http_local(
+            f"http://localhost:{self._mcp_server_port}/mcp/", token=self._mcp_server_token(), workflow_id=workflow_id
+        )
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
         """Scaffold `<workspace>/.agents/skills` so the runner always has a library to scan.
@@ -2036,12 +2081,45 @@ class AgentManager(EngineScoped):
                 continue
             read_only = frozenset(read_only_by_slug[name])
             toolsets.append(
-                streamable_http_library(name, self._library_mcp_url(name), read_only, workflow_id=workflow_id)
+                streamable_http_library(
+                    name,
+                    self._library_mcp_url(name),
+                    read_only,
+                    token=self._mcp_server_token(),
+                    workflow_id=workflow_id,
+                )
             )
         return toolsets
 
     def _library_mcp_url(self, slug: str) -> str:
         return f"http://localhost:{self._mcp_server_port}/mcp/{LIBRARIES_PATH_SEGMENT}/{slug}/"
+
+    def _mcp_server_token(self) -> str:
+        """The token requests to the engine's MCP server must carry: the configured one, else this boot's."""
+        token = self._configured_mcp_server_token()
+        if token is None:
+            return self._mcp_server_boot_token
+        return token
+
+    def _configured_mcp_server_token(self) -> str | None:
+        token = self.engine.secrets_manager.get_secret(GTN_ENGINE_ACCESS_TOKEN_SECRET, should_error_on_not_found=False)
+        # Clients can't send trailing whitespace in a header, so it isn't part of the token.
+        token = (token or "").strip()
+        if not token:
+            return None
+        return token
+
+    def _mcp_server_token_source(self, token: str) -> Literal["environment", "secrets"]:
+        """Where `token` comes from. A value in neither .env file was set in the environment.
+
+        Each file is checked on its own: a token saved to the global file is still saved, even
+        while a workspace entry outranks it.
+        """
+        secrets_manager = self.engine.secrets_manager
+        for path in (ENV_VAR_PATH, secrets_manager.workspace_env_path):
+            if secrets_manager.read_env_file(path).get(GTN_ENGINE_ACCESS_TOKEN_SECRET) == token:
+                return "secrets"
+        return "environment"
 
     def _lookup_enabled_mcp_servers(self) -> Mapping[str, Mapping[str, Any]] | None:
         """Current config of every enabled MCP server, or ``None`` if unreadable.
