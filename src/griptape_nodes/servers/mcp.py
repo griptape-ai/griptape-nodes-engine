@@ -942,7 +942,13 @@ class MCPEndpoint:
         self._started.result()
 
     def handle(self, scope: Scope, receive: Receive, send: Send) -> Future[None]:
-        """Handle one ASGI `http` request under `MCP_MOUNT_PATH` on the endpoint's loop. Callable from any thread."""
+        """Handle one ASGI `http` request under `MCP_MOUNT_PATH` on the endpoint's loop. Callable from any thread.
+
+        `receive` and `send` are awaited on the endpoint's own loop, not the caller's, so they must
+        not depend on which loop awaits them. That's fine for the app's Rust bridge, but a callable
+        tied to another loop (e.g. uvicorn/Starlette's) would hang or raise "attached to a different
+        loop".
+        """
         return asyncio.run_coroutine_threadsafe(self._handle(scope, receive, send), self._loop)
 
     async def _run(self) -> None:

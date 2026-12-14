@@ -9,6 +9,7 @@ the real config system.
 import asyncio
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
@@ -111,6 +112,7 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _VALID_PROVIDER_TYPES,
     AgentManager,
     ComposedPrompt,
+    EngineAccessTokenMissingError,
     _ActiveRun,
     _build_agent_instructions,
     _cloud_http_status_of,
@@ -401,6 +403,14 @@ class TestLibraryMCPServers:
 
         assert toolsets == []
         assert "missing" in caplog.text
+
+    def test_with_no_token_set_but_required_the_run_fails_up_front(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The token can go missing even while required: someone clears the secret and the requirement stays on."""
+        manager = self._manager(monkeypatch)
+        manager._engine = SimpleNamespace(secrets_manager=_FakeSecrets(resolved=None))  # type: ignore[assignment]
+
+        with pytest.raises(EngineAccessTokenMissingError, match="Restart the engine"):
+            manager._library_toolsets(["acme_render_tools"], None)
 
 
 class TestOnHandleListAgentModelsRequest:
@@ -1858,12 +1868,22 @@ class TestEngineMcpToolset:
         headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
         assert headers == {"Authorization": "Bearer engine-token"}
 
-    def test_with_no_token_set_the_run_sends_none(self, providers_manager: AgentManager) -> None:
-        """Only under `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` does an engine have no token, and then none is needed."""
+    def test_with_no_token_required_and_none_set_the_run_sends_none(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Under `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` an engine can have no token, and then none is needed."""
+        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.GTN_REQUIRE_ENGINE_ACCESS_TOKEN", False)
         providers_manager._mcp_server_port = 1234
 
         headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
         assert headers == {}
+
+    def test_with_no_token_set_but_required_the_run_fails_up_front(self, providers_manager: AgentManager) -> None:
+        """The token can go missing even while required: someone clears the secret and the requirement stays on."""
+        providers_manager._mcp_server_port = 1234
+
+        with pytest.raises(EngineAccessTokenMissingError, match="Restart the engine"):
+            providers_manager._engine_mcp_toolset(None)
 
 
 class TestBuildRunnerCredential:
@@ -2149,7 +2169,7 @@ class TestRunAgentInvokeGate:
             library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
             only_open_workflow_or_none=lambda: None,
             access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: denial_message),
-            secrets_manager=_FakeSecrets(),
+            secrets_manager=_FakeSecrets(resolved="engine-token"),
         )
         return manager, build_runner_mock
 
@@ -2267,7 +2287,7 @@ class TestRunAgentResultPayloadContract:
             only_open_workflow_or_none=lambda: None,
             # These tests are about the payload shape, not policy: always allow.
             access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
-            secrets_manager=_FakeSecrets(),
+            secrets_manager=_FakeSecrets(resolved="engine-token"),
         )
         return manager
 
@@ -2406,6 +2426,7 @@ class TestMCPEndpoint:
         monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.MCPEndpoint", endpoint_class)
         manager = AgentManager.__new__(AgentManager)
         manager._mcp_endpoint = None
+        manager._mcp_endpoint_lock = threading.Lock()
 
         first = manager.mcp_endpoint()
         second = manager.mcp_endpoint()

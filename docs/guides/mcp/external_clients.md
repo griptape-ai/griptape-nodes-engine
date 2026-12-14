@@ -187,7 +187,7 @@ The inspector also has a browser UI:
 npx -y @modelcontextprotocol/inspector
 ```
 
-Paste `http://localhost:8125/mcp/` into the URL field, pick **Streamable HTTP** as the transport, and add the `Authorization` header. If the connection fails with `TypeError: NetworkError when attempting to fetch resource`, it's almost always CORS: the engine's MCP server does not currently emit `Access-Control-Allow-Origin` headers, so cross-origin browser fetches are blocked. Use the CLI command above instead, or run the inspector with browser security relaxed.
+Paste `http://localhost:8125/mcp/` into the URL field, pick **Streamable HTTP** as the transport, and add the `Authorization` header. If the connection fails with `403 Origin not allowed`, the Inspector page's origin isn't on the server's allowlist: add it to `transport_allowed_origins`, or use the CLI command above instead.
 
 ## Choose the workflow
 
