@@ -96,8 +96,7 @@ This record is for an image saved at **Full workflow**, the default. In its work
   "engine_name": "Studio Mac"
   "hostname": "studio-mac.local"
 
-# The engine that saved the file, and its computer: recorded_by itself, or the
-# engine on another computer whose library worker saved it.
+# The engine that saved the file, and the computer it runs on.
 "ran_on":
   "engine_id": "3f1c9a2e-5b7d-4e8a-9c61-0d2f7b4e8a15"
   "engine_name": "Studio Mac"
