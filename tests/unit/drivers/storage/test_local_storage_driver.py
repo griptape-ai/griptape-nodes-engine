@@ -118,8 +118,11 @@ class TestLocalStorageDriverCreateSignedUploadUrl:
         mock_os_manager.engine.handle_request.return_value = mock_write_failure_result
 
         # Call create_signed_upload_url with FAIL policy on existing file
-        with pytest.raises(FileExistsError, match="File already exists"):
+        with pytest.raises(FileExistsError) as exc_info:
             local_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.FAIL)
+
+        # Exact match: the writer's result_details must come through unwrapped, with no jargon prefix
+        assert str(exc_info.value) == "File already exists"
 
         # Verify OSManager was called but HTTP request was not made
         mock_os_manager.engine.handle_request.assert_called_once()
