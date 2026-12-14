@@ -140,10 +140,7 @@ policy:   overwrite, create_dirs: true
 fallback: save_file
 ```
 
-Used by the static files manager to save static assets. Files go into the `static_files_dir` subdirectory of the current workflow's directory. These files are overwritten when regenerated. A node
-that saves with the `create_new` policy instead keeps existing files and gets padded names on a
-collision: `image.png`, then `image_001.png`, `image_002.png`. Projects created from the legacy
-template use `{file_name_base}.{file_extension}` here, so a collision there is named `image_1.png`.
+Used by the static files manager to save static assets. Files go into the `static_files_dir` subdirectory of the current workflow's directory. These files are overwritten when regenerated. A node that saves with the `create_new` policy instead keeps existing files and gets padded names on a collision: `image.png`, then `image_001.png`, `image_002.png`. Projects created from the legacy template use `{file_name_base}.{file_extension}` here, so a collision there is named `image_1.png`.
 
 ### `save_temp_file`
 
