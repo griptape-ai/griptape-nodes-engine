@@ -192,7 +192,8 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
         Args:
             path: The path of the file to save.
             file_content: The file content as bytes.
-            existing_file_policy: How to handle existing files. Defaults to OVERWRITE.
+            existing_file_policy: How to handle existing files. Cloud storage supports only
+                OVERWRITE; any other value is ignored with a warning.
             skip_metadata_injection: Unused; cloud storage does not perform metadata injection.
             file_metadata: Ignored by cloud storage driver (sidecar metadata is local-only).
             macro_path: Ignored by cloud storage driver (it cannot resolve macros).
