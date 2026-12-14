@@ -102,10 +102,10 @@ class TestGriptapeCloudStorageDriverCreateSignedUploadUrl:
             # Verify NO warning was logged
             assert len(caplog.records) == 0
 
-    def test_create_signed_upload_url_no_warning_with_default_policy(
+    def test_create_signed_upload_url_no_warning_with_overwrite_policy(
         self, cloud_storage_driver: GriptapeCloudStorageDriver, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """Test that create_signed_upload_url does NOT log warning with default OVERWRITE policy."""
+        """Test that create_signed_upload_url does NOT log warning with the OVERWRITE policy."""
         mock_response = Mock()
         mock_response.json.return_value = {"url": "http://test.com/upload", "headers": {}}
 
@@ -117,8 +117,8 @@ class TestGriptapeCloudStorageDriverCreateSignedUploadUrl:
             caplog.clear()
             caplog.set_level(logging.WARNING)
 
-            # Call create_signed_upload_url WITHOUT policy parameter (defaults to OVERWRITE)
-            cloud_storage_driver.create_signed_upload_url(TEST_FILE_PATH)
+            # OVERWRITE is the one policy cloud storage supports, so no warning is logged
+            cloud_storage_driver.create_signed_upload_url(TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE)
 
             # Verify NO warning was logged
             assert len(caplog.records) == 0

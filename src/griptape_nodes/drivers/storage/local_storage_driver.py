@@ -74,7 +74,7 @@ class LocalStorageDriver(BaseStorageDriver):
     def create_signed_upload_url(
         self,
         path: Path,
-        existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
+        existing_file_policy: ExistingFilePolicy,
         *,
         file_metadata: SidecarContent | None = None,  # noqa: ARG002
     ) -> CreateSignedUploadUrlResponse:
@@ -94,7 +94,8 @@ class LocalStorageDriver(BaseStorageDriver):
         result = self._os_manager.engine.handle_request(write_request)
 
         if not result.succeeded():
-            msg = f"WriteFileRequest failed: {result.result_details}"
+            # result_details already carries the artist-readable cause from the file writer.
+            msg = str(result.result_details)
             raise FileExistsError(msg)
 
         # Use the resolved filename from OSManager

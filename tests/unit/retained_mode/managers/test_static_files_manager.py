@@ -10,6 +10,12 @@ from griptape_nodes.drivers.storage.griptape_cloud_storage_driver import Griptap
 from griptape_nodes.drivers.storage.local_storage_driver import LocalStorageDriver
 from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
 from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy
+from griptape_nodes.retained_mode.events.static_file_events import (
+    CreateStaticFileUploadUrlRequest,
+    CreateStaticFileUploadUrlResultFailure,
+    CreateStaticFileUploadUrlResultSuccess,
+)
+from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
 from griptape_nodes.retained_mode.managers.static_files_manager import (
     ResolvedStaticFilePath,
     StaticFilePathFailure,
@@ -1286,13 +1292,6 @@ class TestStaticFilesManagerCreateUploadUrl:
         self, mock_static_files_manager: StaticFilesManager
     ) -> None:
         """on_handle_create_static_file_upload_url_request passes file_metadata to create_signed_upload_url."""
-        from griptape_nodes.retained_mode.events.static_file_events import (
-            CreateStaticFileUploadUrlRequest,
-            CreateStaticFileUploadUrlResultSuccess,
-        )
-        from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
-        from griptape_nodes.retained_mode.managers.static_files_manager import ResolvedStaticFilePath
-
         resolved_path = Path("staticfiles/image.png")
         mock_metadata = SidecarContent()
         resolved = ResolvedStaticFilePath(
@@ -1314,8 +1313,62 @@ class TestStaticFilesManagerCreateUploadUrl:
 
         assert isinstance(result, CreateStaticFileUploadUrlResultSuccess)
         mock_static_files_manager.storage_driver.create_signed_upload_url.assert_called_once_with(
-            resolved_path, file_metadata=mock_metadata
+            resolved_path, ExistingFilePolicy.OVERWRITE, file_metadata=mock_metadata
         )
+
+    def test_upload_url_passes_resolved_policy_and_returns_drivers_final_path(
+        self, mock_static_files_manager: StaticFilesManager
+    ) -> None:
+        """The resolved collision policy reaches create_signed_upload_url.
+
+        The result's file_url must come from the path the driver actually claimed, not the
+        requested name, so the editor points at the file that was really created.
+        """
+        resolved_path = Path("inputs/clip.mp4")
+        mock_metadata = SidecarContent()
+        resolved = ResolvedStaticFilePath(
+            path=resolved_path, policy=ExistingFilePolicy.CREATE_NEW, file_metadata=mock_metadata
+        )
+
+        mock_static_files_manager.storage_driver.create_signed_upload_url.return_value = {
+            "url": "https://example.com/upload",
+            "headers": {},
+            "method": "PUT",
+            "file_path": "inputs/clip_1.mp4",
+        }
+        mock_static_files_manager.storage_driver.get_asset_url.return_value = "https://example.com/clip_1.mp4"
+
+        with patch.object(mock_static_files_manager, "_resolve_static_file_path", return_value=resolved):
+            result = mock_static_files_manager.on_handle_create_static_file_upload_url_request(
+                CreateStaticFileUploadUrlRequest(file_name="clip.mp4")
+            )
+
+        assert isinstance(result, CreateStaticFileUploadUrlResultSuccess)
+        mock_static_files_manager.storage_driver.create_signed_upload_url.assert_called_once_with(
+            resolved_path, ExistingFilePolicy.CREATE_NEW, file_metadata=mock_metadata
+        )
+        mock_static_files_manager.storage_driver.get_asset_url.assert_called_once_with(Path("inputs/clip_1.mp4"))
+        assert result.file_url == "https://example.com/clip_1.mp4"
+
+    def test_upload_url_unclaimable_destination_returns_artist_readable_failure(
+        self, mock_static_files_manager: StaticFilesManager
+    ) -> None:
+        """A FileExistsError from the driver becomes a failure an artist can read."""
+        resolved = ResolvedStaticFilePath(
+            path=Path("inputs/clip.mp4"), policy=ExistingFilePolicy.FAIL, file_metadata=SidecarContent()
+        )
+        cause = (
+            "Attempted to write to file 'inputs/clip.mp4'. Failed due to file already exists (policy: fail if exists)"
+        )
+        mock_static_files_manager.storage_driver.create_signed_upload_url.side_effect = FileExistsError(cause)
+
+        with patch.object(mock_static_files_manager, "_resolve_static_file_path", return_value=resolved):
+            result = mock_static_files_manager.on_handle_create_static_file_upload_url_request(
+                CreateStaticFileUploadUrlRequest(file_name="clip.mp4")
+            )
+
+        assert isinstance(result, CreateStaticFileUploadUrlResultFailure)
+        assert result.error == cause
 
 
 class TestStaticFilesManagerBaseUrlTrailingSlash:
