@@ -10,7 +10,9 @@ A connection with no credential now fails. `http_direct` refuses it with `401 Un
 `websocket_direct` accepts the upgrade, then closes the connection with code `4401` unless its
 first frame, within 5 seconds, is an `authenticate` frame with a valid credential. A wrong
 credential in the `Authorization` header is refused before any WebSocket opens, with an HTTP `401`,
-or `403` for a connect grant that has expired or is for another engine or organization.
+or `403` for a connect grant that has expired or is for another engine or organization. A connect
+grant the engine can't check yet (for example, before it has registered with Griptape Cloud) closes
+the WebSocket with `1013` instead — try the connection again — or answers `403` over HTTP.
 
 Get a token from the editor's **Settings > MCP Servers > Connect Other Apps**, or, when Griptape
 Nodes Desktop runs the engine, from its own **Settings > Engine Access Token**. Then send it:
@@ -62,13 +64,16 @@ After:
 }
 ```
 
-Move the origin list to the new key. For `http_direct` this only renames the setting: it already
-refused a browser page from an origin that wasn't listed. For `websocket_direct` it's new:
-before, the upgrade checked no `Origin` at all; now a browser page's upgrade is refused with
-`403`, before any credential is checked, unless its origin is a Griptape Nodes editor or listed
-in `transport_allowed_origins`. The browser sees this only as a failed connection, with no
-`4401`. A client that sends no `Origin` header, such as a script or DCC panel, is unaffected —
-only a browser page sends one.
+Move the origin list to the new key. For `http_direct` this renames the setting, and also
+narrows it: the app no longer trusts the editor's Vite dev-server origins (`http://localhost:5173`
+and `:5174`) on the direct transports by default, so a page served from Vite that POSTs to
+`http_direct` without an explicit entry now gets `403 Origin not allowed`. Add those origins to
+`transport_allowed_origins` if you still need them. For `websocket_direct` the origin check
+itself is new: before, the upgrade checked no `Origin` at all; now a browser page's upgrade is
+refused with `403`, before any credential is checked, unless its origin is a Griptape Nodes
+editor or listed in `transport_allowed_origins`. The browser sees this only as a failed
+connection, with no `4401`. A client that sends no `Origin` header, such as a script or DCC
+panel, is unaffected — only a browser page sends one.
 
 ## Thumbnail generator imports
 

@@ -26,8 +26,10 @@ The local transports (`local_socket`, `websocket_direct`, `http_direct`) only st
 
 ## Credentials
 
-The editor authenticates itself automatically; there's nothing to set up there. The rest of this
-section is for your own scripts, DCC panels, and custom frontends.
+The editor authenticates itself automatically when its own server is on loopback (the default);
+there's nothing to set up there. On a non-loopback bind, `/local-config.json` serves
+`engineAccessToken: null`, so the editor has no token to send either. The rest of this section is
+for your own scripts, DCC panels, and custom frontends.
 
 Every connection to `websocket_direct` or `http_direct` must present a credential: the engine
 access token, or a Griptape Cloud connect grant. This keeps out web pages open in your browser
@@ -276,7 +278,7 @@ This runs the flow that's currently open in the engine. To run a different loade
 
 ### Connect a DCC panel or custom frontend
 
-A panel inside Nuke, Maya, Houdini, or your own app can hold a `websocket_direct` connection open, send requests, and receive results and progress as they happen. A minimal Python client, using the `websockets` package, with the credential from [Credentials](#credentials) on the upgrade:
+A panel inside Nuke, Maya, Houdini, or your own app can hold a `websocket_direct` connection open, send requests, and receive results and progress as they happen. A minimal Python client, using the `websockets` package, with the credential from [Credentials](#credentials) on the upgrade. `additional_headers` needs `websockets` 14 or later; an older release, still common in Python embedded in a DCC, uses `extra_headers` instead:
 
 ```python
 import asyncio

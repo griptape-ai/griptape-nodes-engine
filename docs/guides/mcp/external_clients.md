@@ -48,8 +48,9 @@ shows it read-only with a link to Desktop's own
 old token needs the new one before it can reconnect.
 
 If no token is set, the engine creates one the first time it starts and saves it as the
-`GTN_ENGINE_ACCESS_TOKEN` secret, so Connect Other Apps always has one to show. A request without
-the right token gets `401 Unauthorized`.
+`GTN_ENGINE_ACCESS_TOKEN` secret, so Connect Other Apps always has one to show — unless
+`GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`, in which case none is created. A request without the
+right token gets `401 Unauthorized`.
 
 For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`. MCP and the
 other direct transports then accept a request without the token from this computer; one from another
