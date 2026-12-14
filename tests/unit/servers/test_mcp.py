@@ -1696,6 +1696,17 @@ class TestAdmitThroughRequestGatesPreservesUnstructuredFields:
 
         assert admitted is request
 
+    def test_one_the_wire_format_cant_write_is_a_format_error_under_a_gate(self, engine: Engine) -> None:
+        def gate(envelope: dict) -> RequestGateDecision:
+            return RequestGateDecision(forward=envelope, denials=[])
+
+        engine.event_manager.add_request_gate(gate)
+        try:
+            with pytest.raises(ValueError, match="wire format"):
+                mcp_module._admit_through_request_gates(ProbeOptsRequest(opts={"a": 1}))  # type: ignore[arg-type]
+        finally:
+            engine.event_manager.remove_request_gate(gate)
+
 
 class TestMCPEndpoint:
     _INITIALIZE: ClassVar[dict[str, Any]] = {

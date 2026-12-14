@@ -574,7 +574,8 @@ def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
     """The request the engine's request gates admit, as they forward it.
 
     Raises:
-        ValueError: The request's type isn't registered, so the gates can't read it.
+        ValueError: The request's type isn't registered, or the request can't be written in or read
+            back from the wire format, so the gates can't read it.
         PermissionError: A gate refused it, saying why.
     """
     request_type = type(request).__name__
@@ -589,7 +590,14 @@ def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
     if not event_manager.has_request_gates():
         # No gate to admit through, so there's nothing to round-trip the request for.
         return request
-    envelope = event_request_envelope(EventRequest(request=request))
+    try:
+        envelope = event_request_envelope(EventRequest(request=request))
+    except Exception as e:  # Dumping raises whatever the request's fields provoke; any of it means unwritable.
+        msg = (
+            f"Attempted to run '{request_type}' from an MCP tool call. Failed because the request can't be written "
+            f"in the wire format the license policy reads: {e}"
+        )
+        raise ValueError(msg) from e
     decision = event_manager.evaluate_request_gate(envelope)
     if decision.forward is None:
         msg = f"Attempted to run '{request_type}' from an MCP tool call. Failed because the license policy refused it."
@@ -605,7 +613,7 @@ def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
         return read_event_request(decision.forward).request
     except WireFormatError as e:
         msg = f"Attempted to run '{request_type}' from an MCP tool call. Failed because {e}."
-        raise PermissionError(msg) from e
+        raise ValueError(msg) from e
 
 
 def _raise_if_policy_denies(served: ServedTool) -> None:
