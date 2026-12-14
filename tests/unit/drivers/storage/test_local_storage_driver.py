@@ -1,12 +1,15 @@
+from __future__ import annotations
+
 import os
 import platform
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import Mock, patch
 
 import httpx2
 import pytest
 
+from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.drivers.storage.local_storage_driver import LocalStorageDriver
 from griptape_nodes.files.path_utils import parse_static_server_url
 from griptape_nodes.retained_mode.events.os_events import (
@@ -15,6 +18,10 @@ from griptape_nodes.retained_mode.events.os_events import (
     WriteFileResultFailure,
     WriteFileResultSuccess,
 )
+from griptape_nodes.retained_mode.events.project_events import MacroPath
+
+if TYPE_CHECKING:
+    from griptape_nodes.retained_mode.engine import Engine
 
 # pyright: reportAttributeAccessIssue=false
 
@@ -126,6 +133,53 @@ class TestLocalStorageDriverCreateSignedUploadUrl:
 
         # Verify OSManager was called but HTTP request was not made
         mock_os_manager.engine.handle_request.assert_called_once()
+
+    def test_create_signed_upload_url_passes_macro_path_as_write_target(
+        self,
+        local_storage_driver: LocalStorageDriver,
+        mock_os_manager: Mock,
+        mock_write_success_result: Any,
+    ) -> None:
+        """A caller-provided macro becomes the claim write's file_path, index slot intact."""
+        macro_path = MacroPath(
+            parsed_macro=ParsedMacro("{inputs}/{file_name_base}{###?:^_}.{file_extension}"),
+            variables={"file_name_base": "clip", "file_extension": "mp4"},
+        )
+        with patch("griptape_nodes.drivers.storage.local_storage_driver.httpx2.post") as mock_post:
+            mock_os_manager.engine.handle_request.return_value = mock_write_success_result
+            mock_post_response = Mock()
+            mock_post_response.raise_for_status.return_value = None
+            mock_post_response.json.return_value = {"url": "http://test.com/upload"}
+            mock_post.return_value = mock_post_response
+
+            local_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW, macro_path=macro_path
+            )
+
+        write_request = mock_os_manager.engine.handle_request.call_args[0][0]
+        assert write_request.file_path is macro_path
+
+    def test_create_signed_upload_url_dispatches_write_through_workflow(
+        self,
+        local_storage_driver: LocalStorageDriver,
+        mock_os_manager: Mock,
+        mock_write_success_result: Any,
+    ) -> None:
+        """The claim write goes through the caller's workflow handle, so macros resolve for it."""
+        workflow = Mock()
+        workflow.handle_request.return_value = mock_write_success_result
+        with patch("griptape_nodes.drivers.storage.local_storage_driver.httpx2.post") as mock_post:
+            mock_post_response = Mock()
+            mock_post_response.raise_for_status.return_value = None
+            mock_post_response.json.return_value = {"url": "http://test.com/upload"}
+            mock_post.return_value = mock_post_response
+
+            local_storage_driver.create_signed_upload_url(
+                TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW, workflow=workflow
+            )
+
+        workflow.handle_request.assert_called_once()
+        mock_os_manager.engine.handle_request.assert_not_called()
 
 
 class TestLocalStorageDriverCreateSignedDownloadUrl:
@@ -477,3 +531,28 @@ class TestFingerprintFile:
         from griptape_nodes.drivers.storage.local_storage_driver import fingerprint_file
 
         assert fingerprint_file(tmp_path / "missing.png") is None
+
+
+class TestLocalStorageDriverMacroPathWrites:
+    """save_file with a MacroPath reaches the real FileWriter and walks the macro's padded index."""
+
+    def test_save_file_collision_walks_macro_padded_index(self, engine: Engine, tmp_path: Path) -> None:
+        """A second save of the same name lands on the macro's padded index (clip_001.png, not clip_1.png)."""
+        driver = LocalStorageDriver(engine.config_manager, engine.os_manager)
+        macro_text = tmp_path.as_posix() + "/inputs/{file_name_base}{###?:^_}.{file_extension}"
+        macro_path = MacroPath(
+            parsed_macro=ParsedMacro(macro_text),
+            variables={"file_name_base": "clip", "file_extension": "png"},
+        )
+
+        first = driver.save_file(
+            Path("inputs/clip.png"), b"first", ExistingFilePolicy.CREATE_NEW, macro_path=macro_path
+        )
+        second = driver.save_file(
+            Path("inputs/clip.png"), b"second", ExistingFilePolicy.CREATE_NEW, macro_path=macro_path
+        )
+
+        assert Path(first).name == "clip.png"
+        assert Path(second).name == "clip_001.png"
+        assert (tmp_path / "inputs" / "clip.png").read_bytes() == b"first"
+        assert (tmp_path / "inputs" / "clip_001.png").read_bytes() == b"second"
