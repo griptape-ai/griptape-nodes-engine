@@ -12,6 +12,63 @@ the engine's request API from working without edits. Migration steps live in
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.118.0] - 2026-12-11
+
+### Added
+
+- `GetEngineAccessRequest` returns the address of the engine's MCP server, its token, and
+  whether the token comes from an environment variable or a saved secret, so a client can show an
+  artist what to paste into Claude Code, Cursor, or another MCP client.
+- Scripts and the MCP server can now bring nodes into view in the editor with `cmd.frame(...)` or
+  `FrameNodesRequest`. By default it zooms to fit the nodes. `center=True` pans to them at the
+  current zoom. With no names it uses the selection.
+  [#6568](https://github.com/griptape-ai/griptape-nodes-engine/issues/6568)
+- Organization admins can now allow or block tools on Griptape Nodes' MCP server, the engine's
+  own and those libraries serve, in license policy with the `InvokeMCPTool` action: by server
+  (`MCPServer::"engine"`, `MCPServer::"library:<slug>"`), by tool id, or by the tool's `read_only`
+  flag. Tools on MCP servers added under "Settings > MCP Servers" are not checked. The engine's
+  tools that only read state, such as `ListNodesInFlowRequest`, are now marked read-only, which MCP
+  clients also see. Under a Production (Deny All) license with a project open, these tools are
+  refused unless a policy permits `InvokeMCPTool`. See
+  [Cedar policies](docs/enterprise/cedar_policies.md).
+- A publish target with a Configuration node can set `library_pre_run_hook` and
+  `library_post_run_hook` on `PublishWorkflowRegisteredEventData` to change a published workflow's
+  input before it runs and its output before it's returned, without subclassing a workflow
+  executor. `WorkflowPackager` also gains `write_templated_file`, for bundling a library's own
+  templated file, and `package_to_zip`, for zipping a folder bundle. No library uses these yet.
+  [#5179](https://github.com/griptape-ai/griptape-nodes-engine/issues/5179)
+
+### Changed
+
+- **Breaking:** The engine's MCP server now only accepts apps you've set up: every request must
+  send `Authorization: Bearer <token>`, so no other program on your computer can control Griptape
+  Nodes. To reconnect Claude Code, Cursor, VS Code or Claude Desktop, open
+  "Settings > MCP Servers > Connect Other Apps", click "Generate Token", then "Copy Config" for
+  your app. The editor's chat agent needs no changes. Set
+  `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` for clients that can't send headers. See
+  [Connect External MCP Clients](docs/guides/mcp/external_clients.md#token).
+
+### Removed
+
+- **Breaking:** `ResolveToolApprovalsRequest` no longer has `additional_mcp_servers`,
+  `library_mcp_servers`, `provider_name`, or `model_name`, which 0.117.0 deprecated. A resolve
+  continues with the paused run's recorded configuration. When the conversation has no record of
+  that run, the resolve fails and asks for a new message, instead of continuing with what the request
+  named. Clients that send these fields as JSON keep working, because the engine ignores them;
+  Python code that passes them to the request must drop them.
+  [#6554](https://github.com/griptape-ai/griptape-nodes-engine/issues/6554)
+
+### Fixed
+
+- Worker processes no longer start their own MCP server. Each one used to bind a random port that
+  no client knew about.
+
+### Security
+
+- The engine's MCP server now refuses requests addressed to any host name other than `localhost`
+  or `127.0.0.1` while bound to `localhost`, so a web page can no longer reach it through DNS
+  rebinding.
+
 ## [0.117.0] - 2026-12-09
 
 ### Added
@@ -1886,7 +1943,8 @@ the engine's request API from working without edits. Migration steps live in
   than a copy of it, and a value that refers to itself no longer fails the node with a
   `RecursionError`. Inline `{VAR}` substitution returns a value it did not rewrite unchanged.
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.117.0...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.118.0...HEAD
+[0.118.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.117.0...v0.118.0
 [0.117.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.116.0...v0.117.0
 [0.116.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.115.0...v0.116.0
 [0.115.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.114.1...v0.115.0

@@ -99,7 +99,9 @@ class TestBaseStorageDriverUploadFile:
             base_storage_driver.upload_file(TEST_FILE_PATH, TEST_FILE_DATA, ExistingFilePolicy.FAIL)
 
             # Verify create_signed_upload_url was called with correct policy (line 95)
-            mock_create_url.assert_called_once_with(TEST_FILE_PATH, ExistingFilePolicy.FAIL)
+            mock_create_url.assert_called_once_with(
+                TEST_FILE_PATH, ExistingFilePolicy.FAIL, macro_path=None, workflow=None
+            )
 
     def test_upload_file_default_policy_is_overwrite(
         self,
@@ -125,7 +127,9 @@ class TestBaseStorageDriverUploadFile:
             base_storage_driver.upload_file(TEST_FILE_PATH, TEST_FILE_DATA)
 
             # Verify create_signed_upload_url was called with default OVERWRITE policy (line 95)
-            mock_create_url.assert_called_once_with(TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE)
+            mock_create_url.assert_called_once_with(
+                TEST_FILE_PATH, ExistingFilePolicy.OVERWRITE, macro_path=None, workflow=None
+            )
 
     def test_upload_file_create_new_policy(
         self,
@@ -151,7 +155,9 @@ class TestBaseStorageDriverUploadFile:
             base_storage_driver.upload_file(TEST_FILE_PATH, TEST_FILE_DATA, ExistingFilePolicy.CREATE_NEW)
 
             # Verify create_signed_upload_url was called with CREATE_NEW policy (line 95)
-            mock_create_url.assert_called_once_with(TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW)
+            mock_create_url.assert_called_once_with(
+                TEST_FILE_PATH, ExistingFilePolicy.CREATE_NEW, macro_path=None, workflow=None
+            )
 
     def test_upload_file_uses_timeout_parameter(self) -> None:
         """upload_file should pass timeout parameter to httpx2.request."""

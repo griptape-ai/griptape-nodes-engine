@@ -33,6 +33,8 @@ from griptape_nodes.agents.pydantic_ai.mcp_servers import (
 )
 from griptape_nodes.servers.mcp import WORKFLOW_ID_HEADER
 
+_TOKEN = "engine-token"  # noqa: S105
+
 
 def _mcp_toolset(composed: Any) -> MCPToolset:
     """Walk the combinator chain down to the wrapped MCPToolset."""
@@ -199,7 +201,7 @@ def test_require_user_tool_approval_gates_on_the_prefixed_toolset() -> None:
 
 def test_streamable_http_local_prefixes_with_default_name() -> None:
     """The engine's own server uses the `GriptapeNodes` prefix over streamable HTTP, gated."""
-    composed = streamable_http_local("http://localhost:9/mcp/", workflow_id=None)
+    composed = streamable_http_local("http://localhost:9/mcp/", token=_TOKEN, workflow_id=None)
     assert isinstance(composed, ApprovalRequiredToolset)
     assert isinstance(composed.wrapped, PrefixedToolset)
     assert composed.wrapped.prefix == "GriptapeNodes"
@@ -208,25 +210,29 @@ def test_streamable_http_local_prefixes_with_default_name() -> None:
 
 def test_streamable_http_local_names_the_workflow_in_a_header() -> None:
     """The run's workflow travels as a header the engine's server reads."""
-    composed = streamable_http_local("http://localhost:9/mcp/", workflow_id="abc123")
+    composed = streamable_http_local("http://localhost:9/mcp/", token=_TOKEN, workflow_id="abc123")
     transport = _mcp_toolset(composed).client.transport
     assert isinstance(transport, StreamableHttpTransport)
-    assert transport.headers == {GTN_WORKFLOW_ID_HEADER: "abc123"}
+    assert transport.headers == {"Authorization": f"Bearer {_TOKEN}", GTN_WORKFLOW_ID_HEADER: "abc123"}
 
 
-def test_streamable_http_local_without_a_workflow_sends_no_header() -> None:
-    """A run from no workflow names none."""
-    transport = _mcp_toolset(streamable_http_local("http://localhost:9/mcp/", workflow_id=None)).client.transport
+def test_streamable_http_local_without_a_workflow_sends_only_the_token() -> None:
+    """A run from no workflow names none, but still authenticates."""
+    transport = _mcp_toolset(
+        streamable_http_local("http://localhost:9/mcp/", token=_TOKEN, workflow_id=None)
+    ).client.transport
     assert isinstance(transport, StreamableHttpTransport)
-    assert transport.headers == {}
+    assert transport.headers == {"Authorization": f"Bearer {_TOKEN}"}
 
 
 def test_streamable_http_library_names_the_workflow_in_a_header() -> None:
     """A library's tools act on the run's workflow, like the engine's own."""
-    composed = streamable_http_library("acme", "http://localhost:9/mcp/libraries/acme/", frozenset(), workflow_id="abc")
+    composed = streamable_http_library(
+        "acme", "http://localhost:9/mcp/libraries/acme/", frozenset(), token=_TOKEN, workflow_id="abc"
+    )
     transport = _mcp_toolset(composed).client.transport
     assert isinstance(transport, StreamableHttpTransport)
-    assert transport.headers == {GTN_WORKFLOW_ID_HEADER: "abc"}
+    assert transport.headers == {"Authorization": f"Bearer {_TOKEN}", GTN_WORKFLOW_ID_HEADER: "abc"}
 
 
 def test_the_workflow_header_is_the_one_the_engine_server_reads() -> None:

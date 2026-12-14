@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -11,9 +12,14 @@ from griptape_nodes.node_library.library_registry import (
     LibrarySchema,
     NodeMetadata,
 )
+from griptape_nodes.retained_mode.events.execution_events import FrameMode, FrameNodesEvent
 from griptape_nodes.retained_mode.events.flow_events import CreateFlowRequest, CreateFlowResultSuccess
 from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest, CreateNodeResultSuccess
-from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
+from griptape_nodes.retained_mode.events.object_events import (
+    ClearAllObjectStateRequest,
+    FrameNodesRequest,
+    FrameNodesResultSuccess,
+)
 from griptape_nodes.retained_mode.retained_mode import RetainedMode
 
 if TYPE_CHECKING:
@@ -142,3 +148,48 @@ class TestWithNoWorkflowOpen:
             RetainedMode.select("n1")
         with pytest.raises(ValueError, match="workflow"):
             RetainedMode.ls(selected=True)
+
+
+def _frame_events(queue: asyncio.Queue) -> list[FrameNodesEvent]:
+    events: list[Any] = []
+    while not queue.empty():
+        events.append(queue.get_nowait())
+    payloads = [getattr(getattr(e, "wrapped_event", None), "payload", None) for e in events]
+    return [p for p in payloads if isinstance(p, FrameNodesEvent)]
+
+
+class TestFrame:
+    @pytest.fixture
+    def queue(self, engine: Engine, nodes: list[str]) -> asyncio.Queue:  # noqa: ARG002
+        queue: asyncio.Queue = asyncio.Queue()
+        engine.event_manager.initialize_queue(queue)
+        return queue
+
+    def test_named_nodes_fit_by_default(self, queue: asyncio.Queue) -> None:
+        assert RetainedMode.frame("n1", "m1") == ["n1", "m1"]
+        events = _frame_events(queue)
+        assert [(e.node_names, e.mode) for e in events] == [(["n1", "m1"], FrameMode.FIT)]
+
+    def test_no_names_frames_the_selection_and_center_sets_the_mode(self, queue: asyncio.Queue) -> None:
+        RetainedMode.select("n2", "n1")
+        _frame_events(queue)
+        assert RetainedMode.frame(center=True) == ["n2", "n1"]
+        events = _frame_events(queue)
+        assert [(e.node_names, e.mode) for e in events] == [(["n2", "n1"], FrameMode.CENTER)]
+
+    def test_an_empty_list_frames_the_selection_like_none(self, engine: Engine, queue: asyncio.Queue) -> None:
+        RetainedMode.select("n1")
+        _frame_events(queue)
+        result = engine.handle_request(FrameNodesRequest(node_names=[]))
+        assert isinstance(result, FrameNodesResultSuccess)
+        assert [e.node_names for e in _frame_events(queue)] == [["n1"]]
+
+    def test_nothing_named_and_nothing_selected_raises(self, queue: asyncio.Queue) -> None:
+        with pytest.raises(ValueError, match="none are selected"):
+            RetainedMode.frame()
+        assert _frame_events(queue) == []
+
+    def test_a_flow_or_missing_name_raises_without_an_event(self, queue: asyncio.Queue) -> None:
+        with pytest.raises(ValueError, match="no node with that name"):
+            RetainedMode.frame("n1", "canvas")
+        assert _frame_events(queue) == []
