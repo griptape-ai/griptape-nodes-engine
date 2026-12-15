@@ -104,7 +104,6 @@ from griptape_nodes.retained_mode.events.mcp_events import (
     ListLibraryMCPServersResultSuccess,
     MCPServerConfig,
 )
-from griptape_nodes.retained_mode.managers import agent_manager as agent_manager_module
 from griptape_nodes.retained_mode.managers.agent_manager import (
     _PROTECTED_PROVIDER_NAME,
     _SKILLS_README,
@@ -173,32 +172,33 @@ class TestPersistGriptapeCloudModel:
     """`_persist_providers` stores the Griptape Cloud model a user picks, even the current default."""
 
     @pytest.fixture
-    def stored(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    def stored(self, monkeypatch: pytest.MonkeyPatch, engine: Engine) -> dict[str, Any]:
         values: dict[str, Any] = {}
-        monkeypatch.setattr(agent_manager_module.config_manager, "get_config_value", values.get)
-        monkeypatch.setattr(agent_manager_module.config_manager, "set_config_value", values.__setitem__)
+        monkeypatch.setattr(engine.config_manager, "get_config_value", values.get)
+        monkeypatch.setattr(engine.config_manager, "set_config_value", values.__setitem__)
         return values
 
-    def _manager(self, model: str) -> AgentManager:
+    def _manager(self, model: str, engine: Engine) -> AgentManager:
         manager = AgentManager.__new__(AgentManager)
+        manager._engine = engine  # type: ignore[assignment]
         manager._providers = [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model=model)]
         manager._active_provider_name = "griptape_cloud"
         return manager
 
-    def test_a_user_on_the_default_stores_nothing(self, stored: dict[str, Any]) -> None:
-        self._manager(DEFAULT_CHAT_MODEL)._persist_providers()
+    def test_a_user_on_the_default_stores_nothing(self, stored: dict[str, Any], engine: Engine) -> None:
+        self._manager(DEFAULT_CHAT_MODEL, engine)._persist_providers()
 
         assert "agent.griptape_cloud_model" not in stored
 
-    def test_picking_the_default_after_another_model_is_stored(self, stored: dict[str, Any]) -> None:
+    def test_picking_the_default_after_another_model_is_stored(self, stored: dict[str, Any], engine: Engine) -> None:
         stored["agent.griptape_cloud_model"] = "claude-sonnet-5"
 
-        self._manager(DEFAULT_CHAT_MODEL)._persist_providers()
+        self._manager(DEFAULT_CHAT_MODEL, engine)._persist_providers()
 
         assert stored["agent.griptape_cloud_model"] == DEFAULT_CHAT_MODEL
 
-    def test_picking_another_model_is_stored(self, stored: dict[str, Any]) -> None:
-        self._manager("claude-sonnet-5")._persist_providers()
+    def test_picking_another_model_is_stored(self, stored: dict[str, Any], engine: Engine) -> None:
+        self._manager("claude-sonnet-5", engine)._persist_providers()
 
         assert stored["agent.griptape_cloud_model"] == "claude-sonnet-5"
 

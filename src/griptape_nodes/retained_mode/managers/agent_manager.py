@@ -186,7 +186,6 @@ from griptape_nodes.retained_mode.events.mcp_events import (
     ListLibraryMCPServersResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointAction
-from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.servers import bind_free_socket
@@ -229,9 +228,6 @@ _VALID_PROVIDER_TYPES: frozenset[str] = frozenset(PROVIDER_CATALOG.providers)
 
 # The built-in provider that is always present and may never be deleted.
 _PROTECTED_PROVIDER_NAME = ProviderID.GRIPTAPE_CLOUD
-
-config_manager = ConfigManager()
-secrets_manager = SecretsManager(config_manager)
 
 
 _AGENT_INSTRUCTIONS_BASE = (
@@ -742,11 +738,11 @@ class AgentManager(EngineScoped):
         self._load_providers_from_config()
 
         self._image_model_name: str = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-1-mini"
-        self._system_prompt_extra: str = config_manager.get_config_value("agent.system_prompt", default="")
+        self._system_prompt_extra: str = self.engine.config_manager.get_config_value("agent.system_prompt", default="")
 
         self._threads_dir: Path = engine_data_dir() / "threads"
         self._thread_storage: LocalThreadStorageDriver = LocalThreadStorageDriver(
-            self._threads_dir, config_manager, secrets_manager
+            self._threads_dir, self.engine.config_manager, self.engine.secrets_manager
         )
 
         # Cache one runner per model identity; see `_RunnerCacheKey`.
@@ -880,7 +876,7 @@ class AgentManager(EngineScoped):
         _provider_keys = ("agent.providers", "agent.active_provider", "agent.griptape_cloud_model", "agent", "")
         if event.key not in ("agent.system_prompt", *_provider_keys):
             return
-        new_value = config_manager.get_config_value("agent.system_prompt", default="")
+        new_value = self.engine.config_manager.get_config_value("agent.system_prompt", default="")
         if new_value != self._system_prompt_extra:
             self._system_prompt_extra = new_value
             self._runner_cache.clear()
@@ -935,7 +931,7 @@ class AgentManager(EngineScoped):
         if self._get_provider(provider_name).type != _PROTECTED_PROVIDER_NAME:
             return str(exc)
 
-        cloud_host = resolve_cloud_host(secrets_manager)
+        cloud_host = resolve_cloud_host(self.engine.secrets_manager)
 
         refusal = refusal_from_exception(exc, cloud_host=cloud_host)
         if refusal is not None:
@@ -944,7 +940,7 @@ class AgentManager(EngineScoped):
 
         if _cloud_http_status_of(exc, cloud_host) != HTTPStatus.FORBIDDEN:
             return str(exc)
-        if not is_license_credential(resolve_cloud_credential(secrets_manager, secret_name=API_KEY_ENV_VAR)):
+        if not is_license_credential(resolve_cloud_credential(self.engine.secrets_manager, secret_name=API_KEY_ENV_VAR)):
             return str(exc)
         return f"Griptape Cloud refused the request because {POLICY_DENIED_HINT} ({exc})"
 
@@ -1757,7 +1753,7 @@ class AgentManager(EngineScoped):
         base_url = provider.base_url or ""
 
         if provider_type == _PROTECTED_PROVIDER_NAME:
-            api_key = resolve_cloud_credential(secrets_manager, secret_name=API_KEY_ENV_VAR)
+            api_key = resolve_cloud_credential(self.engine.secrets_manager, secret_name=API_KEY_ENV_VAR)
             if not api_key:
                 msg = f"Attempted to start the agent. Failed because {MISSING_CREDENTIAL_MESSAGE}"
                 raise ValueError(msg)
@@ -1769,7 +1765,7 @@ class AgentManager(EngineScoped):
         else:
             secret_name = provider.api_key_secret_name or ""
             api_key = (
-                secrets_manager.get_secret(secret_name, should_error_on_not_found=False) or "" if secret_name else ""
+                self.engine.secrets_manager.get_secret(secret_name, should_error_on_not_found=False) or "" if secret_name else ""
             )
             model_base_url = base_url or None
             # Image generation is Griptape Cloud-specific; disable for other providers.
@@ -1785,7 +1781,7 @@ class AgentManager(EngineScoped):
         if (cached := self._runner_cache.get(cache_key)) is not None:
             return cached
 
-        workspace_root = Path(config_manager.workspace_path)
+        workspace_root = Path(self.engine.config_manager.workspace_path)
         self._ensure_skills_directory(workspace_root)
         runner = PydanticAgentRunner(
             model_name=model_name,
@@ -1958,10 +1954,10 @@ class AgentManager(EngineScoped):
         in the config file. Its model override lives in agent.griptape_cloud_model.
         """
         default_model = DEFAULT_CHAT_MODEL
-        gc_model = str(config_manager.get_config_value("agent.griptape_cloud_model") or default_model)
+        gc_model = str(self.engine.config_manager.get_config_value("agent.griptape_cloud_model") or default_model)
         gc_provider = ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=gc_model)
 
-        raw_providers = config_manager.get_config_value("agent.providers")
+        raw_providers = self.engine.config_manager.get_config_value("agent.providers")
         if isinstance(raw_providers, list):
             # Strip any griptape_cloud entry — it is always synthesized above.
             user_providers = [
@@ -1973,7 +1969,7 @@ class AgentManager(EngineScoped):
         else:
             self._providers = [gc_provider, *self._migrate_legacy_user_providers()]
 
-        saved_active = config_manager.get_config_value("agent.active_provider")
+        saved_active = self.engine.config_manager.get_config_value("agent.active_provider")
         provider_names = {p.name for p in self._providers}
         if isinstance(saved_active, str) and saved_active in provider_names:
             self._active_provider_name = saved_active
@@ -1985,7 +1981,7 @@ class AgentManager(EngineScoped):
 
         Returns only non-griptape_cloud entries; gc is always synthesized separately.
         """
-        legacy = config_manager.get_config_value("agent.provider") or {}
+        legacy = self.engine.config_manager.get_config_value("agent.provider") or {}
         if isinstance(legacy, str):
             legacy = {"id": legacy}
         if not isinstance(legacy, dict) or not legacy:
@@ -1996,7 +1992,9 @@ class AgentManager(EngineScoped):
         default_model = DEFAULT_CHAT_MODEL
         # agent.model was a sibling key some users set intuitively; fall back to it
         # before the catalog default so the migration preserves their intent.
-        model = str(legacy.get("model") or config_manager.get_config_value("agent.model") or default_model)
+        model = str(
+            legacy.get("model") or self.engine.config_manager.get_config_value("agent.model") or default_model
+        )
         return [
             ProviderConfig(
                 name=type_id,
@@ -2016,13 +2014,15 @@ class AgentManager(EngineScoped):
         and a user who never chose keeps following it.
         """
         user_providers = [p for p in self._providers if p.name != _PROTECTED_PROVIDER_NAME]
-        config_manager.set_config_value("agent.providers", [p.model_dump(exclude_none=True) for p in user_providers])
-        config_manager.set_config_value("agent.active_provider", self._active_provider_name)
+        self.engine.config_manager.set_config_value(
+            "agent.providers", [p.model_dump(exclude_none=True) for p in user_providers]
+        )
+        self.engine.config_manager.set_config_value("agent.active_provider", self._active_provider_name)
 
         gc = next((p for p in self._providers if p.name == _PROTECTED_PROVIDER_NAME), None)
-        stored_model = config_manager.get_config_value("agent.griptape_cloud_model") or DEFAULT_CHAT_MODEL
+        stored_model = self.engine.config_manager.get_config_value("agent.griptape_cloud_model") or DEFAULT_CHAT_MODEL
         if gc and gc.model != stored_model:
-            config_manager.set_config_value("agent.griptape_cloud_model", gc.model)
+            self.engine.config_manager.set_config_value("agent.griptape_cloud_model", gc.model)
 
     async def _acquire_mcp_toolsets(self, server_names: list[str]) -> _MCPAttachment:
         """Lease a live toolset for each requested MCP server, plus its rules.
