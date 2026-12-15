@@ -616,7 +616,7 @@ class TestCollectWorkflowMetadata:
         assert result["gtn_node_name"] == "MyNode"
         serialize.assert_called_once_with(workflow, "GivenFlow")
 
-    @pytest.mark.parametrize("canvas_state", ["available", "unregistered", "unparented"])
+    @pytest.mark.parametrize("canvas_state", ["available", "unregistered", "parentless"])
     def test_collector_walks_nested_group_bodies(self, canvas_state: str) -> None:
         engine = Mock()
         workflow = _make_workflow(engine, flow_name="InnerBody")
@@ -625,7 +625,7 @@ class TestCollectWorkflowMetadata:
         canvas = ControlFlow("NestedCanvas", engine)
         workflow.context.execution_flow_or_none.return_value = inner_body
         workflow.flows.name_to_parent_name = {inner_body.name: outer_body.name}
-        if canvas_state != "unparented":
+        if canvas_state != "parentless":
             workflow.flows.name_to_parent_name[outer_body.name] = canvas.name
         available_flows = {outer_body.name: outer_body}
         if canvas_state == "available":
