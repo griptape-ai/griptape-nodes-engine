@@ -41,7 +41,9 @@ Get a token from the editor's **Settings > MCP Servers > Connect Other Apps** (s
 [Token](mcp/external_clients.md#token)) — it works for every transport, not only MCP.
 
 - **Any client outside a browser** (a script, a DCC panel, a custom frontend) sends it as an
-    `Authorization: Bearer <token>` header, on the WebSocket upgrade or the HTTP request.
+    `Authorization: Bearer <token>` header, on the WebSocket upgrade or the HTTP request. A connect
+    grant goes in that header on `http_direct` only: on `websocket_direct` a grant on the upgrade is
+    for another engine connecting in, so a client sends its grant in the `authenticate` frame below.
 
 - **A browser connecting to `websocket_direct`** can't set a header on a WebSocket upgrade, so it
     sends the credential as the connection's first frame instead:
@@ -58,7 +60,7 @@ Get a token from the editor's **Settings > MCP Servers > Connect Other Apps** (s
 | ------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `websocket_direct`, upgrade `Origin`       | The upgrade is refused with `403` before any credential is checked, when the upgrade names an `Origin` (a browser page) that isn't a Griptape Nodes editor or listed in `transport_allowed_origins`. A client that sends no `Origin`, such as a script or DCC panel, is unaffected. |
 | `http_direct`, `Authorization` header      | `401`, with `WWW-Authenticate: Bearer`, for a missing or invalid credential. `403` for a connect grant that has expired or is for another engine or organization, or one the engine can't check yet.                                                                                |
-| `websocket_direct`, `Authorization` header | The upgrade is refused with an HTTP response, before any WebSocket opens: `401` or `403`, as for `http_direct`.                                                                                                                                                                     |
+| `websocket_direct`, `Authorization` header | The upgrade is refused with `401` before any WebSocket opens, for an invalid token. A connect grant here admits only another engine connecting in: a client that sends one is closed with `1008` when it sends anything but an `identify` frame.                                    |
 | `websocket_direct`, `authenticate` frame   | The connection closes with `4401`: a missing, invalid or refused credential, a frame other than `authenticate` sent first, or no frame within 5s.                                                                                                                                   |
 | `websocket_direct`, `authenticate` frame   | The connection closes with `1013` when the engine can't check the credential yet: a connect grant before the engine has registered with Griptape Cloud, or a token it couldn't read. Retry the connection.                                                                          |
 
