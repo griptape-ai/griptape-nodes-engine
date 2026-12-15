@@ -2038,7 +2038,6 @@ class NodeExecutor(EngineScoped):
             True if the loop's done condition was met, False otherwise
         """
         workflow = node._require_workflow()
-        pass_items = self._pass_items(node)
         for iteration in range(total_iterations):
             node._current_iteration = iteration
             logger.debug(
@@ -2063,7 +2062,7 @@ class NodeExecutor(EngineScoped):
 
             # Execute the subflow
             loop_body_scope = self._loop_body_scope(
-                package_result, node_name_mappings, loop=node, pass_index=iteration, pass_items=pass_items
+                package_result, node_name_mappings, loop=node, pass_index=iteration, pass_items=None
             )
             with (
                 EventTranslationContext(event_manager, reverse_node_mapping),
@@ -3198,7 +3197,7 @@ class NodeExecutor(EngineScoped):
             loop: The node that runs the loop: a loop group, or the End node of a Start/End loop,
                 whose Start node is the loop the pass is recorded under.
             pass_index: The pass's position, starting at 0.
-            pass_items: The value each pass of the loop works on, from `_pass_items`.
+            pass_items: The value each pass works on, from `_pass_items`, or None for a While loop.
 
         Raises:
             ValueError: If a Start/End loop's End node has no Start node.
@@ -3221,8 +3220,8 @@ class NodeExecutor(EngineScoped):
             enclosing_scope=current_loop_body_scope.get(),
         )
 
-    def _pass_items(self, loop: BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup) -> list[Any] | None:
-        """The value each pass of the loop works on, in pass order, or None for a While loop.
+    def _pass_items(self, loop: BaseIterativeEndNode | BaseIterativeNodeGroup) -> list[Any]:
+        """The value each pass of a For Each or For loop works on, in pass order.
 
         Read once per loop run, from the same source that feeds each pass its `current_item` and
         `index`: a For Each loop's items, or the numbers a For loop counts through.
@@ -3231,8 +3230,6 @@ class NodeExecutor(EngineScoped):
             ValueError: If a Start/End loop's End node has no Start node.
         """
         loop_node = self._loop_node_for(loop)
-        if isinstance(loop_node, BaseWhileNodeGroup):
-            return None
         items = loop_node._get_iteration_items()
         if items:
             return list(items)

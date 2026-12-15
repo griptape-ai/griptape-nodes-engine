@@ -139,13 +139,6 @@ def test_a_for_loop_passes_work_on_the_numbers_it_counts_through() -> None:
     assert executor._pass_items(cast("BaseIterativeEndNode", end_node)) == [0, 5, 10]
 
 
-def test_a_while_loop_has_no_pass_items() -> None:
-    """A While loop runs until a condition holds, so it has no items and no count."""
-    executor = NodeExecutor(engine=MagicMock())
-
-    assert executor._pass_items(cast("BaseWhileNodeGroup", _make_while_node())) is None
-
-
 @pytest.mark.asyncio
 async def test_each_while_iteration_runs_inside_its_own_pass() -> None:
     """Each iteration starts its subflow inside its own pass's scope, registered while it runs, then leaves it."""
