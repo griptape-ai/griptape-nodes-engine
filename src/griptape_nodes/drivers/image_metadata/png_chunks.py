@@ -195,20 +195,19 @@ def rewrite_png_text_bytes(
     metadata: dict[str, str],
     *,
     discard_existing: bool = False,
-    remove_keys: frozenset[bytes] = frozenset(),
     remove_prefix: bytes | None = None,
 ) -> bytes:
     """Replace PNG text chunks without decoding or re-encoding the image bytes.
 
-    Non-text chunks stay byte-for-byte unchanged. Unrelated text stays unchanged unless
-    discard_existing is set. Keys follow the PNG keyword rules; invalid or incomplete
-    PNG data raises OSError.
+    Non-text chunks stay byte-for-byte unchanged. Existing text is kept unless its keyword
+    is replaced, starts with remove_prefix, or discard_existing is set. Keys follow the
+    PNG keyword rules; invalid or incomplete PNG data raises OSError.
     """
-    if not metadata and not discard_existing and not remove_keys and remove_prefix is None:
+    if not metadata and not discard_existing and remove_prefix is None:
         return data
 
     new_chunks = [_text_chunk(key, value) for key, value in metadata.items()]
-    replaced_keys = {key.encode("latin-1") for key in metadata} | remove_keys
+    replaced_keys = {key.encode("latin-1") for key in metadata}
     with BytesIO(data) as source, BytesIO() as target:
         _stream_with_text(
             source,

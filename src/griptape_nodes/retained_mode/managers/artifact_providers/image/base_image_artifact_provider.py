@@ -12,10 +12,12 @@ from PIL import Image
 from griptape_nodes.drivers.image_metadata.image_metadata_driver_registry import (
     ImageMetadataDriverRegistry,
 )
+from griptape_nodes.drivers.image_metadata.png_chunks import rewrite_png_text_bytes
 from griptape_nodes.drivers.image_metadata.png_metadata_driver import PngMetadataDriver
 from griptape_nodes.files.media_variables import MediaInfo
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
     FLOW_COMMANDS_KEY,
+    METADATA_NAMESPACE,
     acollect_workflow_metadata,
     collect_workflow_metadata,
     writing_image_preview,
@@ -165,7 +167,7 @@ class BaseImageArtifactProvider(BaseArtifactProvider):
         # keep the original content on any driver failure, without hiding process-control errors.
         try:
             if type(driver) is PngMetadataDriver and FLOW_COMMANDS_KEY in metadata and not writing_image_preview.get():
-                return driver.replace_workflow_metadata(data, metadata)
+                return rewrite_png_text_bytes(data, metadata, remove_prefix=METADATA_NAMESPACE.encode("latin-1"))
             encoded = driver.inject_metadata_into_bytes(data, metadata)
         except Exception as e:
             logger.warning("Attempted to inject metadata into %s. Failed because: %s", file_name, e)

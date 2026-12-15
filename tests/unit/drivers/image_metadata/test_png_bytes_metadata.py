@@ -116,6 +116,21 @@ def test_bytes_hook_preserves_all_non_text_chunks(channels: int) -> None:
     assert sum(chunk[4:8] == b"tEXt" for chunk in _chunks(result)) == len(text)
 
 
+def test_workflow_refresh_replaces_the_reserved_namespace(engine: Engine) -> None:
+    """Drop old workflow tags while keeping unrelated text and PNG16 chunks."""
+    original = PngMetadataDriver().inject_metadata_into_bytes(
+        _png16(RGB_CHANNELS), {"gtn_future_field": "old", "gtn_param_prompt": "old"}
+    )
+    metadata = {"gtn_workflow_name": "NEW", "gtn_flow_commands": "{}"}
+    provider = ImageArtifactProvider(ProviderRegistry(), engine=engine)
+
+    with patch.object(ImageMetadataDriverRegistry, "_drivers", [PngMetadataDriver()]):
+        result = provider.prepare_content_for_write(original, "image.png", metadata)
+
+    assert _text(result) == {**metadata, "author": "someone"}
+    assert _non_text(result) == _non_text(original)
+
+
 @pytest.mark.parametrize("compressed", [False, True])
 def test_bytes_hook_replaces_all_text_encodings_and_duplicates(*, compressed: bool) -> None:
     """Replace duplicate Latin-1 and international text without rewriting unrelated text."""
