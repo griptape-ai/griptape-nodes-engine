@@ -10,18 +10,12 @@ By default the engine listens on:
 http://localhost:8125/mcp/
 ```
 
-The transport is **Streamable HTTP**. The trailing slash is recommended; the server redirects `/mcp` to `/mcp/` for clients that drop it.
-
-When the engine starts, it logs the actual bound address, for example:
-
-```
-INFO MCP server listening at http://127.0.0.1:8125/mcp/
-```
+The transport is **Streamable HTTP**. The trailing slash is recommended; the server also answers at `/mcp` for clients that drop it.
 
 ## Token
 
-Griptape Nodes only accepts connections from apps you've set up, so no other program on your
-computer can control it. Every request must carry a token, sent as an `Authorization` header:
+Griptape Nodes only accepts connections from apps you've set up. Every request must carry a token,
+sent as an `Authorization` header:
 
 ```
 Authorization: Bearer <token>
@@ -50,8 +44,11 @@ old token needs the new one before it can reconnect.
 
 If no token is set, the engine creates one the first time it starts and saves it as the
 `GTN_ENGINE_ACCESS_TOKEN` secret, so Connect Other Apps always has one to show — unless
-`GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`, in which case none is created. A request without the
-right token gets `401 Unauthorized`.
+`GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`, in which case none is created. The editor's own chat
+agent uses the same token. A request without the right token gets `401 Unauthorized`. A web page
+can't connect either: the server sends no CORS headers, so a browser won't let a page read its
+responses, and it refuses a browser request outright unless it comes from a Griptape Nodes editor
+or an origin listed in `transport_allowed_origins`.
 
 For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`. MCP and the
 other direct transports then accept a request without the token that reaches the engine through
@@ -98,7 +95,7 @@ The engine listens on exactly this address. If the port is already in use, usual
 
 !!! warning "Local-only by default"
 
-    The engine binds to `localhost`, which means only processes on the same machine can reach it. When bound to `localhost`, the server also refuses requests addressed to any other host name, which stops web pages from reaching it through DNS rebinding. Bound to `0.0.0.0` or another interface, the token is the only protection, and it travels unencrypted over plain HTTP. Only expose the port on a network you trust.
+    The engine binds to `localhost`, which means only processes on the same machine can reach it. The server refuses browser requests from pages other than the Griptape Nodes editors and the origins in `transport_allowed_origins`, which stops web pages from reaching it, through DNS rebinding or otherwise. Bound to `0.0.0.0` or another interface, the token is the only protection, and it travels unencrypted over plain HTTP. Only expose the port on a network you trust.
 
 ## Client configuration
 
@@ -205,7 +202,7 @@ The inspector also has a browser UI:
 npx -y @modelcontextprotocol/inspector
 ```
 
-Paste `http://localhost:8125/mcp/` into the URL field, pick **Streamable HTTP** as the transport, and add the `Authorization` header. If the connection fails with `TypeError: NetworkError when attempting to fetch resource`, it's almost always CORS: the engine's MCP server does not currently emit `Access-Control-Allow-Origin` headers, so cross-origin browser fetches are blocked. Use the CLI command above instead, or run the inspector with browser security relaxed.
+Paste `http://localhost:8125/mcp/` into the URL field, pick **Streamable HTTP** as the transport, and add the `Authorization` header. If the connection fails with `403 Origin not allowed` or a network error, the browser is calling the server directly. The server refuses that origin and sends no CORS headers, so adding it to `transport_allowed_origins` doesn't help. Use the CLI command above instead.
 
 ## Choose the workflow
 

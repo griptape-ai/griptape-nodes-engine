@@ -23,7 +23,6 @@ import asyncio
 import json
 import logging
 import mimetypes
-import secrets
 import textwrap
 import threading
 from dataclasses import asdict, dataclass, replace
@@ -159,7 +158,7 @@ from griptape_nodes.retained_mode.events.agent_events import (
     UpdateAgentProviderResultSuccess,
     UpdateProviderPayload,
 )
-from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete, ConfigChanged
+from griptape_nodes.retained_mode.events.app_events import ConfigChanged
 from griptape_nodes.retained_mode.events.base_events import ExecutionEvent, ExecutionGriptapeNodeEvent, ResultPayload
 from griptape_nodes.retained_mode.events.budget_events import (
     GetAttributionContextRequest,
@@ -189,15 +188,13 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import Check
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
-from griptape_nodes.servers import bind_free_socket
 from griptape_nodes.servers.mcp import (
     GTN_ENGINE_ACCESS_TOKEN_SECRET,
-    GTN_MCP_SERVER_HOST,
     GTN_MCP_SERVER_PORT,
-    GTN_REQUIRE_ENGINE_ACCESS_TOKEN,
     LIBRARIES_PATH_SEGMENT,
+    MCPEndpoint,
     list_library_mcp_tools,
-    start_mcp_server,
+    require_engine_access_token,
 )
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, refusal_from_exception
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
@@ -650,6 +647,10 @@ class ChatModelDeniedError(Exception):
     """An agent run refused because policy denies its provider and model."""
 
 
+class EngineAccessTokenMissingError(Exception):
+    """An agent run needs the engine access token to reach the engine's MCP tools, but none is configured."""
+
+
 class _PausedRunConfig(NamedTuple):
     """How the run a resolve continues was configured: its provider, model, and MCP servers."""
 
@@ -733,9 +734,8 @@ class AgentManager(EngineScoped):
         super().__init__(engine)
         self.static_files_manager = static_files_manager
         self._mcp_server_port = GTN_MCP_SERVER_PORT
-        # Authenticates the chat agent to the engine's MCP server while no token is configured.
-        # Never shown to anyone, so an external client can't be set up with a token that changes on restart.
-        self._mcp_server_boot_token = secrets.token_urlsafe(32)
+        self._mcp_endpoint: MCPEndpoint | None = None
+        self._mcp_endpoint_lock = threading.Lock()
 
         self._providers: list[ProviderConfig] = []
         self._active_provider_name: str = _PROTECTED_PROVIDER_NAME
@@ -763,28 +763,19 @@ class AgentManager(EngineScoped):
         if event_manager is not None:
             event_manager.register_request_handlers(self)
             event_manager.add_listener_to_app_event(
-                AppInitializationComplete,
-                self.on_app_initialization_complete,
-            )
-            event_manager.add_listener_to_app_event(
                 ConfigChanged,
                 self._on_config_changed,
             )
 
-    def on_app_initialization_complete(self, payload: AppInitializationComplete) -> None:
-        # Clients and the chat agent reach the orchestrator's server; a worker's would sit on a
-        # random port that nothing knows.
-        if payload.is_worker:
-            return
-        sock = bind_free_socket(GTN_MCP_SERVER_HOST, GTN_MCP_SERVER_PORT)
-        self._mcp_server_port = sock.getsockname()[1]
-        threading.Thread(
-            target=start_mcp_server,
-            args=(sock,),
-            kwargs={"token": self._mcp_server_token},
-            daemon=True,
-            name="mcp-server",
-        ).start()
+    def mcp_endpoint(self) -> MCPEndpoint:
+        """The engine's MCP endpoint, started on first call, for the host serving it at the URLs this manager hands out.
+
+        Only an orchestrator's host serves it; a worker's engine never starts one.
+        """
+        with self._mcp_endpoint_lock:
+            if self._mcp_endpoint is None:
+                self._mcp_endpoint = MCPEndpoint()
+            return self._mcp_endpoint
 
     def _get_provider(self, name: str | None) -> ProviderConfig:
         """Return the ProviderConfig for name, or the active provider's for None, falling back to Griptape Cloud."""
@@ -1414,7 +1405,7 @@ class AgentManager(EngineScoped):
             token=token,
             token_source=token_source,
             token_secret_name=GTN_ENGINE_ACCESS_TOKEN_SECRET,
-            require_token=GTN_REQUIRE_ENGINE_ACCESS_TOKEN,
+            require_token=require_engine_access_token(),
             result_details="Got the engine's MCP server connection details.",
         )
 
@@ -1813,7 +1804,9 @@ class AgentManager(EngineScoped):
         if workflow is not None:
             workflow_id = workflow.workflow_id
         return streamable_http_local(
-            f"http://localhost:{self._mcp_server_port}/mcp/", token=self._mcp_server_token(), workflow_id=workflow_id
+            f"http://localhost:{self._mcp_server_port}/mcp/",
+            token=self._required_mcp_server_token(),
+            workflow_id=workflow_id,
         )
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
@@ -2085,7 +2078,7 @@ class AgentManager(EngineScoped):
                     name,
                     self._library_mcp_url(name),
                     read_only,
-                    token=self._mcp_server_token(),
+                    token=self._required_mcp_server_token(),
                     workflow_id=workflow_id,
                 )
             )
@@ -2094,19 +2087,28 @@ class AgentManager(EngineScoped):
     def _library_mcp_url(self, slug: str) -> str:
         return f"http://localhost:{self._mcp_server_port}/mcp/{LIBRARIES_PATH_SEGMENT}/{slug}/"
 
-    def _mcp_server_token(self) -> str:
-        """The token requests to the engine's MCP server must carry: the configured one, else this boot's."""
-        token = self._configured_mcp_server_token()
-        if token is None:
-            return self._mcp_server_boot_token
-        return token
-
     def _configured_mcp_server_token(self) -> str | None:
         token = self.engine.secrets_manager.get_secret(GTN_ENGINE_ACCESS_TOKEN_SECRET, should_error_on_not_found=False)
         # Clients can't send trailing whitespace in a header, so it isn't part of the token.
         token = (token or "").strip()
         if not token:
             return None
+        return token
+
+    def _required_mcp_server_token(self) -> str | None:
+        """The configured engine access token, for an MCP toolset to authenticate with.
+
+        Raises:
+            EngineAccessTokenMissingError: No token is configured but the engine requires one, so
+                every call the toolset makes would otherwise send no Authorization header and 401.
+        """
+        token = self._configured_mcp_server_token()
+        if token is None and require_engine_access_token():
+            msg = (
+                "Attempted to give the agent its MCP tools. Failed because the engine access token is "
+                "missing. Restart the engine to create one."
+            )
+            raise EngineAccessTokenMissingError(msg)
         return token
 
     def _mcp_server_token_source(self, token: str) -> Literal["environment", "secrets"]:
