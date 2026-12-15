@@ -587,12 +587,13 @@ def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
     """The request the engine's request gates admit, as they forward it.
 
     Raises:
-        ValueError: The request's type isn't registered, or the request can't be written in or read
-            back from the wire format, so the gates can't read it.
+        ValueError: The request's type isn't registered, another type is registered under its name,
+            or the request can't be written in or read back from the wire format, so the gates can't
+            read it.
         PermissionError: A gate refused it, saying why.
     """
     request_type = type(request).__name__
-    if PayloadRegistry.get_type(request_type) is not type(request):
+    if PayloadRegistry.get_type(request_type) is None:
         msg = (
             f"Attempted to run '{request_type}' from an MCP tool call. Failed because '{request_type}' is not a "
             "registered request type, so the engine can't check it against the license policy. The library that "
@@ -619,14 +620,21 @@ def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
         raise PermissionError(msg)
     if decision.forward is envelope:
         # No gate rewrote the envelope, so the original request object is still correct. Re-reading
-        # it through the wire format here would round-trip it for no reason, and that round-trip
-        # loses fidelity for request types with nested-dataclass or union fields.
+        # it through the wire format here would round-trip it for no reason.
         return request
     try:
-        return read_event_request(decision.forward).request
+        rewritten = read_event_request(decision.forward).request
     except WireFormatError as e:
         msg = f"Attempted to run '{request_type}' from an MCP tool call. Failed because {e}."
         raise ValueError(msg) from e
+    if type(rewritten) is not type(request):
+        msg = (
+            f"Attempted to run '{request_type}' from an MCP tool call. Failed because another request type is "
+            f"registered under the name '{request_type}': the gate's rewrite read back as "
+            f"'{type(rewritten).__name__}' instead."
+        )
+        raise ValueError(msg)
+    return rewritten
 
 
 def _raise_if_policy_denies(served: ServedTool) -> None:

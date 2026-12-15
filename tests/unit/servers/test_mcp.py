@@ -1744,6 +1744,59 @@ class TestAdmitThroughRequestGatesWireFormatError:
             engine.event_manager.remove_request_gate(gate)
 
 
+@dataclass
+class _ProbeClashRequestFirst(RequestPayload):
+    """Registered under the same name as `_ProbeClashRequestSecond`, simulating a name clash."""
+
+
+@dataclass
+class _ProbeClashRequestSecond(RequestPayload):
+    """Registered under the same name as `_ProbeClashRequestFirst`, simulating a name clash."""
+
+
+_ProbeClashRequestFirst.__name__ = _ProbeClashRequestFirst.__qualname__ = "ProbeClashRequest"
+_ProbeClashRequestSecond.__name__ = _ProbeClashRequestSecond.__qualname__ = "ProbeClashRequest"
+
+
+class TestAdmitThroughRequestGatesNameClash:
+    """Two request classes registered under the same name: the registry only ever holds one.
+
+    A built request whose class isn't the one currently registered under its name is still
+    admitted as long as nothing re-reads it from the wire format: the registered-name check only
+    asks whether the name is registered to anything, and a gate that doesn't rewrite the envelope
+    hands the built request back unchanged.
+    """
+
+    @pytest.fixture(autouse=True)
+    def registered(self) -> Iterator[None]:
+        PayloadRegistry.register(_ProbeClashRequestSecond)
+        try:
+            yield
+        finally:
+            del PayloadRegistry._registry[_ProbeClashRequestFirst.__name__]
+
+    def test_admitted_without_a_gate_registered(self) -> None:
+        request = _ProbeClashRequestFirst()
+
+        admitted = mcp_module._admit_through_request_gates(request)
+
+        assert admitted is request
+
+    def test_admitted_under_a_pass_through_gate(self, engine: Engine) -> None:
+        def gate(envelope: dict) -> RequestGateDecision:
+            return RequestGateDecision(forward=envelope, denials=[])
+
+        engine.event_manager.add_request_gate(gate)
+        try:
+            request = _ProbeClashRequestFirst()
+
+            admitted = mcp_module._admit_through_request_gates(request)
+
+            assert admitted is request
+        finally:
+            engine.event_manager.remove_request_gate(gate)
+
+
 class TestMCPEndpoint:
     _INITIALIZE: ClassVar[dict[str, Any]] = {
         "jsonrpc": "2.0",
