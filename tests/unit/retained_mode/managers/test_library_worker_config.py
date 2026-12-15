@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -29,6 +29,7 @@ from griptape_nodes.retained_mode.managers.library.dependencies import parse_dep
 from griptape_nodes.retained_mode.managers.library.registration import RegisterLibraryPrerequisites
 from griptape_nodes.retained_mode.managers.library.workers import resolve_executes_in_worker
 from griptape_nodes.retained_mode.managers.library_manager import LibraryManager
+from griptape_nodes.retained_mode.managers.settings import WORKER_LIBRARY_LOAD_TIMEOUT_KEY
 from griptape_nodes.retained_mode.managers.worker_manager import WorkerManager
 
 
@@ -325,9 +326,10 @@ class TestExecuteWaitsForTheWorkerLibraryLoad:
     reports the news that a load finished.
     """
 
-    def _managers(self, *, spawned: bool, loaded: bool = False) -> tuple[LibraryManager, WorkerManager]:
+    def _managers(
+        self, *, spawned: bool, loaded: bool = False, load_timeout_s: float = 30.0
+    ) -> tuple[LibraryManager, WorkerManager]:
         engine = MagicMock()
-        engine.config_manager.get_config_value.return_value = 30.0
         worker_manager = WorkerManager(engine=engine, event_manager=MagicMock())
         library_manager = LibraryManager(event_manager=MagicMock(), worker_manager=worker_manager)
         info = LibraryManager.LibraryInfo(
@@ -341,7 +343,9 @@ class TestExecuteWaitsForTheWorkerLibraryLoad:
         library_manager._library_file_path_to_info["/some/path.json"] = info
         parts_engine = MagicMock(abroadcast_app_event=AsyncMock())
         # A bare mock's settings name another engine for every library, which would run 'Lib' there.
-        parts_engine.config_manager.get_config_value.return_value = {}
+        parts_engine.config_manager.get_config_value.side_effect = lambda key, **_kwargs: (
+            load_timeout_s if key == WORKER_LIBRARY_LOAD_TIMEOUT_KEY else {}
+        )
         _use_engine(library_manager, parts_engine)
         if spawned:
             worker_manager.expect_worker("Lib")
@@ -382,11 +386,9 @@ class TestExecuteWaitsForTheWorkerLibraryLoad:
 
     @pytest.mark.asyncio
     async def test_the_timeout_names_the_library_and_the_ceiling(self) -> None:
-        _, worker_manager = self._managers(spawned=True)
-        with (
-            patch.object(worker_manager.engine.config_manager, "get_config_value", return_value=0.01),
-            pytest.raises(RuntimeError, match="Lib"),
-        ):
+        _, worker_manager = self._managers(spawned=True, load_timeout_s=0.01)
+
+        with pytest.raises(RuntimeError, match="Lib"):
             await worker_manager.wait_until_executable("Lib")
 
     @pytest.mark.asyncio

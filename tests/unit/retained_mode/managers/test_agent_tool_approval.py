@@ -147,6 +147,8 @@ def _manager_on(
         only_open_workflow_or_none=lambda: None,
         # These tests are about the approval round trip, not policy: always allow.
         access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
+        # No Cloud base URL override, so explaining a failure resolves the default Cloud host.
+        secrets_manager=SimpleNamespace(get_secret=lambda *_args, **_kwargs: None),
     )
     return manager
 
