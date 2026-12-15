@@ -2,8 +2,9 @@
 
 Each test runs a real loop whose body node, while it runs, sends the request for its own name, once
 from the thread it runs on and once from a thread it starts itself, the way a library's save code
-might. Covers loop groups in both execution modes, nested loop groups, and Start/End loops, a loop
-whose body is in a Subflow Node Group, plus a pass that fails.
+might. Covers loop groups in both execution modes, Start/End loops, a loop inside a loop of each kind
+(with the two loops in every pairing of modes), a loop whose body is in a Subflow Node Group, plus a
+pass that fails.
 """
 
 from __future__ import annotations
@@ -63,6 +64,7 @@ INNER_GROUP_NAME = "InnerGroup"
 BODY_NODE_NAME = "Body"
 SUBFLOW_GROUP_NAME = "Subflow Group"
 START_NODE_NAME = "Loop Start"
+OUTER_START_NODE_NAME = "Outer Loop Start"
 # Both fixture loops iterate a fixed three-item list.
 ITEMS_PER_LOOP = 3
 ONE_AT_A_TIME = "Run Group Items One at a Time"
@@ -270,22 +272,25 @@ async def test_each_pass_of_a_loop_group_is_found_by_its_copy(
     pass_lookups.assert_none_still_registered(engine)
 
 
-@pytest.mark.parametrize("execution_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
+@pytest.mark.parametrize("outer_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
+@pytest.mark.parametrize("inner_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
 @pytest.mark.asyncio
-async def test_a_nested_loop_names_the_outer_pass_then_the_inner_by_placed_names(
+async def test_a_nested_loop_names_the_outer_pass_then_the_inner_by_placed_names(  # noqa: PLR0913 (fixtures plus both loops' modes)
     tmp_path: Path,
     engine: Engine,
     materialize_library: Callable[..., Path],
     pass_lookups: PassLookups,
-    execution_mode: str,
+    *,
+    outer_mode: str,
+    inner_mode: str,
 ) -> None:
     """A body two loops deep finds the outer loop's pass, then the inner loop's, as the artist named them."""
     _register_library(engine, materialize_library, GROUP_NODE_FILE, tmp_path)
     pass_lookups.watch("LoopBodyControlNode")
     flow_name = _create_flow(engine, "loop_pass_nested_wf")
     with engine.context_manager.flow(flow_name):
-        outer_name = _create_group_loop(engine, OUTER_GROUP_NAME, execution_mode)
-        inner_name = _create_group_loop(engine, INNER_GROUP_NAME, execution_mode, parent_group_name=outer_name)
+        outer_name = _create_group_loop(engine, OUTER_GROUP_NAME, outer_mode)
+        inner_name = _create_group_loop(engine, INNER_GROUP_NAME, inner_mode, parent_group_name=outer_name)
         body_name = _create_node(engine, "LoopBodyControlNode", BODY_NODE_NAME, parent_group_name=inner_name)
         _wire_loop_body(engine, inner_name, body_name)
         _wire_loop_body(engine, outer_name, inner_name)
@@ -362,6 +367,63 @@ async def test_a_start_end_loop_pass_is_named_by_its_start_node(
     assert {loop_pass.placed_node_name for loop_pass in found} == {BODY_NODE_NAME}
     assert Counter(loop_pass.passes for loop_pass in found) == Counter(
         [(LoopPass(loop_node_name=START_NODE_NAME, index=index),) for index in range(ITEMS_PER_LOOP)]
+    )
+    pass_lookups.assert_threads_agree()
+    pass_lookups.assert_none_still_registered(engine)
+
+
+def _create_start_end_pair(engine: Engine, start_name: str, *, run_in_order: bool) -> BaseIterativeStartNode:
+    name = _create_node(engine, "LoopStartNode", start_name)
+    start_node = engine.node_manager.get_node_by_name(name)
+    assert isinstance(start_node, BaseIterativeStartNode), start_node
+    assert start_node.end_node is not None, "The Start node did not create its End node."
+    engine.handle_request(SetParameterValueRequest(node_name=name, parameter_name="run_in_order", value=run_in_order))
+    return start_node
+
+
+@pytest.mark.parametrize("outer_in_order", [True, False])
+@pytest.mark.parametrize("inner_in_order", [True, False])
+@pytest.mark.asyncio
+async def test_a_start_end_loop_inside_a_start_end_loop_names_both_start_nodes(  # noqa: PLR0913 (fixtures plus both loops' order)
+    tmp_path: Path,
+    engine: Engine,
+    materialize_library: Callable[..., Path],
+    pass_lookups: PassLookups,
+    *,
+    outer_in_order: bool,
+    inner_in_order: bool,
+) -> None:
+    """A body inside two Start/End loops finds the outer Start node's pass, then the inner one's."""
+    _register_library(engine, materialize_library, START_END_NODE_FILE, tmp_path)
+    pass_lookups.watch("LoopBodyNode")
+    flow_name = _create_flow(engine, "loop_pass_nested_start_end_wf")
+    with engine.context_manager.flow(flow_name):
+        outer = _create_start_end_pair(engine, OUTER_START_NODE_NAME, run_in_order=outer_in_order)
+        inner = _create_start_end_pair(engine, START_NODE_NAME, run_in_order=inner_in_order)
+        assert outer.end_node is not None
+        assert inner.end_node is not None
+        body_name = _create_node(engine, "LoopBodyNode", BODY_NODE_NAME)
+        _connect(engine, outer.name, "exec_out", inner.name, "exec_in")
+        _connect(engine, inner.name, "current_item", body_name, "text")
+        _connect(engine, inner.name, "exec_out", body_name, "exec_in")
+        _connect(engine, body_name, "exec_out", inner.end_node.name, "add_item")
+        _connect(engine, body_name, "result", inner.end_node.name, "new_item_to_add")
+        _connect(engine, inner.end_node.name, "exec_out", outer.end_node.name, "add_item")
+        _connect(engine, inner.end_node.name, "results", outer.end_node.name, "new_item_to_add")
+
+        await engine.ahandle_request(StartFlowRequest(flow_name=flow_name))
+
+    found = pass_lookups.found
+    assert {loop_pass.placed_node_name for loop_pass in found} == {BODY_NODE_NAME}
+    assert Counter(loop_pass.passes for loop_pass in found) == Counter(
+        [
+            (
+                LoopPass(loop_node_name=OUTER_START_NODE_NAME, index=outer_index),
+                LoopPass(loop_node_name=START_NODE_NAME, index=inner_index),
+            )
+            for outer_index in range(ITEMS_PER_LOOP)
+            for inner_index in range(ITEMS_PER_LOOP)
+        ]
     )
     pass_lookups.assert_threads_agree()
     pass_lookups.assert_none_still_registered(engine)
