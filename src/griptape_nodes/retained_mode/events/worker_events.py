@@ -615,7 +615,7 @@ class PlanForwardedCaptureRequest(RequestPayload):
     """Sent by a library's worker before it saves a file, to plan the provenance record for it.
 
     Handled by the engine the worker works for, which asks its artifact capture hook in the workflow
-    the request names.
+    the request names. Only that engine's workers may send it.
 
     Args:
         provenance: What the save's request said about the node that made the file.
@@ -650,19 +650,21 @@ class PlanForwardedCaptureResultFailure(WorkflowNotAlteredMixin, ResultPayloadFa
 class CaptureForwardedSaveRequest(RequestPayload):
     """Sent by a library's worker once a file it saves is ready to be recorded, to write its provenance record.
 
-    A capture that fails removes whatever record it wrote before answering.
+    Refused unless the same worker planned `record_id` and it is not yet captured or rolled back. A
+    capture that fails removes whatever record it wrote before answering.
 
     Args:
-        provenance: What the save's request said about the node that made the file.
-        plan: The plan `PlanForwardedCaptureRequest` answered with.
+        record_id: The `record_id` of the plan `PlanForwardedCaptureRequest` answered with.
+        provenance: What the save's request said about the node that made the file, as the save
+            resolved it for the path it wrote.
         facts: What the worker's write pipeline knows about the file.
         node_values: The parameter values of the worker's copy of the node that made the file, which
             the record uses in place of the older ones on the node in the workflow. None when the
             save names no node, so the record uses the workflow's.
     """
 
+    record_id: str
     provenance: ProvenanceContent
-    plan: ProvenanceCapturePlan
     facts: ForwardedWriteFacts
     node_values: dict[str, Value] | None = None
     broadcast_result: bool = field(default=False, kw_only=True)
@@ -685,8 +687,8 @@ class CaptureForwardedSaveResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSu
 class CaptureForwardedSaveResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
     """The record could not be written, so the worker fails the save. `result_details` says why, for the artist.
 
-    The orchestrator has already removed whatever the capture wrote, so the worker sends no
-    `RollbackForwardedCaptureRequest` for this save.
+    The engine has already removed whatever the capture wrote, so the worker's
+    `RollbackForwardedCaptureRequest` for this save finds nothing to remove.
     """
 
 
@@ -695,13 +697,15 @@ class CaptureForwardedSaveResultFailure(WorkflowNotAlteredMixin, ResultPayloadFa
 class RollbackForwardedCaptureRequest(RequestPayload):
     """Sent by a library's worker when a save whose record was captured does not keep its file, to remove the record.
 
+    Refused when another worker planned `record_id`, and removes nothing when this engine keeps no
+    plan for it. A capture still running is waited for, and one not yet handled is refused when it
+    arrives, so the record is removed whichever comes first.
+
     Args:
-        plan: The plan the capture was made under.
-        facts: What the worker's write pipeline knew about the file.
+        record_id: The `record_id` of the plan the capture was made under.
     """
 
-    plan: ProvenanceCapturePlan
-    facts: ForwardedWriteFacts
+    record_id: str
     broadcast_result: bool = field(default=False, kw_only=True)
 
 

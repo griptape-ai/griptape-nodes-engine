@@ -202,7 +202,7 @@ class TestAWorkerSaveIsRecordedWhereTheArtistWorks:
         [capture_request] = _forwarded(worker, CaptureForwardedSaveRequest)
         assert capture_request.facts.artifact.macro_path is not None
         assert capture_request.facts.artifact.macro_path.startswith("{outputs}")
-        assert hook.captures[0].facts.on_another_machine is None
+        assert isinstance(hook.captures[0].facts.final_file_path, Path)
         # This engine started the worker, so the record names this engine as the one the node ran in.
         assert hook.captures[0].facts.remote_worker_engine is None
 
@@ -217,7 +217,6 @@ class TestAWorkerSaveIsRecordedWhereTheArtistWorks:
         assert isinstance(result, ExecuteNodeResultSuccess), getattr(result, "result_details", result)
         [capture] = hook.captures
         assert capture.facts.final_file_path == out_dir / f"{_SAVER}.png"
-        assert capture.facts.on_another_machine is None
 
     @pytest.mark.asyncio
     async def test_a_save_from_the_nodes_own_thread_is_recorded(self, hook: RecordingHook) -> None:
@@ -275,11 +274,11 @@ class TestAWorkerSaveThatCannotBeRecordedKeepsNoFile:
 
         assert isinstance(result, ExecuteNodeResultFailure), result
         assert not (out_dir / f"{_SAVER}.png").exists()
-        # The orchestrator rolled back the record the capture wrote, so the worker asks for no second rollback.
+        # The orchestrator rolled back the record the capture wrote, so the worker's rollback removes nothing more.
         assert hook.records() == []
         assert len(hook.rollbacks) == 1
         assert _forwarded(worker, CaptureForwardedSaveRequest)
-        assert not _forwarded(worker, RollbackForwardedCaptureRequest)
+        assert _forwarded(worker, RollbackForwardedCaptureRequest)
 
     @pytest.mark.asyncio
     async def test_a_capture_whose_reply_is_lost_leaves_no_record(

@@ -42,6 +42,7 @@ from griptape_nodes.retained_mode.events.artifact_events import (
 from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
 from griptape_nodes.retained_mode.events.config_events import SetConfigValueResultSuccess
 from griptape_nodes.retained_mode.events.project_events import MacroPath
+from griptape_nodes.retained_mode.managers.artifact_capture import PathOnAnotherMachine
 from griptape_nodes.retained_mode.managers.artifact_manager import ArtifactManager, PreviewMetadata
 from griptape_nodes.retained_mode.managers.artifact_providers import (
     BaseArtifactProvider,
@@ -237,6 +238,8 @@ class TestArtifactManager:
         )
 
         assert manager.artifact_kind_for_path(Path("/renders") / file_name) == expected
+        on_another_machine = PathOnAnotherMachine(machine="render-box", path=f"D:\\renders\\{file_name}")
+        assert manager.artifact_kind_for_path(on_another_machine) == expected
 
     @pytest.mark.asyncio
     async def test_initialization_registers_default_providers(self) -> None:

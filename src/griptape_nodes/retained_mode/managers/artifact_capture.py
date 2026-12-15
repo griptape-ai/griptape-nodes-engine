@@ -37,14 +37,14 @@ hook writes its own records with a plain-path `WriteFileRequest` that sets neith
 The hook is installed on the engine the artist works in. A library worker writes files in its own
 engine, straight into the shared workspace, and forwards each step to that engine, whose
 `WorkerManager` calls the hook with the workflow the node ran in. Such a call passes `node_values`,
-because the worker's copy of the node holds the values the save was made with. A forwarded capture
-that fails is rolled back by that engine before it replies, and the worker sends no rollback after
-it. A capture whose outcome the worker doesn't learn (no reply, or a remote host's relay failing) is
-rolled back from the worker too, since it may have written its record; if that capture had failed,
-the second call finds no record. A worker on another computer names a file inside a project
-directory by its macro path, which the hook's engine resolves to its own path for it. A file it
-saves outside every project directory names no file on the hook's computer, so its facts carry
-`on_another_machine`. Its facts also carry `remote_worker_engine`, the engine that ran the node.
+because the worker's copy of the node holds the values the save was made with. The calls keep the
+order above whatever order the worker's requests arrive in: `WorkerManager` captures only under a
+plan it gave the same worker, and a rollback that arrives before its capture settles the save, so
+the capture is refused. A worker on another computer names a file inside a project directory by its
+macro path, which the hook's engine resolves to its own path for it. A file it saves outside every
+project directory names no file on the hook's computer, so the hook gets a `PathOnAnotherMachine`
+in place of a `Path`. A worker that another engine runs for the hook's engine has its facts carry
+`remote_worker_engine`, the engine that ran the node.
 
 Hook methods are coroutines, awaited on the engine's event loop by the write handler. Send engine
 requests with `workflow.ahandle_request`, and move blocking work (hashing a large file, rendering a
@@ -57,6 +57,7 @@ method counts as that step failing; see `FileWriter` for each step.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Any, Protocol
 
 from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
@@ -104,26 +105,30 @@ class PathOnAnotherMachine:
     machine: str
     path: str
 
+    @property
+    def name(self) -> str:
+        """The file's name, read with either separator, since that computer may not use this one's."""
+        return PureWindowsPath(self.path).name
+
 
 @dataclass(frozen=True)
 class ArtifactWriteFacts:
     """What the write pipeline knows about the artifact being captured.
 
-    `final_file_path` is the path after the collision walk and extension coercion.
+    `final_file_path` is the path after the collision walk and extension coercion, or a
+    `PathOnAnotherMachine` for a file a worker on another computer saved outside every project
+    directory, which no path on this computer reaches.
     `content_hash` is `hash_content` of exactly the bytes that land on disk, and `size_bytes` their length.
     `extension_coerced_from` is the requested suffix when the bytes forced a rename, else None.
-    `on_another_machine` is set when the file was saved on another computer outside every project
-    directory. `final_file_path` is then only the file's name: no path on this computer reaches it.
     `remote_worker_engine` is the engine that ran the node, when that engine is not this one: a
     library worker it runs for this engine saved the file. None when the node ran in this engine or
     in a worker this engine started: records name this engine for both.
     """
 
-    final_file_path: Path
+    final_file_path: Path | PathOnAnotherMachine
     content_hash: str
     size_bytes: int
     extension_coerced_from: str | None = None
-    on_another_machine: PathOnAnotherMachine | None = None
     remote_worker_engine: EngineIdentity | None = None
 
 
@@ -153,7 +158,10 @@ class ArtifactCaptureHook(Protocol):
     """
 
     async def plan_capture(
-        self, provenance: ProvenanceContent, artifact_path: Path, workflow: WorkflowRuntime | None
+        self,
+        provenance: ProvenanceContent,
+        artifact_path: Path | PathOnAnotherMachine,
+        workflow: WorkflowRuntime | None,
     ) -> ProvenanceCapturePlan | None:
         """Resolve what the record for a save to `artifact_path` holds, or None to record nothing for it.
 
@@ -161,7 +169,7 @@ class ArtifactCaptureHook(Protocol):
         situation: the project has nowhere to put records. The level the project asks for is
         `resolve_capture_policy(settings, artifact_kind=ArtifactManager.artifact_kind_for_path(artifact_path))`;
         the engine calls only for paths that lookup gives a kind. For a save on another computer
-        outside every project directory, `artifact_path` is only the file's name.
+        outside every project directory, `artifact_path` is a `PathOnAnotherMachine`.
         """
         raise NotImplementedError
 

@@ -12,6 +12,7 @@ from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy, Wr
 from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent, ProvenanceWriteDetails
 from griptape_nodes.retained_mode.managers.artifact_capture import (
     ArtifactWriteFacts,
+    PathOnAnotherMachine,
     ProvenanceCapturePlan,
     ProvenanceCaptureResult,
 )
@@ -65,7 +66,10 @@ class RecordingHook:
     workflows: list[WorkflowRuntime | None] = field(default_factory=list)
 
     async def plan_capture(
-        self, provenance: ProvenanceContent, artifact_path: Path, workflow: WorkflowRuntime | None
+        self,
+        provenance: ProvenanceContent,
+        artifact_path: Path | PathOnAnotherMachine,
+        workflow: WorkflowRuntime | None,
     ) -> ProvenanceCapturePlan | None:
         self.plans.append(provenance)
         self.workflows.append(workflow)
@@ -74,8 +78,7 @@ class RecordingHook:
             raise RuntimeError(msg)
         if self.plan_none:
             return None
-        # The protocol's two shapes: a path here, or only the name of a file saved on another computer.
-        assert artifact_path.is_absolute() or artifact_path == Path(artifact_path.name)
+        assert isinstance(artifact_path, PathOnAnotherMachine) or artifact_path.is_absolute()
         return ProvenanceCapturePlan(
             capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, record_id=f"record-{len(self.plans)}"
         )
@@ -89,7 +92,9 @@ class RecordingHook:
         *,
         node_values: Mapping[str, Any] | None = None,
     ) -> ProvenanceCaptureResult:
-        content_on_disk = facts.final_file_path.read_bytes() if facts.final_file_path.exists() else None
+        content_on_disk = None
+        if isinstance(facts.final_file_path, Path) and facts.final_file_path.exists():
+            content_on_disk = facts.final_file_path.read_bytes()
         self.captures.append(
             Capture(
                 facts=facts, provenance=provenance, plan=plan, node_values=node_values, content_on_disk=content_on_disk

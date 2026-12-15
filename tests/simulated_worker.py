@@ -139,7 +139,11 @@ def simulated_worker_engine(orchestrator: Engine) -> Iterator[SimulatedWorker]:
     worker_engine = Engine()
     worker_engine.library_manager._is_worker = True
     parent_end = ParentEnd(
-        orchestrator, on_hello=_not_simulated, on_closed=lambda: None, relay_to_editor=_not_simulated
+        orchestrator,
+        worker_id=_WORKER_ID,
+        on_hello=_not_simulated,
+        on_closed=lambda: None,
+        relay_to_editor=_not_simulated,
     )
     worker = SimulatedWorker(orchestrator=orchestrator, engine=worker_engine, parent_end=parent_end)
     event_manager = worker_engine.event_manager
