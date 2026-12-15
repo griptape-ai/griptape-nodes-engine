@@ -2117,7 +2117,6 @@ class TestInvalidAndLegacyProviderEntries:
         stored_names = {entry["name"] for entry in fake_config.user_values["agent.providers"]}
         assert stored_names == {"anthropic", "new"}
 
-
     def test_a_legacy_provider_from_a_project_layer_is_ignored(
         self, monkeypatch: pytest.MonkeyPatch, engine: Engine
     ) -> None:
@@ -2130,6 +2129,7 @@ class TestInvalidAndLegacyProviderEntries:
         manager = _bare_manager(engine)
 
         assert [p.name for p in manager._providers()] == ["griptape_cloud"]
+
 
 class TestRunnerCacheKeyLiveState:
     def test_workspace_and_system_prompt_changes_produce_distinct_cache_keys(
