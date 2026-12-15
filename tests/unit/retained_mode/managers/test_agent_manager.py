@@ -2118,6 +2118,19 @@ class TestInvalidAndLegacyProviderEntries:
         assert stored_names == {"anthropic", "new"}
 
 
+    def test_a_legacy_provider_from_a_project_layer_is_ignored(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine
+    ) -> None:
+        """Nothing guards `agent.provider` against shadowed writes, so only the user's own counts."""
+        fake_config = _FakeConfigManager(
+            values={"agent.provider": {"id": "anthropic", "model": "claude-x"}},
+            user_values={},
+        )
+        _install_fake_config(monkeypatch, engine, fake_config)
+        manager = _bare_manager(engine)
+
+        assert [p.name for p in manager._providers()] == ["griptape_cloud"]
+
 class TestRunnerCacheKeyLiveState:
     def test_workspace_and_system_prompt_changes_produce_distinct_cache_keys(
         self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch

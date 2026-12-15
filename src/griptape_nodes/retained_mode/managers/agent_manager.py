@@ -2136,19 +2136,14 @@ class AgentManager(EngineScoped):
             name=request.name, result_details=f"Provider '{request.name}' deleted successfully."
         )
 
-    def _migrate_legacy_user_providers(
-        self,
-        *,
-        config_source: Literal[
-            "user_config", "project_config", "workspace_config", "default_config", "merged_config"
-        ] = "merged_config",
-    ) -> list[ProviderConfig]:
+    def _migrate_legacy_user_providers(self) -> list[ProviderConfig]:
         """Return user-defined providers migrated from the old flat agent.provider config.
 
-        Returns only non-griptape_cloud entries; gc is always synthesized separately. Reads
-        `config_source` in isolation so a write path that must stay within the user layer (see
-        `_raw_user_providers`) never pulls a legacy entry in from a higher layer.
+        Returns only non-griptape_cloud entries; gc is always synthesized separately. Reads the
+        user layer only: no shadow check covers `agent.provider`, so a legacy entry from a project
+        or workspace layer would be copied into the user's `agent.providers` by the next edit.
         """
+        config_source = "user_config"
         config_manager = self.engine.config_manager
         legacy = config_manager.get_config_value("agent.provider", config_source=config_source) or {}
         if isinstance(legacy, str):
@@ -2186,7 +2181,7 @@ class AgentManager(EngineScoped):
         user_layer = self.engine.config_manager.get_config_value("agent.providers", config_source="user_config")
         if isinstance(user_layer, list):
             return [entry for entry in user_layer if isinstance(entry, dict)]
-        legacy = self._migrate_legacy_user_providers(config_source="user_config")
+        legacy = self._migrate_legacy_user_providers()
         return [p.model_dump(exclude_none=True) for p in legacy]
 
     def _write_provider_entry(self, provider: ProviderConfig) -> None:
