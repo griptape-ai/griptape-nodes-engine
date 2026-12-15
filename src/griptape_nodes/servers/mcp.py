@@ -354,8 +354,16 @@ GTN_MCP_SERVER_PORT = int(os.getenv("GTN_MCP_SERVER_PORT", "8125"))
 # Secret holding the engine access token every MCP request carries (`Authorization: Bearer <token>`),
 # set as an environment variable or saved from the editor's settings. The app checks it.
 GTN_ENGINE_ACCESS_TOKEN_SECRET = "GTN_ENGINE_ACCESS_TOKEN"  # noqa: S105
-# "false" accepts requests without the token, for clients that cannot send headers.
-GTN_REQUIRE_ENGINE_ACCESS_TOKEN = os.getenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "true").lower() != "false"
+
+
+def require_engine_access_token() -> bool:
+    """Whether a client must send the engine access token. "false" accepts requests without one.
+
+    Read on every call, not once at import: `SecretsManager` copies the workspace `.env` file into
+    `os.environ` after this module imports, so a module-level constant would miss a value set there.
+    """
+    return os.getenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "true").lower() != "false"
+
 
 # Every MCP endpoint is under this path.
 MCP_MOUNT_PATH = "/mcp"

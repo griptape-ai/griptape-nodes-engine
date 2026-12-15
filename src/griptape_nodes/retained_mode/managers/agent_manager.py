@@ -191,10 +191,10 @@ from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.servers.mcp import (
     GTN_ENGINE_ACCESS_TOKEN_SECRET,
     GTN_MCP_SERVER_PORT,
-    GTN_REQUIRE_ENGINE_ACCESS_TOKEN,
     LIBRARIES_PATH_SEGMENT,
     MCPEndpoint,
     list_library_mcp_tools,
+    require_engine_access_token,
 )
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, refusal_from_exception
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
@@ -1405,7 +1405,7 @@ class AgentManager(EngineScoped):
             token=token,
             token_source=token_source,
             token_secret_name=GTN_ENGINE_ACCESS_TOKEN_SECRET,
-            require_token=GTN_REQUIRE_ENGINE_ACCESS_TOKEN,
+            require_token=require_engine_access_token(),
             result_details="Got the engine's MCP server connection details.",
         )
 
@@ -2103,7 +2103,7 @@ class AgentManager(EngineScoped):
                 every call the toolset makes would otherwise send no Authorization header and 401.
         """
         token = self._configured_mcp_server_token()
-        if token is None and GTN_REQUIRE_ENGINE_ACCESS_TOKEN:
+        if token is None and require_engine_access_token():
             msg = (
                 "Attempted to give the agent its MCP tools. Failed because the engine access token is "
                 "missing. Restart the engine to create one."

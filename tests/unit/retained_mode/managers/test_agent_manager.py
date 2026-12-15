@@ -1872,7 +1872,7 @@ class TestEngineMcpToolset:
         self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Under `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` an engine can have no token, and then none is needed."""
-        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.GTN_REQUIRE_ENGINE_ACCESS_TOKEN", False)
+        monkeypatch.setenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "false")
         providers_manager._mcp_server_port = 1234
 
         headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers

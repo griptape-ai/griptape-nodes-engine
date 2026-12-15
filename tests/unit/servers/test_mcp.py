@@ -51,6 +51,7 @@ from griptape_nodes.servers.mcp import (
     _trim_response,
     call_tool,
     list_tools,
+    require_engine_access_token,
 )
 
 if TYPE_CHECKING:
@@ -377,6 +378,20 @@ class TestEventRequestBatchToolName:
         # The batch tool is intentionally synthetic; gating it on SUPPORTED_REQUEST_EVENTS would
         # require a fake RequestPayload subclass and break call_tool's payload-class lookup.
         assert EVENT_REQUEST_BATCH_TOOL_NAME not in SUPPORTED_REQUEST_EVENTS
+
+
+class TestRequireEngineAccessToken:
+    def test_defaults_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", raising=False)
+
+        assert require_engine_access_token() is True
+
+    def test_honors_a_value_the_environment_gets_after_this_module_imported(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "false")
+
+        assert require_engine_access_token() is False
 
 
 class TestListTools:
