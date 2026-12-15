@@ -87,7 +87,7 @@ The server is controlled by environment variables:
 
 | Variable                          | Default      | Description                                                                                                                       |
 | --------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
-| `GTN_MCP_SERVER_HOST`             | `localhost`  | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN.                                                          |
+| `GTN_MCP_SERVER_HOST`             | `localhost`  | IPv4 interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN.                                                     |
 | `GTN_MCP_SERVER_PORT`             | `8125`       | TCP port. Each engine on the computer needs its own.                                                                              |
 | `GTN_ENGINE_ACCESS_TOKEN`         | created once | The token clients send to this server, `websocket_direct`, and `http_direct`. See [Token](#token).                                |
 | `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`       | Set to `false` to accept requests without the token that arrive through loopback, on this server and the other direct transports. |
