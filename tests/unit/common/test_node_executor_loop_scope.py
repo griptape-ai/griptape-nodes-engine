@@ -100,11 +100,13 @@ async def test_while_iteration_subflow_runs_inside_the_loop_body_scope() -> None
     scope = loop_body_scope_for({"Body": "Body_1"}, engine_made_node_names=(), enclosing_scope=None)
     seen_scopes: list[LoopBodyScope | None] = []
     recorded_before_running: list[int] = []
+    forgotten_before_running: list[int] = []
 
     async def handle_request(request: Any) -> StartLocalSubflowResultSuccess:
         assert isinstance(request, StartLocalSubflowRequest)
         seen_scopes.append(current_loop_body_scope.get())
         recorded_before_running.append(engine.flow_manager.record_iteration_flow_pass.call_count)
+        forgotten_before_running.append(engine.flow_manager.forget_iteration_flow_pass.call_count)
         return StartLocalSubflowResultSuccess(result_details="ran")
 
     engine.ahandle_request = AsyncMock(side_effect=handle_request)
@@ -133,6 +135,7 @@ async def test_while_iteration_subflow_runs_inside_the_loop_body_scope() -> None
     assert seen_scopes == [scope]
     assert current_loop_body_scope.get() is None
     assert recorded_before_running == [1]
+    assert forgotten_before_running == [0]
     engine.flow_manager.record_iteration_flow_pass.assert_called_once_with(
         while_node._require_workflow.return_value,
         "BodyFlow_1",
@@ -140,6 +143,9 @@ async def test_while_iteration_subflow_runs_inside_the_loop_body_scope() -> None
             loop_pass=LoopPass(loop_node_name="RetryGroup", index=0, count=None, item=None),
             body_node_names={"Body_1": "Body"},
         ),
+    )
+    engine.flow_manager.forget_iteration_flow_pass.assert_called_once_with(
+        while_node._require_workflow.return_value, "BodyFlow_1"
     )
 
 
@@ -155,7 +161,8 @@ def test_a_nested_loops_pass_is_recorded_under_the_loop_node_the_artist_placed()
 
     with entered_loop_body_scope(outer):
         inner = loop_body_scope_for({"Body_1": "Body_2"}, engine_made_node_names=(), enclosing_scope=outer)
-        executor._record_loop_pass(workflow, "InnerFlow_2", inner, loop_pass)
+        with executor._recorded_loop_pass(workflow, "InnerFlow_2", inner, loop_pass):
+            pass
 
     engine.flow_manager.record_iteration_flow_pass.assert_called_once_with(
         workflow,
@@ -174,8 +181,37 @@ def test_a_loop_node_the_enclosing_pass_cannot_trace_keeps_its_own_name() -> Non
     outer = loop_body_scope_for({"Body": "Body_1"}, engine_made_node_names=(), enclosing_scope=None)
     loop_pass = LoopPass(loop_node_name="Untraced", index=0, count=1, item=None)
 
-    with entered_loop_body_scope(outer):
-        executor._record_loop_pass(MagicMock(spec=WorkflowRuntime), "Flow", outer, loop_pass)
+    with (
+        entered_loop_body_scope(outer),
+        executor._recorded_loop_pass(MagicMock(spec=WorkflowRuntime), "Flow", outer, loop_pass),
+    ):
+        pass
 
     recorded = engine.flow_manager.record_iteration_flow_pass.call_args.args[2]
     assert recorded.loop_pass == loop_pass
+
+
+def test_a_pass_that_fails_is_no_longer_recorded() -> None:
+    """The record lasts while the pass runs, so a pass that raises leaves no record behind."""
+    engine = MagicMock()
+    executor = NodeExecutor(engine=engine)
+    workflow = MagicMock(spec=WorkflowRuntime)
+    scope = loop_body_scope_for({"Body": "Body_1"}, engine_made_node_names=(), enclosing_scope=None)
+    loop_pass = LoopPass(loop_node_name="ForEach", index=0, count=1, item="cat.png")
+
+    def run_failing_pass() -> None:
+        with executor._recorded_loop_pass(workflow, "BodyFlow_1", scope, loop_pass):
+            engine.flow_manager.forget_iteration_flow_pass.assert_not_called()
+            msg = "pass failed"
+            raise RuntimeError(msg)
+
+    with pytest.raises(RuntimeError, match="pass failed"):
+        run_failing_pass()
+
+    engine.flow_manager.forget_iteration_flow_pass.assert_called_once_with(workflow, "BodyFlow_1")
+
+
+@pytest.mark.parametrize(("index", "item"), [(1, "dog.png"), (2, None)])
+def test_a_pass_works_on_the_item_at_its_index_or_none_past_the_end(index: int, item: str | None) -> None:
+    """A loop with fewer items than passes gives the passes past its items no item."""
+    assert NodeExecutor._pass_item(["cat.png", "dog.png"], index) == item

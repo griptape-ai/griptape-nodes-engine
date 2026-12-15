@@ -1447,20 +1447,17 @@ class TestLoopPassForNode:
         assert found.placed_node_name == "Body"
 
     @pytest.mark.usefixtures("clean_object_state", "node_flows")
-    def test_a_sequential_loops_flow_reports_the_pass_recorded_last(
-        self, engine: Engine, flows: dict[str, str]
-    ) -> None:
+    def test_a_flow_whose_pass_has_ended_reports_no_pass(self, engine: Engine, flows: dict[str, str]) -> None:
         workflow = engine.current_workflow()
         flow_manager = engine.flow_manager
-        for index in range(3):
-            flow_manager.record_iteration_flow_pass(
-                workflow, flows["outer_iteration"], _iteration_pass("ForEach", index, {"Body_1": "Body"})
-            )
+        flow_manager.record_iteration_flow_pass(
+            workflow, flows["outer_iteration"], _iteration_pass("ForEach", 0, {"Body_1": "Body"})
+        )
 
-        found = flow_manager.loop_pass_for_node(workflow, "Body_1")
+        flow_manager.forget_iteration_flow_pass(workflow, flows["outer_iteration"])
 
-        assert found is not None
-        assert found.passes == (_iteration_pass("ForEach", 2, {}).loop_pass,)
+        assert flow_manager.loop_pass_for_node(workflow, "Body_1") is None
+        assert flows["outer_iteration"] not in workflow.flows.iteration_flow_to_pass
 
     @pytest.mark.usefixtures("clean_object_state", "node_flows")
     def test_a_node_in_no_pass_or_not_in_its_pass_has_none(self, engine: Engine, flows: dict[str, str]) -> None:

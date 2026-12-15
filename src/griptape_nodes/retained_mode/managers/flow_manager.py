@@ -412,10 +412,14 @@ class FlowManager(EngineScoped):
     ) -> None:
         """Remember which pass `iteration_flow_name` is running, for `GetLoopPassForNodeRequest`.
 
-        A flow that runs one pass after another has its record replaced each pass. The record goes
-        when the flow is deleted. Held in memory only.
+        The record lasts while the pass runs: `forget_iteration_flow_pass` removes it when the pass
+        ends, and deleting the flow removes it too. Held in memory only.
         """
         workflow.flows.iteration_flow_to_pass[iteration_flow_name] = iteration_pass
+
+    def forget_iteration_flow_pass(self, workflow: WorkflowRuntime, iteration_flow_name: str) -> None:
+        """Forget the pass `iteration_flow_name` was running, once that pass has ended."""
+        workflow.flows.iteration_flow_to_pass.pop(iteration_flow_name, None)
 
     def loop_pass_for_node(self, workflow: WorkflowRuntime, node_name: str) -> LoopPassForNode | None:
         """The loop pass a node is running in, or None when it isn't a placed node's copy in a loop pass.

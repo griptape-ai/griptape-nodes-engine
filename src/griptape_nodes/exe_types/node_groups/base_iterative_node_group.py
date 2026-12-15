@@ -307,13 +307,9 @@ class BaseIterativeNodeGroup(SubflowNodeGroup):
         """
         return list(range(self._get_total_iterations()))
 
-    def get_pass_item(self, index: int) -> Any:
-        """Return the value the pass at `index` works on: what `_get_current_item_value` gives that pass.
-
-        Args:
-            index: The pass's position, starting at 0.
-        """
-        return self._get_current_item_value(index)
+    def get_pass_items(self) -> list[Any]:
+        """Return the value each pass works on, in pass order: what `_get_current_item_value` gives each pass."""
+        return [self._get_current_item_value(index) for index in range(self._get_total_iterations())]
 
     def _output_results_list(self) -> None:
         """Output the current results list to the results parameter."""

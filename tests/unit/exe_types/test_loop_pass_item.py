@@ -66,26 +66,23 @@ class _ItemsGroup(BaseIterativeNodeGroup):
         return self._get_iteration_items()[iteration_index]
 
 
-class TestStartNodePassItem:
-    def test_a_for_each_pass_works_on_its_item(self, engine: Engine) -> None:  # noqa: ARG002
+class TestStartNodePassItems:
+    def test_a_for_each_loop_passes_work_on_its_items(self, engine: Engine) -> None:  # noqa: ARG002
         start = _ItemsStart(name="For Each Start")
         start.items = ("cat.png", "dog.png")
 
-        assert start.get_pass_item(1) == "dog.png"
+        assert start.get_pass_items() == ["cat.png", "dog.png"]
 
-    def test_a_for_pass_works_on_the_number_it_is_on(self, engine: Engine) -> None:  # noqa: ARG002
+    def test_a_for_loop_passes_work_on_the_numbers_it_counts(self, engine: Engine) -> None:  # noqa: ARG002
         start = _ItemsStart(name="For Start")
         start.counted = (0, 5, 10)
 
-        assert start.get_pass_item(2) == 10  # noqa: PLR2004
-
-    def test_a_pass_past_the_end_has_no_item(self, engine: Engine) -> None:  # noqa: ARG002
-        start = _ItemsStart(name="For Each Start")
-        start.items = ("cat.png",)
-
-        assert start.get_pass_item(1) is None
+        assert start.get_pass_items() == [0, 5, 10]
 
 
-class TestGroupPassItem:
-    def test_a_group_pass_works_on_the_item_it_gives_that_pass(self, engine: Engine) -> None:  # noqa: ARG002
-        assert _ItemsGroup(name="For Each Group").get_pass_item(1) == "dog.png"
+class TestGroupPassItems:
+    def test_a_group_passes_work_on_the_items_it_gives_each_pass(self, engine: Engine) -> None:  # noqa: ARG002
+        group = _ItemsGroup(name="For Each Group")
+        group._initialize_iteration_data()
+
+        assert group.get_pass_items() == ["cat.png", "dog.png"]

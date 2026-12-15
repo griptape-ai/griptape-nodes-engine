@@ -31,7 +31,7 @@ class WorkflowFlows:
         # Loop iteration flow name -> the flow holding the loop that runs it. Held in
         # memory only.
         self.iteration_flow_to_owner_flow_name: dict[str, str] = {}
-        # Loop iteration flow name -> the pass it is running, which GetLoopPassForNodeRequest reads.
+        # Loop iteration flow name -> the pass it is running, while that pass runs. GetLoopPassForNodeRequest reads it.
         # Held in memory only.
         self.iteration_flow_to_pass: dict[str, IterationPass] = {}
         self.connections = Connections()
