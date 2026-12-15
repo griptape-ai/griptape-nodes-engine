@@ -24,6 +24,7 @@ from griptape_nodes.retained_mode.events.app_events import (
 )
 from griptape_nodes.retained_mode.events.base_events import EventRequest
 from griptape_nodes.retained_mode.events.worker_events import WorkerGoneError
+from griptape_nodes.retained_mode.managers.settings import WORKER_LIBRARY_LOAD_TIMEOUT_KEY
 from griptape_nodes.retained_mode.managers.worker_manager import WorkerManager
 from griptape_nodes.utils.version_utils import engine_version
 from griptape_nodes.worker.channel import AsyncChannel, PendingWorker, WorkerLink, listen_for_worker
@@ -449,7 +450,9 @@ class TestConnectTimeout:
     @pytest.mark.asyncio
     async def test_a_worker_that_never_connects_is_stopped_and_says_why(self) -> None:
         manager = _spawning_manager()
-        manager.library_load_timeout_s = 0.5
+        _engine(manager).config_manager.get_config_value.side_effect = lambda _key, default, cast_type=None: (
+            0.5 if _key == WORKER_LIBRARY_LOAD_TIMEOUT_KEY else (default if cast_type is None else cast_type(default))
+        )
         manager.expect_worker(_LIBRARY)
 
         await asyncio.wait_for(

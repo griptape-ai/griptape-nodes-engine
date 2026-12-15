@@ -391,13 +391,6 @@ class WorkerManager(EngineScoped):
         self._execution_ready: dict[str | None, asyncio.Event] = {}
         self._worker_unavailable: dict[str | None, _WorkerUnavailable] = {}
 
-        config = engine.config_manager
-        self.library_load_timeout_s: float = config.get_config_value(
-            WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
-            default=WorkerManager.DEFAULT_LIBRARY_LOAD_TIMEOUT_S,
-            cast_type=float,
-        )
-
         event_manager.register_request_handlers(self)
         event_manager.recognize_sessions(self.has_registered_session)
         event_manager.admit_remote_worker_requests(self.admit_remote_worker_request)
@@ -415,6 +408,14 @@ class WorkerManager(EngineScoped):
             msg = "WorkerManager transport has not been attached; call attach_transport() before use."
             raise RuntimeError(msg)
         return self._transport
+
+    @property
+    def library_load_timeout_s(self) -> float:
+        return self.engine.config_manager.get_config_value(
+            WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
+            default=WorkerManager.DEFAULT_LIBRARY_LOAD_TIMEOUT_S,
+            cast_type=float,
+        )
 
     def attach_transport(
         self,
