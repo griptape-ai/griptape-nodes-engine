@@ -3598,6 +3598,7 @@ class NodeExecutor(EngineScoped):
                             )
 
                 logger.debug("Successfully set input values for %d iterations", total_iterations)
+                pass_items = self._pass_items(end_loop_node)
                 # Step 4: Run all iterations concurrently.
                 # Wrap the coroutines in real Tasks so that if THIS coroutine is cancelled mid-run
                 # (e.g. the user cancels the flow), we can cancel each iteration task AND await it before
@@ -3605,7 +3606,6 @@ class NodeExecutor(EngineScoped):
                 # its isolated subflow machine on cancellation (see on_start_local_subflow_request), so
                 # awaiting them here guarantees no body-node task is still running when its flow is
                 # deleted. gather(return_exceptions=True) alone would not await the children on cancel.
-                pass_items = self._pass_items(end_loop_node)
                 iteration_tasks = [
                     asyncio.ensure_future(
                         run_single_iteration(

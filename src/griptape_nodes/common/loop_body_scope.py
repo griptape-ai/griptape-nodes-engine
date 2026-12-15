@@ -35,8 +35,8 @@ class LoopPass:
         loop_node_name: The loop node the artist placed: the group node of a loop group, or the
             Start node of a Start/End loop.
         index: The pass's position, starting at 0. It is not the value a For loop counts with.
-        count: How many passes the loop runs, or None for a While loop, which doesn't know until it
-            stops.
+        count: How many passes the loop is set to run, or None for a While loop, which doesn't know
+            until it stops. A Break can end the loop before it runs them all.
         item: The value the pass works on: the For Each item, or the number a For loop is on. None
             for a While loop. It can be any value a node outputs, so a client receives it as a
             display value: an item with no plain-data form arrives as its text. It is left out of
