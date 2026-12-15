@@ -3229,7 +3229,7 @@ class NodeExecutor(EngineScoped):
         Raises:
             ValueError: If a Start/End loop's End node has no Start node.
         """
-        loop_node = self._loop_node_for(loop)
+        loop_node = self._iterating_node_for(loop)
         items = loop_node._get_iteration_items()
         if items:
             return list(items)
@@ -3239,6 +3239,18 @@ class NodeExecutor(EngineScoped):
         self, loop: BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup
     ) -> BaseIterativeStartNode | BaseIterativeNodeGroup | BaseWhileNodeGroup:
         """The node a loop's passes are recorded under: the loop group, or a Start/End loop's Start node.
+
+        Raises:
+            ValueError: If a Start/End loop's End node has no Start node.
+        """
+        if isinstance(loop, BaseWhileNodeGroup):
+            return loop
+        return self._iterating_node_for(loop)
+
+    def _iterating_node_for(
+        self, loop: BaseIterativeEndNode | BaseIterativeNodeGroup
+    ) -> BaseIterativeStartNode | BaseIterativeNodeGroup:
+        """The node holding a For Each or For loop's items: the loop group, or a Start/End loop's Start node.
 
         Raises:
             ValueError: If a Start/End loop's End node has no Start node.
