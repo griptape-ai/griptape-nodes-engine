@@ -65,7 +65,8 @@ Get a token from the editor's **Settings > MCP Servers > Connect Other Apps** (s
 | `websocket_direct`, `authenticate` frame   | The connection closes with `1013` when the engine can't check the credential yet: a connect grant before the engine has registered with Griptape Cloud, or a token it couldn't read. Retry the connection.                                                                                          |
 
 For a client that can't send a credential at all, `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` admits
-a connection with none from this computer; one from another computer still needs a credential.
+a connection with none that reaches the engine through loopback, including through a local proxy
+or tunnel; one that arrives any other way still needs a credential.
 This is unsafe: any program on this computer can then drive the engine. The origin check below
 still applies.
 
