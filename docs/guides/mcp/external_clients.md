@@ -34,11 +34,12 @@ engine.
 
 An engine started with no token makes one and saves it as that secret, so there is always one to
 copy. The editor's own chat agent uses the same token. A request without the right token gets
-`401 Unauthorized`. A web page can't connect either: a browser request is refused unless it comes
-from a Griptape Nodes editor or an origin listed in `transport_allowed_origins`.
+`401 Unauthorized`. A web page can't connect either: the server sends no CORS headers, so a
+browser won't let a page read its responses, and it refuses a browser request outright unless it
+comes from a Griptape Nodes editor or an origin listed in `transport_allowed_origins`.
 
 For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` to turn the check
-off. Any program on your machine can then drive the engine, so only do this when you trust
+off for requests from this computer whose `Host` is `localhost` or a loopback address. Any program on your machine can then drive the engine, so only do this when you trust
 everything that runs there.
 
 ## Library tools
@@ -74,7 +75,7 @@ The server is controlled by environment variables:
 | `GTN_ENGINE_ACCESS_TOKEN`         | made at start | The token clients send. See [Token](#token).                             |
 | `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`        | Set to `false` to accept requests without the token.                     |
 
-The engine reads every variable except `GTN_ENGINE_ACCESS_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from. An entry in a `.env` file or on the Secrets page has no effect.
+The engine reads every variable except `GTN_ENGINE_ACCESS_TOKEN` and `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from; an entry in a `.env` file or on the Secrets page has no effect. Those two can also come from a `.env` file or the Secrets page. Restart the engine after changing `GTN_REQUIRE_ENGINE_ACCESS_TOKEN`.
 
 The engine listens on exactly this address. If the port is already in use, usually by another engine, the engine stops at startup with an "Address In Use" message. To run more than one engine on a computer, give each its own port, such as `GTN_MCP_SERVER_PORT=8135`, and point that engine's MCP clients at it.
 
@@ -187,7 +188,7 @@ The inspector also has a browser UI:
 npx -y @modelcontextprotocol/inspector
 ```
 
-Paste `http://localhost:8125/mcp/` into the URL field, pick **Streamable HTTP** as the transport, and add the `Authorization` header. If the connection fails with `403 Origin not allowed`, the Inspector page's origin isn't on the server's allowlist: add it to `transport_allowed_origins`, or use the CLI command above instead.
+Paste `http://localhost:8125/mcp/` into the URL field, pick **Streamable HTTP** as the transport, and add the `Authorization` header. If the connection fails with `403 Origin not allowed` or a network error, the browser is calling the server directly. The server refuses that origin and sends no CORS headers, so adding it to `transport_allowed_origins` doesn't help. Use the CLI command above instead.
 
 ## Choose the workflow
 
