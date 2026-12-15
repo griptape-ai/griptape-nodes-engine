@@ -233,7 +233,9 @@ class TestProjectSwitchWaitsForWorkers:
         """
         read_default = worker_manager.engine.config_manager.get_config_value.side_effect  # type: ignore[union-attr]
 
-        def get_config_value(key: str, default: object = None, cast_type: type | None = None, **kwargs: object) -> object:
+        def get_config_value(
+            key: str, default: object = None, cast_type: type | None = None, **kwargs: object
+        ) -> object:
             if key == WORKER_LIBRARY_LOAD_TIMEOUT_KEY:
                 return 0.05
             return read_default(key, default, cast_type, **kwargs)

@@ -465,6 +465,25 @@ class TestConnectTimeout:
         assert not manager.is_worker_running_or_starting(_LIBRARY)
 
 
+class TestLibraryLoadTimeoutIsLive:
+    def test_a_config_change_after_construction_is_picked_up(self) -> None:
+        """`library_load_timeout_s` reads config at use time, so a project-layer value takes effect
+        without rebuilding the manager -- the switch `_activate_project` performs.
+        """
+        manager = _worker_manager()
+
+        before = manager.library_load_timeout_s
+
+        def get_config_value(key: str, default: object, cast_type: type | None = None) -> object:
+            if key == WORKER_LIBRARY_LOAD_TIMEOUT_KEY:
+                return before + 1
+            return default if cast_type is None else cast_type(default)
+
+        _engine(manager).config_manager.get_config_value.side_effect = get_config_value
+
+        assert manager.library_load_timeout_s == before + 1
+
+
 async def _connected_pair() -> _Pair:
     pending = await listen_for_worker()
     accepting = asyncio.ensure_future(pending.accept(_TIMEOUT_S))
