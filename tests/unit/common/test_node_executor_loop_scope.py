@@ -1,8 +1,9 @@
-"""The loop body scope NodeExecutor builds for each pass, and the while-group path that enters it.
+"""The while-group path names its body copies by the canvas nodes they stand for, and records each pass.
 
 The one-at-a-time and all-at-once loop paths are covered end to end in
 tests/e2e/test_node_process_events.py and tests/e2e/test_loop_pass_request.py. While groups have no
-end-to-end fixture, so this checks that each while iteration runs inside its own pass's scope.
+end-to-end fixture, so this checks that handle_while_group_execution builds the loop body scope,
+and that each iteration records its pass and runs its subflow inside the scope.
 """
 
 from typing import Any, cast
@@ -11,17 +12,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from griptape_nodes.common.loop_body_scope import (
+    IterationPass,
     LoopBodyScope,
     LoopPass,
-    LoopPassForNode,
-    LoopPassRegistry,
     current_loop_body_scope,
     entered_loop_body_scope,
     loop_body_scope_for,
 )
 from griptape_nodes.common.node_executor import NodeExecutor
-from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeEndNode, BaseIterativeStartNode
-from griptape_nodes.exe_types.node_groups import BaseIterativeNodeGroup, BaseWhileNodeGroup
+from griptape_nodes.exe_types.node_groups import BaseWhileNodeGroup
 from griptape_nodes.exe_types.node_types import LOCAL_EXECUTION
 from griptape_nodes.retained_mode.events.execution_events import (
     StartLocalSubflowRequest,
@@ -53,108 +52,59 @@ def _make_while_node() -> MagicMock:
 
 
 def test_a_nested_loop_body_scope_resolves_through_the_enclosing_iteration() -> None:
-    """A loop run inside another loop's pass names its copies, and its loop, by the outer loop's canvas nodes."""
+    """A loop run inside another loop's iteration names its copies by the outer loop's canvas nodes."""
     executor = NodeExecutor(engine=MagicMock())
-    outer = loop_body_scope_for(
-        {"Body": "Body_1", "InnerGroup": "InnerGroup_1"},
-        engine_made_node_names=(),
-        loop_pass=LoopPass(loop_node_name="OuterGroup", index=1, count=2, item=200),
-        enclosing_scope=None,
-    )
-    inner_loop = MagicMock(spec=BaseIterativeNodeGroup)
-    inner_loop.name = "InnerGroup_1"
+    outer = loop_body_scope_for({"Body": "Body_1"}, engine_made_node_names=(), enclosing_scope=None)
 
-    with entered_loop_body_scope(outer, registry=LoopPassRegistry(), workflow_id="wf"):
+    with entered_loop_body_scope(outer):
         inner = executor._loop_body_scope(
-            _make_package_result(),
-            {"Body_1": "Body_2", "Start_Package_MultiNode": "S_2"},
-            loop=cast("BaseIterativeNodeGroup", inner_loop),
-            pass_index=2,
-            pass_items=[30, 140, 250],
+            _make_package_result(), {"Body_1": "Body_2", "Start_Package_MultiNode": "S_2"}
         )
 
     assert inner.canvas_name_for("Body_2") == "Body"
     assert inner.is_engine_node("S_2")
-    assert inner.passes == (
-        LoopPass(loop_node_name="OuterGroup", index=1, count=2, item=200),
-        LoopPass(loop_node_name="InnerGroup", index=2, count=3, item=250),
-    )
-
-
-def test_a_start_end_loop_pass_is_recorded_under_its_start_node() -> None:
-    """A Start/End loop runs from its End node, but the artist knows it by its Start node."""
-    executor = NodeExecutor(engine=MagicMock())
-    start_node = MagicMock(spec=BaseIterativeStartNode)
-    start_node.name = "For Each Start"
-    end_node = MagicMock(spec=BaseIterativeEndNode)
-    end_node.name = "For Each End"
-    end_node.start_node = start_node
-
-    scope = executor._loop_body_scope(
-        _make_package_result(),
-        {"Body": "Body_1"},
-        loop=cast("BaseIterativeEndNode", end_node),
-        pass_index=0,
-        pass_items=["cat.png"],
-    )
-
-    assert scope.passes == (LoopPass(loop_node_name="For Each Start", index=0, count=1, item="cat.png"),)
-
-
-def test_a_start_end_loop_without_a_start_node_fails_the_pass() -> None:
-    """An End node with no Start node has no loop to record the pass under."""
-    executor = NodeExecutor(engine=MagicMock())
-    end_node = MagicMock(spec=BaseIterativeEndNode)
-    end_node.name = "For Each End"
-    end_node.start_node = None
-
-    with pytest.raises(ValueError, match="Attempted to run the loop ending at 'For Each End'"):
-        executor._loop_body_scope(
-            _make_package_result(),
-            {"Body": "Body_1"},
-            loop=cast("BaseIterativeEndNode", end_node),
-            pass_index=0,
-            pass_items=[],
-        )
-
-
-def test_a_for_each_loop_passes_work_on_its_items() -> None:
-    """A For Each loop's passes work on its items, which is what each pass gets as its current item."""
-    executor = NodeExecutor(engine=MagicMock())
-    loop = MagicMock(spec=BaseIterativeNodeGroup)
-    loop._get_iteration_items.return_value = ["cat.png", "dog.png"]
-
-    assert executor._pass_items(cast("BaseIterativeNodeGroup", loop)) == ["cat.png", "dog.png"]
-
-
-def test_a_for_loop_passes_work_on_the_numbers_it_counts_through() -> None:
-    """A For loop has no items, so its passes work on the numbers each pass gets as its index."""
-    executor = NodeExecutor(engine=MagicMock())
-    start_node = MagicMock(spec=BaseIterativeStartNode)
-    start_node._get_iteration_items.return_value = []
-    start_node.get_all_iteration_values.return_value = [0, 5, 10]
-    end_node = MagicMock(spec=BaseIterativeEndNode)
-    end_node.start_node = start_node
-
-    assert executor._pass_items(cast("BaseIterativeEndNode", end_node)) == [0, 5, 10]
 
 
 @pytest.mark.asyncio
-async def test_each_while_iteration_runs_inside_its_own_pass() -> None:
-    """Each iteration starts its subflow inside its own pass's scope, registered while it runs, then leaves it."""
+async def test_while_group_builds_the_loop_body_scope() -> None:
+    """The scope maps each copy back to its canvas node and marks the engine's own nodes."""
+    executor = NodeExecutor(engine=MagicMock())
+    node_name_mappings = {"Start_Package_MultiNode": "S_1", "End_Multi_Package": "E_1", "Body": "Body_1"}
+    run_iterations = AsyncMock(return_value=True)
+
+    with (
+        patch.object(
+            NodeExecutor, "_package_subflow_group_body", new_callable=AsyncMock, return_value=_make_package_result()
+        ),
+        patch.object(NodeExecutor, "get_resolved_upstream_values", return_value={}),
+        patch.object(NodeExecutor, "_get_while_iteration_param_mappings", return_value=[]),
+        patch.object(NodeExecutor, "_deserialize_while_flow", return_value=("BodyFlow_1", node_name_mappings, "S_1")),
+        patch.object(NodeExecutor, "_run_while_loop_iterations", run_iterations),
+        patch.object(NodeExecutor, "get_last_iteration_values_for_packaged_nodes", return_value={}),
+        patch.object(NodeExecutor, "_apply_last_iteration_to_packaged_nodes"),
+    ):
+        await executor.handle_while_group_execution(cast("BaseWhileNodeGroup", _make_while_node()))
+
+    assert run_iterations.await_args is not None
+    scope = run_iterations.await_args.kwargs["loop_body_scope"]
+    assert scope.canvas_name_for("Body_1") == "Body"
+    assert scope.is_engine_node("S_1")
+    assert scope.is_engine_node("E_1")
+
+
+@pytest.mark.asyncio
+async def test_while_iteration_subflow_runs_inside_the_loop_body_scope() -> None:
+    """Each iteration starts its subflow inside the scope, and leaves it afterward."""
     engine = MagicMock()
     executor = NodeExecutor(engine=engine)
-    seen_scopes: list[LoopBodyScope] = []
-    seen_passes: list[LoopPassForNode] = []
+    scope = loop_body_scope_for({"Body": "Body_1"}, engine_made_node_names=(), enclosing_scope=None)
+    seen_scopes: list[LoopBodyScope | None] = []
+    recorded_before_running: list[int] = []
 
     async def handle_request(request: Any) -> StartLocalSubflowResultSuccess:
         assert isinstance(request, StartLocalSubflowRequest)
-        scope = current_loop_body_scope.get()
-        found = executor.loop_pass_registry.loop_pass_for("wf", "Body_1")
-        assert scope is not None, "the iteration ran outside a loop body scope"
-        assert found is not None, "the iteration's copy wasn't registered"
-        seen_scopes.append(scope)
-        seen_passes.append(found)
+        seen_scopes.append(current_loop_body_scope.get())
+        recorded_before_running.append(engine.flow_manager.record_iteration_flow_pass.call_count)
         return StartLocalSubflowResultSuccess(result_details="ran")
 
     engine.ahandle_request = AsyncMock(side_effect=handle_request)
@@ -163,29 +113,69 @@ async def test_each_while_iteration_runs_inside_its_own_pass() -> None:
 
     with (
         patch.object(NodeExecutor, "_set_while_iteration_parameters", new_callable=AsyncMock),
-        patch.object(NodeExecutor, "_evaluate_while_iteration_result", return_value=None),
+        patch.object(NodeExecutor, "_evaluate_while_iteration_result", return_value=True),
     ):
         await executor._run_while_loop_iterations(
             node=cast("BaseWhileNodeGroup", while_node),
             flow_name="BodyFlow_1",
-            node_name_mappings={"Start_Package_MultiNode": "S_1", "End_Multi_Package": "E_1", "Body": "Body_1"},
+            node_name_mappings={"Body": "Body_1"},
             packaged_start_node_name="S_1",
             end_node_mapping=PackagedNodeParameterMapping(node_name="E", parameter_mappings={}),
             resolved_upstream_values={},
             iteration_startflow_params=[],
             reverse_node_mapping={"Body_1": "Body"},
-            package_result=_make_package_result(),
+            loop_body_scope=scope,
             event_manager=engine.event_manager,
-            max_iterations=3,
+            max_iterations=2,
             total_iterations=3,
         )
 
-    assert [scope.passes for scope in seen_scopes] == [
-        (LoopPass(loop_node_name="RetryGroup", index=0, count=None, item=None),),
-        (LoopPass(loop_node_name="RetryGroup", index=1, count=None, item=None),),
-        (LoopPass(loop_node_name="RetryGroup", index=2, count=None, item=None),),
-    ]
-    assert all(scope.is_engine_node("S_1") for scope in seen_scopes)
-    assert [found.passes[-1].index for found in seen_passes] == [0, 1, 2]
+    assert seen_scopes == [scope]
     assert current_loop_body_scope.get() is None
-    assert executor.loop_pass_registry.loop_pass_for("wf", "Body_1") is None
+    assert recorded_before_running == [1]
+    engine.flow_manager.record_iteration_flow_pass.assert_called_once_with(
+        while_node._require_workflow.return_value,
+        "BodyFlow_1",
+        IterationPass(
+            loop_pass=LoopPass(loop_node_name="RetryGroup", index=0, count=None, item=None),
+            body_node_names={"Body_1": "Body"},
+        ),
+    )
+
+
+def test_a_nested_loops_pass_is_recorded_under_the_loop_node_the_artist_placed() -> None:
+    """A nested loop node runs as the outer pass's copy, so its pass is recorded under the placed name."""
+    engine = MagicMock()
+    executor = NodeExecutor(engine=engine)
+    workflow = MagicMock(spec=WorkflowRuntime)
+    outer = loop_body_scope_for(
+        {"Body": "Body_1", "InnerGroup": "InnerGroup_1"}, engine_made_node_names=(), enclosing_scope=None
+    )
+    loop_pass = LoopPass(loop_node_name="InnerGroup_1", index=2, count=3, item=250)
+
+    with entered_loop_body_scope(outer):
+        inner = loop_body_scope_for({"Body_1": "Body_2"}, engine_made_node_names=(), enclosing_scope=outer)
+        executor._record_loop_pass(workflow, "InnerFlow_2", inner, loop_pass)
+
+    engine.flow_manager.record_iteration_flow_pass.assert_called_once_with(
+        workflow,
+        "InnerFlow_2",
+        IterationPass(
+            loop_pass=LoopPass(loop_node_name="InnerGroup", index=2, count=3, item=250),
+            body_node_names={"Body_2": "Body"},
+        ),
+    )
+
+
+def test_a_loop_node_the_enclosing_pass_cannot_trace_keeps_its_own_name() -> None:
+    """With no placed name to use, the pass is recorded under the loop node's running name."""
+    engine = MagicMock()
+    executor = NodeExecutor(engine=engine)
+    outer = loop_body_scope_for({"Body": "Body_1"}, engine_made_node_names=(), enclosing_scope=None)
+    loop_pass = LoopPass(loop_node_name="Untraced", index=0, count=1, item=None)
+
+    with entered_loop_body_scope(outer):
+        executor._record_loop_pass(MagicMock(spec=WorkflowRuntime), "Flow", outer, loop_pass)
+
+    recorded = engine.flow_manager.record_iteration_flow_pass.call_args.args[2]
+    assert recorded.loop_pass == loop_pass

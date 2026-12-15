@@ -15,6 +15,7 @@ from griptape.artifacts import ImageUrlArtifact
 from PIL import Image, ImageFile
 from PIL.PngImagePlugin import PngInfo
 
+from griptape_nodes.common.loop_body_scope import IterationPass, LoopPass, LoopPassForNode
 from griptape_nodes.exe_types.connections import Connections
 from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, ParameterList, ParameterMode
 from griptape_nodes.exe_types.flow import ControlFlow
@@ -1367,6 +1368,172 @@ class TestGetEnclosingFlow:
         finally:
             # Only the manager's maps were renamed, so put the name back for the object cleanup.
             flow_manager.handle_flow_rename(engine.current_workflow(), "top_renamed", top.flow_name)
+
+
+def _iteration_pass(loop_node_name: str, index: int, body_node_names: dict[str, str]) -> IterationPass:
+    return IterationPass(
+        loop_pass=LoopPass(loop_node_name=loop_node_name, index=index, count=3, item=f"item {index}"),
+        body_node_names=body_node_names,
+    )
+
+
+class TestLoopPassForNode:
+    """`loop_pass_for_node` reads the passes recorded on the flows that run a node, innermost last."""
+
+    @pytest.fixture
+    def flows(self, engine: Engine, request: pytest.FixtureRequest) -> dict[str, str]:
+        """A canvas flow holding a loop, an iteration flow running its pass, and a flow nested in that pass.
+
+        `node_flows` maps each node to the flow it sits in, standing in for node placement.
+        """
+        engine.context_manager.push_workflow(f"loop_pass_{request.node.name}")
+        names: dict[str, str] = {}
+        for key, parent in (("canvas", None), ("outer_iteration", "canvas"), ("inner_iteration", "canvas")):
+            created = engine.handle_request(
+                CreateFlowRequest(
+                    parent_flow_name=names.get(parent) if parent else None, flow_name=key, set_as_new_context=False
+                )
+            )
+            assert isinstance(created, CreateFlowResultSuccess)
+            names[key] = created.flow_name
+        flow_manager = engine.flow_manager
+        workflow = engine.current_workflow()
+        flow_manager.record_iteration_flow_owner(workflow, names["outer_iteration"], names["canvas"])
+        # The inner loop's node is the outer pass's copy, so its passes are owned by the outer pass's flow.
+        flow_manager.record_iteration_flow_owner(workflow, names["inner_iteration"], names["outer_iteration"])
+        return names
+
+    @pytest.fixture
+    def node_flows(self, engine: Engine, flows: dict[str, str], monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+        placement = {
+            "Body": flows["canvas"],
+            "Body_1": flows["outer_iteration"],
+            "Body_2": flows["inner_iteration"],
+        }
+        monkeypatch.setattr(engine.current_workflow().nodes, "parent_flow_name", placement.__getitem__)
+        return placement
+
+    @pytest.mark.usefixtures("clean_object_state", "node_flows")
+    def test_a_copy_reports_its_pass_and_the_node_it_stands_for(self, engine: Engine, flows: dict[str, str]) -> None:
+        workflow = engine.current_workflow()
+        engine.flow_manager.record_iteration_flow_pass(
+            workflow, flows["outer_iteration"], _iteration_pass("ForEach", 1, {"Body_1": "Body"})
+        )
+
+        assert engine.flow_manager.loop_pass_for_node(workflow, "Body_1") == LoopPassForNode(
+            placed_node_name="Body",
+            passes=(_iteration_pass("ForEach", 1, {}).loop_pass,),
+            body_node_names={"Body_1": "Body"},
+        )
+
+    @pytest.mark.usefixtures("clean_object_state", "node_flows")
+    def test_a_nested_copy_reports_the_outer_pass_first(self, engine: Engine, flows: dict[str, str]) -> None:
+        workflow = engine.current_workflow()
+        flow_manager = engine.flow_manager
+        flow_manager.record_iteration_flow_pass(
+            workflow, flows["outer_iteration"], _iteration_pass("Outer", 1, {"Body_1": "Body"})
+        )
+        flow_manager.record_iteration_flow_pass(
+            workflow, flows["inner_iteration"], _iteration_pass("Inner", 2, {"Body_2": "Body"})
+        )
+
+        found = flow_manager.loop_pass_for_node(workflow, "Body_2")
+
+        assert found is not None
+        assert [(loop_pass.loop_node_name, loop_pass.index) for loop_pass in found.passes] == [
+            ("Outer", 1),
+            ("Inner", 2),
+        ]
+        assert found.placed_node_name == "Body"
+
+    @pytest.mark.usefixtures("clean_object_state", "node_flows")
+    def test_a_sequential_loops_flow_reports_the_pass_recorded_last(
+        self, engine: Engine, flows: dict[str, str]
+    ) -> None:
+        workflow = engine.current_workflow()
+        flow_manager = engine.flow_manager
+        for index in range(3):
+            flow_manager.record_iteration_flow_pass(
+                workflow, flows["outer_iteration"], _iteration_pass("ForEach", index, {"Body_1": "Body"})
+            )
+
+        found = flow_manager.loop_pass_for_node(workflow, "Body_1")
+
+        assert found is not None
+        assert found.passes == (_iteration_pass("ForEach", 2, {}).loop_pass,)
+
+    @pytest.mark.usefixtures("clean_object_state", "node_flows")
+    def test_a_node_in_no_pass_or_not_in_its_pass_has_none(self, engine: Engine, flows: dict[str, str]) -> None:
+        workflow = engine.current_workflow()
+        # The pass names no copy for Body_1, as for the engine's own Start and End nodes.
+        engine.flow_manager.record_iteration_flow_pass(
+            workflow, flows["outer_iteration"], _iteration_pass("ForEach", 0, {})
+        )
+
+        assert engine.flow_manager.loop_pass_for_node(workflow, "Body") is None
+        assert engine.flow_manager.loop_pass_for_node(workflow, "Body_1") is None
+
+    @pytest.mark.usefixtures("clean_object_state")
+    def test_the_loops_around_a_workflow_node_do_not_reach_its_workflow(
+        self, engine: Engine, flows: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        workflow = engine.current_workflow()
+        flow_manager = engine.flow_manager
+        names = dict(flows)
+        for key, parent in (("referenced", "outer_iteration"), ("referenced_iteration", "referenced")):
+            created = engine.handle_request(
+                CreateFlowRequest(parent_flow_name=names[parent], flow_name=key, set_as_new_context=False)
+            )
+            assert isinstance(created, CreateFlowResultSuccess)
+            names[key] = created.flow_name
+        referenced_flow = workflow.objects.get_as_type(names["referenced"], ControlFlow)
+        assert referenced_flow is not None
+        workflow.flows.flow_to_referenced_workflow_name[referenced_flow] = "inner_workflow"
+        flow_manager.record_iteration_flow_owner(workflow, names["referenced_iteration"], names["referenced"])
+        placement = {"Shout": names["referenced"], "Shout_1": names["referenced_iteration"]}
+        monkeypatch.setattr(workflow.nodes, "parent_flow_name", placement.__getitem__)
+        flow_manager.record_iteration_flow_pass(
+            workflow, names["outer_iteration"], _iteration_pass("Outer", 1, {"Shout": "Shout", "Shout_1": "Shout"})
+        )
+        flow_manager.record_iteration_flow_pass(
+            workflow, names["referenced_iteration"], _iteration_pass("InnerLoop", 0, {"Shout_1": "Shout"})
+        )
+
+        assert flow_manager.loop_pass_for_node(workflow, "Shout") is None
+        found = flow_manager.loop_pass_for_node(workflow, "Shout_1")
+        assert found is not None
+        assert [loop_pass.loop_node_name for loop_pass in found.passes] == ["InnerLoop"]
+
+    @pytest.mark.usefixtures("clean_object_state")
+    def test_deleting_an_iteration_flow_drops_its_pass(self, engine: Engine, flows: dict[str, str]) -> None:
+        workflow = engine.current_workflow()
+        engine.flow_manager.record_iteration_flow_pass(
+            workflow, flows["outer_iteration"], _iteration_pass("ForEach", 0, {"Body_1": "Body"})
+        )
+
+        delete_result = engine.handle_request(DeleteFlowRequest(flow_name=flows["outer_iteration"]))
+
+        assert isinstance(delete_result, DeleteFlowResultSuccess), delete_result
+        assert flows["outer_iteration"] not in workflow.flows.iteration_flow_to_pass
+
+    @pytest.mark.usefixtures("clean_object_state")
+    def test_renaming_an_iteration_flow_moves_its_pass(
+        self, engine: Engine, flows: dict[str, str], monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        workflow = engine.current_workflow()
+        flow_manager = engine.flow_manager
+        monkeypatch.setattr(
+            engine.node_manager, "handle_flow_rename", Mock(spec=engine.node_manager.handle_flow_rename)
+        )
+        iteration_pass = _iteration_pass("ForEach", 0, {"Body_1": "Body"})
+        flow_manager.record_iteration_flow_pass(workflow, flows["outer_iteration"], iteration_pass)
+
+        flow_manager.handle_flow_rename(workflow, flows["outer_iteration"], "renamed")
+        try:
+            assert workflow.flows.iteration_flow_to_pass == {"renamed": iteration_pass}
+        finally:
+            # Only the manager's maps were renamed, so put the name back for the object cleanup.
+            flow_manager.handle_flow_rename(workflow, "renamed", flows["outer_iteration"])
 
 
 class TestReparentFlow:

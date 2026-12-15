@@ -878,7 +878,6 @@ class _StopAfterDeserializingError(RuntimeError):
 def _holding_workflow() -> Mock:
     """A workflow whose loop nodes all sit in the flow `Holding_flow`."""
     workflow = Mock(spec=WorkflowRuntime)
-    workflow.workflow_id = "wf"
     workflow.nodes = Mock(spec=WorkflowNodes)
     workflow.nodes.parent_flow_name.return_value = "Holding_flow"
     workflow.context = Mock(spec=WorkflowContextStack)
@@ -916,11 +915,10 @@ class LoopIterationFixtures:
             Mock(
                 spec=executor._loop_body_scope,
                 return_value=LoopBodyScope(
-                    canvas_node_names={"Body_1": "Body"}, engine_node_names=frozenset({"Start_1"}), passes=()
+                    canvas_node_names={"Body_1": "Body"}, engine_node_names=frozenset({"Start_1"})
                 ),
             ),
         )
-        monkeypatch.setattr(executor, "_pass_items", Mock(spec=executor._pass_items, return_value=None))
         mapping = PackagedNodeParameterMapping(node_name="Start", parameter_mappings={})
         monkeypatch.setattr(
             executor,
@@ -1009,6 +1007,7 @@ class TestIterationFlowOwner(LoopIterationFixtures):
                 total_iterations=self.PARALLEL_ITERATIONS,
                 parameter_values_per_iteration={},
                 end_loop_node=end_node,
+                loop_node=end_node,
             )
 
         workflow.nodes.parent_flow_name.assert_called_with("Loop")
@@ -1030,6 +1029,7 @@ class TestExecuteLoopIterationsSequentially(LoopIterationFixtures):
             total_iterations=self.SEQUENTIAL_ITERATIONS,
             parameter_values_per_iteration={index: {} for index in range(self.SEQUENTIAL_ITERATIONS)},
             end_loop_node=end_node,
+            loop_node=end_node,
         )
 
     @pytest.mark.asyncio
@@ -1158,6 +1158,7 @@ class TestExecuteLoopIterationsLocally(LoopIterationFixtures):
             total_iterations=self.PARALLEL_ITERATIONS,
             parameter_values_per_iteration={index: {} for index in range(self.PARALLEL_ITERATIONS)},
             end_loop_node=end_node,
+            loop_node=end_node,
         )
 
     @pytest.fixture
@@ -1186,6 +1187,7 @@ class TestExecuteLoopIterationsLocally(LoopIterationFixtures):
             total_iterations=self.PARALLEL_ITERATIONS,
             parameter_values_per_iteration={index: {} for index in range(self.PARALLEL_ITERATIONS)},
             end_loop_node=end_node,
+            loop_node=end_node,
         )
 
         iteration_failures = failure_lines.call_args.args[0]
@@ -1374,16 +1376,6 @@ class TestRunWhileLoopIterations:
         monkeypatch.setattr(
             executor, "_set_while_iteration_parameters", AsyncMock(spec=executor._set_while_iteration_parameters)
         )
-        monkeypatch.setattr(
-            executor,
-            "_loop_body_scope",
-            Mock(
-                spec=executor._loop_body_scope,
-                return_value=LoopBodyScope(
-                    canvas_node_names={"Inner Workflow_1": "Inner Workflow"}, engine_node_names=frozenset(), passes=()
-                ),
-            ),
-        )
         return executor
 
     @pytest.fixture
@@ -1403,7 +1395,9 @@ class TestRunWhileLoopIterations:
             resolved_upstream_values={},
             iteration_startflow_params=[],
             reverse_node_mapping={"Inner Workflow_1": "Inner Workflow"},
-            package_result=Mock(spec=PackageNodesAsSerializedFlowResultSuccess),
+            loop_body_scope=LoopBodyScope(
+                canvas_node_names={"Inner Workflow_1": "Inner Workflow"}, engine_node_names=frozenset()
+            ),
             event_manager=Mock(spec=EventManager),
             max_iterations=WHILE_TOTAL_ITERATIONS - 1,
             total_iterations=WHILE_TOTAL_ITERATIONS,

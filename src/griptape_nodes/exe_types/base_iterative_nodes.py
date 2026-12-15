@@ -295,6 +295,23 @@ class BaseIterativeStartNode(BaseNode):
         # Default implementation for ForEach: return 0-based indices
         return list(range(self._get_total_iterations()))
 
+    def get_pass_item(self, index: int) -> Any:
+        """Return the value the pass at `index` works on, or None when there is no such pass.
+
+        For ForEach: the item at that position. For ForLoop: the number the loop is on in that pass.
+        `_get_current_item_value` can't answer this: it reads the pass running now and publishes it.
+        Override it when a loop's items come from somewhere else.
+
+        Args:
+            index: The pass's position, starting at 0.
+        """
+        values = self._get_iteration_items()
+        if not values:
+            values = self.get_all_iteration_values()
+        if index < len(values):
+            return values[index]
+        return None
+
     async def aprocess(self) -> None:
         # Overrides aprocess() directly (rather than process()) because iterations
         # need await asyncio.sleep(0) to let the event loop publish UI updates mid-loop.

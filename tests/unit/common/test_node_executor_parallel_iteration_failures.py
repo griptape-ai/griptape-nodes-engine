@@ -11,7 +11,7 @@ import pytest
 from griptape_nodes.common import failure_trees, node_executor
 from griptape_nodes.common.failure_trees import IterationFailure
 from griptape_nodes.common.node_executor import NodeExecutor
-from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeEndNode
+from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeEndNode, BaseIterativeStartNode
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.execution_events import StartLocalSubflowResultFailure
 from griptape_nodes.retained_mode.events.failure_tree import FailureKind, FailureLeaf
@@ -57,7 +57,6 @@ class TestExecuteLoopIterationsLocally:
     @pytest.fixture
     def workflow(self, inner_failure: FailureTree) -> Mock:
         workflow = Mock(spec=WorkflowRuntime)
-        workflow.workflow_id = "wf"
         workflow.nodes = Mock(spec=WorkflowNodes)
         workflow.nodes.parent_flow_name.return_value = "Holding_flow"
         workflow.context = Mock()
@@ -75,7 +74,8 @@ class TestExecuteLoopIterationsLocally:
         end_loop_node = Mock(spec=BaseIterativeEndNode)
         end_loop_node.name = "Loop End"
         end_loop_node._require_workflow.return_value = workflow
-        end_loop_node.start_node._get_iteration_items.return_value = ["cat.png"]
+        end_loop_node.start_node = Mock(spec=BaseIterativeStartNode)
+        end_loop_node.start_node.name = "Loop Start"
         return end_loop_node
 
     @pytest.fixture
@@ -96,6 +96,7 @@ class TestExecuteLoopIterationsLocally:
             total_iterations=1,
             parameter_values_per_iteration={0: {}},
             end_loop_node=end_loop_node,
+            loop_node=end_loop_node.start_node,
         )
 
         canvas_named_failure = FailureLeaf(

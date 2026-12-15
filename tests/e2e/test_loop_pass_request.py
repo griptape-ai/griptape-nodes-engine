@@ -128,13 +128,9 @@ class PassLookups:
                 f"'{lookup.node_name}' found a different pass from a thread it started"
             )
 
-    def assert_none_still_registered(self, engine: Engine) -> None:
+    def assert_none_still_recorded(self) -> None:
         assert self.workflow is not None
-        registry = engine.flow_manager._node_executor.loop_pass_registry
-        for lookup in self.lookups:
-            assert registry.loop_pass_for(self.workflow.workflow_id, lookup.node_name) is None, (
-                f"'{lookup.node_name}' is still registered after the loop finished"
-            )
+        assert self.workflow.flows.iteration_flow_to_pass == {}, "a pass is still recorded after the loop finished"
 
 
 @pytest.fixture
@@ -275,7 +271,7 @@ async def test_each_pass_of_a_loop_group_is_found_by_its_copy(
     else:
         assert len(set(copy_names)) == ITEMS_PER_LOOP, copy_names
     pass_lookups.assert_threads_agree()
-    pass_lookups.assert_none_still_registered(engine)
+    pass_lookups.assert_none_still_recorded()
 
 
 @pytest.mark.parametrize("outer_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
@@ -316,7 +312,7 @@ async def test_a_nested_loop_names_the_outer_pass_then_the_inner_by_placed_names
         ]
     )
     pass_lookups.assert_threads_agree()
-    pass_lookups.assert_none_still_registered(engine)
+    pass_lookups.assert_none_still_recorded()
 
 
 @dataclass(frozen=True)
@@ -384,7 +380,7 @@ async def test_a_start_end_loop_pass_is_named_by_its_start_node(
         [(_loop_pass(START_NODE_NAME, index),) for index in range(ITEMS_PER_LOOP)]
     )
     pass_lookups.assert_threads_agree()
-    pass_lookups.assert_none_still_registered(engine)
+    pass_lookups.assert_none_still_recorded()
 
 
 @pytest.mark.parametrize("outer_in_order", [True, False])
@@ -430,7 +426,7 @@ async def test_a_start_end_loop_inside_a_start_end_loop_names_both_start_nodes( 
         ]
     )
     pass_lookups.assert_threads_agree()
-    pass_lookups.assert_none_still_registered(engine)
+    pass_lookups.assert_none_still_recorded()
 
 
 @pytest.mark.parametrize("run_in_order", [True, False])
@@ -460,7 +456,7 @@ async def test_a_start_end_loop_whose_body_is_a_subflow_group_names_the_placed_c
         [(_loop_pass(START_NODE_NAME, index),) for index in range(ITEMS_PER_LOOP)]
     )
     pass_lookups.assert_threads_agree()
-    pass_lookups.assert_none_still_registered(engine)
+    pass_lookups.assert_none_still_recorded()
 
 
 @pytest.mark.parametrize("execution_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
@@ -496,12 +492,12 @@ async def test_a_subflow_group_in_a_loop_group_names_the_placed_child(
     for loop_pass in found:
         assert set(loop_pass.body_node_names.values()) == {BODY_NODE_NAME, SUBFLOW_GROUP_NAME}
     pass_lookups.assert_threads_agree()
-    pass_lookups.assert_none_still_registered(engine)
+    pass_lookups.assert_none_still_recorded()
 
 
 @pytest.mark.parametrize("run_in_order", [True, False])
 @pytest.mark.asyncio
-async def test_a_failed_pass_is_no_longer_registered(
+async def test_a_failed_pass_is_no_longer_recorded(
     tmp_path: Path,
     engine: Engine,
     materialize_library: Callable[..., Path],
@@ -521,7 +517,7 @@ async def test_a_failed_pass_is_no_longer_registered(
 
     found = pass_lookups.found
     assert _loop_pass(START_NODE_NAME, 1) in {loop_pass.passes[-1] for loop_pass in found}
-    pass_lookups.assert_none_still_registered(engine)
+    pass_lookups.assert_none_still_recorded()
 
 
 @pytest.mark.asyncio
