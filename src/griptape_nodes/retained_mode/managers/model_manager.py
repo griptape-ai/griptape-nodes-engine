@@ -446,23 +446,17 @@ class ModelManager(EngineScoped):
     local storage management.
     """
 
-    def __init__(
-        self, event_manager: EventManager | None = None, *, engine: Engine | None = None, worker: bool
-    ) -> None:
+    def __init__(self, event_manager: EventManager | None = None, *, engine: Engine | None = None) -> None:
         """Initialize the ModelManager.
 
         Args:
             event_manager: The EventManager instance to use for event handling.
             engine: The owning Engine, used to reach peer managers.
-            worker: Whether this engine is a library's worker process. A worker shares the
-                orchestrator's config and model status directory, so it never reacts to a
-                project switch or runs startup downloads.
         """
         super().__init__(engine)
         self._download_tasks = {}
         self._download_processes = {}
         self._pausing_downloads: set[str] = set()
-        self._is_worker = worker
         # Set True once on_app_initialization_complete has done its synchronous work, so a
         # CurrentProjectChanged that fires before init (Desktop activates before init) no-ops and
         # leaves the post-switch list for init to read instead.
@@ -1312,9 +1306,9 @@ class ModelManager(EngineScoped):
     async def _on_current_project_changed(self, _payload: CurrentProjectChanged) -> None:
         """Download any model newly listed in `models_to_download` by the project just switched to.
 
-        No-op on a worker (see `on_app_initialization_complete`) and before init has recorded its
-        own last-acted list: in that window a plain `gtn` may fire this before init runs, and init
-        will read the post-switch list itself once it does.
+        No-op until init has recorded its own last-acted list, which never happens on a worker (see
+        `on_app_initialization_complete`): before that, a plain `gtn` may fire this before init runs,
+        and init will read the post-switch list itself once it does.
 
         Schedules tasks and returns without awaiting them: this listener is awaited before
         `SetCurrentProjectRequest` returns, so awaiting a multi-GB download here would block the
@@ -1322,7 +1316,7 @@ class ModelManager(EngineScoped):
         an unfinished download from a previous session is the init handler's concern alone, never
         re-added here.
         """
-        if self._is_worker or not self._init_done:
+        if not self._init_done:
             return
 
         config_manager = self.engine.config_manager

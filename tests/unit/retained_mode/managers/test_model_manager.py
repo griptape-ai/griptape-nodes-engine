@@ -75,7 +75,7 @@ from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntim
 @pytest.fixture
 def model_manager() -> ModelManager:
     """Bare ModelManager without event wiring."""
-    return ModelManager(worker=False)
+    return ModelManager()
 
 
 # ---------------------------------------------------------------------------
@@ -251,7 +251,7 @@ class TestOnHandleDeclareModelInvocationRequest:
         # back as a clear-to-proceed success. Policies gate the stable catalog
         # model key, the only handle the declaration carries.
         event_manager = EventManager()
-        ModelManager(event_manager, worker=False)
+        ModelManager(event_manager)
 
         def deny(request: RequestPayload, _context: object) -> DeclareModelInvocationResultFailure | None:
             if isinstance(request, DeclareModelInvocationRequest) and request.model_id == "blocked_model":
@@ -291,7 +291,7 @@ class TestOnHandleDeclareModelInvocationRequest:
             return None
 
         engine.event_manager.add_authorization_hook(deny)
-        manager = ModelManager(worker=False)
+        manager = ModelManager()
 
         denied = manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_claude_opus_4_7")
@@ -317,7 +317,7 @@ class TestOnHandleDeclareModelInvocationRequest:
             return CheckpointDenial(failures=())
 
         engine.event_manager.add_authorization_hook(deny)
-        manager = ModelManager(worker=False)
+        manager = ModelManager()
 
         denied = manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_claude_opus_4_7")
@@ -519,7 +519,7 @@ class TestDeclareModelInvocationCatalogEnrichment:
             return None
 
         engine.event_manager.add_authorization_hook(deny)
-        manager = ModelManager(worker=False)
+        manager = ModelManager()
 
         result = manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_gpt_image_1_mini", node_name="Probe_1"), workflow
@@ -545,7 +545,7 @@ class TestDeclareModelInvocationCatalogEnrichment:
             return None
 
         engine.event_manager.add_authorization_hook(capture)
-        manager = ModelManager(worker=False)
+        manager = ModelManager()
 
         manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_not_declared", node_name="Probe_1"), workflow
@@ -567,7 +567,7 @@ class TestDeclareModelInvocationCatalogEnrichment:
             return None
 
         engine.event_manager.add_authorization_hook(capture)
-        manager = ModelManager(worker=False)
+        manager = ModelManager()
 
         manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_gpt_image_1_mini", node_name="Probe_2"), workflow
@@ -588,7 +588,7 @@ class TestDeclareModelInvocationCatalogEnrichment:
             return None
 
         engine.event_manager.add_authorization_hook(capture)
-        manager = ModelManager(worker=False)
+        manager = ModelManager()
 
         manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_gpt_image_1_mini")
@@ -1146,10 +1146,9 @@ class TestOnCurrentProjectChanged:
         handle_download.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_a_worker_does_nothing(self) -> None:
+    async def test_a_worker_does_nothing(self, model_manager: ModelManager) -> None:
         """A worker shares the orchestrator's status directory, so it never reacts to a switch."""
-        model_manager = ModelManager(worker=True)
-        model_manager._init_done = True
+        await model_manager.on_app_initialization_complete(AppInitializationComplete(is_worker=True))
 
         with patch.object(model_manager, "on_handle_download_model_request") as handle_download:
             await model_manager._on_current_project_changed(CurrentProjectChanged(project_id="p"))

@@ -323,7 +323,7 @@ class Engine:
         self._context_manager = ContextManager(self._event_manager, engine=self)
         self._worker_manager = WorkerManager(engine=self, event_manager=self._event_manager)
         self._library_manager = LibraryManager(self._event_manager, worker_manager=self._worker_manager, engine=self)
-        self._model_manager = ModelManager(self._event_manager, engine=self, worker=worker is not None)
+        self._model_manager = ModelManager(self._event_manager, engine=self)
         self._access_manager = AccessManager(self._event_manager, engine=self)
         self._workflow_manager = WorkflowManager(self._event_manager, engine=self)
         self._workflow_variables_manager = VariablesManager(self._event_manager, engine=self)
