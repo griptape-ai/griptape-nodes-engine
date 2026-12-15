@@ -162,7 +162,8 @@ class GetLoopPassForNodeRequest(RequestPayload):
 
     Use when: Recording which pass of a loop made something, such as a provenance capture hook
     naming the pass a save came from. A loop runs its body as copies of the nodes the artist
-    placed; this names the placed node and the pass of each loop around it. Sent through the node's
+    placed; this names the placed node and the pass of each loop around it: which pass it is, how
+    many passes the loop runs, and the item the pass works on. Sent through the node's
     workflow (`node.workflow.handle_request`), it answers from any thread, including threads a node
     library starts itself.
 

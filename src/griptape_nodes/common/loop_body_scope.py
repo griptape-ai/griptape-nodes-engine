@@ -16,8 +16,8 @@ from __future__ import annotations
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, replace
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Mapping
@@ -31,10 +31,16 @@ class LoopPass:
         loop_node_name: The loop node the artist placed: the group node of a loop group, or the
             Start node of a Start/End loop.
         index: The pass's position, starting at 0. It is not the value a For loop counts with.
+        count: How many passes the loop runs, or None for a While loop, which doesn't know until it
+            stops.
+        item: The value the pass works on: the For Each item, or the number a For loop is on. None
+            for a While loop.
     """
 
     loop_node_name: str
     index: int
+    count: int | None
+    item: Any
 
 
 @dataclass(frozen=True)
@@ -147,8 +153,7 @@ def loop_body_scope_for(
     node_name_mappings: Mapping[str, str],
     *,
     engine_made_node_names: Collection[str],
-    loop_node_name: str,
-    pass_index: int,
+    loop_pass: LoopPass,
     enclosing_scope: LoopBodyScope | None,
 ) -> LoopBodyScope:
     """Build the scope for one pass of a deserialized loop body.
@@ -156,8 +161,7 @@ def loop_body_scope_for(
     Args:
         node_name_mappings: Maps each name in the packaged body to the name of its copy.
         engine_made_node_names: Names in the packaged body of the nodes the engine added.
-        loop_node_name: The loop node running the pass, as it is named where the loop runs.
-        pass_index: The pass's position, starting at 0.
+        loop_pass: The pass, with its loop node named as it is where the loop runs.
         enclosing_scope: The scope of the loop pass this loop is nested in, or None for a loop on
             the canvas.
 
@@ -180,19 +184,19 @@ def loop_body_scope_for(
         canvas_node_names[copy_name] = canvas_name
 
     enclosing_passes: tuple[LoopPass, ...] = ()
-    placed_loop_node_name = loop_node_name
+    placed_loop_pass = loop_pass
     if enclosing_scope is not None:
         enclosing_passes = enclosing_scope.passes
         # A loop node the enclosing pass can't trace has no placed name; its own name is the
         # nearest one there is.
-        canvas_loop_node_name = enclosing_scope.canvas_name_for(loop_node_name)
+        canvas_loop_node_name = enclosing_scope.canvas_name_for(loop_pass.loop_node_name)
         if canvas_loop_node_name is not None:
-            placed_loop_node_name = canvas_loop_node_name
+            placed_loop_pass = replace(loop_pass, loop_node_name=canvas_loop_node_name)
 
     return LoopBodyScope(
         canvas_node_names=canvas_node_names,
         engine_node_names=frozenset(engine_node_names),
-        passes=(*enclosing_passes, LoopPass(loop_node_name=placed_loop_node_name, index=pass_index)),
+        passes=(*enclosing_passes, placed_loop_pass),
     )
 
 

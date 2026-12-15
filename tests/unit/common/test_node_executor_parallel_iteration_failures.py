@@ -75,6 +75,7 @@ class TestExecuteLoopIterationsLocally:
         end_loop_node = Mock(spec=BaseIterativeEndNode)
         end_loop_node.name = "Loop End"
         end_loop_node._require_workflow.return_value = workflow
+        end_loop_node.start_node._get_iteration_items.return_value = ["cat.png"]
         return end_loop_node
 
     @pytest.fixture

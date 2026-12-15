@@ -18,6 +18,7 @@ from griptape_nodes.common import failure_trees
 from griptape_nodes.common.isolated_execution_scope import isolated_execution_scope
 from griptape_nodes.common.loop_body_scope import (
     LoopBodyScope,
+    LoopPass,
     LoopPassRegistry,
     current_loop_body_scope,
     entered_loop_body_scope,
@@ -1388,6 +1389,7 @@ class NodeExecutor(EngineScoped):
                 msg = f"Could not find deserialized Start node (original: '{start_node_name}') for sequential loop"
                 raise TypeError(msg)
 
+            pass_items = self._pass_items(end_loop_node)
             # Execute iterations one at a time
             for iteration_index in range(total_iterations):
                 logger.debug(
@@ -1427,7 +1429,11 @@ class NodeExecutor(EngineScoped):
                 )
                 # One copy of the body runs every pass, so each pass gets its own scope.
                 loop_body_scope = self._loop_body_scope(
-                    package_result, node_name_mappings, loop=end_loop_node, pass_index=iteration_index
+                    package_result,
+                    node_name_mappings,
+                    loop=end_loop_node,
+                    pass_index=iteration_index,
+                    pass_items=pass_items,
                 )
                 with (
                     EventTranslationContext(event_manager, reverse_node_mapping),
@@ -2032,6 +2038,7 @@ class NodeExecutor(EngineScoped):
             True if the loop's done condition was met, False otherwise
         """
         workflow = node._require_workflow()
+        pass_items = self._pass_items(node)
         for iteration in range(total_iterations):
             node._current_iteration = iteration
             logger.debug(
@@ -2055,7 +2062,9 @@ class NodeExecutor(EngineScoped):
             )
 
             # Execute the subflow
-            loop_body_scope = self._loop_body_scope(package_result, node_name_mappings, loop=node, pass_index=iteration)
+            loop_body_scope = self._loop_body_scope(
+                package_result, node_name_mappings, loop=node, pass_index=iteration, pass_items=pass_items
+            )
             with (
                 EventTranslationContext(event_manager, reverse_node_mapping),
                 entered_loop_body_scope(
@@ -3175,6 +3184,7 @@ class NodeExecutor(EngineScoped):
         *,
         loop: BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup,
         pass_index: int,
+        pass_items: Sequence[Any] | None,
     ) -> LoopBodyScope:
         """The scope for one pass of a deserialized copy of a loop body.
 
@@ -3188,21 +3198,18 @@ class NodeExecutor(EngineScoped):
             loop: The node that runs the loop: a loop group, or the End node of a Start/End loop,
                 whose Start node is the loop the pass is recorded under.
             pass_index: The pass's position, starting at 0.
+            pass_items: The value each pass of the loop works on, from `_pass_items`.
 
         Raises:
             ValueError: If a Start/End loop's End node has no Start node.
         """
-        if isinstance(loop, BaseIterativeEndNode):
-            start_node = loop.start_node
-            if start_node is None:
-                msg = (
-                    f"Attempted to run pass {pass_index + 1} of the loop ending at '{loop.name}'. "
-                    "Failed because the loop has no Start node."
-                )
-                raise ValueError(msg)
-            loop_node_name = start_node.name
-        else:
-            loop_node_name = loop.name
+        loop_node = self._loop_node_for(loop)
+        pass_count = None
+        pass_item = None
+        if pass_items is not None:
+            pass_count = len(pass_items)
+            if pass_index < pass_count:
+                pass_item = pass_items[pass_index]
         engine_made_node_names = {
             self.get_node_parameter_mappings(package_result, "start").node_name,
             self.get_node_parameter_mappings(package_result, "end").node_name,
@@ -3210,10 +3217,42 @@ class NodeExecutor(EngineScoped):
         return loop_body_scope_for(
             node_name_mappings,
             engine_made_node_names=engine_made_node_names,
-            loop_node_name=loop_node_name,
-            pass_index=pass_index,
+            loop_pass=LoopPass(loop_node_name=loop_node.name, index=pass_index, count=pass_count, item=pass_item),
             enclosing_scope=current_loop_body_scope.get(),
         )
+
+    def _pass_items(self, loop: BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup) -> list[Any] | None:
+        """The value each pass of the loop works on, in pass order, or None for a While loop.
+
+        Read once per loop run, from the same source that feeds each pass its `current_item` and
+        `index`: a For Each loop's items, or the numbers a For loop counts through.
+
+        Raises:
+            ValueError: If a Start/End loop's End node has no Start node.
+        """
+        loop_node = self._loop_node_for(loop)
+        if isinstance(loop_node, BaseWhileNodeGroup):
+            return None
+        items = loop_node._get_iteration_items()
+        if items:
+            return list(items)
+        return list(loop_node.get_all_iteration_values())
+
+    def _loop_node_for(
+        self, loop: BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup
+    ) -> BaseIterativeStartNode | BaseIterativeNodeGroup | BaseWhileNodeGroup:
+        """The node a loop's passes are recorded under: the loop group, or a Start/End loop's Start node.
+
+        Raises:
+            ValueError: If a Start/End loop's End node has no Start node.
+        """
+        if not isinstance(loop, BaseIterativeEndNode):
+            return loop
+        start_node = loop.start_node
+        if start_node is None:
+            msg = f"Attempted to run the loop ending at '{loop.name}'. Failed because the loop has no Start node."
+            raise ValueError(msg)
+        return start_node
 
     def get_parameter_values_from_iterations(
         self,
@@ -3557,6 +3596,7 @@ class NodeExecutor(EngineScoped):
                 # its isolated subflow machine on cancellation (see on_start_local_subflow_request), so
                 # awaiting them here guarantees no body-node task is still running when its flow is
                 # deleted. gather(return_exceptions=True) alone would not await the children on cancel.
+                pass_items = self._pass_items(end_loop_node)
                 iteration_tasks = [
                     asyncio.ensure_future(
                         run_single_iteration(
@@ -3564,7 +3604,11 @@ class NodeExecutor(EngineScoped):
                             iteration_index,
                             node_name_mappings.get(packaged_start_node_name),
                             self._loop_body_scope(
-                                package_result, node_name_mappings, loop=end_loop_node, pass_index=iteration_index
+                                package_result,
+                                node_name_mappings,
+                                loop=end_loop_node,
+                                pass_index=iteration_index,
+                                pass_items=pass_items,
                             ),
                         )
                     )

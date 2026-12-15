@@ -18,22 +18,26 @@ from griptape_nodes.common.loop_body_scope import (
 
 ENGINE_MADE = {"Start_Package_MultiNode", "End_Multi_Package"}
 WORKFLOW_ID = "wf"
+COUNT = 3
+ITEM = "cat.png"
 
 
 def _scope(
     node_name_mappings: dict[str, str],
     *,
-    loop_node_name: str = "ForEach",
-    pass_index: int = 0,
+    loop_pass: LoopPass | None = None,
     enclosing_scope: LoopBodyScope | None = None,
 ) -> LoopBodyScope:
     return loop_body_scope_for(
         node_name_mappings,
         engine_made_node_names=ENGINE_MADE,
-        loop_node_name=loop_node_name,
-        pass_index=pass_index,
+        loop_pass=loop_pass or _loop_pass("ForEach", 0),
         enclosing_scope=enclosing_scope,
     )
+
+
+def _loop_pass(loop_node_name: str, index: int) -> LoopPass:
+    return LoopPass(loop_node_name=loop_node_name, index=index, count=COUNT, item=ITEM)
 
 
 class TestLoopBodyScopeFor:
@@ -69,40 +73,64 @@ class TestLoopBodyScopeFor:
         assert inner.canvas_name_for("NotInOuter_1") is None
 
     def test_a_canvas_loop_records_its_own_pass(self) -> None:
-        scope = _scope({"Body": "Body_1"}, loop_node_name="ForEach", pass_index=2)
+        scope = _scope({"Body": "Body_1"}, loop_pass=_loop_pass("ForEach", 2))
 
-        assert scope.passes == (LoopPass(loop_node_name="ForEach", index=2),)
+        assert scope.passes == (_loop_pass("ForEach", 2),)
 
     def test_a_nested_loop_records_the_outer_pass_then_its_own_by_placed_names(self) -> None:
-        outer = _scope({"Body": "Body_1", "InnerGroup": "InnerGroup_1"}, loop_node_name="OuterGroup", pass_index=1)
+        outer = _scope({"Body": "Body_1", "InnerGroup": "InnerGroup_1"}, loop_pass=_loop_pass("OuterGroup", 1))
 
         # The inner loop node runs as the outer pass's copy, so its placed name comes from the outer scope.
-        inner = _scope({"Body_1": "Body_2"}, loop_node_name="InnerGroup_1", pass_index=0, enclosing_scope=outer)
+        inner = _scope({"Body_1": "Body_2"}, loop_pass=_loop_pass("InnerGroup_1", 0), enclosing_scope=outer)
 
         assert inner.passes == (
-            LoopPass(loop_node_name="OuterGroup", index=1),
-            LoopPass(loop_node_name="InnerGroup", index=0),
+            _loop_pass("OuterGroup", 1),
+            _loop_pass("InnerGroup", 0),
         )
 
+    def test_each_loop_in_a_nest_keeps_its_own_count_and_item(self) -> None:
+        outer = _scope(
+            {"Body": "Body_1", "InnerGroup": "InnerGroup_1"},
+            loop_pass=LoopPass(loop_node_name="OuterGroup", index=0, count=2, item=200),
+        )
+
+        inner = _scope(
+            {"Body_1": "Body_2"},
+            loop_pass=LoopPass(loop_node_name="InnerGroup_1", index=0, count=3, item=140),
+            enclosing_scope=outer,
+        )
+
+        assert inner.passes == (
+            LoopPass(loop_node_name="OuterGroup", index=0, count=2, item=200),
+            LoopPass(loop_node_name="InnerGroup", index=0, count=3, item=140),
+        )
+
+    def test_a_while_loop_pass_has_no_count_or_item(self) -> None:
+        scope = _scope(
+            {"Body": "Body_1"},
+            loop_pass=LoopPass(loop_node_name="RetryGroup", index=1, count=None, item=None),
+        )
+
+        assert scope.passes == (LoopPass(loop_node_name="RetryGroup", index=1, count=None, item=None),)
+
     def test_a_nested_loop_node_the_outer_pass_cannot_trace_keeps_its_own_name(self) -> None:
-        outer = _scope({"Body": "Body_1"}, loop_node_name="OuterGroup")
+        outer = _scope({"Body": "Body_1"}, loop_pass=_loop_pass("OuterGroup", 0))
 
-        inner = _scope({"Body_1": "Body_2"}, loop_node_name="Untraced", enclosing_scope=outer)
+        inner = _scope({"Body_1": "Body_2"}, loop_pass=_loop_pass("Untraced", 0), enclosing_scope=outer)
 
-        assert inner.passes[-1] == LoopPass(loop_node_name="Untraced", index=0)
+        assert inner.passes[-1] == _loop_pass("Untraced", 0)
 
 
 class TestLoopBodyScopeLoopPassFor:
     def test_a_placed_copy_reports_its_placed_node_pass_and_body(self) -> None:
         scope = _scope(
             {"Body": "Body_1", "Other": "Other_1", "Start_Package_MultiNode": "S_1"},
-            loop_node_name="ForEach",
-            pass_index=1,
+            loop_pass=_loop_pass("ForEach", 1),
         )
 
         assert scope.loop_pass_for("Body_1") == LoopPassForNode(
             placed_node_name="Body",
-            passes=(LoopPass(loop_node_name="ForEach", index=1),),
+            passes=(_loop_pass("ForEach", 1),),
             body_node_names={"Body_1": "Body", "Other_1": "Other"},
         )
 
@@ -116,7 +144,7 @@ class TestLoopBodyScopeLoopPassFor:
 class TestLoopPassRegistry:
     def test_a_registered_copy_reports_its_pass_until_removed(self) -> None:
         registry = LoopPassRegistry()
-        scope = _scope({"Body": "Body_1"}, pass_index=1)
+        scope = _scope({"Body": "Body_1"}, loop_pass=_loop_pass("ForEach", 1))
 
         registry.add_pass(WORKFLOW_ID, scope)
         found = registry.loop_pass_for(WORKFLOW_ID, "Body_1")
@@ -124,7 +152,7 @@ class TestLoopPassRegistry:
 
         assert found is not None
         assert found.placed_node_name == "Body"
-        assert found.passes == (LoopPass(loop_node_name="ForEach", index=1),)
+        assert found.passes == (_loop_pass("ForEach", 1),)
         assert registry.loop_pass_for(WORKFLOW_ID, "Body_1") is None
 
     def test_a_copy_in_another_workflow_is_not_found(self) -> None:
@@ -135,9 +163,9 @@ class TestLoopPassRegistry:
 
     def test_a_copy_already_running_fails_the_pass_and_registers_none_of_it(self) -> None:
         registry = LoopPassRegistry()
-        running = _scope({"Body": "Body_1"}, pass_index=0)
+        running = _scope({"Body": "Body_1"}, loop_pass=_loop_pass("ForEach", 0))
         registry.add_pass(WORKFLOW_ID, running)
-        clashing = _scope({"Other": "Other_1", "Body": "Body_1"}, loop_node_name="ForEach", pass_index=1)
+        clashing = _scope({"Other": "Other_1", "Body": "Body_1"}, loop_pass=_loop_pass("ForEach", 1))
 
         with pytest.raises(LoopPassAlreadyRunningError) as raised:
             registry.add_pass(WORKFLOW_ID, clashing)
@@ -152,10 +180,10 @@ class TestLoopPassRegistry:
 
     def test_removing_a_pass_leaves_copies_another_pass_registered(self) -> None:
         registry = LoopPassRegistry()
-        first = _scope({"Body": "Body_1"}, pass_index=0)
+        first = _scope({"Body": "Body_1"}, loop_pass=_loop_pass("ForEach", 0))
         registry.add_pass(WORKFLOW_ID, first)
         registry.remove_pass(WORKFLOW_ID, first)
-        second = _scope({"Body": "Body_1"}, pass_index=1)
+        second = _scope({"Body": "Body_1"}, loop_pass=_loop_pass("ForEach", 1))
         registry.add_pass(WORKFLOW_ID, second)
 
         registry.remove_pass(WORKFLOW_ID, first)
@@ -220,7 +248,9 @@ class TestEnteredLoopBodyScope:
         with (
             pytest.raises(LoopPassAlreadyRunningError),
             entered_loop_body_scope(
-                _scope({"Body": "Body_1"}, pass_index=1), registry=registry, workflow_id=WORKFLOW_ID
+                _scope({"Body": "Body_1"}, loop_pass=_loop_pass("ForEach", 1)),
+                registry=registry,
+                workflow_id=WORKFLOW_ID,
             ),
         ):
             pass
@@ -232,7 +262,7 @@ class TestEnteredLoopBodyScope:
 
     def test_a_thread_the_pass_starts_finds_the_pass_through_the_registry(self) -> None:
         registry = LoopPassRegistry()
-        scope = _scope({"Body": "Body_1"}, pass_index=2)
+        scope = _scope({"Body": "Body_1"}, loop_pass=_loop_pass("ForEach", 2))
 
         with (
             entered_loop_body_scope(scope, registry=registry, workflow_id=WORKFLOW_ID),
@@ -245,7 +275,7 @@ class TestEnteredLoopBodyScope:
         context_scope, found = seen_on_thread
         assert context_scope is None, "a pool thread should not see the ContextVar; the test would prove nothing"
         assert found is not None
-        assert found.passes == (LoopPass(loop_node_name="ForEach", index=2),)
+        assert found.passes == (_loop_pass("ForEach", 2),)
 
     @pytest.mark.asyncio
     async def test_tasks_started_inside_see_the_scope_and_their_own_does_not_leak_out(self) -> None:

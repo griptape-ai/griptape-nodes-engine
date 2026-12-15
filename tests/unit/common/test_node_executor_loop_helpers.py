@@ -920,6 +920,7 @@ class LoopIterationFixtures:
                 ),
             ),
         )
+        monkeypatch.setattr(executor, "_pass_items", Mock(spec=executor._pass_items, return_value=None))
         mapping = PackagedNodeParameterMapping(node_name="Start", parameter_mappings={})
         monkeypatch.setattr(
             executor,

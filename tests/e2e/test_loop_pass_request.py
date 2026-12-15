@@ -65,8 +65,9 @@ BODY_NODE_NAME = "Body"
 SUBFLOW_GROUP_NAME = "Subflow Group"
 START_NODE_NAME = "Loop Start"
 OUTER_START_NODE_NAME = "Outer Loop Start"
-# Both fixture loops iterate a fixed three-item list.
-ITEMS_PER_LOOP = 3
+# Both fixture loops iterate this fixed list.
+LOOP_ITEMS = ("first", "second", "third")
+ITEMS_PER_LOOP = len(LOOP_ITEMS)
 ONE_AT_A_TIME = "Run Group Items One at a Time"
 ALL_AT_ONCE = "Run Group Items All at Once"
 
@@ -140,6 +141,11 @@ class PassLookups:
 def pass_lookups(monkeypatch: pytest.MonkeyPatch) -> PassLookups:
     """Record what the body nodes of the test's loop find about their passes."""
     return PassLookups(monkeypatch)
+
+
+def _loop_pass(loop_node_name: str, index: int) -> LoopPass:
+    """A fixture loop's pass, which works on that position's item of the fixed list."""
+    return LoopPass(loop_node_name=loop_node_name, index=index, count=ITEMS_PER_LOOP, item=LOOP_ITEMS[index])
 
 
 def _register_library(
@@ -257,7 +263,7 @@ async def test_each_pass_of_a_loop_group_is_found_by_its_copy(
     found = pass_lookups.found
     assert {loop_pass.placed_node_name for loop_pass in found} == {BODY_NODE_NAME}
     assert Counter(loop_pass.passes for loop_pass in found) == Counter(
-        [(LoopPass(loop_node_name=OUTER_GROUP_NAME, index=index),) for index in range(ITEMS_PER_LOOP)]
+        [(_loop_pass(OUTER_GROUP_NAME, index),) for index in range(ITEMS_PER_LOOP)]
     )
     for lookup, loop_pass in zip(pass_lookups.lookups, found, strict=True):
         assert loop_pass.body_node_names == {lookup.node_name: BODY_NODE_NAME}
@@ -302,8 +308,8 @@ async def test_a_nested_loop_names_the_outer_pass_then_the_inner_by_placed_names
     assert Counter(loop_pass.passes for loop_pass in found) == Counter(
         [
             (
-                LoopPass(loop_node_name=OUTER_GROUP_NAME, index=outer),
-                LoopPass(loop_node_name=INNER_GROUP_NAME, index=inner),
+                _loop_pass(OUTER_GROUP_NAME, outer),
+                _loop_pass(INNER_GROUP_NAME, inner),
             )
             for outer in range(ITEMS_PER_LOOP)
             for inner in range(ITEMS_PER_LOOP)
@@ -375,7 +381,7 @@ async def test_a_start_end_loop_pass_is_named_by_its_start_node(
     found = pass_lookups.found
     assert {loop_pass.placed_node_name for loop_pass in found} == {BODY_NODE_NAME}
     assert Counter(loop_pass.passes for loop_pass in found) == Counter(
-        [(LoopPass(loop_node_name=START_NODE_NAME, index=index),) for index in range(ITEMS_PER_LOOP)]
+        [(_loop_pass(START_NODE_NAME, index),) for index in range(ITEMS_PER_LOOP)]
     )
     pass_lookups.assert_threads_agree()
     pass_lookups.assert_none_still_registered(engine)
@@ -416,8 +422,8 @@ async def test_a_start_end_loop_inside_a_start_end_loop_names_both_start_nodes( 
     assert Counter(loop_pass.passes for loop_pass in found) == Counter(
         [
             (
-                LoopPass(loop_node_name=OUTER_START_NODE_NAME, index=outer_index),
-                LoopPass(loop_node_name=START_NODE_NAME, index=inner_index),
+                _loop_pass(OUTER_START_NODE_NAME, outer_index),
+                _loop_pass(START_NODE_NAME, inner_index),
             )
             for outer_index in range(ITEMS_PER_LOOP)
             for inner_index in range(ITEMS_PER_LOOP)
@@ -451,7 +457,7 @@ async def test_a_start_end_loop_whose_body_is_a_subflow_group_names_the_placed_c
     found = pass_lookups.found
     assert {loop_pass.placed_node_name for loop_pass in found} == {BODY_NODE_NAME}
     assert Counter(loop_pass.passes for loop_pass in found) == Counter(
-        [(LoopPass(loop_node_name=START_NODE_NAME, index=index),) for index in range(ITEMS_PER_LOOP)]
+        [(_loop_pass(START_NODE_NAME, index),) for index in range(ITEMS_PER_LOOP)]
     )
     pass_lookups.assert_threads_agree()
     pass_lookups.assert_none_still_registered(engine)
@@ -485,7 +491,7 @@ async def test_a_subflow_group_in_a_loop_group_names_the_placed_child(
     found = pass_lookups.found
     assert {loop_pass.placed_node_name for loop_pass in found} == {BODY_NODE_NAME}
     assert Counter(loop_pass.passes for loop_pass in found) == Counter(
-        [(LoopPass(loop_node_name=OUTER_GROUP_NAME, index=index),) for index in range(ITEMS_PER_LOOP)]
+        [(_loop_pass(OUTER_GROUP_NAME, index),) for index in range(ITEMS_PER_LOOP)]
     )
     for loop_pass in found:
         assert set(loop_pass.body_node_names.values()) == {BODY_NODE_NAME, SUBFLOW_GROUP_NAME}
@@ -514,7 +520,7 @@ async def test_a_failed_pass_is_no_longer_registered(
     )
 
     found = pass_lookups.found
-    assert LoopPass(loop_node_name=START_NODE_NAME, index=1) in {loop_pass.passes[-1] for loop_pass in found}
+    assert _loop_pass(START_NODE_NAME, 1) in {loop_pass.passes[-1] for loop_pass in found}
     pass_lookups.assert_none_still_registered(engine)
 
 

@@ -58,8 +58,7 @@ def test_a_nested_loop_body_scope_resolves_through_the_enclosing_iteration() -> 
     outer = loop_body_scope_for(
         {"Body": "Body_1", "InnerGroup": "InnerGroup_1"},
         engine_made_node_names=(),
-        loop_node_name="OuterGroup",
-        pass_index=1,
+        loop_pass=LoopPass(loop_node_name="OuterGroup", index=1, count=2, item=200),
         enclosing_scope=None,
     )
     inner_loop = MagicMock(spec=BaseIterativeNodeGroup)
@@ -71,13 +70,14 @@ def test_a_nested_loop_body_scope_resolves_through_the_enclosing_iteration() -> 
             {"Body_1": "Body_2", "Start_Package_MultiNode": "S_2"},
             loop=cast("BaseIterativeNodeGroup", inner_loop),
             pass_index=2,
+            pass_items=[30, 140, 250],
         )
 
     assert inner.canvas_name_for("Body_2") == "Body"
     assert inner.is_engine_node("S_2")
     assert inner.passes == (
-        LoopPass(loop_node_name="OuterGroup", index=1),
-        LoopPass(loop_node_name="InnerGroup", index=2),
+        LoopPass(loop_node_name="OuterGroup", index=1, count=2, item=200),
+        LoopPass(loop_node_name="InnerGroup", index=2, count=3, item=250),
     )
 
 
@@ -91,10 +91,14 @@ def test_a_start_end_loop_pass_is_recorded_under_its_start_node() -> None:
     end_node.start_node = start_node
 
     scope = executor._loop_body_scope(
-        _make_package_result(), {"Body": "Body_1"}, loop=cast("BaseIterativeEndNode", end_node), pass_index=0
+        _make_package_result(),
+        {"Body": "Body_1"},
+        loop=cast("BaseIterativeEndNode", end_node),
+        pass_index=0,
+        pass_items=["cat.png"],
     )
 
-    assert scope.passes == (LoopPass(loop_node_name="For Each Start", index=0),)
+    assert scope.passes == (LoopPass(loop_node_name="For Each Start", index=0, count=1, item="cat.png"),)
 
 
 def test_a_start_end_loop_without_a_start_node_fails_the_pass() -> None:
@@ -104,10 +108,42 @@ def test_a_start_end_loop_without_a_start_node_fails_the_pass() -> None:
     end_node.name = "For Each End"
     end_node.start_node = None
 
-    with pytest.raises(ValueError, match="Attempted to run pass 1 of the loop ending at 'For Each End'"):
+    with pytest.raises(ValueError, match="Attempted to run the loop ending at 'For Each End'"):
         executor._loop_body_scope(
-            _make_package_result(), {"Body": "Body_1"}, loop=cast("BaseIterativeEndNode", end_node), pass_index=0
+            _make_package_result(),
+            {"Body": "Body_1"},
+            loop=cast("BaseIterativeEndNode", end_node),
+            pass_index=0,
+            pass_items=[],
         )
+
+
+def test_a_for_each_loop_passes_work_on_its_items() -> None:
+    """A For Each loop's passes work on its items, which is what each pass gets as its current item."""
+    executor = NodeExecutor(engine=MagicMock())
+    loop = MagicMock(spec=BaseIterativeNodeGroup)
+    loop._get_iteration_items.return_value = ["cat.png", "dog.png"]
+
+    assert executor._pass_items(cast("BaseIterativeNodeGroup", loop)) == ["cat.png", "dog.png"]
+
+
+def test_a_for_loop_passes_work_on_the_numbers_it_counts_through() -> None:
+    """A For loop has no items, so its passes work on the numbers each pass gets as its index."""
+    executor = NodeExecutor(engine=MagicMock())
+    start_node = MagicMock(spec=BaseIterativeStartNode)
+    start_node._get_iteration_items.return_value = []
+    start_node.get_all_iteration_values.return_value = [0, 5, 10]
+    end_node = MagicMock(spec=BaseIterativeEndNode)
+    end_node.start_node = start_node
+
+    assert executor._pass_items(cast("BaseIterativeEndNode", end_node)) == [0, 5, 10]
+
+
+def test_a_while_loop_has_no_pass_items() -> None:
+    """A While loop runs until a condition holds, so it has no items and no count."""
+    executor = NodeExecutor(engine=MagicMock())
+
+    assert executor._pass_items(cast("BaseWhileNodeGroup", _make_while_node())) is None
 
 
 @pytest.mark.asyncio
@@ -152,9 +188,9 @@ async def test_each_while_iteration_runs_inside_its_own_pass() -> None:
         )
 
     assert [scope.passes for scope in seen_scopes] == [
-        (LoopPass(loop_node_name="RetryGroup", index=0),),
-        (LoopPass(loop_node_name="RetryGroup", index=1),),
-        (LoopPass(loop_node_name="RetryGroup", index=2),),
+        (LoopPass(loop_node_name="RetryGroup", index=0, count=None, item=None),),
+        (LoopPass(loop_node_name="RetryGroup", index=1, count=None, item=None),),
+        (LoopPass(loop_node_name="RetryGroup", index=2, count=None, item=None),),
     ]
     assert all(scope.is_engine_node("S_1") for scope in seen_scopes)
     assert [found.passes[-1].index for found in seen_passes] == [0, 1, 2]
