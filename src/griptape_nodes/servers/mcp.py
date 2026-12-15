@@ -359,7 +359,7 @@ GTN_ENGINE_ACCESS_TOKEN_SECRET = "GTN_ENGINE_ACCESS_TOKEN"  # noqa: S105
 def require_engine_access_token() -> bool:
     """Whether a client must send the engine access token. "false" accepts requests without one.
 
-    Read on every call, not once at import: `SecretsManager` copies the workspace `.env` file into
+    Read on every call, not once at import: `SecretsManager` copies the engine's `.env` file into
     `os.environ` after this module imports, so a module-level constant would miss a value set there.
     """
     return os.getenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "true").lower() != "false"
@@ -626,9 +626,9 @@ def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
         if decision.denials:
             msg = f"{msg} {' '.join(decision.denials)}"
         raise PermissionError(msg)
-    if decision.forward is envelope:
-        # No gate rewrote the envelope, so the original request object is still correct. Re-reading
-        # it through the wire format here would round-trip it for no reason.
+    if decision.forward == envelope:
+        # Compared by value: a gate may hand back an equal copy. Nothing was rewritten, so the
+        # request as built is still correct and is not read back through the wire format.
         return request
     try:
         rewritten = read_event_request(decision.forward).request
@@ -639,7 +639,8 @@ def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
         msg = (
             f"Attempted to run '{request_type}' from an MCP tool call. Failed because another request type is "
             f"registered under the name '{request_type}': the gate's rewrite read back as "
-            f"'{type(rewritten).__name__}' instead."
+            f"'{type(rewritten).__module__}.{type(rewritten).__qualname__}', not "
+            f"'{type(request).__module__}.{type(request).__qualname__}'."
         )
         raise ValueError(msg)
     return rewritten

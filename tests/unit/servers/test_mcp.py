@@ -1811,6 +1811,20 @@ class TestAdmitThroughRequestGatesNameClash:
         finally:
             engine.event_manager.remove_request_gate(gate)
 
+    def test_admitted_under_a_gate_that_forwards_an_equal_copy(self, engine: Engine) -> None:
+        def gate(envelope: dict) -> RequestGateDecision:
+            return RequestGateDecision(forward=json.loads(json.dumps(envelope)), denials=[])
+
+        engine.event_manager.add_request_gate(gate)
+        try:
+            request = _ProbeClashRequestFirst()
+
+            admitted = mcp_module._admit_through_request_gates(request)
+
+            assert admitted is request
+        finally:
+            engine.event_manager.remove_request_gate(gate)
+
 
 class TestMCPEndpoint:
     _INITIALIZE: ClassVar[dict[str, Any]] = {
