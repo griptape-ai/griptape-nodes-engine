@@ -12,7 +12,8 @@ from griptape.artifacts import BaseArtifact
 
 from griptape_nodes.common.node_execution_origin import current_node_execution_origin
 from griptape_nodes.exe_types.core_types import ParameterMode
-from griptape_nodes.exe_types.node_types import BaseNode
+from griptape_nodes.exe_types.flow import ControlFlow
+from griptape_nodes.exe_types.node_types import NODE_GROUP_FLOW, BaseNode
 from griptape_nodes.retained_mode.events.flow_events import (
     SerializeFlowToCommandsRequest,
     SerializeFlowToCommandsResultSuccess,
@@ -54,6 +55,17 @@ class ParameterValueCollection(NamedTuple):
 
     values: dict[str, Any]
     omitted: list[str]
+
+
+def png_workflow_canvas(workflow: WorkflowRuntime) -> ControlFlow | None:
+    """Find the canvas to embed, walking out of any internal group bodies."""
+    flow = workflow.context.execution_flow_or_none()
+    while flow is not None and flow.metadata.get("flow_type") == NODE_GROUP_FLOW:
+        parent_name = workflow.flows.name_to_parent_name.get(flow.name)
+        if parent_name is None:
+            return None
+        flow = workflow.objects.get_as_type(parent_name, ControlFlow)
+    return flow
 
 
 def _flow_serialization_request(flow_name: str) -> SerializeFlowToCommandsRequest:
@@ -318,7 +330,7 @@ def _collect_raw_provenance_in(
 
     try:
         if for_png:
-            flow = workflow.context.execution_flow_or_none()
+            flow = png_workflow_canvas(workflow)
         elif workflow.context.has_current_flow():
             flow = workflow.context.get_current_flow()
         else:

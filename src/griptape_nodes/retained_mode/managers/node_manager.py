@@ -280,6 +280,7 @@ from griptape_nodes.retained_mode.events.validation_events import (
     ValidateNodeDependenciesResultSuccess,
 )
 from griptape_nodes.retained_mode.events.worker_events import WorkerGoneError
+from griptape_nodes.retained_mode.file_metadata.workflow_metadata import png_workflow_canvas
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     AuthorizationCheckpoint,
     CheckpointAction,
@@ -4303,8 +4304,7 @@ class NodeManager(EngineScoped):
         # cancel_worker_execution_in dispatches as CancelExecuteNodeRequest.target_request_id.
         if not request.request_id:
             request.request_id = str(uuid4())
-        # Use the same active flow that the in-process PNG collector would read, including its top-level fallback.
-        origin_flow = workflow.context.execution_flow_or_none()
+        origin_flow = png_workflow_canvas(workflow)
         request.originating_flow_name = origin_flow.name if origin_flow is not None else None
         target_request_id = request.request_id
         # The same dict is cleared below even if the workflow closes while the node runs.

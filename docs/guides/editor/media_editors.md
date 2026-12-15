@@ -232,7 +232,8 @@ with it:
     added before you commit.
 
 A PNG saved by a node embeds the flow you ran, including its connections and input and property
-values. Run the recovered nodes to generate their outputs again.
+values. If you run a node inside a group directly, the PNG includes the canvas containing the group.
+Run the recovered nodes to generate their outputs again.
 
 Drop several PNG files at once and you get a batch version of the same
 dialog: it tells you how many of the dropped images carry workflow
