@@ -313,6 +313,22 @@ async def test_a_nested_loop_names_the_outer_pass_then_the_inner_by_placed_names
     pass_lookups.assert_none_still_registered(engine)
 
 
+@dataclass(frozen=True)
+class StartEndPair:
+    start_name: str
+    end_name: str
+
+
+def _create_start_end_pair(engine: Engine, start_name: str, *, run_in_order: bool) -> StartEndPair:
+    name = _create_node(engine, "LoopStartNode", start_name)
+    start_node = engine.node_manager.get_node_by_name(name)
+    assert isinstance(start_node, BaseIterativeStartNode), start_node
+    end_node = start_node.end_node
+    assert end_node is not None, "The Start node did not create its End node."
+    engine.handle_request(SetParameterValueRequest(node_name=name, parameter_name="run_in_order", value=run_in_order))
+    return StartEndPair(start_name=name, end_name=end_node.name)
+
+
 async def _run_start_end_loop(  # noqa: PLR0913 (fixtures plus the knobs that shape the loop)
     engine: Engine,
     materialize_library: Callable[..., Path],
@@ -329,19 +345,12 @@ async def _run_start_end_loop(  # noqa: PLR0913 (fixtures plus the knobs that sh
     pass_lookups.watch(body_node_type)
     flow_name = _create_flow(engine, "loop_pass_start_end_wf")
     with engine.context_manager.flow(flow_name):
-        start_name = _create_node(engine, "LoopStartNode", START_NODE_NAME)
+        loop = _create_start_end_pair(engine, START_NODE_NAME, run_in_order=run_in_order)
         body_name = _create_node(engine, body_node_type, BODY_NODE_NAME)
-        start_node = engine.node_manager.get_node_by_name(start_name)
-        assert isinstance(start_node, BaseIterativeStartNode), start_node
-        end_node = start_node.end_node
-        assert end_node is not None, "The Start node did not create its End node."
-        engine.handle_request(
-            SetParameterValueRequest(node_name=start_name, parameter_name="run_in_order", value=run_in_order)
-        )
-        _connect(engine, start_name, "current_item", body_name, "text")
-        _connect(engine, start_name, "exec_out", body_name, "exec_in")
-        _connect(engine, body_name, "exec_out", end_node.name, "add_item")
-        _connect(engine, body_name, "result", end_node.name, "new_item_to_add")
+        _connect(engine, loop.start_name, "current_item", body_name, "text")
+        _connect(engine, loop.start_name, "exec_out", body_name, "exec_in")
+        _connect(engine, body_name, "exec_out", loop.end_name, "add_item")
+        _connect(engine, body_name, "result", loop.end_name, "new_item_to_add")
         if body_in_subflow_group:
             _create_subflow_group(engine, [body_name])
 
@@ -372,15 +381,6 @@ async def test_a_start_end_loop_pass_is_named_by_its_start_node(
     pass_lookups.assert_none_still_registered(engine)
 
 
-def _create_start_end_pair(engine: Engine, start_name: str, *, run_in_order: bool) -> BaseIterativeStartNode:
-    name = _create_node(engine, "LoopStartNode", start_name)
-    start_node = engine.node_manager.get_node_by_name(name)
-    assert isinstance(start_node, BaseIterativeStartNode), start_node
-    assert start_node.end_node is not None, "The Start node did not create its End node."
-    engine.handle_request(SetParameterValueRequest(node_name=name, parameter_name="run_in_order", value=run_in_order))
-    return start_node
-
-
 @pytest.mark.parametrize("outer_in_order", [True, False])
 @pytest.mark.parametrize("inner_in_order", [True, False])
 @pytest.mark.asyncio
@@ -400,16 +400,14 @@ async def test_a_start_end_loop_inside_a_start_end_loop_names_both_start_nodes( 
     with engine.context_manager.flow(flow_name):
         outer = _create_start_end_pair(engine, OUTER_START_NODE_NAME, run_in_order=outer_in_order)
         inner = _create_start_end_pair(engine, START_NODE_NAME, run_in_order=inner_in_order)
-        assert outer.end_node is not None
-        assert inner.end_node is not None
         body_name = _create_node(engine, "LoopBodyNode", BODY_NODE_NAME)
-        _connect(engine, outer.name, "exec_out", inner.name, "exec_in")
-        _connect(engine, inner.name, "current_item", body_name, "text")
-        _connect(engine, inner.name, "exec_out", body_name, "exec_in")
-        _connect(engine, body_name, "exec_out", inner.end_node.name, "add_item")
-        _connect(engine, body_name, "result", inner.end_node.name, "new_item_to_add")
-        _connect(engine, inner.end_node.name, "exec_out", outer.end_node.name, "add_item")
-        _connect(engine, inner.end_node.name, "results", outer.end_node.name, "new_item_to_add")
+        _connect(engine, outer.start_name, "exec_out", inner.start_name, "exec_in")
+        _connect(engine, inner.start_name, "current_item", body_name, "text")
+        _connect(engine, inner.start_name, "exec_out", body_name, "exec_in")
+        _connect(engine, body_name, "exec_out", inner.end_name, "add_item")
+        _connect(engine, body_name, "result", inner.end_name, "new_item_to_add")
+        _connect(engine, inner.end_name, "exec_out", outer.end_name, "add_item")
+        _connect(engine, inner.end_name, "results", outer.end_name, "new_item_to_add")
 
         await engine.ahandle_request(StartFlowRequest(flow_name=flow_name))
 
