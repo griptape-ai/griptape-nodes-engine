@@ -73,7 +73,7 @@ from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntim
 @pytest.fixture
 def model_manager() -> ModelManager:
     """Bare ModelManager without event wiring."""
-    return ModelManager()
+    return ModelManager(worker=False)
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +249,7 @@ class TestOnHandleDeclareModelInvocationRequest:
         # back as a clear-to-proceed success. Policies gate the stable catalog
         # model key, the only handle the declaration carries.
         event_manager = EventManager()
-        ModelManager(event_manager)
+        ModelManager(event_manager, worker=False)
 
         def deny(request: RequestPayload, _context: object) -> DeclareModelInvocationResultFailure | None:
             if isinstance(request, DeclareModelInvocationRequest) and request.model_id == "blocked_model":
@@ -289,7 +289,7 @@ class TestOnHandleDeclareModelInvocationRequest:
             return None
 
         engine.event_manager.add_authorization_hook(deny)
-        manager = ModelManager()
+        manager = ModelManager(worker=False)
 
         denied = manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_claude_opus_4_7")
@@ -315,7 +315,7 @@ class TestOnHandleDeclareModelInvocationRequest:
             return CheckpointDenial(failures=())
 
         engine.event_manager.add_authorization_hook(deny)
-        manager = ModelManager()
+        manager = ModelManager(worker=False)
 
         denied = manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_claude_opus_4_7")
@@ -517,7 +517,7 @@ class TestDeclareModelInvocationCatalogEnrichment:
             return None
 
         engine.event_manager.add_authorization_hook(deny)
-        manager = ModelManager()
+        manager = ModelManager(worker=False)
 
         result = manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_gpt_image_1_mini", node_name="Probe_1"), workflow
@@ -543,7 +543,7 @@ class TestDeclareModelInvocationCatalogEnrichment:
             return None
 
         engine.event_manager.add_authorization_hook(capture)
-        manager = ModelManager()
+        manager = ModelManager(worker=False)
 
         manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_not_declared", node_name="Probe_1"), workflow
@@ -565,7 +565,7 @@ class TestDeclareModelInvocationCatalogEnrichment:
             return None
 
         engine.event_manager.add_authorization_hook(capture)
-        manager = ModelManager()
+        manager = ModelManager(worker=False)
 
         manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_gpt_image_1_mini", node_name="Probe_2"), workflow
@@ -586,7 +586,7 @@ class TestDeclareModelInvocationCatalogEnrichment:
             return None
 
         engine.event_manager.add_authorization_hook(capture)
-        manager = ModelManager()
+        manager = ModelManager(worker=False)
 
         manager.on_handle_declare_model_invocation_request(
             DeclareModelInvocationRequest(model_id="gtc_gpt_image_1_mini")

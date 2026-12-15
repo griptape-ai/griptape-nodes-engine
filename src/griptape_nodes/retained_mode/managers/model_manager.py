@@ -447,7 +447,7 @@ class ModelManager(EngineScoped):
     """
 
     def __init__(
-        self, event_manager: EventManager | None = None, *, engine: Engine | None = None, worker: bool = False
+        self, event_manager: EventManager | None = None, *, engine: Engine | None = None, worker: bool
     ) -> None:
         """Initialize the ModelManager.
 
@@ -456,7 +456,7 @@ class ModelManager(EngineScoped):
             engine: The owning Engine, used to reach peer managers.
             worker: Whether this engine is a library's worker process. A worker shares the
                 orchestrator's config and model status directory, so it never reacts to a
-                project switch and (as today) never runs startup downloads.
+                project switch or runs startup downloads.
         """
         super().__init__(engine)
         self._download_tasks = {}
