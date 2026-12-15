@@ -113,6 +113,16 @@ class TestLoopBodyScopeFor:
 
         assert scope.passes == (LoopPass(loop_node_name="RetryGroup", index=1, count=None, item=None),)
 
+    def test_a_pass_over_dict_items_can_key_a_dict(self) -> None:
+        first = LoopPass(loop_node_name="ForEach", index=0, count=2, item={"key": "hero", "value": 3})
+        second = LoopPass(loop_node_name="ForEach", index=1, count=2, item={"key": "villain", "value": 4})
+
+        records = {first: "hero.png", second: "villain.png"}
+
+        assert records[LoopPass(loop_node_name="ForEach", index=1, count=2, item={"key": "villain", "value": 4})] == (
+            "villain.png"
+        )
+
     def test_a_nested_loop_node_the_outer_pass_cannot_trace_keeps_its_own_name(self) -> None:
         outer = _scope({"Body": "Body_1"}, loop_pass=_loop_pass("OuterGroup", 0))
 

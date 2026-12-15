@@ -174,6 +174,8 @@ class GetLoopPassForNodeRequest(RequestPayload):
     """
 
     node_name: str
+    # Only the code that asked needs the answer, and a capture hook asks on every save.
+    broadcast_result: bool = field(default=False, kw_only=True)
 
 
 @dataclass

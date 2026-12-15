@@ -16,8 +16,12 @@ from __future__ import annotations
 import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING
+
+# Imported at runtime: the event converters read `LoopPass.item`'s annotation to send it as a display
+# value, the way events modules import it (pyproject.toml exempts those from TC001).
+from griptape_nodes.serialization.values import DisplayValue  # noqa: TC001
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Mapping
@@ -34,13 +38,15 @@ class LoopPass:
         count: How many passes the loop runs, or None for a While loop, which doesn't know until it
             stops.
         item: The value the pass works on: the For Each item, or the number a For loop is on. None
-            for a While loop.
+            for a While loop. It can be any value a node outputs, so a client receives it as a
+            display value: an item with no plain-data form arrives as its text. It is left out of
+            the hash, so a pass over dict or list items can still be a set member or dict key.
     """
 
     loop_node_name: str
     index: int
     count: int | None
-    item: Any
+    item: DisplayValue = field(hash=False)
 
 
 @dataclass(frozen=True)
