@@ -3223,13 +3223,6 @@ class NodeExecutor(EngineScoped):
         finally:
             self.engine.flow_manager.forget_iteration_flow_pass(workflow, flow_name)
 
-    @staticmethod
-    def _pass_item(pass_items: Sequence[Any], index: int) -> Any:
-        """The item of the pass at `index`, or None when the loop has fewer items than passes."""
-        if index < len(pass_items):
-            return pass_items[index]
-        return None
-
     def get_parameter_values_from_iterations(
         self,
         end_loop_node: BaseIterativeEndNode | BaseIterativeNodeGroup,
@@ -4506,3 +4499,10 @@ class NodeExecutor(EngineScoped):
         except ValueError:
             storage_backend = StorageBackend.LOCAL
         return storage_backend
+
+    @staticmethod
+    def _pass_item(pass_items: Sequence[Any], index: int) -> Any:
+        """The item of the pass at `index`, or None when the loop has fewer items than passes."""
+        if index < len(pass_items):
+            return pass_items[index]
+        return None
