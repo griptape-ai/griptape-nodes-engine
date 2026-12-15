@@ -467,8 +467,9 @@ class TestConnectTimeout:
 
 class TestLibraryLoadTimeoutIsLive:
     def test_a_config_change_after_construction_is_picked_up(self) -> None:
-        """`library_load_timeout_s` reads config at use time, so a project-layer value takes effect
-        without rebuilding the manager -- the switch `_activate_project` performs.
+        """`library_load_timeout_s` reads config at use time, so a project-layer value takes effect.
+
+        No manager rebuild is needed, matching the switch `_activate_project` performs.
         """
         manager = _worker_manager()
 

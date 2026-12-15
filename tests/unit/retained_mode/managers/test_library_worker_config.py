@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import replace
 from typing import Any, cast
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -383,9 +383,10 @@ class TestExecuteWaitsForTheWorkerLibraryLoad:
     @pytest.mark.asyncio
     async def test_the_timeout_names_the_library_and_the_ceiling(self) -> None:
         _, worker_manager = self._managers(spawned=True)
-        worker_manager.engine.config_manager.get_config_value.return_value = 0.01
-
-        with pytest.raises(RuntimeError, match="Lib"):
+        with (
+            patch.object(worker_manager.engine.config_manager, "get_config_value", return_value=0.01),
+            pytest.raises(RuntimeError, match="Lib"),
+        ):
             await worker_manager.wait_until_executable("Lib")
 
     @pytest.mark.asyncio

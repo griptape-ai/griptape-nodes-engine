@@ -864,7 +864,9 @@ class AgentManager(EngineScoped):
                 seen_key = (json.dumps(entry, sort_keys=True, default=str), source_label)
                 if seen_key not in self._invalid_provider_entries_logged:
                     self._invalid_provider_entries_logged.add(seen_key)
-                    logger.error("Skipped chat provider entry %r from %s. Failed validation: %s", entry, source_label, e)
+                    logger.error(
+                        "Skipped chat provider entry %r from %s. Failed validation: %s", entry, source_label, e
+                    )
         return parsed
 
     def _active_provider_name(self, providers: list[ProviderConfig]) -> str:
@@ -1006,7 +1008,9 @@ class AgentManager(EngineScoped):
 
         if _cloud_http_status_of(exc, cloud_host) != HTTPStatus.FORBIDDEN:
             return str(exc)
-        if not is_license_credential(resolve_cloud_credential(self.engine.secrets_manager, secret_name=API_KEY_ENV_VAR)):
+        if not is_license_credential(
+            resolve_cloud_credential(self.engine.secrets_manager, secret_name=API_KEY_ENV_VAR)
+        ):
             return str(exc)
         return f"Griptape Cloud refused the request because {POLICY_DENIED_HINT} ({exc})"
 
@@ -1724,10 +1728,7 @@ class AgentManager(EngineScoped):
         shadow = self.engine.config_manager.shadowed_by("agent.providers")
         if shadow is not None:
             source_label = shadow.path or shadow.layer
-            return (
-                f"Attempted to update provider '{provider.name}'. Failed because providers are set by "
-                f"{source_label}."
-            )
+            return f"Attempted to update provider '{provider.name}'. Failed because the provider list comes from {source_label}."
         self._write_provider_entry(updated)
         self._runner_cache.clear()
         return None
@@ -2000,7 +2001,7 @@ class AgentManager(EngineScoped):
         if shadow is not None:
             source_label = shadow.path or shadow.layer
             return CreateAgentProviderResultFailure(
-                result_details=f"Attempted to add provider '{name}'. Failed because providers are set by {source_label}."
+                result_details=f"Attempted to add provider '{name}'. Failed because the provider list comes from {source_label}."
             )
         raw_secret_name = pd.api_key_secret_name or ""
         api_key_secret_name = None
@@ -2020,7 +2021,7 @@ class AgentManager(EngineScoped):
         return CreateAgentProviderResultSuccess(name=name, result_details=f"Provider '{name}' created successfully.")
 
     @handles(UpdateAgentProviderRequest)
-    def on_handle_update_agent_provider_request(self, request: UpdateAgentProviderRequest) -> ResultPayload:
+    def on_handle_update_agent_provider_request(self, request: UpdateAgentProviderRequest) -> ResultPayload:  # noqa: PLR0911
         existing = self._find_provider(request.name)
         if existing is None:
             return UpdateAgentProviderResultFailure(
@@ -2048,7 +2049,7 @@ class AgentManager(EngineScoped):
         if shadow is not None:
             source_label = shadow.path or shadow.layer
             return UpdateAgentProviderResultFailure(
-                result_details=f"Attempted to update provider '{request.name}'. Failed because providers are set by {source_label}."
+                result_details=f"Attempted to update provider '{request.name}'. Failed because the provider list comes from {source_label}."
             )
         updated = existing.model_copy(deep=True)
         self._apply_provider_update(updated, pd)
@@ -2081,8 +2082,8 @@ class AgentManager(EngineScoped):
             source_label = shadow.path or shadow.layer
             return UpdateAgentProviderResultFailure(
                 result_details=(
-                    f"Attempted to update provider '{_PROTECTED_PROVIDER_NAME}'. Failed because its model is set "
-                    f"by {source_label}."
+                    f"Attempted to update provider '{_PROTECTED_PROVIDER_NAME}'. Failed because its model comes "
+                    f"from {source_label}."
                 )
             )
         self.engine.config_manager.set_config_value("agent.griptape_cloud_model", pd.model)
@@ -2127,7 +2128,7 @@ class AgentManager(EngineScoped):
         if shadow is not None:
             source_label = shadow.path or shadow.layer
             return DeleteAgentProviderResultFailure(
-                result_details=f"Attempted to delete provider '{request.name}'. Failed because providers are set by {source_label}."
+                result_details=f"Attempted to delete provider '{request.name}'. Failed because the provider list comes from {source_label}."
             )
         self._remove_provider_entry(request.name)
         self._runner_cache.clear()

@@ -58,7 +58,7 @@ class TestProjectActivationRemergesTemplateEnv:
             engine.handle_request(SetCurrentProjectRequest(project_id=load_result.project_id))
 
             assert os.environ[ENV_TIMEOUT_VAR] == "123"
-            assert engine.config_manager.get_config_value(WORKER_LIBRARY_LOAD_TIMEOUT_KEY) == 123.0
+            assert engine.config_manager.get_config_value(WORKER_LIBRARY_LOAD_TIMEOUT_KEY) == 123.0  # noqa: PLR2004
         finally:
             engine.handle_request(SetCurrentProjectRequest(project_id=None))
             engine.config_manager.workspace_path = original_workspace
