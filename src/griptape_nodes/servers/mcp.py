@@ -7,7 +7,7 @@ import uuid
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any
 
 from mcp.server.context import ServerRequestContext
@@ -282,16 +282,29 @@ class ToolCall:
     undo_group: str
 
     def build(self) -> RequestPayload:
-        """Build the request this call names, with the agent's limits and its undo group."""
+        """Build the request this call names, structured the way a request arriving over the wire is.
+
+        This gives nested-dataclass and union fields their real types instead of leaving them the
+        plain dicts the MCP tool's generated schema produced, so `_admit_through_request_gates` can
+        write the request to the wire format without a special case for them.
+        """
         request_type = self.served.tool.request_type
         try:
-            request = _with_agent_limits(request_type(**self.arguments))
-        except TypeError as exc:
+            request = converters.engine.structure(self.arguments, request_type)
+        except Exception as exc:  # Structuring raises whatever the arguments provoke; any of it means they don't fit.
             msg = (
                 f"Attempted to construct {request_type.__name__}. "
                 f"Failed with arguments {self.arguments!r} because of {exc}."
             )
             raise ValueError(msg) from exc
+        unknown_keys = self.arguments.keys() - {field.name for field in fields(request_type) if field.init}
+        if unknown_keys:
+            msg = (
+                f"Attempted to construct {request_type.__name__}. Failed with arguments "
+                f"{self.arguments!r} because of an unexpected keyword argument {min(unknown_keys)!r}."
+            )
+            raise ValueError(msg)
+        request = _with_agent_limits(request)
         request.undo_group = request.undo_group or self.undo_group
         return request
 

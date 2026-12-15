@@ -1671,15 +1671,8 @@ class TestRequestGates:
         assert handled_request is request
 
 
-class TestAdmitThroughRequestGatesPreservesUnstructuredFields:
-    """A request a gate doesn't rewrite, or no gate is registered for, is handed on as built.
-
-    `ToolCall.build` never structures `opts` into `_ProbeOpts`: it's whatever dict the MCP tool
-    call's arguments carried, the same shape a nested-dataclass or union field has from any library
-    tool. Round-tripping it through the wire format fails to unstructure that dict as `_ProbeOpts`,
-    so `_admit_through_request_gates` must hand back the built request unchanged rather than
-    re-reading it.
-    """
+class TestAdmitThroughRequestGatesPreservesStructuredFields:
+    """A request a gate doesn't rewrite, or no gate is registered for, is handed on as built."""
 
     @pytest.fixture(autouse=True)
     def registered(self) -> Iterator[None]:
@@ -1689,21 +1682,64 @@ class TestAdmitThroughRequestGatesPreservesUnstructuredFields:
         finally:
             del PayloadRegistry._registry[ProbeOptsRequest.__name__]
 
+    def test_build_structures_a_nested_dataclass_field(self) -> None:
+        call = ToolCall(
+            served=ServedTool(tool=MCPTool(ProbeOptsRequest), server=ENGINE_MCP_SERVER),
+            arguments={"opts": {"a": 1}},
+            undo_group="test",
+        )
+
+        request = call.build()
+
+        assert isinstance(request.opts, _ProbeOpts)  # type: ignore[attr-defined]
+        assert request.opts.a == 1  # type: ignore[attr-defined]
+
     def test_admitted_without_a_gate_registered(self) -> None:
-        request = ProbeOptsRequest(opts={"a": 1})  # type: ignore[arg-type]
+        request = ProbeOptsRequest(opts=_ProbeOpts(a=1))
 
         admitted = mcp_module._admit_through_request_gates(request)
 
         assert admitted is request
 
-    def test_one_the_wire_format_cant_write_is_a_format_error_under_a_gate(self, engine: Engine) -> None:
+    def test_admitted_under_a_pass_through_gate(self, engine: Engine) -> None:
+        def gate(envelope: dict) -> RequestGateDecision:
+            return RequestGateDecision(forward=envelope, denials=[])
+
+        engine.event_manager.add_request_gate(gate)
+        try:
+            request = ProbeOptsRequest(opts=_ProbeOpts(a=1))
+
+            admitted = mcp_module._admit_through_request_gates(request)
+
+            assert admitted is request
+        finally:
+            engine.event_manager.remove_request_gate(gate)
+
+
+@dataclass
+class ProbeUnwritableRequest(RequestPayload):
+    """A request whose field holds a value cattrs has no hook for, so it can't reach the wire format."""
+
+    val: Any = None
+
+
+class TestAdmitThroughRequestGatesWireFormatError:
+    @pytest.fixture(autouse=True)
+    def registered(self) -> Iterator[None]:
+        PayloadRegistry.register(ProbeUnwritableRequest)
+        try:
+            yield
+        finally:
+            del PayloadRegistry._registry[ProbeUnwritableRequest.__name__]
+
+    def test_a_value_the_wire_format_cant_write_is_a_format_error_under_a_gate(self, engine: Engine) -> None:
         def gate(envelope: dict) -> RequestGateDecision:
             return RequestGateDecision(forward=envelope, denials=[])
 
         engine.event_manager.add_request_gate(gate)
         try:
             with pytest.raises(ValueError, match="wire format"):
-                mcp_module._admit_through_request_gates(ProbeOptsRequest(opts={"a": 1}))  # type: ignore[arg-type]
+                mcp_module._admit_through_request_gates(ProbeUnwritableRequest(val=object()))
         finally:
             engine.event_manager.remove_request_gate(gate)
 
