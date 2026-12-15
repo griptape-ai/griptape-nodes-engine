@@ -43,8 +43,8 @@ plan it gave the same worker, and a rollback that arrives before its capture set
 the capture is refused. A worker on another computer names a file inside a project directory by its
 macro path, which the hook's engine resolves to its own path for it. A file it saves outside every
 project directory names no file on the hook's computer, so the hook gets a `PathOnAnotherMachine`
-in place of a `Path`. A worker that another engine runs for the hook's engine has its facts carry
-`remote_worker_engine`, the engine that ran the node.
+in place of a `Path`. See `ArtifactWriteFacts.remote_worker_engine` for the engine that ran the
+node.
 
 Hook methods are coroutines, awaited on the engine's event loop by the write handler. Send engine
 requests with `workflow.ahandle_request`, and move blocking work (hashing a large file, rendering a

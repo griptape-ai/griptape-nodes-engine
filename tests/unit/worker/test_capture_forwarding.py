@@ -178,11 +178,11 @@ class TestTheFactsNameTheEngineTheNodeRanIn:
         captures = ForwardedCaptures(engine)
         plan = await _planned(captures, _here(tmp_path), _REMOTE_WORKER)
 
-        recorded = await captures.capture(_capture(plan, _here(tmp_path)), _REMOTE_WORKER, None)
+        recorded = await captures.capture(_capture(plan, _here(tmp_path), "render-node"), _REMOTE_WORKER, None)
 
         assert recorded.succeeded(), recorded.result_details
         assert parents_hook.captures[0].facts.remote_worker_engine == EngineIdentity(
-            engine_id="serving", engine_name="artist-engine", hostname=platform.node()
+            engine_id="serving", engine_name="render-node", hostname=platform.node()
         )
 
     @pytest.mark.asyncio
@@ -430,8 +430,10 @@ def _here(tmp_path: Path) -> ForwardedArtifactPath:
     return ForwardedArtifactPath(path=str(tmp_path / "a.png"), macro_path=None, machine=platform.node())
 
 
-def _facts(artifact: ForwardedArtifactPath) -> ForwardedWriteFacts:
-    return ForwardedWriteFacts(artifact=artifact, content_hash="abc123", size_bytes=7, host_engine_name="artist-engine")
+def _facts(artifact: ForwardedArtifactPath, host_engine_name: str = "artist-engine") -> ForwardedWriteFacts:
+    return ForwardedWriteFacts(
+        artifact=artifact, content_hash="abc123", size_bytes=7, host_engine_name=host_engine_name
+    )
 
 
 async def _planned(
@@ -443,8 +445,12 @@ async def _planned(
     return result.plan
 
 
-def _capture(plan: ProvenanceCapturePlan, artifact: ForwardedArtifactPath) -> CaptureForwardedSaveRequest:
-    return CaptureForwardedSaveRequest(record_id=plan.record_id, provenance=_PROVENANCE, facts=_facts(artifact))
+def _capture(
+    plan: ProvenanceCapturePlan, artifact: ForwardedArtifactPath, host_engine_name: str = "artist-engine"
+) -> CaptureForwardedSaveRequest:
+    return CaptureForwardedSaveRequest(
+        record_id=plan.record_id, provenance=_PROVENANCE, facts=_facts(artifact, host_engine_name)
+    )
 
 
 def _rollback(plan: ProvenanceCapturePlan) -> RollbackForwardedCaptureRequest:

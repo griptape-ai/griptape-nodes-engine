@@ -10,8 +10,7 @@ plan, and turns the file the worker names into one of its own with `local_artifa
 A worker on another computer writes the workspace through its own path to it, so a path crosses as
 its macro form when it is inside a project directory, and that engine resolves the macro to its own
 path. A file saved outside every project directory on another computer reaches no file on the
-engine's computer, so the hook gets it as a `PathOnAnotherMachine`. The hook also gets the
-identity of the engine on that computer, which ran the node, as `remote_worker_engine`.
+engine's computer, so the hook gets it as a `PathOnAnotherMachine`.
 """
 
 from __future__ import annotations
