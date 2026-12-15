@@ -82,7 +82,7 @@ Project environment values apply to the whole engine rather than to one workflow
 The `save_static_file` situation uses `workflow_dir` and `static_files_dir`:
 
 ```
-{workflow_dir?:/}{static_files_dir}/{file_name_base}.{file_extension}
+{workflow_dir?:/}{static_files_dir}/{file_name_base}{###?:^_}.{file_extension}
 ```
 
 If `workflow_dir` is available, the static files go into a subdirectory of the workflow folder. If not, the `{workflow_dir?:/}` block is omitted and the path becomes workspace-relative.
