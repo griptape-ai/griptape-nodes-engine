@@ -1,9 +1,9 @@
-"""The forwarded-capture requests cross the wire intact, and a forwarded path names the right file here."""
+"""A worker's saves are recorded by the engine it works for, one plan at a time, whatever order its requests arrive in."""
 
 from __future__ import annotations
 
+import asyncio
 import platform
-from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
@@ -36,8 +36,10 @@ from griptape_nodes.retained_mode.managers.artifact_capture import (
     PathOnAnotherMachine,
     ProvenanceCapturePlan,
 )
+from griptape_nodes.retained_mode.managers.event_manager import WorkerOrigin
 from griptape_nodes.worker.capture_forwarding import (
     ForwardedCaptureError,
+    ForwardedCaptures,
     ForwardingArtifactCaptureHook,
     local_artifact,
 )
@@ -49,12 +51,15 @@ from tests.workflow_context import the_open_workflow, unsaved_workflow_open
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
 
 
 _PLAN = ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, record_id="record-1")
 _PROVENANCE = ProvenanceContent(producing_node=ProducingNodeIdentity(name="Saver", node_type="SaveImage"))
 _ARTIFACT = ForwardedArtifactPath(path="/mnt/workspace/outputs/a.png", macro_path="{outputs}/a.png", machine="vm")
 _FACTS = ForwardedWriteFacts(artifact=_ARTIFACT, content_hash="abc123", size_bytes=7, extension_coerced_from=".jpg")
+_OWN_WORKER = WorkerOrigin(worker_id="worker-1")
+_REMOTE_WORKER = WorkerOrigin(worker_id="worker-2", host_engine_id="serving")
 
 
 @pytest.mark.parametrize(
@@ -64,8 +69,10 @@ _FACTS = ForwardedWriteFacts(artifact=_ARTIFACT, content_hash="abc123", size_byt
         PlanForwardedCaptureResultSuccess(plan=_PLAN, result_details="planned"),
         PlanForwardedCaptureResultSuccess(plan=None, result_details="not recorded"),
         PlanForwardedCaptureResultFailure(result_details="refused"),
-        CaptureForwardedSaveRequest(provenance=_PROVENANCE, plan=_PLAN, facts=_FACTS, node_values={"seed": 9001}),
-        CaptureForwardedSaveRequest(provenance=_PROVENANCE, plan=_PLAN, facts=_FACTS),
+        CaptureForwardedSaveRequest(
+            record_id="record-1", provenance=_PROVENANCE, facts=_FACTS, node_values={"seed": 9001}
+        ),
+        CaptureForwardedSaveRequest(record_id="record-1", provenance=_PROVENANCE, facts=_FACTS),
         CaptureForwardedSaveResultSuccess(
             details=ProvenanceWriteDetails(
                 record_id="record-1",
@@ -76,7 +83,7 @@ _FACTS = ForwardedWriteFacts(artifact=_ARTIFACT, content_hash="abc123", size_byt
             result_details="recorded",
         ),
         CaptureForwardedSaveResultFailure(result_details="the store is full"),
-        RollbackForwardedCaptureRequest(plan=_PLAN, facts=_FACTS),
+        RollbackForwardedCaptureRequest(record_id="record-1"),
         RollbackForwardedCaptureResultSuccess(result_details="rolled back"),
         RollbackForwardedCaptureResultFailure(result_details="could not roll back"),
     ],
@@ -93,11 +100,10 @@ class TestAForwardedPathNamesTheFileHere:
         saved = tmp_path / "a.png"
 
         local = await local_artifact(
-            ForwardedArtifactPath(path=str(saved), macro_path=None, machine=platform.node()), None, engine, None
+            ForwardedArtifactPath(path=str(saved), macro_path=None, machine=platform.node()), None, engine, _OWN_WORKER
         )
 
-        assert local.path == saved
-        assert local.on_another_machine is None
+        assert local == saved
 
     @pytest.mark.parametrize(
         "path", ["C:\\Users\\artist\\renders\\a.png", "/home/artist/renders/a.png"], ids=["windows", "posix"]
@@ -105,11 +111,11 @@ class TestAForwardedPathNamesTheFileHere:
     @pytest.mark.asyncio
     async def test_a_path_from_a_remote_worker_is_kept_as_its_computers(self, engine: Engine, path: str) -> None:
         local = await local_artifact(
-            ForwardedArtifactPath(path=path, macro_path=None, machine="another-computer"), None, engine, "serving"
+            ForwardedArtifactPath(path=path, macro_path=None, machine="another-computer"), None, engine, _REMOTE_WORKER
         )
 
-        assert local.path == Path("a.png")
-        assert local.on_another_machine == PathOnAnotherMachine(machine="another-computer", path=path)
+        assert local == PathOnAnotherMachine(machine="another-computer", path=path)
+        assert local.name == "a.png"
 
     @pytest.mark.asyncio
     async def test_a_remote_worker_whose_computer_shares_this_ones_name_is_still_on_another_computer(
@@ -120,20 +126,20 @@ class TestAForwardedPathNamesTheFileHere:
             ForwardedArtifactPath(path="/home/artist/a.png", macro_path=None, machine=platform.node()),
             None,
             engine,
-            "serving",
+            _REMOTE_WORKER,
         )
 
-        assert local.on_another_machine == PathOnAnotherMachine(machine=platform.node(), path="/home/artist/a.png")
+        assert local == PathOnAnotherMachine(machine=platform.node(), path="/home/artist/a.png")
 
     @pytest.mark.asyncio
     async def test_a_remote_worker_with_no_network_name_is_named_by_the_engine_that_runs_it(
         self, engine: Engine
     ) -> None:
         local = await local_artifact(
-            ForwardedArtifactPath(path="/home/artist/a.png", macro_path=None, machine=""), None, engine, "serving"
+            ForwardedArtifactPath(path="/home/artist/a.png", macro_path=None, machine=""), None, engine, _REMOTE_WORKER
         )
 
-        assert local.on_another_machine == PathOnAnotherMachine(machine="serving", path="/home/artist/a.png")
+        assert local == PathOnAnotherMachine(machine="serving", path="/home/artist/a.png")
 
     @pytest.mark.parametrize("macro_path", ["{outputs/a.png", "{no_such_directory}/a.png"], ids=["invalid", "unknown"])
     @pytest.mark.asyncio
@@ -143,23 +149,22 @@ class TestAForwardedPathNamesTheFileHere:
                 ForwardedArtifactPath(path="/mnt/workspace/a.png", macro_path=macro_path, machine="vm"),
                 None,
                 engine,
-                "serving",
+                _REMOTE_WORKER,
             )
 
     @pytest.mark.asyncio
     async def test_a_macro_path_resolves_in_the_workflow_the_save_ran_in(self, engine: Engine) -> None:
         with unsaved_workflow_open(engine):
-            local = await local_artifact(_ARTIFACT, the_open_workflow(engine), engine, "serving")
+            local = await local_artifact(_ARTIFACT, the_open_workflow(engine), engine, _REMOTE_WORKER)
 
-        assert local.path == engine.config_manager.workspace_path / "outputs" / "a.png"
-        assert local.on_another_machine is None
+        assert local == engine.config_manager.workspace_path / "outputs" / "a.png"
 
     @pytest.mark.asyncio
     async def test_a_macro_path_the_workflow_cannot_resolve_is_refused(self, engine: Engine) -> None:
         unknown = ForwardedArtifactPath(path="/mnt/a.png", macro_path="{no_such_directory}/a.png", machine="vm")
 
         with unsaved_workflow_open(engine), pytest.raises(ForwardedCaptureError, match="does not resolve here"):
-            await local_artifact(unknown, the_open_workflow(engine), engine, "serving")
+            await local_artifact(unknown, the_open_workflow(engine), engine, _REMOTE_WORKER)
 
 
 @pytest.fixture
@@ -282,9 +287,7 @@ class TestAParentThatCannotBeAsked:
             await hook.rollback_capture(_PLAN, _written(saved), None)
 
         rollback = parent.await_args_list[1].args[0]
-        assert isinstance(rollback, RollbackForwardedCaptureRequest)
-        assert rollback.plan == _PLAN
-        assert rollback.facts.artifact.path == str(saved)
+        assert rollback == RollbackForwardedCaptureRequest(record_id=_PLAN.record_id)
 
 
 class TestWhatAWorkerSendsFromItsWorkflow:
@@ -374,62 +377,110 @@ class TestAForwardedRequestRunsInTheParentsWorkflow:
 _UNRESOLVABLE = ForwardedArtifactPath(path="/mnt/workspace/a.png", macro_path="{outputs/a.png", machine="vm")
 
 
+def _here(tmp_path: Path) -> ForwardedArtifactPath:
+    return ForwardedArtifactPath(path=str(tmp_path / "a.png"), macro_path=None, machine=platform.node())
+
+
+def _facts(artifact: ForwardedArtifactPath) -> ForwardedWriteFacts:
+    return ForwardedWriteFacts(artifact=artifact, content_hash="abc123", size_bytes=7)
+
+
+async def _planned(
+    captures: ForwardedCaptures, artifact: ForwardedArtifactPath, worker: WorkerOrigin = _OWN_WORKER
+) -> ProvenanceCapturePlan:
+    result = await captures.plan(PlanForwardedCaptureRequest(provenance=_PROVENANCE, artifact=artifact), worker, None)
+    assert isinstance(result, PlanForwardedCaptureResultSuccess), result.result_details
+    assert result.plan is not None
+    return result.plan
+
+
+def _capture(plan: ProvenanceCapturePlan, artifact: ForwardedArtifactPath) -> CaptureForwardedSaveRequest:
+    return CaptureForwardedSaveRequest(record_id=plan.record_id, provenance=_PROVENANCE, facts=_facts(artifact))
+
+
+def _rollback(plan: ProvenanceCapturePlan) -> RollbackForwardedCaptureRequest:
+    return RollbackForwardedCaptureRequest(record_id=plan.record_id)
+
+
+class TestOnlyAWorkerMaySendItsSteps:
+    """A forwarded step names its record by id, so who sent it is what keeps one client off another's record."""
+
+    @pytest.mark.parametrize(
+        "request_payload",
+        [
+            PlanForwardedCaptureRequest(provenance=_PROVENANCE, artifact=_ARTIFACT),
+            CaptureForwardedSaveRequest(record_id="record-1", provenance=_PROVENANCE, facts=_FACTS),
+            RollbackForwardedCaptureRequest(record_id="record-1"),
+        ],
+        ids=lambda payload: type(payload).__name__,
+    )
+    @pytest.mark.asyncio
+    async def test_a_client_that_is_not_one_of_the_engines_workers_is_refused(
+        self, engine: Engine, parents_hook: RecordingHook, request_payload: object
+    ) -> None:
+        result = await engine.ahandle_request(request_payload)  # type: ignore[arg-type]
+
+        assert not result.succeeded()
+        assert "library workers" in str(result.result_details)
+        assert parents_hook.plans == []
+        assert parents_hook.rollbacks == []
+
+
 class TestTheParentRefusesWhatItCannotRecord:
     @pytest.mark.asyncio
-    async def test_an_engine_that_records_no_provenance_plans_nothing_and_has_nothing_to_roll_back(
+    async def test_an_engine_that_records_no_provenance_plans_nothing_and_has_nothing_to_capture_or_roll_back(
         self, engine: Engine
     ) -> None:
-        workers = engine.worker_manager
+        captures = ForwardedCaptures(engine)
+        plan = ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, record_id="record-1")
 
-        planned = await workers.handle_plan_forwarded_capture_request(
-            PlanForwardedCaptureRequest(provenance=_PROVENANCE, artifact=_ARTIFACT)
+        planned = await captures.plan(
+            PlanForwardedCaptureRequest(provenance=_PROVENANCE, artifact=_ARTIFACT), _OWN_WORKER, None
         )
-        recorded = await workers.handle_capture_forwarded_save_request(
-            CaptureForwardedSaveRequest(provenance=_PROVENANCE, plan=_PLAN, facts=_FACTS)
-        )
-        rolled_back = await workers.handle_rollback_forwarded_capture_request(
-            RollbackForwardedCaptureRequest(plan=_PLAN, facts=_FACTS)
-        )
+        recorded = await captures.capture(_capture(plan, _ARTIFACT), _OWN_WORKER, None)
+        rolled_back = await captures.roll_back(_rollback(plan), _OWN_WORKER, None)
 
         assert isinstance(planned, PlanForwardedCaptureResultSuccess)
         assert planned.plan is None
         assert isinstance(recorded, CaptureForwardedSaveResultFailure)
-        assert "stopped recording provenance" in str(recorded.result_details)
+        assert "planned no such record" in str(recorded.result_details)
         assert isinstance(rolled_back, RollbackForwardedCaptureResultSuccess)
 
     @pytest.mark.asyncio
-    async def test_a_file_named_by_a_macro_path_that_does_not_resolve_is_refused_at_each_step(
+    async def test_a_file_named_by_a_macro_path_that_does_not_resolve_is_not_planned(
         self, engine: Engine, parents_hook: RecordingHook
     ) -> None:
-        workers = engine.worker_manager
-        facts = ForwardedWriteFacts(artifact=_UNRESOLVABLE, content_hash="abc123", size_bytes=7)
-
-        planned = await workers.handle_plan_forwarded_capture_request(
-            PlanForwardedCaptureRequest(provenance=_PROVENANCE, artifact=_UNRESOLVABLE)
-        )
-        recorded = await workers.handle_capture_forwarded_save_request(
-            CaptureForwardedSaveRequest(provenance=_PROVENANCE, plan=_PLAN, facts=facts)
-        )
-        rolled_back = await workers.handle_rollback_forwarded_capture_request(
-            RollbackForwardedCaptureRequest(plan=_PLAN, facts=facts)
+        planned = await ForwardedCaptures(engine).plan(
+            PlanForwardedCaptureRequest(provenance=_PROVENANCE, artifact=_UNRESOLVABLE), _OWN_WORKER, None
         )
 
-        for result in (planned, recorded, rolled_back):
-            assert not result.succeeded()
-            assert "not a valid macro path" in str(result.result_details)
+        assert isinstance(planned, PlanForwardedCaptureResultFailure)
+        assert "not a valid macro path" in str(planned.result_details)
         assert parents_hook.plans == []
+
+    @pytest.mark.asyncio
+    async def test_a_capture_naming_a_file_by_a_macro_path_that_does_not_resolve_settles_its_save(
+        self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
+    ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+
+        recorded = await captures.capture(_capture(plan, _UNRESOLVABLE), _OWN_WORKER, None)
+        again = await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
+
+        assert isinstance(recorded, CaptureForwardedSaveResultFailure)
+        assert "not a valid macro path" in str(recorded.result_details)
+        assert isinstance(again, CaptureForwardedSaveResultFailure)
         assert parents_hook.captures == []
-        assert parents_hook.rollbacks == []
 
     @pytest.mark.asyncio
     async def test_a_hook_that_raises_while_planning_fails_the_plan(
         self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
     ) -> None:
         parents_hook.raise_in_plan = True
-        artifact = ForwardedArtifactPath(path=str(tmp_path / "a.png"), macro_path=None, machine=platform.node())
 
-        planned = await engine.worker_manager.handle_plan_forwarded_capture_request(
-            PlanForwardedCaptureRequest(provenance=_PROVENANCE, artifact=artifact)
+        planned = await ForwardedCaptures(engine).plan(
+            PlanForwardedCaptureRequest(provenance=_PROVENANCE, artifact=_here(tmp_path)), _OWN_WORKER, None
         )
 
         assert not planned.succeeded()
@@ -439,14 +490,12 @@ class TestTheParentRefusesWhatItCannotRecord:
     async def test_a_hook_that_raises_while_rolling_back_fails_the_rollback(
         self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
     ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+        await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
         parents_hook.raise_in_rollback = True
-        artifact = ForwardedArtifactPath(path=str(tmp_path / "a.png"), macro_path=None, machine=platform.node())
 
-        rolled_back = await engine.worker_manager.handle_rollback_forwarded_capture_request(
-            RollbackForwardedCaptureRequest(
-                plan=_PLAN, facts=ForwardedWriteFacts(artifact=artifact, content_hash="abc123", size_bytes=7)
-            )
-        )
+        rolled_back = await captures.roll_back(_rollback(plan), _OWN_WORKER, None)
 
         assert not rolled_back.succeeded()
         assert "rollback exploded" in str(rolled_back.result_details)
@@ -455,20 +504,174 @@ class TestTheParentRefusesWhatItCannotRecord:
     async def test_a_failed_capture_whose_rollback_raises_still_fails_with_the_captures_reason(
         self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
     ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
         parents_hook.capture_error = "the store is full"
         parents_hook.raise_in_rollback = True
-        # The hook checks a capture runs in its plan's workflow; this plan was made with none.
-        parents_hook.workflows.append(None)
-        artifact = ForwardedArtifactPath(path=str(tmp_path / "a.png"), macro_path=None, machine=platform.node())
 
-        recorded = await engine.worker_manager.handle_capture_forwarded_save_request(
-            CaptureForwardedSaveRequest(
-                provenance=_PROVENANCE,
-                plan=_PLAN,
-                facts=ForwardedWriteFacts(artifact=artifact, content_hash="abc123", size_bytes=7),
-            )
-        )
+        recorded = await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
 
         assert isinstance(recorded, CaptureForwardedSaveResultFailure)
         assert str(recorded.result_details) == "the store is full"
-        assert [rollback.plan for rollback in parents_hook.rollbacks] == [_PLAN]
+        assert [rollback.plan for rollback in parents_hook.rollbacks] == [plan]
+
+
+class TestEachPlanIsActedOnOnceByTheWorkerGivenIt:
+    @pytest.mark.asyncio
+    async def test_the_capture_uses_the_plan_the_engine_made(
+        self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
+    ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+
+        recorded = await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
+
+        assert isinstance(recorded, CaptureForwardedSaveResultSuccess), recorded.result_details
+        [capture] = parents_hook.captures
+        assert capture.plan == plan
+        assert capture.facts.final_file_path == tmp_path / "a.png"
+
+    @pytest.mark.asyncio
+    async def test_another_worker_may_not_capture_or_roll_back_a_plan(
+        self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
+    ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+        await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
+        unplanned = await _planned(captures, _here(tmp_path))
+
+        recorded = await captures.capture(_capture(unplanned, _here(tmp_path)), _REMOTE_WORKER, None)
+        rolled_back = await captures.roll_back(_rollback(plan), _REMOTE_WORKER, None)
+
+        assert isinstance(recorded, CaptureForwardedSaveResultFailure)
+        assert isinstance(rolled_back, RollbackForwardedCaptureResultFailure)
+        assert "another worker" in str(rolled_back.result_details)
+        assert len(parents_hook.captures) == 1
+        assert parents_hook.rollbacks == []
+        assert parents_hook.records() == [f"{plan.record_id}.yaml"]
+
+    @pytest.mark.asyncio
+    async def test_a_plan_is_captured_once(self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+
+        first = await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
+        second = await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
+
+        assert first.succeeded()
+        assert isinstance(second, CaptureForwardedSaveResultFailure)
+        assert "already captured" in str(second.result_details)
+        assert len(parents_hook.captures) == 1
+
+    @pytest.mark.asyncio
+    async def test_a_rollback_that_arrives_before_its_capture_leaves_the_capture_refused(
+        self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
+    ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+
+        rolled_back = await captures.roll_back(_rollback(plan), _OWN_WORKER, None)
+        recorded = await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
+
+        assert isinstance(rolled_back, RollbackForwardedCaptureResultSuccess)
+        assert isinstance(recorded, CaptureForwardedSaveResultFailure)
+        assert parents_hook.captures == []
+        assert parents_hook.records() == []
+
+    @pytest.mark.asyncio
+    async def test_a_rollback_that_arrives_while_its_capture_runs_removes_the_record_once_it_is_written(
+        self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
+    ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+        parents_hook.capture_held = asyncio.Event()
+
+        capture = asyncio.create_task(captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None))
+        await asyncio.wait_for(parents_hook.capture_started.wait(), 10)
+        rollback = asyncio.create_task(captures.roll_back(_rollback(plan), _OWN_WORKER, None))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert parents_hook.rollbacks == []
+        parents_hook.capture_held.set()
+        recorded = await asyncio.wait_for(capture, 10)
+        rolled_back = await asyncio.wait_for(rollback, 10)
+
+        assert recorded.succeeded()
+        assert isinstance(rolled_back, RollbackForwardedCaptureResultSuccess), rolled_back.result_details
+        assert [r.plan for r in parents_hook.rollbacks] == [plan]
+        assert parents_hook.records() == []
+
+    @pytest.mark.asyncio
+    async def test_a_rollback_waiting_on_a_capture_that_fails_removes_nothing_more(
+        self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
+    ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+        parents_hook.capture_held = asyncio.Event()
+        parents_hook.capture_error = "disk full"
+
+        capture = asyncio.create_task(captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None))
+        await asyncio.wait_for(parents_hook.capture_started.wait(), 10)
+        rollback = asyncio.create_task(captures.roll_back(_rollback(plan), _OWN_WORKER, None))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        parents_hook.capture_held.set()
+        recorded = await asyncio.wait_for(capture, 10)
+        rolled_back = await asyncio.wait_for(rollback, 10)
+
+        assert isinstance(recorded, CaptureForwardedSaveResultFailure)
+        assert rolled_back.succeeded()
+        assert [r.plan for r in parents_hook.rollbacks] == [plan]
+
+    @pytest.mark.asyncio
+    async def test_a_rollback_waiting_on_its_capture_still_removes_the_record_when_the_worker_ends_meanwhile(
+        self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
+    ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+        parents_hook.capture_held = asyncio.Event()
+
+        capture = asyncio.create_task(captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None))
+        await asyncio.wait_for(parents_hook.capture_started.wait(), 10)
+        rollback = asyncio.create_task(captures.roll_back(_rollback(plan), _OWN_WORKER, None))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        captures.forget_worker(_OWN_WORKER.worker_id)
+        parents_hook.capture_held.set()
+        recorded = await asyncio.wait_for(capture, 10)
+        rolled_back = await asyncio.wait_for(rollback, 10)
+
+        assert recorded.succeeded()
+        assert rolled_back.succeeded()
+        assert [r.plan for r in parents_hook.rollbacks] == [plan]
+        assert parents_hook.records() == []
+
+    @pytest.mark.asyncio
+    async def test_a_second_rollback_removes_nothing(
+        self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
+    ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+        await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
+
+        first = await captures.roll_back(_rollback(plan), _OWN_WORKER, None)
+        second = await captures.roll_back(_rollback(plan), _OWN_WORKER, None)
+
+        assert first.succeeded()
+        assert second.succeeded()
+        assert len(parents_hook.rollbacks) == 1
+
+    @pytest.mark.usefixtures("parents_hook")
+    @pytest.mark.asyncio
+    async def test_a_worker_that_ends_leaves_no_plan_to_act_on(self, engine: Engine, tmp_path: Path) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+        kept = await _planned(captures, _here(tmp_path), _REMOTE_WORKER)
+
+        captures.forget_worker(_OWN_WORKER.worker_id)
+        recorded = await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
+        still_kept = await captures.capture(_capture(kept, _here(tmp_path)), _REMOTE_WORKER, None)
+
+        assert isinstance(recorded, CaptureForwardedSaveResultFailure)
+        assert "planned no such record" in str(recorded.result_details)
+        assert still_kept.succeeded()
