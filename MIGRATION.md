@@ -62,8 +62,9 @@ After:
 Move the origin list to the new key. For `http_direct` this renames the setting, and also
 narrows it: the app no longer trusts the editor's Vite dev-server origins (`http://localhost:5173`
 and `:5174`) on the direct transports by default, so a page served from Vite that POSTs to
-`http_direct` without an explicit entry now gets `403 Origin not allowed`. Add those origins to
-`transport_allowed_origins` if you still need them. For `websocket_direct` the origin check
+`http_direct` without an explicit entry now gets `403 Origin not allowed`. To run the editor from
+source, add both origins to `transport_allowed_origins` and to the app's
+`static_server_allowed_origins`, which the static file server reads. For `websocket_direct` the origin check
 itself is new: before, the upgrade checked no `Origin` at all; now a browser page's upgrade is
 refused with `403`, before any credential is checked, unless its origin is a Griptape Nodes
 editor or listed in `transport_allowed_origins`. The browser sees this only as a failed
