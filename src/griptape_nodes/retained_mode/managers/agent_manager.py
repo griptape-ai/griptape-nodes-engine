@@ -2068,8 +2068,8 @@ class AgentManager(EngineScoped):
             fields = ", ".join(sorted(non_model_fields))
             return UpdateAgentProviderResultFailure(
                 result_details=(
-                    f"Attempted to update provider '{_PROTECTED_PROVIDER_NAME}'. Failed because {fields} is not "
-                    "editable for Griptape Cloud."
+                    f"Attempted to update provider '{_PROTECTED_PROVIDER_NAME}'. Failed because Griptape Cloud's "
+                    f"{fields} can't be changed; only its model can."
                 )
             )
         if pd.model is None or pd.model == existing.model:
