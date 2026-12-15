@@ -41,6 +41,15 @@ class TestBaseArtifactProviderDefaults:
     def test_collects_no_metadata(self) -> None:
         assert _NonPreviewProvider(registry=ProviderRegistry()).collect_metadata_for_write("clip.mp3", None) == {}
 
+    @pytest.mark.asyncio
+    async def test_async_collection_honours_a_sync_hook(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        provider = _NonPreviewProvider(registry=ProviderRegistry())
+        monkeypatch.setattr(provider, "collect_metadata_for_write", lambda _name, _workflow: {"k": "v"})
+
+        result = await provider.acollect_metadata_for_write("out.bin", None)
+
+        assert result == {"k": "v"}
+
     def test_returns_data_unchanged(self) -> None:
         data = b"audio bytes"
 

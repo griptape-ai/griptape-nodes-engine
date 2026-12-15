@@ -17,7 +17,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from PIL import Image
@@ -122,7 +122,7 @@ def slow_metadata_injection(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> 
     step = _SlowStep()
     engine.config_manager.set_config_value("auto_inject_workflow_metadata", True)
     provider = MagicMock()
-    provider.collect_metadata_for_write.return_value = {"k": "v"}
+    provider.acollect_metadata_for_write = AsyncMock(return_value={"k": "v"})
     provider.prepare_content_for_write.side_effect = lambda data, _name, _metadata: step.run(data)
     monkeypatch.setattr(engine.artifact_manager, "provider_for_write", lambda _name: provider)
     return step

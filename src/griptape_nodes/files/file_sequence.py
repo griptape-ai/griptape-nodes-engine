@@ -309,6 +309,7 @@ class FileSequenceDestination:
         """
         self._macro_path = macro_path
         self._workflow = workflow if workflow is not None else workflow_requests.workflow_building_now()
+        self._write_origin = workflow_requests.current_origin_for(self._workflow)
         self._existing_file_policy = existing_file_policy
         self._create_parents = create_parents
         self._written_sequence: FileSequence | None = None
@@ -341,13 +342,15 @@ class FileSequenceDestination:
         Raises:
             FileSequenceError: If the macro path cannot be resolved (first call only).
         """
-        return _EntryWriteDestination(
-            self._resolve_fseq().frame(entry_number),
-            existing_file_policy=self._existing_file_policy,
-            create_parents=self._create_parents,
-            on_written=self._on_entry_written,
-            workflow=self._workflow,
-        )
+        entry_path = self._resolve_fseq().frame(entry_number)
+        with workflow_requests.use_captured_origin(self._workflow, self._write_origin):
+            return _EntryWriteDestination(
+                entry_path,
+                existing_file_policy=self._existing_file_policy,
+                create_parents=self._create_parents,
+                on_written=self._on_entry_written,
+                workflow=self._workflow,
+            )
 
     def to_spec(self) -> destination_events.FileSequenceDestinationSpec:
         """Return this destination as plain data that can be sent to another process.

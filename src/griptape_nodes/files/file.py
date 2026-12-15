@@ -20,7 +20,13 @@ from griptape_nodes.files.path_utils import (
     resolve_file_path,
     resolve_path_safely,
 )
-from griptape_nodes.files.workflow_requests import ahandle_request_in, handle_request_in, workflow_building_now
+from griptape_nodes.files.workflow_requests import (
+    ahandle_request_in,
+    current_origin_for,
+    handle_request_in,
+    use_captured_origin,
+    workflow_building_now,
+)
 from griptape_nodes.retained_mode.engine import current_engine
 from griptape_nodes.retained_mode.events.destination_events import FileDestinationSpec
 from griptape_nodes.retained_mode.events.os_events import (
@@ -321,6 +327,7 @@ class File:
         self._file_metadata = file_metadata
         self._provenance = provenance
         self._workflow = workflow if workflow is not None else workflow_building_now()
+        self._write_origin = current_origin_for(self._workflow)
         if isinstance(file_path, str):
             try:
                 parsed = ParsedMacro(file_path)
@@ -766,7 +773,8 @@ class File:
             provenance=self._provenance,
             coerce_extension_to_match_bytes=coerce_extension_to_match_bytes,
         )
-        result = handle_request_in(self._workflow, request)
+        with use_captured_origin(self._workflow, self._write_origin):
+            result = handle_request_in(self._workflow, request)
 
         if isinstance(result, WriteFileResultFailure):
             raise FileWriteError(
@@ -819,7 +827,8 @@ class File:
             provenance=self._provenance,
             coerce_extension_to_match_bytes=coerce_extension_to_match_bytes,
         )
-        result = await ahandle_request_in(self._workflow, request)
+        with use_captured_origin(self._workflow, self._write_origin):
+            result = await ahandle_request_in(self._workflow, request)
 
         if isinstance(result, WriteFileResultFailure):
             raise FileWriteError(
@@ -829,6 +838,11 @@ class File:
             )
 
         return Path(cast("WriteFileResultSuccess", result).final_file_path)
+
+    def _at_location(self, location: str) -> File:
+        """Return a handle to the published file with the write context of this handle."""
+        with use_captured_origin(self._workflow, self._write_origin):
+            return File(location, workflow=self._workflow)
 
     def _build_file_metadata(self) -> SidecarContent | None:
         """Build SidecarContent from MacroPath variables and caller-provided metadata.
@@ -948,7 +962,7 @@ class FileDestination:
             create_parents=self._create_parents,
             coerce_extension_to_match_bytes=self._coerce_extension_to_match_bytes,
         )
-        return File(str(path), workflow=self._file.workflow)
+        return self._file._at_location(str(path))
 
     async def awrite_bytes(self, content: bytes) -> File:
         """Async version of write_bytes().
@@ -969,7 +983,7 @@ class FileDestination:
             create_parents=self._create_parents,
             coerce_extension_to_match_bytes=self._coerce_extension_to_match_bytes,
         )
-        return File(str(path), workflow=self._file.workflow)
+        return self._file._at_location(str(path))
 
     def write_text(self, content: str, encoding: str = "utf-8") -> File:
         """Write text to the file using the configured write policy.
@@ -991,7 +1005,7 @@ class FileDestination:
             append=self._append,
             create_parents=self._create_parents,
         )
-        return File(str(path), workflow=self._file.workflow)
+        return self._file._at_location(str(path))
 
     async def awrite_text(self, content: str, encoding: str = "utf-8") -> File:
         """Async version of write_text().
@@ -1013,7 +1027,7 @@ class FileDestination:
             append=self._append,
             create_parents=self._create_parents,
         )
-        return File(str(path), workflow=self._file.workflow)
+        return self._file._at_location(str(path))
 
     def to_spec(self) -> FileDestinationSpec:
         """Return this destination as plain data that can be sent to another process."""

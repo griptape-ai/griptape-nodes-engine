@@ -278,8 +278,10 @@ async def test_a_private_loop_sends_its_iterations_to_the_worker(
     register_result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
     assert isinstance(register_result, RegisterLibraryFromFileResultSuccess), register_result
     engine.context_manager.push_workflow(workflow_name="private_loop_in_worker_wf")
+    main_result = engine.handle_request(CreateFlowRequest(parent_flow_name=None, flow_name="Main"))
+    assert isinstance(main_result, CreateFlowResultSuccess), main_result
     parent_result = engine.handle_request(
-        CreateFlowRequest(parent_flow_name=None, flow_name="ParentFlow", set_as_new_context=False)
+        CreateFlowRequest(parent_flow_name=main_result.flow_name, flow_name="ParentFlow")
     )
     assert isinstance(parent_result, CreateFlowResultSuccess), parent_result
     parent_flow = parent_result.flow_name
@@ -353,3 +355,6 @@ async def test_a_private_loop_sends_its_iterations_to_the_worker(
     # The loop collected a result from every iteration: the body echoes the index it was handed.
     group = engine.node_manager.get_node_by_name(group_name)
     assert group.parameter_output_values.get("results") == [str(i) for i in range(len(_LOOP_ITEMS))]
+    # A packaged body node lives in a temporary iteration flow. PNG metadata needs the flow
+    # in the running workflow's context, which remains ParentFlow across the loop iterations.
+    assert {request.originating_flow_name for request in general_purpose_worker.worker.received} == {parent_flow}

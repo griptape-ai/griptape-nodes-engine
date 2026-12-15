@@ -68,7 +68,7 @@ async def test_bad_optional_text_keeps_preview_pixels_and_workflow_metadata(
     engine.config_manager.set_config_value("preserve_source_metadata_in_thumbnails", preserve)
     engine.config_manager.set_config_value("auto_inject_workflow_metadata", True)
     mocker.patch(
-        "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.collect_workflow_metadata",
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.acollect_workflow_metadata",
         return_value={"gtn_saved_at": "current_time"},
     )
     read_text = mocker.patch(

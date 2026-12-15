@@ -25,7 +25,9 @@ from griptape.artifacts import (
 )
 from pydantic import BaseModel, ConfigDict
 
+from griptape_nodes.common.node_execution_origin import NodeExecutionOrigin, current_node_execution_origin
 from griptape_nodes.exe_types.core_types import ParameterMode
+from griptape_nodes.retained_mode.events.flow_events import SerializeFlowToCommandsResultFailure
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
     _collect_workflow_info,
     artifact_summary_line,
@@ -487,12 +489,14 @@ def _make_workflow(
     resolving_nodes: list[str] | None = None,
 ) -> Mock:
     """Build a mock workflow runtime, and answer the engine's per-workflow lookups for it."""
+    engine.library_manager.is_worker = False
     workflow = Mock()
     workflow.workflow_id = "wf-1"
     workflow.context.has_current_flow.return_value = has_flow
     flow = Mock()
     flow.name = flow_name
     workflow.context.get_current_flow.return_value = flow
+    workflow.context.execution_flow_or_none.return_value = flow if has_flow else None
     workflow.objects.get_as_type.return_value = None
     engine.flow_manager.flow_state_in.return_value = (None, resolving_nodes or [], None)
     engine.workflow_registry.get.return_value.name = workflow_name
@@ -574,10 +578,10 @@ class TestCollectSidecarProvenance:
 
 
 class TestCollectWorkflowMetadata:
-    def test_returns_only_saved_at_with_no_workflow(self) -> None:
+    def test_returns_no_replacement_without_a_workflow(self) -> None:
         result = collect_workflow_metadata(Mock(), None)
 
-        assert list(result) == ["gtn_saved_at"]
+        assert result == {}
 
     def test_reads_the_given_workflow(self) -> None:
         engine = Mock()
@@ -585,7 +589,7 @@ class TestCollectWorkflowMetadata:
 
         with patch(
             "griptape_nodes.retained_mode.file_metadata.workflow_metadata._serialize_flow",
-            return_value=None,
+            return_value="serialized commands",
         ) as serialize:
             result = collect_workflow_metadata(engine, workflow)
 
@@ -593,6 +597,43 @@ class TestCollectWorkflowMetadata:
         assert result["gtn_flow_name"] == "GivenFlow"
         assert result["gtn_node_name"] == "MyNode"
         serialize.assert_called_once_with(workflow, "GivenFlow")
+
+    @pytest.mark.parametrize(
+        "origin",
+        [None, NodeExecutionOrigin("wf-1", None), NodeExecutionOrigin("other", "OtherFlow")],
+        ids=["no_execution", "older_sender", "different_workflow"],
+    )
+    def test_worker_without_a_matching_flow_origin_omits_flow_metadata(
+        self, origin: NodeExecutionOrigin | None
+    ) -> None:
+        engine = Mock()
+        workflow = _make_workflow(engine, flow_name="__worker_node_copies__")
+        engine.library_manager.is_worker = True
+
+        token = current_node_execution_origin.set(origin)
+        try:
+            result = collect_workflow_metadata(engine, workflow)
+        finally:
+            current_node_execution_origin.reset(token)
+
+        assert result == {}
+        workflow.handle_request.assert_not_called()
+
+    def test_worker_serialization_failure_returns_no_replacement(self) -> None:
+        engine = Mock()
+        workflow = _make_workflow(engine, flow_name="__worker_node_copies__")
+        engine.library_manager.is_worker = True
+
+        workflow.handle_request.return_value = SerializeFlowToCommandsResultFailure(result_details="Flow unavailable")
+        token = current_node_execution_origin.set(NodeExecutionOrigin(workflow.workflow_id, "SourceFlow"))
+        try:
+            result = collect_workflow_metadata(engine, workflow)
+        finally:
+            current_node_execution_origin.reset(token)
+
+        assert result == {}
+        workflow.handle_request.assert_called_once()
+        assert workflow.handle_request.call_args.args[0].flow_name == "SourceFlow"
 
     def test_excluded_params_excluded_from_png_metadata(self) -> None:
         priv, _ = _make_param("password", exclude_from_metadata=True, value=None)
@@ -611,7 +652,7 @@ class TestCollectWorkflowMetadata:
 
         with patch(
             "griptape_nodes.retained_mode.file_metadata.workflow_metadata._serialize_flow",
-            return_value=None,
+            return_value="serialized commands",
         ):
             result = collect_workflow_metadata(engine, workflow)
 

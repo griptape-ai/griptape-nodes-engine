@@ -842,7 +842,7 @@ class FileWriter(EngineScoped):
         provider = self.engine.artifact_manager.provider_for_write(file_path.name)
         if provider is None:
             return content
-        metadata = provider.collect_metadata_for_write(file_path.name, workflow)
+        metadata = await provider.acollect_metadata_for_write(file_path.name, workflow)
         if not metadata:
             return content
         return await to_thread(provider.prepare_content_for_write, content, file_path.name, metadata)

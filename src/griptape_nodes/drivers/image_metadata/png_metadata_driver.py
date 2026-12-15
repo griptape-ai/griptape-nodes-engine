@@ -72,6 +72,27 @@ class PngMetadataDriver(BaseImageMetadataDriver):
         """
         return rewrite_png_text_bytes(data, {key: str(value) for key, value in metadata.items()})
 
+    def replace_workflow_metadata(self, data: bytes, metadata: dict[str, str]) -> bytes:
+        """Replace engine-owned workflow text while keeping unrelated PNG chunks."""
+        return rewrite_png_text_bytes(
+            data,
+            metadata,
+            remove_keys=frozenset(
+                {
+                    b"gtn_saved_at",
+                    b"gtn_workflow_name",
+                    b"gtn_workflow_created",
+                    b"gtn_workflow_modified",
+                    b"gtn_workflow_description",
+                    b"gtn_engine_version",
+                    b"gtn_flow_name",
+                    b"gtn_flow_commands",
+                    b"gtn_node_name",
+                }
+            ),
+            remove_prefix=b"gtn_param_",
+        )
+
     def extract_metadata(self, pil_image: Image.Image) -> dict[str, str]:
         """Extract all text chunks from PNG image.
 

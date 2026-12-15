@@ -270,11 +270,11 @@ def test_ordinary_write_file_request_preserves_png16_with_bound_metadata(
     with (
         unsaved_workflow_open(engine),
         patch.object(ImageMetadataDriverRegistry, "_drivers", [PngMetadataDriver()]),
-        patch(f"{PROVIDER_MODULE}.collect_workflow_metadata", return_value={"gtn_workflow_name": "BOUND"}) as collect,
+        patch(f"{PROVIDER_MODULE}.acollect_workflow_metadata", return_value={"gtn_workflow_name": "BOUND"}) as collect,
     ):
         workflow = engine.current_workflow()
         result = engine.handle_request(WriteFileRequest(file_path=str(path), content=original))
-        collect.assert_called_once_with(engine, workflow)
+        collect.assert_awaited_once_with(engine, workflow)
     assert isinstance(result, WriteFileResultSuccess)
     written = Path(result.final_file_path).read_bytes()
     text = _text(written)

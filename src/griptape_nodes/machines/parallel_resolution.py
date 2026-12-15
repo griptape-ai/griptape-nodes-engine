@@ -38,6 +38,7 @@ from griptape_nodes.utils import async_utils
 
 if TYPE_CHECKING:
     from griptape_nodes.common.directed_graph import DirectedGraph
+    from griptape_nodes.exe_types.flow import ControlFlow
     from griptape_nodes.machines.dag_builder import DagBuilder, DagNode
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.failure_tree import FailureTree
@@ -665,8 +666,13 @@ class ExecuteDagState(State):
     async def execute_node(context: ParallelResolutionContext, current_node: DagNode) -> None:
         executor = context.engine.flow_manager.node_executor
         started_at = time.perf_counter()
+        execution_flow = current_node.execution_flow
+        scope = contextlib.nullcontext()
+        if execution_flow is not None:
+            scope = context.workflow.context.execution_flow(execution_flow)
         try:
-            await executor.execute(current_node.node_reference)
+            with scope:
+                await executor.execute(current_node.node_reference)
         finally:
             current_node.run_seconds = time.perf_counter() - started_at
 
@@ -1135,7 +1141,9 @@ class ParallelResolutionMachine(FSM[ParallelResolutionContext]):
             self.context.dag_builder = self.context.flows.global_dag_builder
         await self.start(ExecuteDagState)
 
-    def inject_node(self, node: BaseNode, graph_name: str | None = None) -> list[BaseNode]:
+    def inject_node(
+        self, node: BaseNode, graph_name: str | None = None, *, execution_flow: ControlFlow | None = None
+    ) -> list[BaseNode]:
         """Add a node and its unresolved dependencies to this already-running run.
 
         Queues whatever is ready and unparks the driver, so the node starts as soon as a
@@ -1155,7 +1163,13 @@ class ParallelResolutionMachine(FSM[ParallelResolutionContext]):
             msg = f"Attempted to run '{node.name}' as part of the current run. Failed because a node in that run failed, and the run is waiting for its other nodes to finish. Try again once the run ends."
             raise ValueError(msg)
 
+        existing = node.name in context.node_to_reference
         added_nodes = ExecuteDagState.add_and_queue_nodes(context, node, graph_name or node.name)
+        if execution_flow is not None:
+            # The driver's tasks inherit the original resolve's canvas. Only new work uses this one.
+            for added_node in added_nodes:
+                if not existing or added_node is not node:
+                    context.node_to_reference[added_node.name].execution_flow = execution_flow
         context.signal_new_work()
 
         if context.paused:

@@ -2197,7 +2197,7 @@ async def test_preview_request_text_policy(  # noqa: PLR0913 - Independent polic
         binding = expected_workflow
         fields = {"gtn_flow_commands": "CURRENT", "gtn_workflow_name": "current_workflow"}
     collect_metadata = mocker.patch(
-        "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.collect_workflow_metadata",
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.acollect_workflow_metadata",
         return_value=fields,
     )
     request = GeneratePreviewRequest(
@@ -2226,7 +2226,7 @@ async def test_preview_request_text_policy(  # noqa: PLR0913 - Independent polic
             "artist_note": "\u00e9 \u732b",
         }
     if inject:
-        collect_metadata.assert_called_once()
+        collect_metadata.assert_awaited_once()
         actual_engine, actual_workflow = collect_metadata.call_args.args
         assert actual_engine is engine
         assert actual_workflow is expected_workflow

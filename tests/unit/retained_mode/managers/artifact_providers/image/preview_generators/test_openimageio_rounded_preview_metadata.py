@@ -147,7 +147,7 @@ async def test_preview_respects_embedded_profile(
     assert isinstance(registration, RegisterArtifactProviderResultSuccess)
     engine.config_manager.set_config_value("auto_inject_workflow_metadata", True)
     mocker.patch(
-        "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.collect_workflow_metadata",
+        "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.acollect_workflow_metadata",
         return_value={"gtn_saved_at": "current_time"},
     )
     generator = generator_class(

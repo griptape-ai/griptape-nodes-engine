@@ -12,8 +12,14 @@ from PIL import Image
 from griptape_nodes.drivers.image_metadata.image_metadata_driver_registry import (
     ImageMetadataDriverRegistry,
 )
+from griptape_nodes.drivers.image_metadata.png_metadata_driver import PngMetadataDriver
 from griptape_nodes.files.media_variables import MediaInfo
-from griptape_nodes.retained_mode.file_metadata.workflow_metadata import collect_workflow_metadata
+from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
+    FLOW_COMMANDS_KEY,
+    acollect_workflow_metadata,
+    collect_workflow_metadata,
+    writing_image_preview,
+)
 from griptape_nodes.retained_mode.managers.artifact_providers.base_artifact_provider import (
     BaseArtifactMetadata,
     BaseArtifactProvider,
@@ -118,6 +124,17 @@ class BaseImageArtifactProvider(BaseArtifactProvider):
             logger.warning("Attempted to collect workflow metadata for %s. Failed because: %s", file_name, e)
             return {}
 
+    async def acollect_metadata_for_write(self, file_name: str, workflow: WorkflowRuntime | None) -> dict[str, str]:
+        if type(self).collect_metadata_for_write is not BaseImageArtifactProvider.collect_metadata_for_write:
+            return await super().acollect_metadata_for_write(file_name, workflow)
+        if Path(file_name).suffix.lstrip(".").lower() not in self.get_metadata_formats():
+            return {}
+        try:
+            return await acollect_workflow_metadata(self.engine, workflow)
+        except Exception as e:
+            logger.warning("Attempted to collect workflow metadata for %s. Failed because: %s", file_name, e)
+            return {}
+
     def prepare_content_for_write(self, data: bytes, file_name: str, metadata: dict[str, str]) -> bytes:  # noqa: PLR0911
         if not metadata:
             return data
@@ -147,6 +164,8 @@ class BaseImageArtifactProvider(BaseArtifactProvider):
         # Registered custom drivers can raise their own exceptions. Metadata is best-effort:
         # keep the original content on any driver failure, without hiding process-control errors.
         try:
+            if type(driver) is PngMetadataDriver and FLOW_COMMANDS_KEY in metadata and not writing_image_preview.get():
+                return driver.replace_workflow_metadata(data, metadata)
             encoded = driver.inject_metadata_into_bytes(data, metadata)
         except Exception as e:
             logger.warning("Attempted to inject metadata into %s. Failed because: %s", file_name, e)
