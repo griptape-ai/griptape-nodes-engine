@@ -396,7 +396,7 @@ async def test_a_worker_forwards_provenance_only_when_its_engine_records_it(
         hook = side._require_engine().event_manager.artifact_capture_hook
         if records_provenance:
             assert isinstance(hook, ForwardingArtifactCaptureHook)
-            assert hook._host_engine_name == _PARENT_ENGINE_NAME
+            assert hook._parent_engine_name == _PARENT_ENGINE_NAME
         else:
             assert hook is None
     finally:

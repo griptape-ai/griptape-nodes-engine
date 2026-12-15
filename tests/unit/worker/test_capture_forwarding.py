@@ -59,7 +59,7 @@ _PLAN = ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_N
 _PROVENANCE = ProvenanceContent(producing_node=ProducingNodeIdentity(name="Saver", node_type="SaveImage"))
 _ARTIFACT = ForwardedArtifactPath(path="/mnt/workspace/outputs/a.png", macro_path="{outputs}/a.png", machine="vm")
 _FACTS = ForwardedWriteFacts(
-    artifact=_ARTIFACT, content_hash="abc123", size_bytes=7, host_engine_name="gpu-box", extension_coerced_from=".jpg"
+    artifact=_ARTIFACT, content_hash="abc123", size_bytes=7, parent_engine_name="gpu-box", extension_coerced_from=".jpg"
 )
 _OWN_WORKER = WorkerOrigin(worker_id="worker-1")
 _REMOTE_WORKER = WorkerOrigin(worker_id="worker-2", host_engine_id="serving")
@@ -213,7 +213,7 @@ class TestTheFactsNameTheEngineTheNodeRanIn:
 
         assert ask.await_args is not None
         [request, _workflow] = ask.await_args.args
-        assert request.facts.host_engine_name == "artist-engine"
+        assert request.facts.parent_engine_name == "artist-engine"
 
 
 @pytest.fixture
@@ -430,9 +430,9 @@ def _here(tmp_path: Path) -> ForwardedArtifactPath:
     return ForwardedArtifactPath(path=str(tmp_path / "a.png"), macro_path=None, machine=platform.node())
 
 
-def _facts(artifact: ForwardedArtifactPath, host_engine_name: str = "artist-engine") -> ForwardedWriteFacts:
+def _facts(artifact: ForwardedArtifactPath, parent_engine_name: str = "worker-parent") -> ForwardedWriteFacts:
     return ForwardedWriteFacts(
-        artifact=artifact, content_hash="abc123", size_bytes=7, host_engine_name=host_engine_name
+        artifact=artifact, content_hash="abc123", size_bytes=7, parent_engine_name=parent_engine_name
     )
 
 
@@ -446,10 +446,10 @@ async def _planned(
 
 
 def _capture(
-    plan: ProvenanceCapturePlan, artifact: ForwardedArtifactPath, host_engine_name: str = "artist-engine"
+    plan: ProvenanceCapturePlan, artifact: ForwardedArtifactPath, parent_engine_name: str = "worker-parent"
 ) -> CaptureForwardedSaveRequest:
     return CaptureForwardedSaveRequest(
-        record_id=plan.record_id, provenance=_PROVENANCE, facts=_facts(artifact, host_engine_name)
+        record_id=plan.record_id, provenance=_PROVENANCE, facts=_facts(artifact, parent_engine_name)
     )
 
 

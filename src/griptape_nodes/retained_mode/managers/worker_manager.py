@@ -2032,7 +2032,6 @@ class WorkerManager(EngineScoped):
             "details": f"Started worker {worker_engine_id} for engine {served.owning_engine_id}.",
             # The worker forwards its saves' provenance to the engine it works for, not to this one.
             "records_provenance": result.records_provenance,
-            # The engine that runs the worker, which a record names as the one that ran the node.
             "engine_name": self.engine.engine_identity_manager.engine_name,
         }
 

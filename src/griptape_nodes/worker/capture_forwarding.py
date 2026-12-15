@@ -79,15 +79,15 @@ class ForwardingArtifactCaptureHook:
     answers it for a capture it already rolled back, or one it never saw, without removing anything.
     """
 
-    def __init__(self, engine: Engine, host_engine_name: str) -> None:
+    def __init__(self, engine: Engine, parent_engine_name: str) -> None:
         """Forward captures to the engine that started this worker.
 
         Args:
             engine: This worker's engine.
-            host_engine_name: The name of the engine that started this worker, from its hello reply.
+            parent_engine_name: The name of the engine that started this worker, from its hello reply.
         """
         self._engine = engine
-        self._host_engine_name = host_engine_name
+        self._parent_engine_name = parent_engine_name
 
     async def plan_capture(
         self,
@@ -145,7 +145,7 @@ class ForwardingArtifactCaptureHook:
             artifact=await self._forwarded_path(_written_here(facts.final_file_path), workflow),
             content_hash=facts.content_hash,
             size_bytes=facts.size_bytes,
-            host_engine_name=self._host_engine_name,
+            parent_engine_name=self._parent_engine_name,
             extension_coerced_from=facts.extension_coerced_from,
         )
 
@@ -406,12 +406,12 @@ class ForwardedCaptures:
 
 
 def _remote_worker_engine(worker: WorkerOrigin, forwarded: ForwardedWriteFacts) -> EngineIdentity | None:
-    """The engine that ran the node, when another engine runs `worker` for this one; None for this engine's own worker."""
+    """The facts' `ArtifactWriteFacts.remote_worker_engine` for a save from `worker`."""
     if worker.host_engine_id is None:
         return None
     return EngineIdentity(
         engine_id=worker.host_engine_id,
-        engine_name=forwarded.host_engine_name,
+        engine_name=forwarded.parent_engine_name,
         hostname=forwarded.artifact.machine,
     )
 

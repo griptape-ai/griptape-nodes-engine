@@ -412,7 +412,7 @@ class TestTheArtistsEngineRecordsARemoteWorkersSave:
                 record_id=planned.plan.record_id,
                 provenance=_SAVE_PROVENANCE,
                 facts=worker_events.ForwardedWriteFacts(
-                    artifact=artifact, content_hash="abc", size_bytes=3, host_engine_name=_SERVING_NAME
+                    artifact=artifact, content_hash="abc", size_bytes=3, parent_engine_name=_SERVING_NAME
                 ),
                 node_values={"seed": 9001},
             ),
@@ -460,7 +460,7 @@ class TestTheArtistsEngineRecordsARemoteWorkersSave:
         artist.event_manager.set_artifact_capture_hook(hook)
         artifact = worker_events.ForwardedArtifactPath(path="/home/artist/a.png", macro_path=None, machine="gpu-box")
         facts = worker_events.ForwardedWriteFacts(
-            artifact=artifact, content_hash="abc", size_bytes=3, host_engine_name=_SERVING_NAME
+            artifact=artifact, content_hash="abc", size_bytes=3, parent_engine_name=_SERVING_NAME
         )
         planned = await _from_the_worker(
             artist, worker_events.PlanForwardedCaptureRequest(provenance=_SAVE_PROVENANCE, artifact=artifact)
@@ -521,7 +521,7 @@ class TestTheArtistsEngineRecordsARemoteWorkersSave:
                 record_id=plan.record_id,
                 provenance=_SAVE_PROVENANCE,
                 facts=worker_events.ForwardedWriteFacts(
-                    artifact=artifact, content_hash="abc", size_bytes=3, host_engine_name=_SERVING_NAME
+                    artifact=artifact, content_hash="abc", size_bytes=3, parent_engine_name=_SERVING_NAME
                 ),
             ),
         )
