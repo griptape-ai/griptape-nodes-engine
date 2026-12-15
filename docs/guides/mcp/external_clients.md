@@ -68,12 +68,12 @@ http://localhost:8125/mcp/?libraries=acme_render_tools,paint_composite_tools
 
 The server is controlled by environment variables:
 
-| Variable                          | Default       | Description                                                              |
-| --------------------------------- | ------------- | ------------------------------------------------------------------------ |
-| `GTN_MCP_SERVER_HOST`             | `localhost`   | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN. |
-| `GTN_MCP_SERVER_PORT`             | `8125`        | TCP port. Each engine on the computer needs its own.                     |
-| `GTN_ENGINE_ACCESS_TOKEN`         | made at start | The token clients send. See [Token](#token).                             |
-| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`        | Set to `false` to accept requests without the token.                     |
+| Variable                          | Default       | Description                                                                   |
+| --------------------------------- | ------------- | ----------------------------------------------------------------------------- |
+| `GTN_MCP_SERVER_HOST`             | `localhost`   | IPv4 interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN. |
+| `GTN_MCP_SERVER_PORT`             | `8125`        | TCP port. Each engine on the computer needs its own.                          |
+| `GTN_ENGINE_ACCESS_TOKEN`         | made at start | The token clients send. See [Token](#token).                                  |
+| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`        | Set to `false` to accept requests without the token.                          |
 
 The engine reads every variable except `GTN_ENGINE_ACCESS_TOKEN` and `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from; an entry in a `.env` file or on the Secrets page has no effect. Those two can also come from a `.env` file or the Secrets page. Restart the engine after changing `GTN_REQUIRE_ENGINE_ACCESS_TOKEN`.
 
