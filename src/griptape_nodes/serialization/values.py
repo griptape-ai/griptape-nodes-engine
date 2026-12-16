@@ -130,15 +130,15 @@ def codec_state(value: Any) -> Any | Unencodable:
     model's dump, a griptape object's ``to_dict()``, or a registered codec's ``to_state()``.
 
     Returns:
-        The state, or an ``Unencodable`` when ``value``'s class has no codec or its codec fails.
+        The state, or an ``Unencodable`` when ``value``'s class has no codec.
+
+    Raises:
+        ValueEncodeError: ``value``'s class has a codec, and it failed on ``value``.
     """
     codec = _codec_for(type(value))
     if codec is None:
         return Unencodable(f"A '{type(value).__qualname__}' value has no codec.")
-    try:
-        return _codec_state(codec, value)
-    except ValueEncodeError as error:
-        return Unencodable(str(error))
+    return _codec_state(codec, value)
 
 
 def encodable_default(default_value: Any, node_name: str | None, parameter_name: str | None) -> Any:

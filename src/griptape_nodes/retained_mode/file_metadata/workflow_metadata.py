@@ -179,9 +179,18 @@ def _parts_form(value: Any, walk: _Walk) -> JsonValue:
     if isinstance(value, BaseArtifact):
         return _metadata_form(value.value, walk)
     # Before the container checks, so a list or dict subclass with a codec saves only what its codec does.
-    state = codec_state(value)
+    try:
+        state = codec_state(value)
+    except ValueEncodeError:
+        # A saved workflow leaves out a value whose codec fails, so its parts aren't recorded either.
+        return type(value).__name__
     if not isinstance(state, Unencodable):
         return _codec_state_form(value, state, walk)
+    return _codecless_form(value, walk)
+
+
+def _codecless_form(value: Any, walk: _Walk) -> JsonValue:
+    """The short form of a value whose class has no codec: a container, or a value the encoder handles."""
     if isinstance(value, dict):
         return {_key_text(key, walk): _metadata_form(item, walk) for key, item in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):

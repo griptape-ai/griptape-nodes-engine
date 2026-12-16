@@ -406,7 +406,7 @@ class TestCodecState:
     def test_plain_value_has_no_codec(self) -> None:
         assert isinstance(codec_state([1]), Unencodable)
 
-    def test_codec_error_is_unencodable(self) -> None:
+    def test_codec_error_raises(self) -> None:
         @register_value_codec
         class Broken:
             def to_state(self) -> dict:
@@ -417,10 +417,8 @@ class TestCodecState:
             def from_state(cls, state: dict) -> Self:  # noqa: ARG003
                 return cls()
 
-        state = codec_state(Broken())
-
-        assert isinstance(state, Unencodable)
-        assert "boom" in state.reason
+        with pytest.raises(ValueEncodeError, match="boom"):
+            codec_state(Broken())
 
 
 class TestUndecodedValues:

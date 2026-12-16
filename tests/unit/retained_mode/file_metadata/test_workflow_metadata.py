@@ -80,6 +80,18 @@ class ClientConfig:
     api_key: str = dataclasses.field(repr=False, default="sk-test")
 
 
+@register_value_codec
+class Settings(dict):
+    """A dict subclass whose codec fails when its model is missing."""
+
+    def to_state(self) -> dict[str, Any]:
+        return {"model": self["model"]}
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> Self:
+        return cls(state)
+
+
 class Span(NamedTuple):
     start: int
     end: int
@@ -401,6 +413,9 @@ class TestMetadataFormOfValues:
 
     def test_dict_subclass_with_a_codec_is_the_state_its_codec_saves(self) -> None:
         assert _metadata_value_of(Credentials(user="ana", token="s3cr3t")) == {"user": "ana"}  # noqa: S106 test value
+
+    def test_dict_subclass_whose_codec_fails_is_its_type_name(self) -> None:
+        assert _metadata_value_of(Settings(api_key="sk-test")) == "Settings"
 
     def test_named_tuple_is_its_fields(self) -> None:
         assert _metadata_value_of(Span(start=1, end=4)) == {"start": 1, "end": 4}
