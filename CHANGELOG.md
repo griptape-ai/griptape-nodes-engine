@@ -12,6 +12,42 @@ the engine's request API from working without edits. Migration steps live in
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.119.0] - 2026-12-16
+
+### Changed
+
+- The new `image_processing_backend` setting chooses whether the engine generates image thumbnails
+  and previews with Pillow or OpenImageIO. It defaults to `pillow`, so installing the
+  `openimageio` extra no longer switches the backend on its own. If you installed the extra to use
+  OpenImageIO, set `image_processing_backend` to `openimageio` to keep it; existing previews are
+  regenerated with Pillow otherwise. Choosing `openimageio` without it installed, or an unknown
+  value, logs a warning and uses Pillow.
+  [#6625](https://github.com/griptape-ai/griptape-nodes-engine/issues/6625)
+- In projects using the current project template, files a node saves to the static files folder
+  with the keep-existing-files policy (`create_new`) now get padded names on a collision
+  (`image.png` → `image_001.png`) instead of `image_1.png`, matching how dragged-in files are
+  named. The default policy for static saves is still overwrite, so most workflows see no change;
+  legacy-template projects and existing `_1`-style files are untouched.
+  [#6609](https://github.com/griptape-ai/griptape-nodes-engine/issues/6609)
+
+### Fixed
+
+- Dragging a file into the editor no longer overwrites a same-named file in the project's
+  `inputs/` folder; the upload now gets an incremented name (`foo.mp4` → `foo_1.mp4`), matching
+  how node outputs behave. This also fixes the dragged file being destroyed when it was dragged
+  from the `inputs/` folder itself.
+  [#6592](https://github.com/griptape-ai/griptape-nodes-engine/issues/6592)
+- Files dragged into the editor now use the project template's padded index when the name is taken
+  (`foo.png` → `foo_001.png`), as the `copy_external_file` situation promises, instead of
+  `foo_1.png`. Any custom situation whose macro carries an index slot (`{###?:^_}`) gets the same
+  padded names on collision. Existing `_1`-style files are untouched.
+  [#6591](https://github.com/griptape-ai/griptape-nodes-engine/issues/6591)
+
+### Security
+
+- Griptape Nodes Engine now requires griptape 1.14.1 or later, whose web scraper only fetches
+  public HTTP(S) addresses.
+
 ## [0.118.0] - 2026-12-11
 
 ### Added
@@ -1943,7 +1979,8 @@ the engine's request API from working without edits. Migration steps live in
   than a copy of it, and a value that refers to itself no longer fails the node with a
   `RecursionError`. Inline `{VAR}` substitution returns a value it did not rewrite unchanged.
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.118.0...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.119.0...HEAD
+[0.119.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.118.0...v0.119.0
 [0.118.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.117.0...v0.118.0
 [0.117.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.116.0...v0.117.0
 [0.116.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.115.0...v0.116.0
