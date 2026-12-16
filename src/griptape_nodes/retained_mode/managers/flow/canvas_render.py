@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from PIL import Image, ImageDraw, ImageFont
 
-from griptape_nodes.retained_mode.managers.flow_layout import GROUP_HEADER_HEIGHT, PlacedBox
+from griptape_nodes.retained_mode.managers.flow_layout import GROUP_HEADER_HEIGHT, PlacedBox, group_wall_boxes
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -53,6 +53,7 @@ _NOTE_FILL = (255, 244, 179)
 _NOTE_OUTLINE = (190, 160, 40)
 _GROUP_FILL = (226, 235, 250)
 _GROUP_HEADER = (196, 212, 240)
+_GROUP_WALL = (206, 220, 244)
 _GROUP_OUTLINE = (70, 110, 190)
 _PROBLEM_OUTLINE = (215, 40, 40)
 _WIRE = (125, 125, 125)
@@ -251,6 +252,11 @@ def _draw(scene: CanvasScene, area: PlacedBox, scale: float, problem_names: set[
         draw.rectangle(rect, fill=_GROUP_FILL, outline=_GROUP_OUTLINE, width=3)
         header = rect._replace(bottom=min(rect.bottom, rect.top + GROUP_HEADER_HEIGHT * scale))
         draw.rectangle(header, fill=_GROUP_HEADER, outline=_GROUP_OUTLINE, width=3)
+        # The group's own parameter rows, which its members must stay clear of.
+        for wall in group_wall_boxes(_placed(group), group.wall_rows):
+            left = (wall.x - area.x) * scale
+            top = (wall.y - area.y) * scale
+            draw.rectangle((left, top, left + wall.width * scale, top + wall.height * scale), fill=_GROUP_WALL)
         _label(draw, font, group.name, rect)
 
     for wire in scene.wires:

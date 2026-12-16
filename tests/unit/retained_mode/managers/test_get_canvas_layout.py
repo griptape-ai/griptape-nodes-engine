@@ -34,6 +34,7 @@ from griptape_nodes.retained_mode.managers.flow.canvas_layout import (
     find_layout_problems,
     read_canvas_scene,
 )
+from griptape_nodes.retained_mode.managers.flow_layout import group_insets_for_wall_rows
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -207,6 +208,7 @@ def _box(  # noqa: PLR0913 - one keyword per box property
     group: str | None = None,
     is_group: bool = False,
     is_note: bool = False,
+    wall_rows: int = 0,
 ) -> CanvasLayoutBox:
     return CanvasLayoutBox(
         name=name,
@@ -219,6 +221,7 @@ def _box(  # noqa: PLR0913 - one keyword per box property
         is_group=is_group,
         is_note=is_note,
         size_estimated=False,
+        wall_rows=wall_rows,
     )
 
 
@@ -265,6 +268,39 @@ class TestFindLayoutProblems:
             _box("Inputs", 0, 0, width=800, height=600, is_group=True),
             _box("Gen", 50, 94, group="Inputs"),
             _box("Note_1", 400, 94, is_note=True, group="Inputs"),
+        ]
+
+        assert find_layout_problems(boxes) == []
+
+
+class TestGroupParameterRows:
+    """A subflow or loop group draws its own parameters under its header; a member there covers them."""
+
+    def test_member_at_the_plain_content_origin_covers_the_rows(self) -> None:
+        boxes = [
+            _box("Loop", 0, 0, width=800, height=600, is_group=True, wall_rows=3),
+            _box("Writer", 50, 94, group="Loop"),
+        ]
+
+        problems = find_layout_problems(boxes)
+
+        assert [problem.kind for problem in problems] == [CanvasLayoutProblemKind.COVERS_GROUP_PARAMETERS]
+        assert problems[0].node_names == ["Writer"]
+        assert "'Loop'" in problems[0].description
+
+    def test_member_below_the_rows_is_fine(self) -> None:
+        insets = group_insets_for_wall_rows(3)
+        boxes = [
+            _box("Loop", 0, 0, width=800, height=800, is_group=True, wall_rows=3),
+            _box("Writer", insets.left, insets.top, group="Loop"),
+        ]
+
+        assert find_layout_problems(boxes) == []
+
+    def test_group_without_rows_has_no_parameter_area(self) -> None:
+        boxes = [
+            _box("Plain", 0, 0, width=800, height=600, is_group=True),
+            _box("Writer", 50, 94, group="Plain"),
         ]
 
         assert find_layout_problems(boxes) == []

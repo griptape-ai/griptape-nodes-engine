@@ -19,6 +19,7 @@ from griptape_nodes.retained_mode.managers.flow.canvas_render import (
 
 _PROBLEM_RED = (215, 40, 40)
 _NOTE_YELLOW = (255, 244, 179)
+_GROUP_WALL_BLUE = (206, 220, 244)
 
 
 def _box(  # noqa: PLR0913 - one keyword per box property
@@ -31,6 +32,7 @@ def _box(  # noqa: PLR0913 - one keyword per box property
     is_note: bool = False,
     width: float = 400,
     height: float = 300,
+    wall_rows: int = 0,
 ) -> CanvasLayoutBox:
     return CanvasLayoutBox(
         name=name,
@@ -43,6 +45,7 @@ def _box(  # noqa: PLR0913 - one keyword per box property
         is_group=is_group,
         is_note=is_note,
         size_estimated=False,
+        wall_rows=wall_rows,
     )
 
 
@@ -106,6 +109,15 @@ class TestOverview:
         image = _image(render_canvas(_scene([_box("Note_1", 0, 0, is_note=True)]), []).png)
 
         assert _NOTE_YELLOW in {color for _, color in image.getcolors(maxcolors=1_000_000) or []}
+
+    def test_a_group_s_parameter_rows_are_drawn(self) -> None:
+        plain = _image(render_canvas(_scene([_box("G", 0, 0, is_group=True, width=900, height=700)]), []).png)
+        with_rows = _image(
+            render_canvas(_scene([_box("G", 0, 0, is_group=True, width=900, height=700, wall_rows=3)]), []).png
+        )
+
+        assert _GROUP_WALL_BLUE not in {color for _, color in plain.getcolors(maxcolors=1_000_000) or []}
+        assert _GROUP_WALL_BLUE in {color for _, color in with_rows.getcolors(maxcolors=1_000_000) or []}
 
     def test_empty_flow_says_so(self) -> None:
         picture = render_canvas(_scene([]), [])
