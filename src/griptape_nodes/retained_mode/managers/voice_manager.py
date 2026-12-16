@@ -500,6 +500,11 @@ class VoiceManager(EngineScoped):
         if waiting:
             pending = _PendingApproval(calls=waiting, answer=asyncio.get_running_loop().create_future())
             live.pending_approvals.append(pending)
+            logger.info(
+                "Voice session %s: waiting for the user to answer an approval card for %s",
+                live.session_id,
+                ", ".join(call.tool_name for call in waiting),
+            )
             live.emit(
                 VoiceToolApprovalEvent(
                     session_id=live.session_id,
@@ -511,6 +516,7 @@ class VoiceManager(EngineScoped):
                 answered = await pending.answer
             finally:
                 live.pending_approvals.remove(pending)
+            logger.info("Voice session %s: the user answered the approval card", live.session_id)
             approvals.update(answered.approvals)
 
         return DeferredToolResults(approvals=approvals)
@@ -544,6 +550,8 @@ class VoiceManager(EngineScoped):
 
     async def _relay_audio(self, live: _LiveVoiceSession, session: RealtimeSession) -> None:
         async for chunk in session.stream_audio():
+            if not live.reply_generating:
+                logger.info("Voice session %s: the agent started a reply", live.session_id)
             live.reply_generating = True
             live.emit(
                 VoiceAudioEvent(
@@ -570,16 +578,20 @@ class VoiceManager(EngineScoped):
         thread_id = live.setup.thread_id
         async for event in session:
             if isinstance(event, RealtimeInputSpeechStartEvent):
+                logger.info("Voice session %s: the user started speaking", live.session_id)
                 if live.gate.required_ms == 0:
                     await self._interrupt_reply(live, session)
                 else:
                     live.gate.candidate = True
             elif isinstance(event, RealtimeInputSpeechEndEvent):
+                logger.info("Voice session %s: the user stopped speaking", live.session_id)
                 live.gate.candidate = False
             elif isinstance(event, RealtimeResponseInterruptedEvent):
+                logger.info("Voice session %s: the reply was interrupted", live.session_id)
                 live.reply_generating = False
                 live.emit(VoiceInterruptedEvent(session_id=live.session_id, thread_id=thread_id))
             elif isinstance(event, RealtimeTurnCompleteEvent):
+                logger.info("Voice session %s: the agent finished its turn", live.session_id)
                 live.reply_generating = False
             elif isinstance(event, FunctionToolCallEvent):
                 logger.info(
