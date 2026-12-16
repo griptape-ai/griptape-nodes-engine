@@ -54,7 +54,11 @@ from griptape_nodes.retained_mode.events.project_events import (
     GetSituationResultSuccess,
     MacroPath,
 )
-from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent, ProvenanceWriteDetails
+from griptape_nodes.retained_mode.file_metadata.provenance import (
+    ProvenanceContent,
+    ProvenanceWriteDetails,
+    hash_content,
+)
 from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import write_sidecar
 from griptape_nodes.retained_mode.managers.artifact_capture import (
     ArtifactCaptureHook,
@@ -238,8 +242,12 @@ class _ProvenanceCapture:
     # True for an atomic overwrite: the record is written before the replace, so a record failure
     # leaves the prior file untouched.
     captures_before_write: bool
-    # The exact bytes the write puts on disk, which the record's hash covers.
-    content_bytes: bytes
+    # `hash_content` of the exact bytes the write puts on disk, and their length.
+    content_hash: str
+    size_bytes: int
+    # The facts the hook's capture ran with, set once it is called. A save that then doesn't keep
+    # its file rolls back exactly when this is set.
+    captured_facts: ArtifactWriteFacts | None = None
     details: ProvenanceWriteDetails | None = None
 
 
@@ -493,6 +501,7 @@ class FileWriter(EngineScoped):
         plan = await self._run_plan(hook, provenance, file_path, workflow)
         if not isinstance(plan, ProvenanceCapturePlan):
             return plan
+        content_hash = await to_thread(hash_content, content_bytes)
 
         # Rewrite the situation block for THIS write without touching the caller's object: a
         # destination can hand the same ProvenanceContent to several writes, and each record must
@@ -509,7 +518,8 @@ class FileWriter(EngineScoped):
             workflow=workflow,
             extension_coerced_from=aligned.extension_coerced_from,
             captures_before_write=request.existing_file_policy is ExistingFilePolicy.OVERWRITE,
-            content_bytes=content_bytes,
+            content_hash=content_hash,
+            size_bytes=len(content_bytes),
         )
 
     async def _run_plan(
@@ -540,20 +550,19 @@ class FileWriter(EngineScoped):
         """Capture the record BEFORE an atomic overwrite replaces the prior file.
 
         Only for the OVERWRITE policy: the final path is already fixed (overwrites never
-        collision-walk), so a record failure here returns with the prior file untouched. If the replace itself then fails, the record is
-        rolled back so no record describes a save that never happened.
+        collision-walk), so a record failure here rolls back and returns with the prior file
+        untouched. If the replace itself then fails, the record is rolled back so no record
+        describes a save that never happened.
         """
         if not capture.captures_before_write:
             return None
-        result = await self._run_capture(
-            capture,
-            ArtifactWriteFacts(
-                final_file_path=file_path,
-                final_content_bytes=capture.content_bytes,
-                extension_coerced_from=capture.extension_coerced_from,
-            ),
-        )
+        try:
+            result = await self._run_capture(capture, file_path)
+        except asyncio.CancelledError:
+            await _run_to_completion(self._rollback_capture(capture))
+            raise
         if result.failed:
+            await self._rollback_capture(capture)
             return _provenance_failure(file_path, str(result.error_message), outcome="The previous file is unchanged.")
         capture.details = result.details
         return None
@@ -563,57 +572,62 @@ class FileWriter(EngineScoped):
     ) -> WriteFileResultFailure | None:
         """Capture the record for every write that did not capture before it, now the final path is known.
 
-        A failed capture removes the file this write exclusively created and fails the save; a
-        cancelled one removes it too, then re-raises.
+        A failed capture removes the file this write exclusively created, rolls back, and fails the
+        save; a cancelled one does the same, then re-raises.
         """
         if capture is None or capture.captures_before_write:
             return None
         try:
-            result = await self._capture_written_file(capture, written)
+            result = await self._run_capture(capture, written.file_path)
         except asyncio.CancelledError:
             # The record may never be written, and the file doesn't outlive its record.
             with contextlib.suppress(OSError):
                 written.file_path.unlink(missing_ok=True)
+            await _run_to_completion(self._rollback_capture(capture))
             raise
         if result.failed:
             # FAIL and CREATE_NEW exclusively created this file, and an OVERWRITE captured before
             # the write, so no prior content is lost here.
             with contextlib.suppress(OSError):
                 written.file_path.unlink(missing_ok=True)
+            await self._rollback_capture(capture)
             return _provenance_failure(
                 written.file_path, str(result.error_message), outcome="The bytes it wrote were removed."
             )
         capture.details = result.details
         return None
 
-    async def _capture_written_file(
-        self, capture: _ProvenanceCapture, written: _WrittenFile
-    ) -> ProvenanceCaptureResult:
-        """Run the hook's capture over the bytes now on disk."""
-        return await self._run_capture(
-            capture,
-            ArtifactWriteFacts(
-                final_file_path=written.file_path,
-                final_content_bytes=capture.content_bytes,
-                extension_coerced_from=capture.extension_coerced_from,
-            ),
-        )
-
     async def _rollback_capture(self, capture: _ProvenanceCapture | None) -> None:
-        """Ask the hook to remove a record captured before a write that then failed or never landed."""
-        if capture is None or capture.details is None:
+        """Ask the hook to remove the record of a save that doesn't keep its file, once its capture has run.
+
+        Runs whatever the capture returned: a capture that failed, raised or never returned may
+        still have written its record, and the hook finds it from the plan and the facts alone.
+        """
+        if capture is None or capture.captured_facts is None:
             return
         try:
-            await capture.hook.rollback_capture(capture.details, capture.workflow)
+            await capture.hook.rollback_capture(capture.plan, capture.captured_facts, capture.workflow)
         except Exception:
             # The write's own failure is what the caller needs; a failed rollback leaves a record of
             # a save that never happened, which the log names.
             logger.exception(
-                "The artifact capture hook could not roll back provenance record '%s'", capture.details.record_path
+                "The artifact capture hook could not roll back provenance record '%s' for '%s'",
+                capture.plan.record_id,
+                capture.captured_facts.final_file_path,
             )
 
-    async def _run_capture(self, capture: _ProvenanceCapture, facts: ArtifactWriteFacts) -> ProvenanceCaptureResult:
-        """Run the hook's capture, counting an exception as a failed capture, which fails the save."""
+    async def _run_capture(self, capture: _ProvenanceCapture, file_path: Path) -> ProvenanceCaptureResult:
+        """Run the hook's capture for the bytes landing at `file_path`.
+
+        An exception counts as a failed capture, which fails the save.
+        """
+        facts = ArtifactWriteFacts(
+            final_file_path=file_path,
+            content_hash=capture.content_hash,
+            size_bytes=capture.size_bytes,
+            extension_coerced_from=capture.extension_coerced_from,
+        )
+        capture.captured_facts = facts
         try:
             return await capture.hook.capture_artifact_save(facts, capture.provenance, capture.plan, capture.workflow)
         except Exception as e:
