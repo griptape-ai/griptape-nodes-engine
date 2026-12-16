@@ -353,7 +353,8 @@ def _select_layout_nodes(
     """Split the requested nodes into top-level ones and, per group, the group members to arrange inside it.
 
     A whole-flow layout (`node_names` None) also arranges every group's members inside their group,
-    since the user asked for everything to be re-arranged.
+    since the user asked for everything to be re-arranged. That includes the members of subflow
+    groups, which live in the group's own subflow rather than in this flow.
     """
     if node_names is None:
         requested = {node.name for node in candidates}
@@ -369,12 +370,33 @@ def _select_layout_nodes(
             continue
         groups[group.name] = group
         names_in_group.setdefault(group.name, []).append(name)
+    if node_names is None:
+        for group in _groups_in_subflows(candidates):
+            groups[group.name] = group
+            names_in_group[group.name] = sorted(group.nodes)
     return _LayoutSelection(
         names_to_move=sorted(requested & top_level.keys()),
         skipped_names=skipped_names,
         groups=groups,
         names_in_group=names_in_group,
     )
+
+
+def _groups_in_subflows(candidates: list[BaseNode]) -> list[BaseNodeGroup]:
+    """Every subflow group among `candidates`, and every group nested inside one, at any depth.
+
+    Their members sit in the subflow group's own flow, so a whole-flow layout of this flow never
+    sees them as candidates and has to reach them through the group.
+    """
+    found: dict[str, BaseNodeGroup] = {}
+    pending: list[BaseNodeGroup] = [node for node in candidates if isinstance(node, SubflowNodeGroup)]
+    while pending:
+        group = pending.pop()
+        if group.name in found:
+            continue
+        found[group.name] = group
+        pending.extend(member for member in group.nodes.values() if isinstance(member, BaseNodeGroup))
+    return list(found.values())
 
 
 def _parameter_index(node: BaseNode, parameter: Parameter) -> int:
@@ -2377,8 +2399,8 @@ class FlowManager(EngineScoped):
         move with it. The requested nodes (all of them when `node_names` is None) are laid out; the
         rest stay put and the laid-out nodes are kept clear of them. Group members in the request (every
         member, for a whole-flow layout) are arranged inside their group, in positions relative to it,
-        and the group is fitted to them. Members of a subflow group live in the
-        group's subflow, so name that flow to arrange them.
+        and the group is fitted to them. Members of a subflow group live in the group's subflow; a
+        whole-flow layout reaches them through the group, and a partial one needs that flow named.
         """
         flow_name = request.flow_name
         if not flow_name:
