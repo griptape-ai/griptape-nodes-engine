@@ -183,7 +183,13 @@ class TestCreateGroupWithNodes:
 
 class TestAddNodesToGroup:
     def test_sized_group_grows_but_never_shrinks(self, scene: _Scene) -> None:
-        scene.group("G", {"position": {"x": 0.0, "y": 0.0}, "size": {"width": 2000.0, "height": 2000.0}})
+        # Created with its size and a member, as the editor does, so it is not empty when nodes join.
+        scene.node("Seed", 100.0, 100.0)
+        scene.group(
+            "G",
+            {"position": {"x": 0.0, "y": 0.0}, "size": {"width": 2000.0, "height": 2000.0}},
+            node_names_to_add=["Seed"],
+        )
         scene.node("Inside", 100.0, 300.0)
         scene.node("Outside", 2500.0, 300.0)
 
@@ -199,10 +205,27 @@ class TestAddNodesToGroup:
         assert scene.size("G") == {"width": 2500.0 + NODE_WIDTH + GROUP_PADDING_X, "height": 2000.0}
         assert scene.position("Outside") == {"x": 2500.0, "y": 300.0}
 
+    def test_empty_sized_group_is_fitted_to_its_first_nodes(self, scene: _Scene) -> None:
+        # An agent made the group empty with a size, the turn-end layout moved it far away, then nodes joined.
+        scene.group("G", {"position": {"x": 5000.0, "y": -3000.0}, "size": {"width": 400.0, "height": 300.0}})
+        scene.node("A", 100.0, 200.0)
+
+        scene.add("G", "A")
+
+        assert scene.position("G") == {"x": 50.0, "y": 200.0 - GROUP_PADDING_Y - GROUP_HEADER_HEIGHT}
+        assert scene.size("G") == {
+            "width": NODE_WIDTH + 2 * GROUP_PADDING_X,
+            "height": NODE_HEIGHT + 2 * GROUP_PADDING_Y + GROUP_HEADER_HEIGHT,
+        }
+        assert scene.position("A") == INSIDE
+
     def test_member_above_the_group_moves_the_box_and_keeps_others_in_place(self, scene: _Scene) -> None:
-        scene.group("G", {"position": {"x": 0.0, "y": 0.0}, "size": {"width": 1000.0, "height": 1000.0}})
         scene.node("Old", 200.0, 300.0)
-        scene.add("G", "Old")
+        scene.group(
+            "G",
+            {"position": {"x": 0.0, "y": 0.0}, "size": {"width": 1000.0, "height": 1000.0}},
+            node_names_to_add=["Old"],
+        )
         scene.node("High", 200.0, -500.0)
 
         scene.add("G", "High")
@@ -214,9 +237,17 @@ class TestAddNodesToGroup:
         assert scene.position("High") == INSIDE | {"x": 200.0}
 
     def test_nested_group_growth_grows_the_outer_group(self, scene: _Scene) -> None:
-        scene.group("Outer", {"position": {"x": 0.0, "y": 0.0}, "size": {"width": 1000.0, "height": 1000.0}})
-        scene.group("Inner", {"position": {"x": 100.0, "y": 100.0}, "size": {"width": 600.0, "height": 500.0}})
-        scene.add("Outer", "Inner")
+        scene.node("Seed", INSIDE["x"], INSIDE["y"])
+        scene.group(
+            "Inner",
+            {"position": {"x": 100.0, "y": 100.0}, "size": {"width": 600.0, "height": 500.0}},
+            node_names_to_add=["Seed"],
+        )
+        scene.group(
+            "Outer",
+            {"position": {"x": 0.0, "y": 0.0}, "size": {"width": 1000.0, "height": 1000.0}},
+            node_names_to_add=["Inner"],
+        )
         assert scene.position("Inner") == {"x": 100.0, "y": 100.0}
         scene.node("Far", 1500.0, 200.0)
 

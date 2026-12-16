@@ -1044,7 +1044,7 @@ class NodeManager(EngineScoped):
                     # canvas position; one without a position goes below the other members.
                     joined_at.pop(node.name, None)
                     if not request.initial_setup:
-                        self.fit_group(workflow, parent_group)
+                        self.fit_group(workflow, parent_group, refit=not members_before_add)
 
         # Special handling for paired classes (e.g., create a Start node and it automatically creates a corresponding End node already connected).
         paired_node_name = None
@@ -1285,7 +1285,8 @@ class NodeManager(EngineScoped):
         joined_names = [n.name for n in nodes_added if n.name not in members_before_add]
         if joined_names:
             joined_at = {name: canvas_positions[name] for name in joined_names if name in canvas_positions}
-            self.fit_group(workflow, node_group, joined_at)
+            # An empty group's box surrounds nothing, so it is fitted to its first nodes rather than grown.
+            self.fit_group(workflow, node_group, joined_at, refit=not members_before_add)
 
         node_names_added = [n.name for n in nodes_added]
         details = f"Successfully added nodes '{node_names_added}' to NodeGroup '{request.node_group_name}'"
@@ -1413,7 +1414,8 @@ class NodeManager(EngineScoped):
         """Size `group` around its members and store each member's position relative to the group.
 
         A group with no size is fitted around its members. A group with a size only grows, so a group the
-        user sized is never shrunk; `refit` fits it anyway, for when every member was just re-arranged.
+        user sized is never shrunk; `refit` fits it anyway, for a group that was empty before these nodes
+        joined or whose members were all just re-arranged.
         Members with no position go in a column below the others. When the group's box changes, the
         group it sits in grows to hold it.
 
