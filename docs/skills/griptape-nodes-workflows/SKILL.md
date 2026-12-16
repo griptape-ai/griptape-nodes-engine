@@ -364,6 +364,14 @@ against stale state.
     with just your new nodes. They land next to the nodes that feed them, and the
     user's nodes stay where they are. Omit `node_names`, which re-arranges every
     node, only for a new workflow or when the user asks for it.
+- **Let the engine place grouped nodes.** A grouped node's `metadata.position` is
+    relative to its group's top-left corner, not to the canvas. To group nodes,
+    create the group with `CreateNodeRequest(node_type="Group",   node_names_to_add=[...])` and no size, or call `AddNodesToNodeGroupRequest`.
+    The engine sizes the group around its nodes. Don't set grouped nodes'
+    positions yourself. A note on the canvas is a `Note` node.
+- **Check the layout after you organize.** Call `GetCanvasLayoutRequest` and fix
+    what it reports: nodes overlapping at the same level, and grouped nodes that
+    reach past their group's box. Its boxes are in canvas coordinates.
 - **`StartFlowRequest` returns when the run ends.** Read outputs straight after it;
     no polling needed.
 - **Omit `flow_name` on `StartFlowRequest`** when you just finished building a
@@ -502,6 +510,8 @@ and `CancelAllRunsRequest` cancels everything. A run request's result carries it
 | Add an item slot to a ParameterList input                                           | `AddParameterToNodeRequest(parent_container_name=...)` (returns the slot name to target)                                                                  |
 | Lay out the canvas after a multi-node build                                         | `AutoLayoutFlowRequest` (in an existing workflow, `node_names` = only the nodes you created)                                                              |
 | Move a single node to an explicit position                                          | `SetNodeMetadataRequest` (set `metadata.position`)                                                                                                        |
+| Put nodes in a group                                                                | `CreateNodeRequest(node_names_to_add=[...])` for a new group, `AddNodesToNodeGroupRequest` for an existing one                                            |
+| Check for overlapping nodes and nodes outside their group                           | `GetCanvasLayoutRequest`                                                                                                                                  |
 | Set a parameter value                                                               | `SetParameterValueRequest`                                                                                                                                |
 | Read a parameter value                                                              | `GetParameterValueRequest`                                                                                                                                |
 | Inspect a parameter's schema/details on a live node                                 | `GetParameterDetailsRequest`, `ListParametersOnNodeRequest`                                                                                               |
