@@ -213,6 +213,7 @@ if TYPE_CHECKING:
 
     from griptape_nodes.node_library.library_registry import NodeMetadata
     from griptape_nodes.retained_mode.engine import Engine
+    from griptape_nodes.retained_mode.events.config_events import ConfigValueSource
     from griptape_nodes.retained_mode.managers.event_manager import EventManager
     from griptape_nodes.retained_mode.managers.static_files_manager import StaticFilesManager
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -804,13 +805,37 @@ class AgentManager(EngineScoped):
             return self._provider_by_name(self._active_provider_name(providers), providers) or self._cloud_provider()
         provider = self._provider_by_name(name, providers)
         if provider is None:
-            source = self.engine.config_manager.value_source("agent.providers")
-            msg = (
-                f"Attempted to use chat provider '{name}'. Failed because it is not in the "
-                f"current provider list (set by the {source.layer} config)."
-            )
+            msg = f"Attempted to use chat provider '{name}'. Failed because {self._unlisted_provider_reason()}."
             raise ValueError(msg)
         return provider
+
+    def _resolve_provider_leniently(self, name: str | None) -> ProviderConfig:
+        """The provider for `name` (None for the active one), falling back to Griptape Cloud instead of raising.
+
+        For code that runs once a turn has started: a provider deleted or renamed since then must
+        not turn that turn into a new failure.
+        """
+        if name is None:
+            return self._get_provider(None)
+        return self._find_provider(name) or self._cloud_provider()
+
+    def _unlisted_provider_reason(self) -> str:
+        """Why a named provider can't be used: it isn't listed, and which config supplies the list."""
+        source = self.engine.config_manager.value_source("agent.providers")
+        if source.layer in ("default", "user"):
+            return "it is not in the current provider list"
+        return f"it is not in the current provider list, which comes from {self._source_label(source)}"
+
+    def _provider_list_refusal(self, attempted: str) -> str | None:
+        """The refusal for an edit to `agent.providers` that a higher config layer owns, else None.
+
+        Args:
+            attempted: The edit, worded to follow "Attempted to", e.g. "add provider 'studio'".
+        """
+        shadow = self.engine.config_manager.shadowed_by("agent.providers")
+        if shadow is None:
+            return None
+        return f"Attempted to {attempted}. Failed because the provider list comes from {self._source_label(shadow)}."
 
     def _find_provider(self, name: str) -> ProviderConfig | None:
         """The provider named `name`, or None if there is none. Griptape Cloud always exists, configured or not."""
@@ -823,6 +848,11 @@ class AgentManager(EngineScoped):
     @staticmethod
     def _provider_by_name(name: str, providers: list[ProviderConfig]) -> ProviderConfig | None:
         return next((p for p in providers if p.name == name), None)
+
+    @staticmethod
+    def _source_label(source: ConfigValueSource) -> str:
+        """Name the config that supplies a value: its file, then its env var, then its layer."""
+        return source.path or source.env_var or f"the {source.layer} config"
 
     def _providers(self) -> list[ProviderConfig]:
         """Derive the current chat provider list from config: Griptape Cloud, then the user's own.
@@ -852,8 +882,7 @@ class AgentManager(EngineScoped):
         this runs on every chat turn. The griptape_cloud entry, if present, is dropped here - it
         is always synthesized separately.
         """
-        source = self.engine.config_manager.value_source("agent.providers")
-        source_label = source.path or source.layer
+        source_label = self._source_label(self.engine.config_manager.value_source("agent.providers"))
         parsed: list[ProviderConfig] = []
         for entry in raw_providers:
             if not isinstance(entry, dict) or entry.get("name") == _PROTECTED_PROVIDER_NAME:
@@ -995,8 +1024,7 @@ class AgentManager(EngineScoped):
         # Resolved without raising on an unknown name: this runs while already explaining a
         # failure, and a provider that was valid when the run started may have been deleted or
         # renamed by the time it fails.
-        provider = self._get_provider(None) if provider_name is None else self._find_provider(provider_name)
-        if (provider or self._cloud_provider()).type != _PROTECTED_PROVIDER_NAME:
+        if self._resolve_provider_leniently(provider_name).type != _PROTECTED_PROVIDER_NAME:
             return str(exc)
 
         cloud_host = resolve_cloud_host(self.engine.secrets_manager)
@@ -1237,18 +1265,17 @@ class AgentManager(EngineScoped):
         ``active`` is the thread's claim from :meth:`_claim_thread`; its cancel event
         is what ``CancelAgentRequest`` sets. The instructions describe ``workflow``'s current flow.
 
-        The `InvokeModel` gate runs here, before `_build_runner`.
+        The `InvokeModel` gate runs here, before `_build_runner`. The provider is resolved once, so
+        the gate, the runner and the attribution header always describe the same one.
         """
-        denial_message = self._invoke_denial(self._get_provider(provider_name), model_name)
+        provider = self._get_provider(provider_name)
+        denial_message = self._invoke_denial(provider, model_name)
         if denial_message is not None:
             msg = f"Attempted to run the agent. Failed because {denial_message}"
             raise ChatModelDeniedError(msg)
 
-        runner = self._build_runner(
-            provider_name=provider_name,
-            model_name=model_name,
-        )
-        attribution_headers = await self._attribution_headers(provider_name)
+        runner = self._build_runner(provider, model_name=model_name)
+        attribution_headers = await self._attribution_headers(provider)
         workflow_context = await self._workflow_context(workflow)
 
         event_manager = self.engine.event_manager
@@ -1390,10 +1417,7 @@ class AgentManager(EngineScoped):
         if not result.cancelled:
             # The run already happened; a provider that vanished mid-turn must not turn a
             # successful reply into a failure here, so this falls back instead of raising.
-            if provider_name is None:
-                resolved_provider = self._get_provider(None)
-            else:
-                resolved_provider = self._find_provider(provider_name) or self._cloud_provider()
+            resolved_provider = self._resolve_provider_leniently(provider_name)
             self._thread_storage.append_run_record(
                 result.thread_id,
                 RunRecord(
@@ -1668,11 +1692,10 @@ class AgentManager(EngineScoped):
         `_set_active_provider`) fails or is skipped rather than silently lost.
         """
         if request.active_provider and self._find_provider(request.active_provider) is None:
-            source = self.engine.config_manager.value_source("agent.providers")
             return ConfigureAgentResultFailure(
                 result_details=(
-                    f"Attempted to set active provider '{request.active_provider}'. Failed because it is not in "
-                    f"the current provider list (set by the {source.layer} config)."
+                    f"Attempted to set active provider '{request.active_provider}'. Failed because "
+                    f"{self._unlisted_provider_reason()}."
                 )
             )
 
@@ -1725,10 +1748,9 @@ class AgentManager(EngineScoped):
         if updated == provider:
             return None
 
-        shadow = self.engine.config_manager.shadowed_by("agent.providers")
-        if shadow is not None:
-            source_label = shadow.path or shadow.layer
-            return f"Attempted to update provider '{provider.name}'. Failed because the provider list comes from {source_label}."
+        refusal = self._provider_list_refusal(f"update provider '{provider.name}'")
+        if refusal is not None:
+            return refusal
         self._write_provider_entry(updated)
         self._runner_cache.clear()
         return None
@@ -1742,7 +1764,7 @@ class AgentManager(EngineScoped):
             return None
         shadow = self.engine.config_manager.shadowed_by("agent.griptape_cloud_model")
         if shadow is not None:
-            source_label = shadow.path or shadow.layer
+            source_label = self._source_label(shadow)
             return f"Attempted to change the Griptape Cloud model. Failed because it is set by {source_label}."
         self.engine.config_manager.set_config_value("agent.griptape_cloud_model", new_model)
         self._runner_cache.clear()
@@ -1759,7 +1781,7 @@ class AgentManager(EngineScoped):
         config_manager = self.engine.config_manager
         shadow = config_manager.shadowed_by("agent.active_provider") or config_manager.shadowed_by("agent.providers")
         if shadow is not None:
-            source_label = shadow.path or shadow.layer
+            source_label = self._source_label(shadow)
             return f"Agent configured, but the active provider was not saved because {source_label} sets it."
         if config_manager.get_config_value("agent.active_provider") != name:
             config_manager.set_config_value("agent.active_provider", name)
@@ -1841,7 +1863,7 @@ class AgentManager(EngineScoped):
             logger.exception(details)
             return GetConversationMemoryResultFailure(result_details=details)
 
-    async def _attribution_headers(self, provider_name: str | None) -> dict[str, str]:
+    async def _attribution_headers(self, provider: ProviderConfig) -> dict[str, str]:
         """Return the budget attribution header for a Griptape Cloud run, or ``{}``.
 
         Cloud checks project budgets against this header, so without it a chat reply is
@@ -1850,18 +1872,14 @@ class AgentManager(EngineScoped):
         project to bill is not a reason to refuse the reply, and the handler has already
         logged why.
         """
-        if self._get_provider(provider_name).type != _PROTECTED_PROVIDER_NAME:
+        if provider.type != _PROTECTED_PROVIDER_NAME:
             return {}
         result = await self.engine.ahandle_request(GetAttributionContextRequest())
         if not isinstance(result, GetAttributionContextResultSuccess):
             return {}
         return {result.header_name: result.header_value}
 
-    def _build_runner(
-        self,
-        provider_name: str | None = None,
-        model_name: str | None = None,
-    ) -> PydanticAgentRunner:
+    def _build_runner(self, provider: ProviderConfig, model_name: str | None = None) -> PydanticAgentRunner:
         """Return the cached agent for this provider/model, building it if needed.
 
         The runner carries only what is fixed for the life of an agent: the
@@ -1871,7 +1889,6 @@ class AgentManager(EngineScoped):
         :meth:`PydanticAgentRunner.run` instead, so it takes effect on the next run
         rather than the next engine restart.
         """
-        provider = self._get_provider(provider_name)
         provider_type = provider.type
         model_name = model_name or provider.model
         base_url = provider.base_url or ""
@@ -1997,12 +2014,9 @@ class AgentManager(EngineScoped):
             return CreateAgentProviderResultFailure(
                 result_details=f"Attempted to create provider '{name}'. Failed because {denial_message}"
             )
-        shadow = self.engine.config_manager.shadowed_by("agent.providers")
-        if shadow is not None:
-            source_label = shadow.path or shadow.layer
-            return CreateAgentProviderResultFailure(
-                result_details=f"Attempted to add provider '{name}'. Failed because the provider list comes from {source_label}."
-            )
+        refusal = self._provider_list_refusal(f"add provider '{name}'")
+        if refusal is not None:
+            return CreateAgentProviderResultFailure(result_details=refusal)
         raw_secret_name = pd.api_key_secret_name or ""
         api_key_secret_name = None
         if raw_secret_name and provider_accepts_customer_key(pd.type):
@@ -2045,12 +2059,9 @@ class AgentManager(EngineScoped):
         if request.name == _PROTECTED_PROVIDER_NAME:
             return self._update_cloud_provider(existing, pd)
 
-        shadow = self.engine.config_manager.shadowed_by("agent.providers")
-        if shadow is not None:
-            source_label = shadow.path or shadow.layer
-            return UpdateAgentProviderResultFailure(
-                result_details=f"Attempted to update provider '{request.name}'. Failed because the provider list comes from {source_label}."
-            )
+        refusal = self._provider_list_refusal(f"update provider '{request.name}'")
+        if refusal is not None:
+            return UpdateAgentProviderResultFailure(result_details=refusal)
         updated = existing.model_copy(deep=True)
         self._apply_provider_update(updated, pd)
         self._write_provider_entry(updated)
@@ -2079,7 +2090,7 @@ class AgentManager(EngineScoped):
             )
         shadow = self.engine.config_manager.shadowed_by("agent.griptape_cloud_model")
         if shadow is not None:
-            source_label = shadow.path or shadow.layer
+            source_label = self._source_label(shadow)
             return UpdateAgentProviderResultFailure(
                 result_details=(
                     f"Attempted to update provider '{_PROTECTED_PROVIDER_NAME}'. Failed because its model comes "
@@ -2124,12 +2135,9 @@ class AgentManager(EngineScoped):
             return DeleteAgentProviderResultFailure(
                 result_details=f"Attempted to delete provider '{request.name}'. Failed because it is the last remaining provider."
             )
-        shadow = self.engine.config_manager.shadowed_by("agent.providers")
-        if shadow is not None:
-            source_label = shadow.path or shadow.layer
-            return DeleteAgentProviderResultFailure(
-                result_details=f"Attempted to delete provider '{request.name}'. Failed because the provider list comes from {source_label}."
-            )
+        refusal = self._provider_list_refusal(f"delete provider '{request.name}'")
+        if refusal is not None:
+            return DeleteAgentProviderResultFailure(result_details=refusal)
         self._remove_provider_entry(request.name)
         self._runner_cache.clear()
         return DeleteAgentProviderResultSuccess(

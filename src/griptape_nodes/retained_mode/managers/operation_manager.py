@@ -466,7 +466,8 @@ class OperationDepthManager:
     def request_retained_mode_translation(self, request: RequestPayload) -> str | None:
         if self.should_echo_events:
             request_type = type(request)
-            if (request_type.__name__ in self.events_to_echo) or "*" in self.events_to_echo:
+            events_to_echo = self.events_to_echo
+            if (request_type.__name__ in events_to_echo) or "*" in events_to_echo:
                 retained_mode_str = self.retained_mode_code(request)
                 return retained_mode_str
         return None

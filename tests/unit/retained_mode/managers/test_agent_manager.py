@@ -33,6 +33,7 @@ from griptape_nodes.agents.pydantic_ai.runner import (
     ToolCall,
     ToolResult,
 )
+from griptape_nodes.common.project_templates import ProjectTemplate
 from griptape_nodes.drivers.cloud_models import (
     DEFAULT_CHAT_MODEL,
     DEPRECATED_MODELS,
@@ -105,6 +106,11 @@ from griptape_nodes.retained_mode.events.mcp_events import (
     ListLibraryMCPServersResultSuccess,
     MCPServerConfig,
 )
+from griptape_nodes.retained_mode.events.project_events import (
+    LoadProjectTemplateRequest,
+    LoadProjectTemplateResultSuccess,
+    SetCurrentProjectRequest,
+)
 from griptape_nodes.retained_mode.managers.agent_manager import (
     _PROTECTED_PROVIDER_NAME,
     _SKILLS_README,
@@ -155,7 +161,7 @@ class _FakeConfigManager:
     """A dict-backed config-manager double: no disk I/O, `agent.*` keys only.
 
     `sources` maps a key to the `ConfigValueSource` `value_source`/`shadowed_by` report for it;
-    a key with none defaults to "user", matching a plain user config file with no higher layer.
+    a key with none defaults to "default", as `ConfigManager` reports for a key no layer sets.
     `user_values` models the raw user layer read by `config_source="user_config"`; it defaults to
     a copy of `values` so a test that doesn't care about layering sees one consistent config.
     """
@@ -191,7 +197,7 @@ class _FakeConfigManager:
         return True
 
     def value_source(self, key: str) -> ConfigValueSource:
-        return self.sources.get(key, ConfigValueSource(layer="user"))
+        return self.sources.get(key, ConfigValueSource(layer="default"))
 
     def shadowed_by(self, key: str) -> ConfigValueSource | None:
         source = self.value_source(key)
@@ -2131,6 +2137,63 @@ class TestInvalidAndLegacyProviderEntries:
         assert [p.name for p in manager._providers()] == ["griptape_cloud"]
 
 
+class TestProjectOwnedProvidersOnARealEngine:
+    """A project's `griptape_nodes_config.json` owns `agent.providers` through the real `ConfigManager`."""
+
+    def test_project_list_refuses_edits_and_switching_back_restores_the_users(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        config_manager = engine.config_manager
+        original_workspace = config_manager.workspace_path
+        original_providers = config_manager.get_config_value("agent.providers", config_source="user_config")
+        user_entry = {"name": "my-ollama", "type": "ollama", "model": "llama3.2"}
+        project_entry = {"name": "studio-proxy", "type": "custom", "model": "proxy-model"}
+        project_dir = tmp_path / "studio"
+        project_dir.mkdir()
+        project_config = project_dir / "griptape_nodes_config.json"
+        project_config.write_text(json.dumps({"agent": {"providers": [project_entry]}}))
+        project_yml = project_dir / "griptape-nodes-project.yml"
+        project_yml.write_text(
+            f'project_template_schema_version: "{ProjectTemplate.LATEST_SCHEMA_VERSION}"\nname: Studio\n'
+        )
+        config_manager.set_config_value("agent.providers", [user_entry])
+
+        try:
+            load_result = engine.handle_request(LoadProjectTemplateRequest(project_path=project_yml))
+            assert isinstance(load_result, LoadProjectTemplateResultSuccess)
+            engine.handle_request(SetCurrentProjectRequest(project_id=load_result.project_id))
+
+            listed = engine.handle_request(ListAgentProvidersRequest())
+            assert isinstance(listed, ListAgentProvidersResultSuccess)
+            assert [p.name for p in listed.providers] == ["griptape_cloud", "studio-proxy"]
+            assert listed.providers_source.layer == "project"
+
+            refusals = [
+                engine.handle_request(
+                    CreateAgentProviderRequest(provider=CreateProviderPayload(name="new", type="ollama"))
+                ),
+                engine.handle_request(
+                    UpdateAgentProviderRequest(name="studio-proxy", provider=UpdateProviderPayload(model="other"))
+                ),
+                engine.handle_request(DeleteAgentProviderRequest(name="studio-proxy")),
+            ]
+            assert isinstance(refusals[0], CreateAgentProviderResultFailure)
+            assert isinstance(refusals[1], UpdateAgentProviderResultFailure)
+            assert isinstance(refusals[2], DeleteAgentProviderResultFailure)
+            assert all(str(project_config) in str(r.result_details) for r in refusals)
+            assert config_manager.get_config_value("agent.providers", config_source="user_config") == [user_entry]
+
+            engine.handle_request(SetCurrentProjectRequest(project_id=None))
+
+            listed = engine.handle_request(ListAgentProvidersRequest())
+            assert isinstance(listed, ListAgentProvidersResultSuccess)
+            assert [p.name for p in listed.providers] == ["griptape_cloud", "my-ollama"]
+        finally:
+            engine.handle_request(SetCurrentProjectRequest(project_id=None))
+            config_manager.set_config_value("agent.providers", original_providers)
+            config_manager.workspace_path = original_workspace
+
+
 class TestRunnerCacheKeyLiveState:
     def test_workspace_and_system_prompt_changes_produce_distinct_cache_keys(
         self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
@@ -2142,9 +2205,9 @@ class TestRunnerCacheKeyLiveState:
         providers_manager._thread_storage = object()  # type: ignore[assignment]
         providers_manager.static_files_manager = None  # type: ignore[assignment]
 
-        providers_manager._build_runner(provider_name="griptape_cloud")
+        providers_manager._build_runner(providers_manager._cloud_provider())
         _fake_config(providers_manager).values["agent.system_prompt"] = "be terse"
-        providers_manager._build_runner(provider_name="griptape_cloud")
+        providers_manager._build_runner(providers_manager._cloud_provider())
 
         keys = list(providers_manager._runner_cache)
         assert len(keys) == 2  # noqa: PLR2004
@@ -2160,9 +2223,9 @@ class TestRunnerCacheKeyLiveState:
         providers_manager._thread_storage = object()  # type: ignore[assignment]
         providers_manager.static_files_manager = None  # type: ignore[assignment]
 
-        providers_manager._build_runner(provider_name="griptape_cloud")
+        providers_manager._build_runner(providers_manager._cloud_provider())
         providers_manager.engine.config_manager.workspace_path = Path("/another/workspace")
-        providers_manager._build_runner(provider_name="griptape_cloud")
+        providers_manager._build_runner(providers_manager._cloud_provider())
 
         keys = list(providers_manager._runner_cache)
         assert len(keys) == 2  # noqa: PLR2004
@@ -2220,7 +2283,7 @@ class TestBuildRunnerCredential:
         providers_manager._thread_storage = object()  # type: ignore[assignment]
         providers_manager.static_files_manager = None  # type: ignore[assignment]
 
-        providers_manager._build_runner(provider_name="griptape_cloud")
+        providers_manager._build_runner(providers_manager._cloud_provider())
 
         assert captured["api_key"] == "the-license"
 
@@ -2230,7 +2293,7 @@ class TestBuildRunnerCredential:
         monkeypatch.setattr(_AGENT_MANAGER_MODULE + ".resolve_cloud_credential", lambda *_a, **_k: None)
 
         with pytest.raises(ValueError, match="Sign in with your Griptape license") as excinfo:
-            providers_manager._build_runner(provider_name="griptape_cloud")
+            providers_manager._build_runner(providers_manager._cloud_provider())
 
         assert "GT_CLOUD_API_KEY" in str(excinfo.value)
 
@@ -2428,19 +2491,19 @@ class TestAttributionHeaders:
         answer = GetAttributionContextResultSuccess(header_value="abc", project_chain=["p1"], result_details="ok")
         manager, _asked = self._manager("griptape_cloud", answer, monkeypatch)
 
-        assert await manager._attribution_headers(None) == {"X-Griptape-Attribution": "abc"}
+        assert await manager._attribution_headers(manager._get_provider(None)) == {"X-Griptape-Attribution": "abc"}
 
     @pytest.mark.asyncio
     async def test_failed_lookup_sends_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         manager, _asked = self._manager("griptape_cloud", await _no_attribution(None), monkeypatch)
 
-        assert await manager._attribution_headers(None) == {}
+        assert await manager._attribution_headers(manager._get_provider(None)) == {}
 
     @pytest.mark.asyncio
     async def test_other_providers_are_not_asked(self, monkeypatch: pytest.MonkeyPatch) -> None:
         manager, asked = self._manager("openai", None, monkeypatch)
 
-        assert await manager._attribution_headers(None) == {}
+        assert await manager._attribution_headers(manager._get_provider(None)) == {}
         assert asked == []
 
 
