@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import ControlNode
 from griptape_nodes.node_library.library_registry import (
@@ -31,8 +32,10 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _NO_WORKFLOW_INSTRUCTION,
     _NODE_TYPES_NOT_LISTED_INSTRUCTION,
     _TOOL_APPROVAL_INSTRUCTIONS,
+    _VOICE_INSTRUCTIONS,
     AgentManager,
     _build_agent_instructions,
+    _build_voice_instructions,
     _compose_run_instructions,
     _render_flow,
     _render_node_types,
@@ -93,6 +96,37 @@ class TestAgentInstructions:
         composed = _compose_run_instructions(_WorkflowContext(node_types="NODE TYPES", flow="FLOW"), "RULES")
 
         assert composed == f"NODE TYPES\n\nRULES\n\n{_TOOL_APPROVAL_INSTRUCTIONS}\n\nFLOW"
+
+
+class TestVoiceInstructions:
+    def test_includes_the_users_personalization_after_how_to_talk_and_before_the_run_context(self) -> None:
+        instructions = _build_voice_instructions(
+            include_image_tool=False,
+            personalization="Call me Boss.",
+            skills=WorkspaceSkills(),
+            run_instructions="RUN CONTEXT",
+        )
+
+        assert instructions.index(_VOICE_INSTRUCTIONS) < instructions.index("Call me Boss.")
+        assert instructions.index("Call me Boss.") < instructions.index("RUN CONTEXT")
+
+    def test_leaves_personalization_out_when_there_is_none(self) -> None:
+        instructions = _build_voice_instructions(
+            include_image_tool=False, personalization="", skills=WorkspaceSkills(), run_instructions="RUN CONTEXT"
+        )
+
+        assert instructions == "\n\n".join(
+            [_build_agent_instructions(include_image_tool=False), _VOICE_INSTRUCTIONS, "RUN CONTEXT"]
+        )
+
+    def test_lists_the_skills_a_voice_session_can_load(self) -> None:
+        skills = WorkspaceSkills(names=["recolor"], descriptions={"recolor": "Changes colors."})
+
+        instructions = _build_voice_instructions(
+            include_image_tool=False, personalization="", skills=skills, run_instructions="RUN CONTEXT"
+        )
+
+        assert "- recolor: Changes colors." in instructions
 
 
 class TestRenderNodeTypes:

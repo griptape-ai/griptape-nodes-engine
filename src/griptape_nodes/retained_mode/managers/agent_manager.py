@@ -694,6 +694,23 @@ _VOICE_SKILLS_INSTRUCTIONS = (
 )
 
 
+def _build_voice_instructions(
+    *, include_image_tool: bool, personalization: str, skills: WorkspaceSkills, run_instructions: str
+) -> str:
+    """What a voice session's agent is told: the chat agent's instructions, plus how to talk, and what to do.
+
+    ``personalization`` is the user's own text from Agent Settings, which the text chat sends too.
+    """
+    parts = [_build_agent_instructions(include_image_tool=include_image_tool), _VOICE_INSTRUCTIONS]
+    if personalization:
+        parts.append(personalization)
+    if skills.names:
+        catalog = "\n".join(f"- {name}: {skills.descriptions[name]}" for name in skills.names)
+        parts.append(_VOICE_SKILLS_INSTRUCTIONS.format(catalog=catalog))
+    parts.append(run_instructions)
+    return "\n\n".join(parts)
+
+
 @dataclass
 class VoiceAgentSetup:
     """What a voice session borrows from the chat agent: its tools, instructions and thread.
@@ -1825,15 +1842,13 @@ class AgentManager(EngineScoped):
             raise
 
         image_config = self._voice_image_config()
-        instruction_parts = [
-            _build_agent_instructions(include_image_tool=image_config is not None),
-            _VOICE_INSTRUCTIONS,
-        ]
-        if skills.names:
-            catalog = "\n".join(f"- {name}: {skills.descriptions[name]}" for name in skills.names)
-            instruction_parts.append(_VOICE_SKILLS_INSTRUCTIONS.format(catalog=catalog))
-        instruction_parts.append(_compose_run_instructions(workflow_context, mcp.instructions))
-        agent: Agent[Any, str] = Agent(instructions="\n\n".join(instruction_parts), deps_type=ToolApprovalDeps)
+        instructions = _build_voice_instructions(
+            include_image_tool=image_config is not None,
+            personalization=self._system_prompt_extra,
+            skills=skills,
+            run_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
+        )
+        agent: Agent[Any, str] = Agent(instructions=instructions, deps_type=ToolApprovalDeps)
         if skills.names:
             skill_instructions = skills.instructions
 

@@ -50,7 +50,7 @@ When you hang up, the conversation is saved to the thread as ordinary messages, 
 
 The agent can use the same tools as in text chat: the engine's own tools, such as looking at your flow or listing node types, and the MCP servers you have switched on for the chat. A tool that needs your [approval](./approvals.md) shows the same approval card in the chat as in a text reply. The agent says it is waiting, and carries on when you choose **Approve once**, **Approve for conversation** or **Deny**. Tools you already chose to **Approve for conversation** run without asking.
 
-The agent also hears the conversation so far, in text, when a call starts. It does not see images or earlier tool results from the thread. It can load your [skills](./skills.md) and, if you have a Griptape Cloud key saved, generate images, the same as in text chat.
+The agent also hears the conversation so far, in text, when a call starts. It does not see images or earlier tool results from the thread. It follows the personalization text you set in Agent Settings, as the text chat does. It can load your [skills](./skills.md) and, if you have a Griptape Cloud key saved, generate images, the same as in text chat.
 
 ## If it doesn't work
 

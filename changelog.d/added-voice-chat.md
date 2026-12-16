@@ -3,3 +3,4 @@
   Voice chat uses your own provider key. The conversation is saved to the thread when you hang up.
   The experimental "Local server" provider connects to a speech server you run yourself, such as
   Hugging Face speech-to-speech, instead of a paid service.
+  The voice agent follows the personalization text you set in Agent Settings, as the text chat does.
