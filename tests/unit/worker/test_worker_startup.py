@@ -30,6 +30,7 @@ from griptape_nodes.retained_mode.managers.worker_manager import ENGINE_REQUEST_
 from griptape_nodes.utils.version_utils import engine_version
 from griptape_nodes.worker import runtime
 from griptape_nodes.worker.__main__ import main
+from griptape_nodes.worker.capture_forwarding import ForwardingArtifactCaptureHook
 from griptape_nodes.worker.channel import AsyncChannel, WorkerLink, listen_for_worker
 from griptape_nodes.worker.runtime import WorkerSide, run_worker
 from griptape_nodes.worker.wire import (
@@ -58,9 +59,16 @@ class _Engine:
     """The engine the worker works for: answers it, and records what it asked."""
 
     def __init__(
-        self, channel: AsyncChannel, *, accept: bool | str | None, answers_after_s: float, knows_project: bool
+        self,
+        channel: AsyncChannel,
+        *,
+        accept: bool | str | None,
+        answers_after_s: float,
+        knows_project: bool,
+        records_provenance: bool,
     ) -> None:
         self._accept = accept
+        self._records_provenance = records_provenance
         self._answers_after_s = answers_after_s
         self._knows_project = knows_project
         self._held: set[str] = set()
@@ -83,7 +91,11 @@ class _Engine:
             if self._accept == _NEVER_ANSWERS:
                 await asyncio.Event().wait()
             await self._hold_first("hello")
-            return {"accepted": self._accept, "details": "the test's engine decided."}
+            return {
+                "accepted": self._accept,
+                "details": "the test's engine decided.",
+                "records_provenance": self._records_provenance,
+            }
         if body["type"] == AUTHORIZATION_CHECKPOINT:
             self.checkpoints.append(body["payload"])
             return {"denial": None}
@@ -131,12 +143,20 @@ def worker_process_state() -> Iterator[None]:
 class _EngineThread:
     """Plays the engine on a loop of its own: listens, and answers the worker once it connects."""
 
-    def __init__(self, *, accept: bool | str | None, answers_after_s: float, knows_project: bool) -> None:
+    def __init__(
+        self, *, accept: bool | str | None, answers_after_s: float, knows_project: bool, records_provenance: bool
+    ) -> None:
         self._loop = asyncio.new_event_loop()
         threading.Thread(target=self._loop.run_forever, daemon=True).start()
         self._pending = asyncio.run_coroutine_threadsafe(listen_for_worker(), self._loop).result(_TIMEOUT_S)
         self._accepted = asyncio.run_coroutine_threadsafe(
-            self._accept(accept=accept, answers_after_s=answers_after_s, knows_project=knows_project), self._loop
+            self._accept(
+                accept=accept,
+                answers_after_s=answers_after_s,
+                knows_project=knows_project,
+                records_provenance=records_provenance,
+            ),
+            self._loop,
         )
 
     @property
@@ -161,9 +181,17 @@ class _EngineThread:
         asyncio.run_coroutine_threadsafe(self._close(), self._loop).result(_TIMEOUT_S)
         self._loop.call_soon_threadsafe(self._loop.stop)
 
-    async def _accept(self, *, accept: bool | str | None, answers_after_s: float, knows_project: bool) -> _Engine:
+    async def _accept(
+        self, *, accept: bool | str | None, answers_after_s: float, knows_project: bool, records_provenance: bool
+    ) -> _Engine:
         channel = await self._pending.accept(_TIMEOUT_S)
-        return _Engine(channel, accept=accept, answers_after_s=answers_after_s, knows_project=knows_project)
+        return _Engine(
+            channel,
+            accept=accept,
+            answers_after_s=answers_after_s,
+            knows_project=knows_project,
+            records_provenance=records_provenance,
+        )
 
     async def _close(self) -> None:
         if not self._accepted.done():
@@ -182,9 +210,15 @@ def _listen(
     accept: bool | str | None,
     answers_after_s: float = 0.0,
     knows_project: bool = True,
+    records_provenance: bool = False,
 ) -> _EngineThread:
     """Point this process's environment at an engine played by the test."""
-    engine_thread = _EngineThread(accept=accept, answers_after_s=answers_after_s, knows_project=knows_project)
+    engine_thread = _EngineThread(
+        accept=accept,
+        answers_after_s=answers_after_s,
+        knows_project=knows_project,
+        records_provenance=records_provenance,
+    )
     for name, value in engine_thread.child_environment.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv(WORKER_ENGINE_ID_ENV, _WORKER_ID)
@@ -336,6 +370,31 @@ async def test_a_worker_its_engine_accepts_keeps_serving(monkeypatch: pytest.Mon
         assert engine.hellos[0]["loaded"] is True
         assert engine.hellos[0]["failure_reason"] is None
         assert not serving.done(), "an accepted worker keeps serving until its channel closes"
+    finally:
+        serving.cancel()
+        side.link.close()
+        engine_thread.stop()
+
+
+@pytest.mark.usefixtures("worker_process_state")
+@pytest.mark.parametrize("records_provenance", [True, False])
+@pytest.mark.asyncio
+async def test_a_worker_forwards_provenance_only_when_its_engine_records_it(
+    monkeypatch: pytest.MonkeyPatch, *, records_provenance: bool
+) -> None:
+    """The hook is in place before the worker serves, so no node it runs saves a file unrecorded."""
+    engine_thread = _listen(monkeypatch, accept=True, records_provenance=records_provenance)
+    side = WorkerSide(await asyncio.to_thread(WorkerLink, os.environ), on_parent_gone=lambda: None)
+
+    serving = asyncio.create_task(runtime._serve(side, [], _WORKER_ID))
+    try:
+        async with asyncio.timeout(_TIMEOUT_S):
+            while side._parent_timeout_s != runtime.PARENT_REQUEST_TIMEOUT_S:  # noqa: ASYNC110 (nothing here to set an Event from)
+                await asyncio.sleep(0.01)
+        hook = side._require_engine().event_manager.artifact_capture_hook
+        assert isinstance(hook, ForwardingArtifactCaptureHook) is records_provenance
+        if not records_provenance:
+            assert hook is None
     finally:
         serving.cancel()
         side.link.close()

@@ -57,6 +57,7 @@ from griptape_nodes.retained_mode.managers.event_manager import read_forwarded_r
 from griptape_nodes.retained_mode.managers.project_manager import SYSTEM_DEFAULTS_KEY
 from griptape_nodes.retained_mode.managers.worker_manager import ENGINE_REQUEST_TIMEOUT_S
 from griptape_nodes.utils.version_utils import engine_version
+from griptape_nodes.worker.capture_forwarding import ForwardingArtifactCaptureHook
 from griptape_nodes.worker.channel import (
     CHANNEL_ADDRESS_ENV,
     CHANNEL_TOKEN_ENV,
@@ -155,6 +156,11 @@ class WorkerSide:
     def begin_serving(self) -> None:
         """Bound every later wait on the parent. Call once the parent has accepted this worker."""
         self._parent_timeout_s = PARENT_REQUEST_TIMEOUT_S
+
+    def record_provenance_with_parent(self) -> None:
+        """Have the parent record provenance for the files this worker saves. Call when its hello reply says it records it."""
+        engine = self._require_engine()
+        engine.event_manager.set_artifact_capture_hook(ForwardingArtifactCaptureHook(engine))
 
     def start(self, loop: asyncio.AbstractEventLoop) -> None:
         """Start the channel. `loop` is the engine loop this worker handles its parent's requests on."""
@@ -440,6 +446,9 @@ async def _serve(side: WorkerSide, library_names: list[str], worker_engine_id: s
     if not reply.get("accepted"):
         msg = f"the engine that started it refused it: {reply.get('details', reply)}"
         raise WorkerStartupError(msg)
+    # Before serving, so no node this worker runs saves a file before the hook is in place.
+    if reply.get("records_provenance"):
+        side.record_provenance_with_parent()
     side.begin_serving()
     logger.debug("Worker accepted: %s", reply.get("details"))
     await drain

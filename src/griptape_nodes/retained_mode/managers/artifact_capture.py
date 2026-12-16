@@ -34,9 +34,16 @@ A write with neither `provenance` nor `file_metadata` is never captured, and nei
 appended bytes cannot be taken back, and the media files that get records are never appended to. A `File` or `FileDestination` built on a `MacroPath` always sends `file_metadata`, so a
 hook writes its own records with a plain-path `WriteFileRequest` that sets neither.
 
-The hook is installed on one engine's `EventManager`, so it sees only that engine's writes. A library
-worker answers its file writes in its own engine, so saves from nodes running in a worker never reach
-a hook installed in the parent.
+The hook is installed on the engine the artist works in. A library worker writes files in its own
+engine, straight into the shared workspace, and forwards each step to that engine, whose
+`WorkerManager` calls the hook with the workflow the node ran in. Such a call passes `node_values`,
+because the worker's copy of the node holds the values the save was made with. The calls keep the
+order above whatever order the worker's requests arrive in: `WorkerManager` captures only under a
+plan it gave the same worker, and a rollback that arrives before its capture settles the save, so
+the capture is refused. A worker on another computer names a file inside a project directory by its
+macro path, which the hook's engine resolves to its own path for it. A file it saves outside every
+project directory names no file on the hook's computer, so the hook gets a `PathOnAnotherMachine`
+in place of a `Path`.
 
 Hook methods are coroutines, awaited on the engine's event loop by the write handler. Send engine
 requests with `workflow.ahandle_request`, and move blocking work (hashing a large file, rendering a
@@ -49,6 +56,7 @@ method counts as that step failing; see `FileWriter` for each step.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Any, Protocol
 
 from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
@@ -86,15 +94,33 @@ class ProvenanceCapturePlan:
 
 
 @dataclass(frozen=True)
+class PathOnAnotherMachine:
+    """A file a worker on another computer saved outside every project directory, as that computer names it.
+
+    `machine` is that computer's network name, and `path` the absolute path the file was written to there.
+    """
+
+    machine: str
+    path: str
+
+    @property
+    def name(self) -> str:
+        """The file's name, read with either separator, since that computer may not use this one's."""
+        return PureWindowsPath(self.path).name
+
+
+@dataclass(frozen=True)
 class ArtifactWriteFacts:
     """What the write pipeline knows about the artifact being captured.
 
-    `final_file_path` is the path after the collision walk and extension coercion.
+    `final_file_path` is the path after the collision walk and extension coercion, or a
+    `PathOnAnotherMachine` for a file a worker on another computer saved outside every project
+    directory, which no path on this computer reaches.
     `content_hash` is `hash_content` of exactly the bytes that land on disk, and `size_bytes` their length.
     `extension_coerced_from` is the requested suffix when the bytes forced a rename, else None.
     """
 
-    final_file_path: Path
+    final_file_path: Path | PathOnAnotherMachine
     content_hash: str
     size_bytes: int
     extension_coerced_from: str | None = None
@@ -126,14 +152,18 @@ class ArtifactCaptureHook(Protocol):
     """
 
     async def plan_capture(
-        self, provenance: ProvenanceContent, artifact_path: Path, workflow: WorkflowRuntime | None
+        self,
+        provenance: ProvenanceContent,
+        artifact_path: Path | PathOnAnotherMachine,
+        workflow: WorkflowRuntime | None,
     ) -> ProvenanceCapturePlan | None:
         """Resolve what the record for a save to `artifact_path` holds, or None to record nothing for it.
 
         Return None when the current project's template has no `save_artifact_provenance`
         situation: the project has nowhere to put records. The level the project asks for is
         `resolve_capture_policy(settings, artifact_kind=ArtifactManager.artifact_kind_for_path(artifact_path))`;
-        the engine calls only for paths that lookup gives a kind.
+        the engine calls only for paths that lookup gives a kind. For a save on another computer
+        outside every project directory, `artifact_path` is a `PathOnAnotherMachine`.
         """
         raise NotImplementedError
 
