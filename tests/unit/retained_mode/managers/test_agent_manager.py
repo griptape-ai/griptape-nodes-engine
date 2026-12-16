@@ -7,8 +7,10 @@ the real config system.
 """
 
 import asyncio
+import copy
 import json
 import logging
+from collections.abc import Generator
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
@@ -33,6 +35,7 @@ from griptape_nodes.agents.pydantic_ai.runner import (
     ToolCall,
     ToolResult,
 )
+from griptape_nodes.agents.pydantic_ai.tool_approval import ToolApprovalDeps
 from griptape_nodes.drivers.cloud_models import (
     DEFAULT_CHAT_MODEL,
     DEPRECATED_MODELS,
@@ -43,6 +46,8 @@ from griptape_nodes.drivers.cloud_models import (
     ProviderCatalogEntry,
     provider_catalog_entries,
 )
+from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
+from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.node_library.advanced_node_library import MCPTool
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.agent_events import (
@@ -93,6 +98,13 @@ from griptape_nodes.retained_mode.events.budget_events import (
     GetAttributionContextResultFailure,
     GetAttributionContextResultSuccess,
 )
+from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest, CreateConnectionResultSuccess
+from griptape_nodes.retained_mode.events.flow_events import (
+    AutoLayoutFlowRequest,
+    CreateFlowRequest,
+    CreateFlowResultSuccess,
+    GetFlowSummaryResultFailure,
+)
 from griptape_nodes.retained_mode.events.mcp_events import (
     GetEnabledMCPServersRequest,
     GetEnabledMCPServersResultFailure,
@@ -104,6 +116,7 @@ from griptape_nodes.retained_mode.events.mcp_events import (
     ListLibraryMCPServersResultSuccess,
     MCPServerConfig,
 )
+from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.managers import agent_manager as agent_manager_module
 from griptape_nodes.retained_mode.managers.agent_manager import (
     _PROTECTED_PROVIDER_NAME,
@@ -117,11 +130,13 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _cloud_http_status_of,
     _compose_prompt,
     _compose_server_rules,
+    _FlowSnapshot,
     _friendly_list_models_error,
     _message_has_image_url,
     _rehydrate_history,
     _run_event_to_payload,
     _RunnerCacheKey,
+    _snapshot_flow,
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     AuthorizationCheckpoint,
@@ -2484,3 +2499,221 @@ class TestEngineAccess:
         assert isinstance(result, GetEngineAccessResultSuccess)
         assert result.token == "from-env"  # noqa: S105
         assert result.token_source == "environment"  # noqa: S105
+
+
+class _WiredNode(DataNode):
+    """A node with one data input and one output, so a test can wire a chain."""
+
+    def __init__(self, name: str, metadata: dict | None = None) -> None:
+        super().__init__(name, metadata)
+        self.add_parameter(
+            Parameter(name="first", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.INPUT})
+        )
+        self.add_parameter(
+            Parameter(name="out", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.OUTPUT})
+        )
+
+    def process(self) -> None: ...
+
+
+_AGENT_FLOW = "agent_flow"
+
+
+class TestLayOutNewNodes:
+    """At the end of a run the agent's new nodes are arranged and every other node stays where it was."""
+
+    @pytest.fixture
+    def workflow(self, engine: Engine) -> Generator[WorkflowRuntime, None, None]:
+        engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
+        engine.context_manager.push_workflow("agent_layout_wf")
+        try:
+            yield engine.current_workflow()
+        finally:
+            engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
+
+    @staticmethod
+    def _create_flow(engine: Engine) -> None:
+        result = engine.handle_request(CreateFlowRequest(parent_flow_name=None, flow_name=_AGENT_FLOW))
+        assert isinstance(result, CreateFlowResultSuccess)
+        assert result.flow_name == _AGENT_FLOW
+
+    @staticmethod
+    def _add_node(engine: Engine, workflow: WorkflowRuntime, name: str) -> None:
+        node = _WiredNode(name, metadata={"size": {"width": 400, "height": 200}})
+        engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW).add_node(node)
+        engine.object_manager.add_object_by_name_in(workflow, name, node)
+        workflow.nodes.name_to_parent_flow_name[name] = _AGENT_FLOW
+
+    @staticmethod
+    def _connect(engine: Engine, source: str, target: str) -> None:
+        result = engine.handle_request(
+            CreateConnectionRequest(
+                source_node_name=source,
+                source_parameter_name="out",
+                target_node_name=target,
+                target_parameter_name="first",
+            )
+        )
+        assert isinstance(result, CreateConnectionResultSuccess), result.result_details
+
+    @staticmethod
+    def _metadata(engine: Engine, workflow: WorkflowRuntime, names: list[str]) -> dict[str, dict]:
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        return {name: copy.deepcopy(flow.nodes[name].metadata) for name in names}
+
+    @staticmethod
+    def _record_requests(monkeypatch: pytest.MonkeyPatch, workflow: WorkflowRuntime) -> list[RequestPayload]:
+        sent: list[RequestPayload] = []
+        original = workflow.ahandle_request
+
+        async def recording(request: RequestPayload) -> Any:
+            sent.append(request)
+            return await original(request)
+
+        monkeypatch.setattr(workflow, "ahandle_request", recording)
+        return sent
+
+    @pytest.mark.asyncio
+    async def test_only_new_nodes_move(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "Placed_A")
+        self._add_node(engine, workflow, "Placed_B")
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        # Hand-placed where no layout would put them.
+        flow.nodes["Placed_A"].metadata["position"] = {"x": -333.5, "y": 77.25}
+        flow.nodes["Placed_B"].metadata["position"] = {"x": 1200.0, "y": -40.0}
+        self._connect(engine, "Placed_A", "Placed_B")
+        before = self._metadata(engine, workflow, ["Placed_A", "Placed_B"])
+        snapshot = _snapshot_flow(workflow)
+
+        self._add_node(engine, workflow, "New")
+        self._connect(engine, "Placed_B", "New")
+        sent = self._record_requests(monkeypatch, workflow)
+        await agent_manager._lay_out_new_nodes(workflow, snapshot)
+
+        layouts = [request for request in sent if isinstance(request, AutoLayoutFlowRequest)]
+        assert [(request.flow_name, request.node_names) for request in layouts] == [(_AGENT_FLOW, ["New"])]
+        assert self._metadata(engine, workflow, ["Placed_A", "Placed_B"]) == before
+        new_position = flow.nodes["New"].metadata["position"]
+        # Beside what feeds it, not at the origin.
+        assert new_position["x"] > before["Placed_B"]["position"]["x"]
+
+    @pytest.mark.asyncio
+    async def test_nothing_new_sends_no_layout(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "Placed_A")
+        self._add_node(engine, workflow, "Placed_B")
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        flow.nodes["Placed_A"].metadata["position"] = {"x": -333.5, "y": 77.25}
+        flow.nodes["Placed_B"].metadata["position"] = {"x": -333.5, "y": 77.25}
+        before = self._metadata(engine, workflow, ["Placed_A", "Placed_B"])
+        sent = self._record_requests(monkeypatch, workflow)
+
+        await agent_manager._lay_out_new_nodes(workflow, _snapshot_flow(workflow))
+
+        assert sent == []
+        assert self._metadata(engine, workflow, ["Placed_A", "Placed_B"]) == before
+
+    @pytest.mark.asyncio
+    async def test_run_that_made_the_flow_arranges_all_its_nodes(
+        self, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
+    ) -> None:
+        snapshot = _snapshot_flow(workflow)
+        assert snapshot == _FlowSnapshot(flow_name=None, node_names=frozenset())
+
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "First")
+        self._add_node(engine, workflow, "Second")
+        self._connect(engine, "First", "Second")
+        await agent_manager._lay_out_new_nodes(workflow, snapshot)
+
+        placed = self._metadata(engine, workflow, ["First", "Second"])
+        assert placed["First"]["position"]["x"] < placed["Second"]["position"]["x"]
+
+    @pytest.mark.asyncio
+    async def test_gone_flow_is_not_swapped_for_the_current_one(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "Placed_A")
+        sent = self._record_requests(monkeypatch, workflow)
+
+        await agent_manager._lay_out_new_nodes(
+            workflow, _FlowSnapshot(flow_name="deleted_flow", node_names=frozenset())
+        )
+
+        assert sent == []
+        assert "position" not in self._metadata(engine, workflow, ["Placed_A"])["Placed_A"]
+
+    @pytest.mark.asyncio
+    async def test_no_workflow_is_skipped(self, agent_manager: AgentManager) -> None:
+        snapshot = _snapshot_flow(None)
+
+        assert snapshot is None
+        await agent_manager._lay_out_new_nodes(None, snapshot)
+
+
+class TestRunTurnLaysOutNewNodes:
+    """`_run_turn` arranges new nodes even when the run fails, from a snapshot taken before it."""
+
+    @pytest.mark.asyncio
+    async def test_failed_run_still_lays_out_from_the_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        nodes: dict[str, object] = {"Placed": object()}
+        flow = SimpleNamespace(name="f", nodes=nodes)
+
+        async def flow_summary(_request: object) -> GetFlowSummaryResultFailure:
+            return GetFlowSummaryResultFailure(result_details="not needed here")
+
+        workflow = SimpleNamespace(
+            workflow_id="wf",
+            context=SimpleNamespace(has_current_flow=lambda: True, get_current_flow=lambda: flow),
+            ahandle_request=flow_summary,
+        )
+
+        async def failing_run(*_args: object, **_kwargs: object) -> AgentRunResult:
+            nodes["Built"] = object()
+            msg = "model went away"
+            raise RuntimeError(msg)
+
+        manager = AgentManager.__new__(AgentManager)
+        manager._mcp_server_boot_token = "boot-token"  # noqa: S105
+        manager._mcp_toolsets = MCPToolsetCache()
+        manager._mcp_server_port = 1234
+        manager._active_provider_name = "griptape_cloud"
+        manager._providers = [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="gpt-4o")]
+        monkeypatch.setattr(manager, "_build_runner", lambda *_a, **_k: SimpleNamespace(run=failing_run))
+        manager._engine = SimpleNamespace(  # type: ignore[assignment]
+            event_manager=SimpleNamespace(put_event=lambda _e: None),
+            handle_request=lambda _r: GetEnabledMCPServersResultSuccess(servers={}, result_details="none"),
+            ahandle_request=_no_attribution,
+            library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
+            access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
+            secrets_manager=_FakeSecrets(),
+        )
+        laid_out: list[tuple[object, _FlowSnapshot | None]] = []
+
+        async def record_layout(workflow_arg: object, before: _FlowSnapshot | None) -> None:
+            laid_out.append((workflow_arg, before))
+
+        monkeypatch.setattr(manager, "_lay_out_new_nodes", record_layout)
+
+        with pytest.raises(RuntimeError, match="model went away"):
+            await manager._run_turn(
+                thread_id="t1",
+                active=_ActiveRun(cancel_event=asyncio.Event(), loop=asyncio.get_running_loop()),
+                provider_name=None,
+                model_name=None,
+                mcp_server_names=[],
+                library_mcp_server_names=[],
+                prompt="build it",
+                persist_prompt="build it",
+                approval=ToolApprovalDeps(granted=frozenset()),
+                deferred_tool_results=None,
+                workflow=workflow,  # type: ignore[arg-type]
+            )
+
+        assert laid_out == [(workflow, _FlowSnapshot(flow_name="f", node_names=frozenset({"Placed"})))]
