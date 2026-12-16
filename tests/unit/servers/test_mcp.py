@@ -391,6 +391,16 @@ class TestListTools:
         assert {"CancelFlowRequest", "UnresolveFlowRequest"} <= names
 
     @pytest.mark.asyncio
+    async def test_advertises_group_membership_requests(self) -> None:
+        """Agents add and remove group members through the requests that keep the group's box fitted."""
+        result = await list_tools(_NO_CONTEXT, None)
+
+        tools = {tool.name: tool for tool in result.tools}
+        assert {"AddNodesToNodeGroupRequest", "RemoveNodeFromNodeGroupRequest"} <= tools.keys()
+        assert "AddNodesToNodeGroupRequest" not in mcp_module.READ_ONLY_ENGINE_REQUESTS
+        assert "RemoveNodeFromNodeGroupRequest" not in mcp_module.READ_ONLY_ENGINE_REQUESTS
+
+    @pytest.mark.asyncio
     async def test_runs_a_node_with_resolve_node_request_not_execute_node_request(self) -> None:
         """ExecuteNodeRequest skips the handling NodeExecutor gives groups and loops by type."""
         result = await list_tools(_NO_CONTEXT, None)
