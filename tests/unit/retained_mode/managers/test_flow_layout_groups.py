@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
+from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
+from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.retained_mode.managers.flow_layout import (
     DEFAULT_GROUP_INSETS,
     GROUP_HEADER_HEIGHT,
@@ -14,6 +18,9 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     BoxSize,
     CanvasPoint,
     GroupInsets,
+    LayoutBoundary,
+    LayoutEdge,
+    LayoutSpacing,
     NodeBox,
     PlacedBox,
     fit_group_box,
@@ -22,11 +29,13 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     group_size_from_metadata,
     group_wall_area_height,
     grow_group_box,
+    layout_nodes,
     point_from_metadata,
     stack_below,
     to_absolute,
     to_relative,
 )
+from griptape_nodes.retained_mode.managers.flow_manager import _group_boundary
 
 
 class TestEditorPadding:
@@ -157,3 +166,65 @@ class TestWallInsets:
         assert box.y == member.y - insets.top
         assert box.height == member.height + insets.top + insets.bottom
         assert box.y + group_wall_area_height(3) < member.y
+
+
+class TestLayoutBoundary:
+    """Inside a group, members wired to the group's own ports sit next to the wall those ports are on."""
+
+    SPACING = LayoutSpacing(origin_x=0.0, origin_y=0.0, layer_spacing=100.0, row_spacing=50.0)
+
+    def test_member_feeding_an_output_goes_in_the_last_column(self) -> None:
+        boxes = [NodeBox(name=name, width=100.0, height=50.0) for name in ("A", "B", "C", "Out")]
+        edges = [LayoutEdge(source="A", target="B"), LayoutEdge(source="B", target="C")]
+        boundary = LayoutBoundary(fed_by_inputs={}, feeding_outputs=frozenset({"Out"}))
+
+        placed = {box.name: box for box in layout_nodes(boxes, edges, self.SPACING, boundary=boundary).placed}
+
+        assert placed["Out"].x == placed["C"].x
+
+    def test_members_fed_by_inputs_head_the_first_column_in_port_order(self) -> None:
+        boxes = [NodeBox(name=name, width=100.0, height=50.0) for name in ("A", "B", "C")]
+        boundary = LayoutBoundary(fed_by_inputs={"C": 0, "A": 2}, feeding_outputs=frozenset())
+
+        placed = {box.name: box for box in layout_nodes(boxes, [], self.SPACING, boundary=boundary).placed}
+
+        assert placed["C"].y < placed["A"].y < placed["B"].y
+
+    def test_member_that_also_feeds_another_member_keeps_its_column(self) -> None:
+        boxes = [NodeBox(name=name, width=100.0, height=50.0) for name in ("A", "B", "C")]
+        edges = [LayoutEdge(source="A", target="B"), LayoutEdge(source="B", target="C")]
+        boundary = LayoutBoundary(fed_by_inputs={}, feeding_outputs=frozenset({"A"}))
+
+        placed = {box.name: box for box in layout_nodes(boxes, edges, self.SPACING, boundary=boundary).placed}
+
+        assert placed["A"].x < placed["B"].x < placed["C"].x
+
+
+class TestGroupBoundaryWiring:
+    """The wires between a group and its members become the boundary its in-group layout uses."""
+
+    def test_group_port_wires_are_read_as_inputs_and_outputs(self) -> None:
+        group = _BoundaryGroup("G")
+        first_input = object()
+        inside = _BoundaryNode("Inside")
+        last = _BoundaryNode("Last")
+        group.add_nodes_to_group([inside, last])
+        connections = [
+            SimpleNamespace(source_node=group, source_parameter=first_input, target_node=inside, target_parameter=None),
+            SimpleNamespace(source_node=last, source_parameter=None, target_node=group, target_parameter=None),
+        ]
+
+        boundary = _group_boundary(connections, dict(group.nodes), group)  # type: ignore[arg-type]
+
+        assert boundary.fed_by_inputs == {"Inside": 0}
+        assert boundary.feeding_outputs == frozenset({"Last"})
+
+
+class _BoundaryNode(DataNode):
+    def process(self) -> None:
+        return None
+
+
+class _BoundaryGroup(BaseNodeGroup):
+    def process(self) -> None:
+        return None

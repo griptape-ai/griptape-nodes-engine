@@ -171,6 +171,21 @@ class LayerAssignment:
 
 
 @dataclass(frozen=True)
+class LayoutBoundary:
+    """The members of a group wired to the group's own ports, for laying the members out inside it.
+
+    The group's inputs are drawn on its left wall and its outputs on its right wall, so a member fed by
+    an input heads the first column, in the order of the inputs, and a member feeding an output goes in
+    the last column.
+    """
+
+    # Member name to the index of the first group input feeding it.
+    fed_by_inputs: dict[str, int]
+    # Members feeding one of the group's outputs.
+    feeding_outputs: frozenset[str]
+
+
+@dataclass(frozen=True)
 class LayoutResult:
     """Positions for the laid-out nodes, ordered by column and then by row."""
 
@@ -184,12 +199,14 @@ def layout_nodes(
     edges: Iterable[LayoutEdge],
     spacing: LayoutSpacing,
     fixed: Sequence[PlacedBox] = (),
+    boundary: LayoutBoundary | None = None,
 ) -> LayoutResult:
     """Lay out `boxes`, keeping clear of the `fixed` boxes.
 
     With no fixed boxes the layout starts at the spacing's origin. With fixed boxes the block is
     moved by `anchor_block` and the origin is ignored. `edges` may include wires between the boxes
-    and fixed nodes; those anchor the block and seed the order of its first column.
+    and fixed nodes; those anchor the block and seed the order of its first column. A `boundary`
+    names the boxes wired to the enclosing group's own ports, for a layout inside a group.
     """
     if not boxes:
         return LayoutResult(placed=[], layer_count=0, unordered=[])
@@ -204,6 +221,8 @@ def layout_nodes(
 
     assignment = assign_layers(sorted(boxes_by_name), internal_edges)
     seed_keys = _seed_keys_from_fixed(boxes_by_name, fixed, all_edges)
+    if boundary is not None:
+        _apply_boundary(assignment.layer_of, internal_edges, seed_keys, boundary)
     columns = order_layers(assignment.layer_of, internal_edges, seed_keys)
     placed = place_columns(columns, boxes_by_name, internal_edges, spacing)
 
@@ -565,6 +584,28 @@ def _is_positive_number(value: object) -> TypeGuard[int | float]:
     if not isinstance(value, (int, float)):
         return False
     return math.isfinite(value) and value > 0
+
+
+def _apply_boundary(
+    layer_of: dict[str, int],
+    edges: Sequence[LayoutEdge],
+    seed_keys: dict[str, float],
+    boundary: LayoutBoundary,
+) -> None:
+    """Order the first column by the group inputs feeding it, and move members feeding the outputs to the last column.
+
+    A member that also feeds another member stays where it is, so wires inside the group still run left to right.
+    """
+    for name, port in boundary.fed_by_inputs.items():
+        if name in layer_of and name not in seed_keys:
+            seed_keys[name] = float(port)
+    if not layer_of:
+        return
+    last_layer = max(layer_of.values())
+    has_downstream = {edge.source for edge in edges}
+    for name in boundary.feeding_outputs:
+        if name in layer_of and name not in has_downstream:
+            layer_of[name] = last_layer
 
 
 def _seed_keys_from_fixed(
