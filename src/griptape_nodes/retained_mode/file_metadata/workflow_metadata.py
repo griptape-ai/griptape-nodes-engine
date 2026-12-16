@@ -128,12 +128,22 @@ def parameter_values_for_metadata(node_name: str, node: BaseNode | None) -> Para
             omitted.append(param.name)
             continue
 
-        values[param.name] = _metadata_form(value, set())
+        values[param.name] = _metadata_form(value, _Walk())
 
     return ParameterValueCollection(values=values, omitted=omitted)
 
 
-def _metadata_form(value: Any, values_entered: set[int]) -> JsonValue:
+class _Walk:
+    """What a walk through one parameter value has seen so far."""
+
+    def __init__(self) -> None:
+        # The ids of the values being walked, so one that holds itself ends at its type's name.
+        self.entered: set[int] = set()
+        # Whether a part was found that a saved workflow can't save.
+        self.found_unsaveable_part = False
+
+
+def _metadata_form(value: Any, walk: _Walk) -> JsonValue:
     """The short form of a parameter value for a saved file's metadata.
 
     - An artifact holding bytes becomes its `artifact_summary_line`, such as
@@ -142,12 +152,12 @@ def _metadata_form(value: Any, values_entered: set[int]) -> JsonValue:
       artifact its text, a list artifact a list.
     - A list, tuple or dict keeps its shape, each item in its short form. A dict key that is not
       text becomes its text; when two keys have the same text, the later one is kept.
+    - A set becomes a list of its items' short forms, sorted.
     - Any other object becomes the short form of the state its codec saves, such as a dataclass's
-      fields, so an artifact inside it is shortened too.
-    - A value with no plain-data form becomes its type's name.
-
-    `values_entered` holds the ids of the values being walked, so one that holds itself ends at its
-    type's name.
+      fields, so an artifact inside it is shortened too. A griptape object's state is what its
+      `to_dict()` saves, which already holds any artifact inside it in full. An object with a part
+      that can't be saved becomes its type's name, as the saved workflow leaves it out.
+    - A value with no plain-data form, or one that holds itself, becomes its type's name.
     """
     if isinstance(value, BaseArtifact) and isinstance(value.value, bytes):
         return artifact_summary_line(value)
@@ -155,31 +165,60 @@ def _metadata_form(value: Any, values_entered: set[int]) -> JsonValue:
         return f"{type(value).__name__} ({_size_text(len(value))})"
     if _is_plain_scalar(value):
         return value
-    if id(value) in values_entered:
+    if id(value) in walk.entered:
+        walk.found_unsaveable_part = True
         return type(value).__name__
-    values_entered.add(id(value))
-    form = _parts_form(value, values_entered)
-    values_entered.discard(id(value))
+    walk.entered.add(id(value))
+    form = _parts_form(value, walk)
+    walk.entered.discard(id(value))
     return form
 
 
-def _parts_form(value: Any, values_entered: set[int]) -> JsonValue:
+def _parts_form(value: Any, walk: _Walk) -> JsonValue:
     """The short form of a value that is not plain data, built from the short forms of its parts."""
     if isinstance(value, BaseArtifact):
-        return _metadata_form(value.value, values_entered)
+        return _metadata_form(value.value, walk)
     # Before the container checks, so a list or dict subclass with a codec saves only what its codec does.
     state = codec_state(value)
     if not isinstance(state, Unencodable):
-        return _metadata_form(state, values_entered)
+        return _codec_state_form(value, state, walk)
     if isinstance(value, dict):
-        return {str(key): _metadata_form(item, values_entered) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_metadata_form(item, values_entered) for item in value]
-    # Anything else: a subclass of a plain type, a set, or a value with no plain-data form at all.
+        return {str(key): _metadata_form(item, walk) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return _items_form(value, walk)
+    # Anything else: a subclass of a plain type, or a value with no plain-data form at all.
     encoded = try_encode(value)
     if isinstance(encoded, Unencodable):
+        walk.found_unsaveable_part = True
         return type(value).__name__
     return untag(encoded)
+
+
+def _codec_state_form(value: Any, state: Any, walk: _Walk) -> JsonValue:
+    """The short form of an object's codec state, or its type's name when a part of it can't be saved.
+
+    A saved workflow leaves out an object with a part it can't save, so the metadata does too. Its
+    state may hold a field the object keeps out of its text, such as a key marked `repr=False`, and
+    recording that state part by part would put the field in a file meant to be shared.
+    """
+    found_before = walk.found_unsaveable_part
+    walk.found_unsaveable_part = False
+    form = _metadata_form(state, walk)
+    found_inside = walk.found_unsaveable_part
+    # Whatever holds this object can't be saved either when this object can't.
+    walk.found_unsaveable_part = found_before or found_inside
+    if found_inside:
+        return type(value).__name__
+    return form
+
+
+def _items_form(value: list | tuple | set | frozenset, walk: _Walk) -> list[JsonValue]:
+    """The short forms of a list's, tuple's or set's items, in order."""
+    forms = [_metadata_form(item, walk) for item in value]
+    if isinstance(value, (set, frozenset)):
+        # A set has no order of its own, so its items are sorted to record the same set the same way.
+        forms.sort(key=dump_json)
+    return forms
 
 
 def _is_plain_scalar(value: Any) -> TypeGuard[bool | int | float | str | None]:

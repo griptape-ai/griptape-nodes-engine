@@ -2,6 +2,7 @@
 
 import dataclasses
 import logging
+import threading
 from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -68,6 +69,15 @@ class Credentials(dict):
     @classmethod
     def from_state(cls, state: dict[str, Any]) -> Self:
         return cls(state)
+
+
+@dataclasses.dataclass
+class ClientConfig:
+    """A library-defined dataclass that keeps its key out of its text."""
+
+    endpoint: str
+    client: Any
+    api_key: str = dataclasses.field(repr=False, default="sk-test")
 
 
 class Span(NamedTuple):
@@ -374,8 +384,38 @@ class TestMetadataFormOfValues:
     def test_named_tuple_is_its_fields(self) -> None:
         assert _metadata_value_of(Span(start=1, end=4)) == {"start": 1, "end": 4}
 
+    def test_object_with_a_part_that_cannot_be_saved_is_its_type_name(self) -> None:
+        config = ClientConfig(endpoint="https://example.com", client=threading.Lock())
+
+        assert _metadata_value_of(config) == "ClientConfig"
+
+    def test_object_holding_one_with_a_part_that_cannot_be_saved_is_its_type_name(self) -> None:
+        inner = ClientConfig(endpoint="https://example.com", client=threading.Lock())
+        outer = ClientConfig(endpoint="https://example.org", client=[inner])
+
+        assert _metadata_value_of(outer) == "ClientConfig"
+
+    def test_object_beside_one_with_a_part_that_cannot_be_saved_is_its_state(self) -> None:
+        config = ClientConfig(endpoint="https://example.com", client=threading.Lock())
+
+        assert _metadata_value_of([config, Span(start=1, end=4)]) == ["ClientConfig", {"start": 1, "end": 4}]
+
+    def test_object_holding_a_list_that_holds_itself_is_its_type_name(self) -> None:
+        looped: list[Any] = ["a"]
+        looped.append(looped)
+
+        assert _metadata_value_of(ClientConfig(endpoint="https://example.com", client=looped)) == "ClientConfig"
+
+    def test_wrapped_object_with_a_part_that_cannot_be_saved_is_its_type_name(self) -> None:
+        config = ClientConfig(endpoint="https://example.com", client=threading.Lock())
+
+        assert _metadata_value_of(GenericArtifact(config)) == "ClientConfig"
+
     def test_set_is_a_list_of_its_items(self) -> None:
         assert _metadata_value_of({3}) == [3]
+
+    def test_set_has_its_items_shortened_and_sorted(self) -> None:
+        assert _metadata_value_of(frozenset({b"x" * 2 * KB, "a", 1})) == ["a", "bytes (2 KB)", 1]
 
     def test_infinite_float_is_its_text(self) -> None:
         assert _metadata_value_of(float("inf")) == "inf"
