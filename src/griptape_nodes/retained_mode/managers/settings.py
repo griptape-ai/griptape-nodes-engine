@@ -577,6 +577,19 @@ class LibrarySettings(BaseModel):
             "downloads or builds."
         ),
     )
+    environments_directory: str | None = Field(
+        default=None,
+        description=(
+            "Folder for the Python environments of libraries registered by path (libraries_to_register, "
+            "GTN_LIBRARY_PATHS, Add Library). Each library gets its own subfolder, named after the library "
+            "plus a short code from its location, holding its .venv and .venv-exec. Unset (the default) "
+            "keeps them beside the library's griptape_nodes_library.json, or in the library_environments "
+            "folder of the engine data directory when that folder is read-only (macOS and Linux only). "
+            "Libraries installed by package name are not affected. Relative paths are interpreted relative "
+            "to the workspace directory. Takes effect when the engine restarts. Environments already built "
+            "in the old location stay there until the library is reset."
+        ),
+    )
     sandbox_enabled: bool | None = Field(
         default=None,
         description=(
@@ -586,18 +599,6 @@ class LibrarySettings(BaseModel):
             "virtual environment is built for it, so everything its nodes import must already be in "
             "the environment, and every other library the environment does not provide is still "
             "refused. False turns it off in either mode."
-        ),
-    )
-    environments_directory: str | None = Field(
-        default=None,
-        description=(
-            "Folder where the engine builds the Python environments for libraries registered by path "
-            "(GTN_LIBRARY_PATHS or libraries_to_register). Each library gets its own subfolder. Unset "
-            "(the default) keeps each environment in the library's own folder, or in the engine data "
-            "directory when that folder is read-only. Set it when library folders are shared or "
-            "read-only and the environments should live somewhere writable. A relative path is resolved "
-            "against the workspace directory. Libraries installed by package name are not affected. "
-            "Changes take effect when the engine restarts."
         ),
     )
     dependency_install_behavior: LibraryDependencyInstallBehavior = Field(
