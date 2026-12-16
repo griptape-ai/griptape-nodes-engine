@@ -62,6 +62,16 @@ def node_absolute_position(node: BaseNode) -> CanvasPoint:
     return CanvasPoint(x=x, y=y)
 
 
+def group_depth(node: BaseNode) -> int:
+    """How many groups enclose `node`."""
+    depth = 0
+    current = node.parent_group
+    while current is not None:
+        depth += 1
+        current = current.parent_group
+    return depth
+
+
 def _group_canvas_size(group: BaseNodeGroup) -> BoxSize:
     stored = group_size_from_metadata(group.metadata.get("expanded_dimensions"), group.metadata.get("size"))
     if stored is not None:
