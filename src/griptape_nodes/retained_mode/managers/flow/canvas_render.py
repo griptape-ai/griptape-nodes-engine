@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
-from griptape_nodes.retained_mode.managers.flow_layout import GROUP_HEADER_HEIGHT, PlacedBox, group_wall_boxes
+from griptape_nodes.retained_mode.managers.flow_layout import GROUP_HEADER_HEIGHT, PlacedBox
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -267,7 +267,7 @@ def _draw(scene: CanvasScene, area: PlacedBox, scale: float, problem_names: set[
         header = rect._replace(bottom=min(rect.bottom, rect.top + GROUP_HEADER_HEIGHT * scale))
         draw.rectangle(header, fill=palette.header, outline=palette.outline, width=3)
         # The group's own parameter rows, which its members must stay clear of.
-        for wall in group_wall_boxes(_placed(group), group.wall_rows):
+        for wall in group.walls:
             left = (wall.x - area.x) * scale
             top = (wall.y - area.y) * scale
             draw.rectangle((left, top, left + wall.width * scale, top + wall.height * scale), fill=palette.wall)

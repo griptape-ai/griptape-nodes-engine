@@ -7,7 +7,7 @@ import io
 import pytest
 from PIL import Image
 
-from griptape_nodes.retained_mode.events.flow_events import CanvasLayoutBox
+from griptape_nodes.retained_mode.events.flow_events import CanvasLayoutBox, CanvasLayoutWall
 from griptape_nodes.retained_mode.managers.flow.canvas_layout import CanvasScene, CanvasWire, find_layout_problems
 from griptape_nodes.retained_mode.managers.flow.canvas_render import (
     MAX_IMAGE_SIDE,
@@ -32,7 +32,7 @@ def _box(  # noqa: PLR0913 - one keyword per box property
     is_note: bool = False,
     width: float = 400,
     height: float = 300,
-    wall_rows: int = 0,
+    walls: list[CanvasLayoutWall] | None = None,
     color: str | None = None,
 ) -> CanvasLayoutBox:
     return CanvasLayoutBox(
@@ -46,7 +46,7 @@ def _box(  # noqa: PLR0913 - one keyword per box property
         is_group=is_group,
         is_note=is_note,
         size_estimated=False,
-        wall_rows=wall_rows,
+        walls=walls or [],
         color=color,
     )
 
@@ -115,7 +115,22 @@ class TestOverview:
     def test_a_group_s_parameter_rows_are_drawn(self) -> None:
         plain = _image(render_canvas(_scene([_box("G", 0, 0, is_group=True, width=900, height=700)]), []).png)
         with_rows = _image(
-            render_canvas(_scene([_box("G", 0, 0, is_group=True, width=900, height=700, wall_rows=3)]), []).png
+            render_canvas(
+                _scene(
+                    [
+                        _box(
+                            "G",
+                            0,
+                            0,
+                            is_group=True,
+                            width=900,
+                            height=700,
+                            walls=[CanvasLayoutWall(side="left", x=12, y=60, width=150, height=96, rows=3)],
+                        )
+                    ]
+                ),
+                [],
+            ).png
         )
 
         assert _GROUP_WALL_BLUE not in {color for _, color in plain.getcolors(maxcolors=1_000_000) or []}

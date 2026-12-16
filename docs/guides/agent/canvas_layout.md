@@ -10,7 +10,7 @@ The check reports three kinds of problems:
 
 - Two boxes overlap. Group boxes and notes count too, so two groups covering each other, or a note on top of a node, are reported. Only boxes at the same level count: two top-level boxes, or two in the same group. A group overlapping its own nodes is expected.
 - A node in a group reaches past the edge of the group's box. The report says how far, and on which side.
-- A node covers the parameters a subflow or loop group shows under its header. Those rows hold the group's ports, so its nodes belong below them.
+- A node covers the parameters a subflow or loop group shows down its left or right wall. Those rows hold the group's ports, so its nodes belong beside them.
 
 A node the editor hasn't drawn yet has no measured size. The check estimates its size from its visible parameters, so a problem near such a node may not match the canvas exactly.
 

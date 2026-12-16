@@ -16,15 +16,21 @@ from griptape_nodes.retained_mode.events.flow_events import (
     CanvasLayoutBox,
     CanvasLayoutProblem,
     CanvasLayoutProblemKind,
+    CanvasLayoutWall,
     GetCanvasLayoutRequest,
     GetCanvasLayoutResultFailure,
     GetCanvasLayoutResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.flow.summary import walk_nodes
-from griptape_nodes.retained_mode.managers.flow_layout import PlacedBox, group_wall_boxes
+from griptape_nodes.retained_mode.managers.flow_layout import (
+    RIGHT_WALL_SUFFIX,
+    GroupWalls,
+    PlacedBox,
+    group_wall_boxes,
+)
 from griptape_nodes.retained_mode.managers.group_geometry import (
     group_color,
-    group_wall_rows,
+    group_walls,
     node_absolute_position,
     node_canvas_size,
     node_size_is_estimated,
@@ -180,9 +186,10 @@ def _canvas_box(node: BaseNode) -> CanvasLayoutBox:
     group_name = None
     if node.parent_group is not None:
         group_name = node.parent_group.name
-    wall_rows = 0
+    walls: list[CanvasLayoutWall] = []
     if isinstance(node, BaseNodeGroup):
-        wall_rows = group_wall_rows(node)
+        group_box = PlacedBox(name=node.name, x=position.x, y=position.y, width=size.width, height=size.height)
+        walls = _canvas_walls(group_box, group_walls(node))
     return CanvasLayoutBox(
         name=node.name,
         type=node_type,
@@ -194,9 +201,24 @@ def _canvas_box(node: BaseNode) -> CanvasLayoutBox:
         is_group=isinstance(node, BaseNodeGroup),
         is_note=node_type == NOTE_NODE_TYPE,
         size_estimated=node_size_is_estimated(node),
-        wall_rows=wall_rows,
+        walls=walls,
         color=group_color(node),
     )
+
+
+def _canvas_walls(group_box: PlacedBox, walls: GroupWalls) -> list[CanvasLayoutWall]:
+    """The group's wall columns on the canvas, left wall first."""
+    canvas_walls: list[CanvasLayoutWall] = []
+    for box in group_wall_boxes(group_box, walls):
+        side = "left"
+        rows = walls.left.rows
+        if box.name.endswith(RIGHT_WALL_SUFFIX):
+            side = "right"
+            rows = walls.right.rows
+        canvas_walls.append(
+            CanvasLayoutWall(side=side, x=box.x, y=box.y, width=box.width, height=box.height, rows=rows)
+        )
+    return canvas_walls
 
 
 def _placed(box: CanvasLayoutBox) -> PlacedBox:
@@ -248,13 +270,23 @@ def _outside_group_problem(member: CanvasLayoutBox, group: CanvasLayoutBox) -> C
 
 def _covers_parameters_problem(member: CanvasLayoutBox, group: CanvasLayoutBox) -> CanvasLayoutProblem | None:
     member_box = _placed(member)
-    if not any(wall.overlaps(member_box) for wall in group_wall_boxes(_placed(group), group.wall_rows)):
+    covered = [wall for wall in group.walls if _wall_box(wall).overlaps(member_box)]
+    if not covered:
         return None
+    wall = covered[0]
+    beside = "right of"
+    if wall.side == "right":
+        beside = "left of"
     return CanvasLayoutProblem(
         kind=CanvasLayoutProblemKind.COVERS_GROUP_PARAMETERS,
         node_names=[member.name],
         group=group.name,
         description=(
-            f"'{member.name}' covers the parameters group '{group.name}' shows under its header; it belongs below them."
+            f"'{member.name}' covers the parameters group '{group.name}' shows down its {wall.side} wall; "
+            f"it belongs {beside} them."
         ),
     )
+
+
+def _wall_box(wall: CanvasLayoutWall) -> PlacedBox:
+    return PlacedBox(name=f"{wall.side} wall", x=wall.x, y=wall.y, width=wall.width, height=wall.height)

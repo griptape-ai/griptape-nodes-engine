@@ -279,6 +279,27 @@ class GetFlowSummaryResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure)
 
 
 @dataclass
+class CanvasLayoutWall:
+    """A column of a group's own parameter rows, down its left or right wall, in canvas coordinates.
+
+    Args:
+        side: "left" for the group's inputs, "right" for its outputs
+        x: Left edge on the canvas
+        y: Top edge on the canvas
+        width: Width on the canvas
+        height: Height on the canvas
+        rows: How many parameter rows the column holds
+    """
+
+    side: str
+    x: float
+    y: float
+    width: float
+    height: float
+    rows: int
+
+
+@dataclass
 class CanvasLayoutBox:
     """Where one node sits on the canvas, in canvas coordinates.
 
@@ -296,8 +317,8 @@ class CanvasLayoutBox:
         is_group: True when the node is a group; its box is the frame around its members
         is_note: True when the node is a Note
         size_estimated: True when the editor has not measured the node, so its size is an estimate
-        wall_rows: For a subflow or loop group, how many parameter rows its taller wall draws under its
-            header; its members belong below them. 0 for other nodes
+        walls: For a subflow or loop group, the columns down its left and right walls where it draws its
+            own parameter rows, in canvas coordinates; its members belong beside them. Empty for other nodes
         color: A group's color (`metadata["color"]`), or None for other nodes and default-colored groups
     """
 
@@ -311,7 +332,7 @@ class CanvasLayoutBox:
     is_group: bool
     is_note: bool
     size_estimated: bool
-    wall_rows: int = 0
+    walls: list[CanvasLayoutWall] = field(default_factory=list)
     color: str | None = None
 
 
@@ -322,7 +343,7 @@ class CanvasLayoutProblemKind(StrEnum):
     OVERLAP = "overlap"
     # A node in a group reaches past the edge of the group's box.
     OUTSIDE_GROUP = "outside_group"
-    # A node in a subflow or loop group covers the parameter rows the group draws on its walls.
+    # A node in a subflow or loop group covers the parameter rows the group draws down its walls.
     COVERS_GROUP_PARAMETERS = "covers_group_parameters"
 
 

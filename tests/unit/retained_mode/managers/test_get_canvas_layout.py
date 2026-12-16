@@ -31,10 +31,16 @@ from griptape_nodes.retained_mode.events.node_events import (
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.managers.flow.canvas_layout import (
     CanvasWire,
+    _canvas_walls,
     find_layout_problems,
     read_canvas_scene,
 )
-from griptape_nodes.retained_mode.managers.flow_layout import group_insets_for_wall_rows
+from griptape_nodes.retained_mode.managers.flow_layout import (
+    GroupWall,
+    GroupWalls,
+    PlacedBox,
+    group_insets_for_walls,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -208,8 +214,11 @@ def _box(  # noqa: PLR0913 - one keyword per box property
     group: str | None = None,
     is_group: bool = False,
     is_note: bool = False,
-    wall_rows: int = 0,
+    walls: GroupWalls | None = None,
 ) -> CanvasLayoutBox:
+    canvas_walls = []
+    if walls is not None:
+        canvas_walls = _canvas_walls(PlacedBox(name=name, x=x, y=y, width=width, height=height), walls)
     return CanvasLayoutBox(
         name=name,
         type="T",
@@ -221,7 +230,7 @@ def _box(  # noqa: PLR0913 - one keyword per box property
         is_group=is_group,
         is_note=is_note,
         size_estimated=False,
-        wall_rows=wall_rows,
+        walls=canvas_walls,
     )
 
 
@@ -273,12 +282,15 @@ class TestFindLayoutProblems:
         assert find_layout_problems(boxes) == []
 
 
-class TestGroupParameterRows:
-    """A subflow or loop group draws its own parameters under its header; a member there covers them."""
+_WALLS = GroupWalls(left=GroupWall(rows=4, width=150.0), right=GroupWall(rows=2, width=100.0))
 
-    def test_member_at_the_plain_content_origin_covers_the_rows(self) -> None:
+
+class TestGroupParameterRows:
+    """A subflow or loop group draws its own parameters down its walls; a member there covers them."""
+
+    def test_member_at_the_plain_content_origin_covers_the_left_wall(self) -> None:
         boxes = [
-            _box("Loop", 0, 0, width=800, height=600, is_group=True, wall_rows=3),
+            _box("Loop", 0, 0, width=1200, height=600, is_group=True, walls=_WALLS),
             _box("Writer", 50, 94, group="Loop"),
         ]
 
@@ -287,11 +299,25 @@ class TestGroupParameterRows:
         assert [problem.kind for problem in problems] == [CanvasLayoutProblemKind.COVERS_GROUP_PARAMETERS]
         assert problems[0].node_names == ["Writer"]
         assert "'Loop'" in problems[0].description
+        assert "left wall" in problems[0].description
+        assert "right of them" in problems[0].description
 
-    def test_member_below_the_rows_is_fine(self) -> None:
-        insets = group_insets_for_wall_rows(3)
+    def test_member_over_the_right_wall_is_told_to_move_left(self) -> None:
         boxes = [
-            _box("Loop", 0, 0, width=800, height=800, is_group=True, wall_rows=3),
+            _box("Loop", 0, 0, width=1200, height=600, is_group=True, walls=_WALLS),
+            _box("Saver", 900, 94, group="Loop"),
+        ]
+
+        problems = find_layout_problems(boxes)
+
+        assert [problem.kind for problem in problems] == [CanvasLayoutProblemKind.COVERS_GROUP_PARAMETERS]
+        assert "right wall" in problems[0].description
+        assert "left of them" in problems[0].description
+
+    def test_member_beside_the_walls_is_fine(self) -> None:
+        insets = group_insets_for_walls(_WALLS)
+        boxes = [
+            _box("Loop", 0, 0, width=1200, height=800, is_group=True, walls=_WALLS),
             _box("Writer", insets.left, insets.top, group="Loop"),
         ]
 
