@@ -28,6 +28,7 @@ import re
 import secrets
 import textwrap
 import threading
+from collections import Counter
 from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, field, replace
 from http import HTTPStatus
@@ -738,19 +739,35 @@ _IMAGE_RESULT_NOTE = (
     "The tool returned an image or a file. A voice call cannot show those to the model, so it was left out."
 )
 
+# A voice model that repeats one call this many times since the user last spoke is stuck.
+_MAX_IDENTICAL_VOICE_CALLS = 3
+
+_REPEATED_CALL_NOTE = (
+    "You have already made this exact call several times since the user last spoke, with the same result. "
+    "Do not make it again. Tell the user what you found, or try something different."
+)
+
 
 @dataclass
-class _TextOnlyResults(WrapperToolset[Any]):
-    """Give a voice model each tool result as text.
+class _VoiceToolResults(WrapperToolset[Any]):
+    """What a voice model gets from its tools: results as text, and a stop to a call it keeps repeating.
 
-    ElevenLabs cannot take an image in a tool result and ends the whole call when one arrives, as
-    a screenshot from a Blender server does.
+    ElevenLabs cannot take an image in a tool result and ends the whole call when one arrives, as a
+    screenshot from a Blender server does. A voice model can also repeat one call without end, and a
+    tool the user approved for the conversation then runs every time. ``repeats`` counts the calls made
+    since the user last spoke; the voice session clears it each time the user starts talking.
     """
+
+    repeats: Counter[str]
 
     async def call_tool(
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
     ) -> Any:
+        call = f"{name} {json.dumps(tool_args, sort_keys=True, default=str)}"
+        if self.repeats[call] >= _MAX_IDENTICAL_VOICE_CALLS:
+            return _REPEATED_CALL_NOTE
         result = await super().call_tool(name, tool_args, ctx, tool)
+        self.repeats[call] += 1
         if isinstance(result, BinaryContent):
             return _IMAGE_RESULT_NOTE
         if isinstance(result, list):
@@ -773,6 +790,7 @@ class VoiceAgentSetup:
     thread_storage: BaseThreadStorageDriver
     release: Callable[[], Awaitable[None]]
     message_history: list[ModelMessage] = field(default_factory=list)
+    repeated_calls: Counter[str] = field(default_factory=Counter)
 
 
 class _RunnerCacheKey(NamedTuple):
@@ -1913,11 +1931,12 @@ class AgentManager(EngineScoped):
             await stack.aclose()
             self._release_thread(thread_id, active)
 
+        repeated_calls: Counter[str] = Counter()
         return VoiceAgentSetup(
             thread_id=thread_id,
             agent=agent,
             toolsets=[
-                _TextOnlyResults(toolset)
+                _VoiceToolResults(toolset, repeats=repeated_calls)
                 for toolset in (
                     _without_batch_tool(self._engine_mcp_toolset(workflow)),
                     *mcp.lease.toolsets,
@@ -1928,6 +1947,7 @@ class AgentManager(EngineScoped):
             thread_storage=self._thread_storage,
             release=release,
             message_history=message_history,
+            repeated_calls=repeated_calls,
         )
 
     async def _voice_skills(self) -> WorkspaceSkills:

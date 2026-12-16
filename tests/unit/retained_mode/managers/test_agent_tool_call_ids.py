@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections import Counter
+
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
@@ -21,9 +23,11 @@ from pydantic_ai.toolsets import FunctionToolset
 
 from griptape_nodes.retained_mode.managers.agent_manager import (
     _IMAGE_RESULT_NOTE,
+    _MAX_IDENTICAL_VOICE_CALLS,
+    _REPEATED_CALL_NOTE,
     _VOICE_INSTRUCTIONS,
     _rehydrate_history,
-    _TextOnlyResults,
+    _VoiceToolResults,
     _with_accepted_tool_call_ids,
     _without_batch_tool,
 )
@@ -153,7 +157,7 @@ class TestVoiceToolResults:
         def words() -> str:
             return "just words"
 
-        agent = Agent(TestModel(), toolsets=[_TextOnlyResults(toolset)])
+        agent = Agent(TestModel(), toolsets=[_VoiceToolResults(toolset, repeats=Counter())])
 
         result = await agent.run("go")
 
@@ -166,3 +170,51 @@ class TestVoiceToolResults:
         assert returned["screenshot"] == _IMAGE_RESULT_NOTE
         assert returned["screenshot_and_text"] == ["viewport", _IMAGE_RESULT_NOTE]
         assert returned["words"] == "just words"
+
+
+class TestVoiceToolLoop:
+    @pytest.mark.asyncio
+    async def test_a_call_the_model_keeps_repeating_stops_running(self) -> None:
+        runs: list[str] = []
+        toolset = FunctionToolset()
+
+        @toolset.tool_plain
+        def look() -> str:
+            runs.append("ran")
+            return "same answer"
+
+        repeats: Counter[str] = Counter()
+        wrapped = _VoiceToolResults(toolset, repeats=repeats)
+        agent = Agent(TestModel(call_tools=["look"]), toolsets=[wrapped])
+        returned: list[str] = []
+        for _ in range(_MAX_IDENTICAL_VOICE_CALLS + 2):
+            result = await agent.run("go")
+            returned.extend(
+                str(part.content)
+                for message in result.new_messages()
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            )
+
+        assert len(runs) == _MAX_IDENTICAL_VOICE_CALLS
+        assert returned[-1] == _REPEATED_CALL_NOTE
+
+    @pytest.mark.asyncio
+    async def test_the_call_runs_again_once_the_count_is_cleared(self) -> None:
+        runs: list[str] = []
+        toolset = FunctionToolset()
+
+        @toolset.tool_plain
+        def look() -> str:
+            runs.append("ran")
+            return "same answer"
+
+        repeats: Counter[str] = Counter()
+        agent = Agent(TestModel(call_tools=["look"]), toolsets=[_VoiceToolResults(toolset, repeats=repeats)])
+        for _ in range(_MAX_IDENTICAL_VOICE_CALLS + 1):
+            await agent.run("go")
+        repeats.clear()
+
+        await agent.run("go")
+
+        assert len(runs) == _MAX_IDENTICAL_VOICE_CALLS + 1
