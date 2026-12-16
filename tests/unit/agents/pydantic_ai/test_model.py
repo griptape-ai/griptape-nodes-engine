@@ -99,6 +99,16 @@ def test_anthropic_uses_the_native_messages_api_with_the_catalog_preset() -> Non
     assert (model.settings or {}).get("max_tokens") == 64000  # noqa: PLR2004
 
 
+def test_custom_without_a_key_never_sends_the_environment_openai_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A keyless custom endpoint builds, and the OpenAI client doesn't pick up ``OPENAI_API_KEY``."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-users-real-key")
+
+    model = build_model("m", provider=ProviderID.CUSTOM, api_key=None, base_url="http://localhost:8000/v1")
+
+    assert isinstance(model, OpenAIChatModel)
+    assert model.client.api_key != "sk-users-real-key"
+
+
 def test_anthropic_requires_an_api_key() -> None:
     """Without a key the Anthropic SDK would fall back to ``ANTHROPIC_API_KEY`` from the environment."""
     with pytest.raises(ValueError, match="api_key is required"):
