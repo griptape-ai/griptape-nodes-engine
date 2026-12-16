@@ -653,6 +653,10 @@ class LibraryDependencies(EngineScoped):
         The edit-time environment is created even with nothing to install, because advanced
         library hooks expect it to exist. Retiring an execution environment the manifest no longer
         declares is the caller's job, since it is the caller that decides whether to build one.
+
+        A reused environment with nothing to install is left as it is, without the write or
+        disk-space checks: nothing will be written to it, so a working environment in a read-only
+        folder loads. A newly created one has already been written, so its checks still run.
         """
         venv_kind = "execution" if execution else "edit-time"
         if execution and not pip_dependencies:
@@ -669,8 +673,15 @@ class LibraryDependencies(EngineScoped):
             raise DependencyInstallError(msg) from e
         library_venv_python_path = venv_init.python_path
 
+        if venv_init.reused and not pip_dependencies:
+            return
+
         if not self.engine.library_manager.environment.can_write_to_venv_location(library_venv_python_path):
-            msg = f"Attempted to set up the {venv_kind} environment for library '{library_name}' at {venv_path}. Failed due to: the location is not writable."
+            msg = (
+                f"Attempted to set up the {venv_kind} environment for library '{library_name}' at {venv_path}. "
+                "Failed because the folder is read-only. Set `library.environments_directory` in your settings "
+                "to a writable folder, or make this folder writable."
+            )
             raise DependencyInstallError(msg)
 
         config_manager = self.engine.config_manager
