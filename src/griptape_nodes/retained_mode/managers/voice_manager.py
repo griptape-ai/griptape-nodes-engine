@@ -464,8 +464,11 @@ class VoiceManager(EngineScoped):
                 live.session = session
                 live.ready.set_result(_SessionRates(session.audio_input_sample_rate, session.audio_output_sample_rate))
                 self._emit_state(live, "listening")
-                failure = await self._relay(live, session)
-                self._save_conversation(live, session)
+                try:
+                    failure = await self._relay(live, session)
+                finally:
+                    # A call that dies, at its length limit or on a dropped connection, still keeps what was said.
+                    self._save_conversation(live, session)
         except Exception as e:
             if not live.ready.done():
                 live.ready.set_exception(e)

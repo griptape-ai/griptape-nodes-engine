@@ -6,7 +6,7 @@ import array
 import asyncio
 import functools
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 
 import httpx2
 import pytest
@@ -232,6 +232,61 @@ class TestErrorWithoutAMessage:
     def test_a_start_failure_with_no_message_names_its_kind(self) -> None:
         assert VoiceManager._explain_failure(TimeoutError(), "ElevenLabs", "K") == "TimeoutError"
         assert "(TimeoutError)" in VoiceManager._explain_local_failure(TimeoutError(), "http://127.0.0.1:8765/v1")
+
+
+class _FakeRealtimeSession:
+    audio_input_sample_rate = 24000
+    audio_output_sample_rate = 24000
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_: object) -> bool:
+        return False
+
+
+class TestACallThatDies:
+    @pytest.mark.asyncio
+    async def test_still_saves_the_conversation_and_says_why_it_ended(self) -> None:
+        emitted: list[Any] = []
+        released: list[bool] = []
+
+        async def release() -> None:
+            released.append(True)
+
+        fake_session = _FakeRealtimeSession()
+        setup = SimpleNamespace(
+            deps=SimpleNamespace(granted=frozenset()),
+            agent=SimpleNamespace(realtime=lambda *_, **__: SimpleNamespace(session=lambda: fake_session)),
+            toolsets=[],
+            message_history=[],
+            release=release,
+            thread_id="t1",
+        )
+        live = _LiveVoiceSession(
+            session_id="s1",
+            provider=RealtimeProviderID.ELEVENLABS,
+            setup=setup,  # type: ignore[arg-type]
+            emit=emitted.append,
+            ready=asyncio.get_running_loop().create_future(),
+        )
+        saved: list[Any] = []
+
+        async def dying_relay(*_: object) -> None:
+            msg = "ElevenLabs Realtime connection closed: received 1000 Max call duration exceeded"
+            raise RuntimeError(msg)
+
+        manager = _manager({}, {})
+        manager._relay = dying_relay  # type: ignore[method-assign]
+        manager._save_conversation = lambda *args: saved.append(args)  # type: ignore[method-assign]
+
+        await manager._run_session(live, object())
+
+        assert len(saved) == 1
+        assert released == [True]
+        state = emitted[-1]
+        assert state.state == "error"
+        assert "30 minutes" in state.message
 
 
 class TestExplainSessionFailure:
