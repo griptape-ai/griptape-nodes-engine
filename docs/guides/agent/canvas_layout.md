@@ -8,7 +8,7 @@ You don't need to do anything to turn this on. The agent checks on its own after
 
 The check reports two kinds of problems:
 
-- Two nodes overlap. Only nodes at the same level count: two top-level nodes, or two nodes in the same group. A group overlapping its own nodes is expected.
+- Two boxes overlap. Group boxes and notes count too, so two groups covering each other, or a note on top of a node, are reported. Only boxes at the same level count: two top-level boxes, or two in the same group. A group overlapping its own nodes is expected.
 - A node in a group reaches past the edge of the group's box. The report says how far, and on which side.
 
 A node the editor hasn't drawn yet has no measured size. The check estimates its size from its visible parameters, so a problem near such a node may not match the canvas exactly.
@@ -27,7 +27,7 @@ The agent only calls `view_canvas` when it decides to. It never runs on its own.
 
 A node inside a group stores its position relative to the group's top-left corner, the way the editor does. The check adds the group's position, so its boxes are where you see them on the canvas.
 
-When the agent groups nodes, the engine sizes the group around them. The agent doesn't place grouped nodes by hand.
+When the agent groups nodes, it creates the group together with its nodes and the engine sizes the group around them. Then it arranges the new groups so each one moves as a single box. The agent doesn't size groups or place grouped nodes by hand.
 
 ## Good to know
 
