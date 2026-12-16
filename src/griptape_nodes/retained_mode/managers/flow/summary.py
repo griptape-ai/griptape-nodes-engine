@@ -24,6 +24,7 @@ from griptape_nodes.retained_mode.events.flow_events import (
     GetFlowSummaryResultFailure,
     GetFlowSummaryResultSuccess,
 )
+from griptape_nodes.retained_mode.managers.group_geometry import node_canvas_size, node_size_is_estimated
 from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.serialization.values import TYPE_KEY, VALUE_KEY, Unencodable, try_encode, untag, value_key
 
@@ -95,7 +96,7 @@ def summarize_flow(flow: ControlFlow, connections: Connections) -> SummarizedFlo
     """Summarize ``flow``'s nodes, including the members of its node groups, and the connections between them."""
     nodes = []
     node_names = set()
-    for node in _walk_nodes(flow.nodes):
+    for node in walk_nodes(flow.nodes):
         if node.name in node_names:
             continue
         node_names.add(node.name)
@@ -130,7 +131,7 @@ def summarize_value(value: Any) -> Any:
     return _summarize_encoded(encoded, 0)
 
 
-def _walk_nodes(nodes: dict[str, BaseNode]) -> Iterator[BaseNode]:
+def walk_nodes(nodes: dict[str, BaseNode]) -> Iterator[BaseNode]:
     """Yield each node, a group's members right after the group.
 
     Some groups move their members into a subflow and others leave them in the flow as well,
@@ -141,7 +142,7 @@ def _walk_nodes(nodes: dict[str, BaseNode]) -> Iterator[BaseNode]:
             continue
         yield node
         if isinstance(node, BaseNodeGroup):
-            yield from _walk_nodes(node.nodes)
+            yield from walk_nodes(node.nodes)
 
 
 def _summarize_node(node: BaseNode, connections: Connections) -> FlowSummaryNode:
@@ -182,6 +183,8 @@ def _summarize_node(node: BaseNode, connections: Connections) -> FlowSummaryNode
     if node.parent_group is not None:
         group_name = node.parent_group.name
 
+    size = node_canvas_size(node)
+
     return FlowSummaryNode(
         name=node.name,
         type=node.metadata.get("node_type", type(node).__name__),
@@ -190,6 +193,10 @@ def _summarize_node(node: BaseNode, connections: Connections) -> FlowSummaryNode
         values=values,
         multi_inputs=multi_inputs,
         position=position_summary,
+        size={"width": size.width, "height": size.height},
+        size_estimated=node_size_is_estimated(node),
+        position_relative_to_group=group_name is not None and position_summary is not None,
+        is_group=isinstance(node, BaseNodeGroup),
     )
 
 

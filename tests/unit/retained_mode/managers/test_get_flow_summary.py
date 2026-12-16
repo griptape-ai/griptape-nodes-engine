@@ -239,6 +239,8 @@ class TestGetFlowSummary:
                 values={},
                 multi_inputs=["items"],
                 position={"x": 0, "y": 10},
+                size={"width": 400, "height": 530.0},
+                size_estimated=True,
             ),
             FlowSummaryNode(
                 name="target",
@@ -248,6 +250,8 @@ class TestGetFlowSummary:
                 values={},
                 multi_inputs=["items"],
                 position={"x": 400, "y": 10},
+                size={"width": 400, "height": 530.0},
+                size_estimated=True,
             ),
         ]
         assert summary.connections == []
@@ -356,6 +360,34 @@ class TestGetFlowSummary:
         summary = _summary(engine, flow_name=subflow_name)
 
         assert [(node.name, node.group) for node in summary.nodes] == [("target", "loop")]
+
+    def test_measured_size_is_reported_as_measured(self, engine: Engine) -> None:
+        source = engine.object_manager.attempt_get_object_by_name_as_type("source", _SummaryNode)
+        assert source is not None
+        source.metadata["size"] = {"width": 320, "height": 180}
+
+        node = _node(_summary(engine), "source")
+
+        assert node.size == {"width": 320.0, "height": 180.0}
+        assert node.size_estimated is False
+
+    def test_grouped_position_is_marked_relative_and_the_group_has_a_box(self, engine: Engine) -> None:
+        created = engine.handle_request(CreateNodeRequest(node_type="_PlainGroup", node_name="pg"))
+        assert isinstance(created, CreateNodeResultSuccess), created
+        added = engine.handle_request(AddNodesToNodeGroupRequest(node_names=["target"], node_group_name="pg"))
+        assert isinstance(added, AddNodesToNodeGroupResultSuccess), added
+
+        summary = _summary(engine)
+        group = _node(summary, "pg")
+        member = _node(summary, "target")
+
+        assert group.is_group is True
+        assert group.position_relative_to_group is False
+        assert group.size is not None
+        assert group.size_estimated is False
+        assert member.group == "pg"
+        assert member.position_relative_to_group is True
+        assert _node(summary, "source").position_relative_to_group is False
 
     def test_summarizes_a_flow_by_name(self, engine: Engine) -> None:
         assert _summary(engine, flow_name="main").flow_name == "main"

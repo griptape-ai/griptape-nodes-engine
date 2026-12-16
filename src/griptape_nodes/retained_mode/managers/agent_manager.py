@@ -442,15 +442,36 @@ def _render_flow(summary: GetFlowSummaryResultSuccess) -> str:
 
 def _render_flow_node(node: FlowSummaryNode) -> str:
     parts = [f"{node.name} ({node.type} from '{node.library}')"]
+    if node.is_group:
+        parts.append("group box")
     if node.group is not None:
         parts.append(f"in group '{node.group}'")
+    geometry = []
     if node.position is not None:
-        parts.append(f"at ({node.position['x']}, {node.position['y']})")
+        location = f"at ({_render_number(node.position['x'])}, {_render_number(node.position['y'])})"
+        if node.position_relative_to_group:
+            location = f"{location} relative to the group"
+        geometry.append(location)
+    if node.size is not None:
+        size = f"size {_render_number(node.size['width'])}x{_render_number(node.size['height'])}"
+        if node.size_estimated:
+            size = f"{size} (estimated)"
+        geometry.append(size)
+    if geometry:
+        parts.append(", ".join(geometry))
     if node.values:
         parts.append(f"values {json.dumps(node.values, default=str)}")
     if node.multi_inputs:
         parts.append(f"list inputs {', '.join(node.multi_inputs)}")
     return " ".join(parts)
+
+
+def _render_number(value: float) -> str:
+    """A canvas coordinate or size for the model: whole numbers without a decimal point, others to one decimal."""
+    rounded = round(float(value), 1)
+    if rounded.is_integer():
+        return str(int(rounded))
+    return str(rounded)
 
 
 def _plan_tool_approvals(
