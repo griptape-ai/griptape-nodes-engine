@@ -136,7 +136,7 @@ def _metadata_form(value: Any, containers_entered: set[int]) -> JsonValue:
     """The short form of a parameter value for a saved file's metadata.
 
     - A media file (any URL artifact) becomes its path.
-    - An artifact holding bytes becomes one line naming its type, its name and its size, such as
+    - An artifact holding bytes becomes its `artifact_summary_line`, such as
       "ImageArtifact 'render.png' (300 KB)", and bytes on their own become "bytes (300 KB)".
     - A list, tuple, dict or ListArtifact keeps its shape, each item in its short form. A dict key
       that is not text becomes its text; when two keys have the same text, the later one is kept.
