@@ -39,6 +39,7 @@ from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessagesTypeAdapt
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
 from pydantic_ai.usage import UsageLimits
 
+from griptape_nodes.agents.pydantic_ai.canvas_tools import build_canvas_toolset, image_input_support
 from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     grant_keys_for_call,
@@ -190,6 +191,7 @@ from griptape_nodes.retained_mode.events.mcp_events import (
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointAction
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
+from griptape_nodes.retained_mode.managers.flow.canvas_layout import CanvasScene, read_canvas_scene
 from griptape_nodes.retained_mode.managers.group_geometry import group_depth
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
@@ -1278,7 +1280,12 @@ class AgentManager(EngineScoped):
                     cancel_event=active.cancel_event,
                     persist_prompt=persist_prompt,
                     history_rehydrator=_rehydrate_history,
-                    extra_toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
+                    extra_toolsets=[
+                        self._engine_mcp_toolset(workflow),
+                        *self._canvas_toolsets(workflow, runner),
+                        *mcp.lease.toolsets,
+                        *library_toolsets,
+                    ],
                     extra_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
                     extra_headers=attribution_headers,
                     approval=approval,
@@ -1939,6 +1946,31 @@ class AgentManager(EngineScoped):
         return streamable_http_local(
             f"http://localhost:{self._mcp_server_port}/mcp/", token=self._mcp_server_token(), workflow_id=workflow_id
         )
+
+    def _canvas_toolsets(
+        self, workflow: WorkflowRuntime | None, runner: PydanticAgentRunner
+    ) -> list[AbstractToolset[Any]]:
+        """The `view_canvas` tool for one run, drawing `workflow`'s current flow; empty without a workflow or for a model that can't read images.
+
+        Built per run because the cached runner is shared by chats about different workflows.
+        """
+        if workflow is None:
+            return []
+        support = image_input_support(
+            runner.provider,
+            runner.model_name,
+            profile_supports_image_input=runner.model.profile.get("supports_image_input", True),
+        )
+
+        def read_scene() -> CanvasScene | None:
+            if not workflow.context.has_current_flow():
+                return None
+            return read_canvas_scene(workflow.context.get_current_flow(), workflow.flows.connections)
+
+        toolset = build_canvas_toolset(read_scene, support)
+        if toolset is None:
+            return []
+        return [toolset]
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
         """Scaffold `<workspace>/.agents/skills` so the runner always has a library to scan.
