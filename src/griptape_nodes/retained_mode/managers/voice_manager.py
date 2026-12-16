@@ -7,11 +7,13 @@ execution events. Hanging up saves the conversation to the chat thread as ordina
 
 from __future__ import annotations
 
+import array
 import asyncio
 import base64
 import binascii
 import dataclasses
 import logging
+import math
 import textwrap
 import typing
 import uuid
@@ -26,6 +28,7 @@ from pydantic_ai.messages import (
     FunctionToolResultEvent,
     ModelRequest,
     ModelResponse,
+    RealtimeInputSpeechEndEvent,
     RealtimeInputSpeechStartEvent,
     RealtimeResponseInterruptedEvent,
     RealtimeSessionErrorEvent,
@@ -33,6 +36,7 @@ from pydantic_ai.messages import (
     RetryPromptPart,
     SpeechPart,
     TextPart,
+    ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
 )
@@ -77,7 +81,7 @@ if TYPE_CHECKING:
 
     from pydantic_ai.messages import ModelMessage, ModelRequestPart, ModelResponsePart
     from pydantic_ai.realtime import RealtimeSession
-    from pydantic_ai.tools import DeferredToolRequests, RunContext, ToolCallPart
+    from pydantic_ai.tools import DeferredToolRequests, RunContext
 
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.managers.agent_manager import VoiceAgentSetup
@@ -89,6 +93,8 @@ logger = logging.getLogger("griptape_nodes")
 VOICE_PROVIDER_CONFIG_KEY = "agent.voice_provider"
 VOICE_MODEL_CONFIG_KEY = "agent.voice_model"
 VOICE_NAME_CONFIG_KEY = "agent.voice_name"
+VOICE_SENSITIVITY_CONFIG_KEY = "agent.voice_interrupt_sensitivity"
+DEFAULT_SENSITIVITY = "medium"
 DEFAULT_VOICE_PROVIDER = RealtimeProviderID.ELEVENLABS
 
 _PROVIDER_LABELS = {
@@ -101,6 +107,14 @@ _PROVIDER_SECRET_NAMES = {
 }
 
 _STOP_TIMEOUT_SECONDS = 10.0
+# How long the user must keep making voice-like sound, by sensitivity, before the agent stops talking.
+_INTERRUPT_GATE_MS = {"low": 500, "medium": 300, "high": 0}
+# Average loudness of a 16-bit sample, out of 32767, above which a short slice of microphone audio counts as
+# voice, and the share of a chunk's slices that must be that loud for the chunk to count. Speech fills most
+# of a 100 ms chunk. A key click is loud for a few milliseconds only.
+_VOICED_RMS = 400
+_SUB_WINDOWS = 10
+_VOICED_SHARE = 0.6
 _ELEVENLABS_API_URL = "https://api.elevenlabs.io"
 _LIST_VOICES_TIMEOUT_SECONDS = 15.0
 _VOICES_PAGE_SIZE = 100
@@ -114,6 +128,39 @@ _AUTH_FAILURE_MARKERS = ("401", "4001", "authentication", "unauthorized", "inval
 class _SessionRates:
     input_sample_rate: int
     output_sample_rate: int
+
+
+@dataclass
+class _SpeechGate:
+    """Decides whether sound the provider heard as speech lasted long enough to interrupt the agent.
+
+    The provider reports a speech start for a key click as readily as for a word. The microphone audio
+    tells them apart: a word keeps the level up for a while, a click does not.
+    """
+
+    required_ms: int
+    voiced_ms: int = 0
+    candidate: bool = False
+
+    def hear(self, audio: bytes, sample_rate: int) -> None:
+        """Count a stretch of microphone audio towards, or away from, the time the user has been speaking."""
+        samples = array.array("h")
+        samples.frombytes(audio[: len(audio) - len(audio) % samples.itemsize])
+        if sample_rate <= 0 or len(samples) < _SUB_WINDOWS:
+            return
+        window = len(samples) // _SUB_WINDOWS
+        voiced_windows = sum(
+            1 for index in range(_SUB_WINDOWS) if _rms(samples[index * window : (index + 1) * window]) >= _VOICED_RMS
+        )
+        chunk_ms = round(1000 * len(samples) / sample_rate)
+        if voiced_windows / _SUB_WINDOWS >= _VOICED_SHARE:
+            self.voiced_ms = min(self.voiced_ms + chunk_ms, self.required_ms * 2)
+        else:
+            self.voiced_ms = max(self.voiced_ms - chunk_ms, 0)
+
+    def passed(self) -> bool:
+        """Whether the provider heard speech and it has lasted long enough to count."""
+        return self.candidate and self.voiced_ms >= self.required_ms
 
 
 @dataclass
@@ -135,6 +182,7 @@ class _LiveVoiceSession:
     ready: asyncio.Future[_SessionRates]
     stop_requested: asyncio.Event = field(default_factory=asyncio.Event)
     reply_generating: bool = False
+    gate: _SpeechGate = field(default_factory=lambda: _SpeechGate(0))
     granted: frozenset[str] = frozenset()
     pending_approvals: list[_PendingApproval] = field(default_factory=list)
     session: RealtimeSession | None = None
@@ -187,7 +235,12 @@ class VoiceManager(EngineScoped):
 
         model_name = self.engine.config_manager.get_config_value(VOICE_MODEL_CONFIG_KEY, default="")
         voice_name = self.engine.config_manager.get_config_value(VOICE_NAME_CONFIG_KEY, default="")
-        model = build_realtime_model(provider, api_key, model_name or None, voice_name.strip() or None)
+        sensitivity = self.engine.config_manager.get_config_value(
+            VOICE_SENSITIVITY_CONFIG_KEY, default=DEFAULT_SENSITIVITY
+        )
+        if sensitivity not in _INTERRUPT_GATE_MS:
+            sensitivity = DEFAULT_SENSITIVITY
+        model = build_realtime_model(provider, api_key, model_name or None, voice_name.strip() or None, sensitivity)
 
         setup = await self.engine.agent_manager.prepare_voice_agent(
             request.thread_id,
@@ -209,6 +262,7 @@ class VoiceManager(EngineScoped):
             setup=setup,
             emit=self._emitter(workflow),
             ready=asyncio.get_running_loop().create_future(),
+            gate=_SpeechGate(required_ms=_INTERRUPT_GATE_MS[sensitivity]),
         )
         live.task = asyncio.create_task(self._run_session(live, model))
         try:
@@ -250,7 +304,11 @@ class VoiceManager(EngineScoped):
             )
             return SendVoiceAudioResultFailure(result_details=details)
 
+        live.gate.hear(audio, live.session.audio_input_sample_rate)
         await live.session.send_audio(audio)
+        if live.gate.passed():
+            live.gate.candidate = False
+            await self._interrupt_reply(live, live.session)
         return SendVoiceAudioResultSuccess(result_details="Audio sent.")
 
     @handles(StopVoiceSessionRequest)
@@ -370,6 +428,7 @@ class VoiceManager(EngineScoped):
                 deps=setup.deps,
                 toolsets=setup.toolsets,
                 capabilities=[HandleDeferredToolCalls(handler=resolve_deferred)],
+                message_history=setup.message_history,
             )
             async with realtime.session() as session:
                 live.session = session
@@ -478,7 +537,12 @@ class VoiceManager(EngineScoped):
         thread_id = live.setup.thread_id
         async for event in session:
             if isinstance(event, RealtimeInputSpeechStartEvent):
-                await self._interrupt_reply(live, session)
+                if live.gate.required_ms == 0:
+                    await self._interrupt_reply(live, session)
+                else:
+                    live.gate.candidate = True
+            elif isinstance(event, RealtimeInputSpeechEndEvent):
+                live.gate.candidate = False
             elif isinstance(event, RealtimeResponseInterruptedEvent):
                 live.reply_generating = False
                 live.emit(VoiceInterruptedEvent(session_id=live.session_id, thread_id=thread_id))
@@ -626,6 +690,10 @@ def _explain_voices_status(error: httpx2.HTTPStatusError, secret_name: str) -> s
     return f"ElevenLabs answered with an error (status {status})."
 
 
+def _rms(samples: Sequence[int]) -> float:
+    return math.sqrt(sum(sample * sample for sample in samples) / len(samples))
+
+
 def _as_text_messages(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
     """Turn spoken turns into the plain text messages the chat and text models already understand."""
     converted: list[ModelMessage] = []
@@ -638,7 +706,22 @@ def _as_text_messages(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
             continue
         if parts:
             converted.append(dataclasses.replace(message, parts=parts))
-    return converted
+    return _without_unfinished_tail(converted)
+
+
+def _without_unfinished_tail(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """Drop what follows the last complete reply, so the thread can carry on as a text conversation.
+
+    A call usually ends on something the agent has not answered: the last thing the user said, or a tool
+    result it had not yet spoken about. A text reply refuses a thread that ends that way.
+    """
+    kept = list(messages)
+    while kept:
+        last = kept[-1]
+        if isinstance(last, ModelResponse) and not any(isinstance(part, ToolCallPart) for part in last.parts):
+            break
+        kept.pop()
+    return kept
 
 
 def _spoken_to_prompt_parts(parts: Sequence[ModelRequestPart]) -> list[ModelRequestPart]:

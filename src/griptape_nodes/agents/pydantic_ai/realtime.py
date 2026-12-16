@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 from pydantic_ai.providers.elevenlabs import ElevenLabsProvider
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.realtime import TurnDetection
 from pydantic_ai.realtime.elevenlabs import ElevenLabsRealtimeModel, ElevenLabsRealtimeModelSettings
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel, OpenAIRealtimeModelSettings
 
@@ -30,17 +31,28 @@ DEFAULT_REALTIME_MODELS = {
 
 
 def build_realtime_model(
-    provider: RealtimeProviderID, api_key: str, model_name: str | None = None, voice: str | None = None
+    provider: RealtimeProviderID,
+    api_key: str,
+    model_name: str | None = None,
+    voice: str | None = None,
+    sensitivity: str | None = None,
 ) -> RealtimeModel:
     """Return a realtime model for ``provider`` authenticated with ``api_key``.
 
-    ``model_name`` and ``voice`` fall back to the provider's defaults when empty.
+    ``model_name`` and ``voice`` fall back to the provider's defaults when empty. ``sensitivity`` is how readily the
+    provider decides the user is speaking: ``low``, ``medium`` or ``high``. ``medium`` and empty leave the provider's
+    own setting alone.
     """
     resolved_name = model_name or DEFAULT_REALTIME_MODELS[provider]
+    turn_detection: TurnDetection | None = None
+    if sensitivity in ("low", "high"):
+        turn_detection = TurnDetection(sensitivity=sensitivity)  # type: ignore[typeddict-item]
     if provider == RealtimeProviderID.ELEVENLABS:
         elevenlabs_settings = ElevenLabsRealtimeModelSettings()
         if voice:
             elevenlabs_settings["elevenlabs_voice"] = voice
+        if turn_detection is not None:
+            elevenlabs_settings["turn_detection"] = turn_detection
         return ElevenLabsRealtimeModel(
             resolved_name,
             provider=ElevenLabsProvider(api_key=api_key),  # type: ignore[arg-type]
@@ -49,4 +61,6 @@ def build_realtime_model(
     openai_settings = OpenAIRealtimeModelSettings()
     if voice:
         openai_settings["openai_voice"] = voice
+    if turn_detection is not None:
+        openai_settings["turn_detection"] = turn_detection
     return OpenAIRealtimeModel(resolved_name, provider=OpenAIProvider(api_key=api_key), settings=openai_settings)

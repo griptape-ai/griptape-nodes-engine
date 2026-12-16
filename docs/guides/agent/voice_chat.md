@@ -19,7 +19,8 @@ An ElevenLabs key must be unrestricted or allowed to use realtime voice. The Ele
 1. Open **Settings → Beta** and turn on **Voice chat**.
 1. Open **Settings → Secrets** and save your provider's key under the secret name in the table above.
 1. In the chat settings, turn on **Voice chat** and choose your provider.
-1. Optionally, enter a **Voice**. For ElevenLabs, use a voice name or the ID of any voice in your account, including a cloned voice. For OpenAI, use a voice name such as `alloy`. Leave it empty for the provider's default voice.
+1. Optionally, choose **Interruption sensitivity**. It sets how easily your voice stops the agent mid-sentence. **Low** waits for about half a second of clear speech, which helps if the microphone picks up typing. **High** stops the agent at the first sound.
+1. Optionally, pick a **Voice**. For ElevenLabs, search your voices or use a voice name or the ID of any voice in your account, including a cloned voice. For OpenAI, use a voice name such as `alloy`. Leave it empty for the provider's default voice.
 
 A microphone button now appears next to the message box in the chat panel.
 
@@ -36,7 +37,7 @@ When you hang up, the conversation is saved to the thread as ordinary messages, 
 
 The agent can use the same tools as in text chat: the engine's own tools, such as looking at your flow or listing node types, and the MCP servers you have switched on for the chat. A tool that needs your [approval](./approvals.md) shows the same approval card in the chat as in a text reply. The agent says it is waiting, and carries on when you choose **Approve once**, **Approve for conversation** or **Deny**. Tools you already chose to **Approve for conversation** run without asking.
 
-Voice chat starts a fresh conversation each time. It does not hear the earlier messages in the thread.
+The agent also hears the conversation so far, in text, when a call starts. It does not see images or earlier tool results from the thread. It can load your [skills](./skills.md) and, if you have a Griptape Cloud key saved, generate images, the same as in text chat.
 
 ## If it doesn't work
 

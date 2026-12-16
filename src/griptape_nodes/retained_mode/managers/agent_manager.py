@@ -27,7 +27,7 @@ import secrets
 import textwrap
 import threading
 from contextlib import AsyncExitStack
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, field, replace
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -37,11 +37,20 @@ import anthropic
 import httpx2
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
+from pydantic_ai.messages import (
+    BinaryContent,
+    ImageUrl,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    TextContent,
+    TextPart,
+    UserPromptPart,
+)
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
 from pydantic_ai.usage import UsageLimits
 
-from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig
+from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig, register_image_tools
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     grant_keys_for_call,
     streamable_http_library,
@@ -61,6 +70,7 @@ from griptape_nodes.agents.pydantic_ai.runner import (
     ToolCall,
     ToolResult,
 )
+from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills, load_workspace_skills
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
     TOOL_DENIED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_USER_MESSAGE,
@@ -670,6 +680,15 @@ _VOICE_INSTRUCTIONS = (
 )
 
 
+# How many of the thread's latest messages a voice session starts out knowing about.
+_VOICE_HISTORY_LIMIT = 40
+
+_VOICE_SKILLS_INSTRUCTIONS = (
+    "Skills you can load with the load_skill tool when a request matches one. Say what you are doing in a few "
+    "words first, since loading takes a moment:\n{catalog}"
+)
+
+
 @dataclass
 class VoiceAgentSetup:
     """What a voice session borrows from the chat agent: its tools, instructions and thread.
@@ -679,11 +698,12 @@ class VoiceAgentSetup:
     """
 
     thread_id: str
-    agent: Agent[ToolApprovalDeps, str]
+    agent: Agent[Any, str]
     toolsets: list[AbstractToolset[Any]]
     deps: ToolApprovalDeps
     thread_storage: BaseThreadStorageDriver
     release: Callable[[], Awaitable[None]]
+    message_history: list[ModelMessage] = field(default_factory=list)
 
 
 class _RunnerCacheKey(NamedTuple):
@@ -1787,7 +1807,9 @@ class AgentManager(EngineScoped):
         try:
             workflow_context = await self._workflow_context(workflow)
             granted = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
+            message_history = _text_only_history(self._thread_storage.load_history(thread_id), _VOICE_HISTORY_LIMIT)
             library_toolsets = self._library_toolsets(library_mcp_server_names, workflow)
+            skills = await self._voice_skills()
             # Nothing may sit between this and the `try` that closes the stack: a server left with a
             # stray use count is never shut down.
             mcp = await self._acquire_mcp_toolsets(mcp_server_names)
@@ -1797,13 +1819,28 @@ class AgentManager(EngineScoped):
             self._release_thread(thread_id, active)
             raise
 
-        instructions = "\n\n".join(
-            (
-                _build_agent_instructions(include_image_tool=False),
-                _VOICE_INSTRUCTIONS,
-                _compose_run_instructions(workflow_context, mcp.instructions),
-            )
-        )
+        image_config = self._voice_image_config()
+        instruction_parts = [
+            _build_agent_instructions(include_image_tool=image_config is not None),
+            _VOICE_INSTRUCTIONS,
+        ]
+        if skills.names:
+            catalog = "\n".join(f"- {name}: {skills.descriptions[name]}" for name in skills.names)
+            instruction_parts.append(_VOICE_SKILLS_INSTRUCTIONS.format(catalog=catalog))
+        instruction_parts.append(_compose_run_instructions(workflow_context, mcp.instructions))
+        agent: Agent[Any, str] = Agent(instructions="\n\n".join(instruction_parts), deps_type=ToolApprovalDeps)
+        if skills.names:
+            skill_instructions = skills.instructions
+
+            @agent.tool_plain
+            def load_skill(name: str) -> str:
+                """Get the instructions of a skill from the skills list, to follow for this request."""
+                if name not in skill_instructions:
+                    return f"There is no skill named '{name}'. The skills are: {', '.join(sorted(skill_instructions))}."
+                return skill_instructions[name]
+
+        if image_config is not None:
+            register_image_tools(agent, image_config, self.static_files_manager, self.engine.access_manager)
 
         async def release() -> None:
             await stack.aclose()
@@ -1811,11 +1848,32 @@ class AgentManager(EngineScoped):
 
         return VoiceAgentSetup(
             thread_id=thread_id,
-            agent=Agent(instructions=instructions, deps_type=ToolApprovalDeps),
+            agent=agent,
             toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
             deps=ToolApprovalDeps(granted=granted),
             thread_storage=self._thread_storage,
             release=release,
+            message_history=message_history,
+        )
+
+    async def _voice_skills(self) -> WorkspaceSkills:
+        """The workspace's skills, read for one voice session. Empty when there is no skills folder."""
+        skills_dir = Path(config_manager.workspace_path) / DEFAULT_SKILLS_DIRECTORY
+        if not skills_dir.is_dir():
+            return WorkspaceSkills()
+        return await load_workspace_skills(skills_dir)
+
+    def _voice_image_config(self) -> ImageGenerationToolsetConfig | None:
+        """The image tool's settings when a Griptape Cloud key is saved, otherwise ``None``.
+
+        Image generation runs on Griptape Cloud whichever voice provider is in use, so a voice session
+        gets the tool only for a user who has a Cloud key.
+        """
+        api_key = resolve_cloud_credential(secrets_manager, secret_name=API_KEY_ENV_VAR)
+        if not api_key:
+            return None
+        return ImageGenerationToolsetConfig(
+            api_key=api_key, model=self._image_model_name, base_url=resolve_cloud_base_url()
         )
 
     def _build_runner(
@@ -2239,6 +2297,37 @@ class ComposedPrompt:
 
     live: str | list[UserContent]
     persist: str | list[UserContent]
+
+
+def _text_only_history(history: Sequence[ModelMessage], limit: int) -> list[ModelMessage]:
+    """The latest ``limit`` messages of a thread reduced to what was said, as plain text.
+
+    A voice session replays this to the provider, which cannot take images, tool calls or approval
+    pauses from a text conversation.
+    """
+    messages: list[ModelMessage] = []
+    for message in history:
+        if isinstance(message, ModelRequest):
+            texts = [text for part in message.parts if isinstance(part, UserPromptPart) for text in _prompt_texts(part)]
+            if texts:
+                messages.append(ModelRequest(parts=[UserPromptPart(content="\n".join(texts))]))
+        elif isinstance(message, ModelResponse):
+            texts = [part.content for part in message.parts if isinstance(part, TextPart) and part.content]
+            if texts:
+                messages.append(ModelResponse(parts=[TextPart(content="\n".join(texts))]))
+    return messages[-limit:]
+
+
+def _prompt_texts(part: UserPromptPart) -> list[str]:
+    if isinstance(part.content, str):
+        return [part.content] if part.content else []
+    texts: list[str] = []
+    for item in part.content:
+        if isinstance(item, str):
+            texts.append(item)
+        elif isinstance(item, TextContent):
+            texts.append(item.content)
+    return [text for text in texts if text]
 
 
 async def _compose_prompt(text: str, url_artifacts: list[RunAgentRequestArtifact]) -> ComposedPrompt:

@@ -47,10 +47,15 @@ class WorkspaceSkills:
     Attributes:
         names: The skills in the catalog, sorted.
         capabilities: One deferred capability per skill, plus the read-only file tools over the skills library.
+        descriptions: Each skill's catalog description, by name.
+        instructions: Each skill's instructions as the model gets them on loading it, by name. For a session
+            that cannot use deferred capabilities, such as a voice session on some providers.
     """
 
     names: list[str] = field(default_factory=list)
     capabilities: list[AbstractCapability[Any]] = field(default_factory=list)
+    descriptions: dict[str, str] = field(default_factory=dict)
+    instructions: dict[str, str] = field(default_factory=dict)
 
 
 class ReadOnlyDirectoryBackend:
@@ -206,7 +211,12 @@ async def load_workspace_skills(library: Path) -> WorkspaceSkills:
 
     capabilities: list[AbstractCapability[Any]] = [SkillsWorkspace(backend), FileSystem()]
     capabilities.extend(_skill_capability(skill) for skill in offered)
-    return WorkspaceSkills(names=[skill.name for skill in offered], capabilities=capabilities)
+    return WorkspaceSkills(
+        names=[skill.name for skill in offered],
+        capabilities=capabilities,
+        descriptions={skill.name: skill.description for skill in offered},
+        instructions={skill.name: skill.render() for skill in offered},
+    )
 
 
 def _warn_about_spec_gaps(skill: SkillDefinition, library: Path) -> None:

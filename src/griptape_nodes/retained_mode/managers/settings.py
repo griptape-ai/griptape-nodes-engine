@@ -529,6 +529,10 @@ class AgentSettings(BaseModel):
         default="elevenlabs",
         description="Which service provides the agent's voice. ElevenLabs needs a secret named ELEVEN_LABS_API_KEY and OpenAI needs OPENAI_API_KEY.",
     )
+    voice_interrupt_sensitivity: Literal["low", "medium", "high"] = Field(
+        default="medium",
+        description="How easily your voice stops the agent mid-sentence. Low needs clear, sustained speech, which helps when the microphone picks up typing or background noise. High stops the agent at the first sound.",
+    )
     voice_name: str = Field(
         default="",
         description="Voice the agent speaks with. For ElevenLabs, a voice name or the ID of a voice in your account. For OpenAI, a voice name such as alloy. Leave empty for the provider's default voice.",

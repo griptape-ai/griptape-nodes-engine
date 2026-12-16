@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import array
 import asyncio
 import functools
 from types import SimpleNamespace
@@ -9,7 +10,16 @@ from typing import Any
 
 import httpx2
 import pytest
-from pydantic_ai.messages import ModelRequest, ModelResponse, SpeechPart, TextPart, ToolCallPart, UserPromptPart
+from pydantic_ai.messages import (
+    ImageUrl,
+    ModelRequest,
+    ModelResponse,
+    SpeechPart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.realtime.elevenlabs import ElevenLabsRealtimeModel
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel
 from pydantic_ai.tools import DeferredToolRequests, ToolApproved, ToolDenied
@@ -27,7 +37,15 @@ from griptape_nodes.retained_mode.events.voice_events import (
     StartVoiceSessionResultFailure,
     VoiceToolApprovalEvent,
 )
-from griptape_nodes.retained_mode.managers.voice_manager import VoiceManager, _as_text_messages, _LiveVoiceSession
+from griptape_nodes.retained_mode.managers.agent_manager import _text_only_history
+from griptape_nodes.retained_mode.managers.voice_manager import (
+    VoiceManager,
+    _as_text_messages,
+    _LiveVoiceSession,
+    _SpeechGate,
+)
+
+_TWO_COMPLETE_MESSAGES = 2
 
 
 class _FakeConfig:
@@ -132,6 +150,36 @@ class TestSavedConversation:
 
         assert [part.content for part in saved[0].parts if isinstance(part, UserPromptPart)] == ["what time is it"]
         assert [part.content for part in saved[1].parts if isinstance(part, TextPart)] == ["It is noon."]
+
+    def test_a_call_that_ends_on_something_unanswered_is_saved_up_to_the_last_reply(self) -> None:
+        messages = [
+            ModelRequest(parts=[SpeechPart(speaker="user", transcript="hello")]),
+            ModelResponse(parts=[SpeechPart(speaker="assistant", transcript="Hi there.")]),
+            ModelRequest(parts=[SpeechPart(speaker="user", transcript="No.")]),
+        ]
+
+        saved = _as_text_messages(messages)
+
+        assert len(saved) == _TWO_COMPLETE_MESSAGES
+        assert isinstance(saved[-1], ModelResponse)
+
+    def test_a_reply_that_stopped_at_a_tool_call_is_not_saved(self) -> None:
+        messages = [
+            ModelRequest(parts=[SpeechPart(speaker="user", transcript="hello")]),
+            ModelResponse(parts=[SpeechPart(speaker="assistant", transcript="Hi.")]),
+            ModelRequest(parts=[SpeechPart(speaker="user", transcript="list libraries")]),
+            ModelResponse(parts=[ToolCallPart(tool_name="t", args={}, tool_call_id="c1")]),
+            ModelRequest(parts=[ToolReturnPart(tool_name="t", content="done", tool_call_id="c1")]),
+        ]
+
+        saved = _as_text_messages(messages)
+
+        assert len(saved) == _TWO_COMPLETE_MESSAGES
+
+    def test_a_call_with_nothing_answered_saves_nothing(self) -> None:
+        messages = [ModelRequest(parts=[SpeechPart(speaker="user", transcript="hello")])]
+
+        assert _as_text_messages(messages) == []
 
     def test_a_turn_without_a_transcript_is_dropped(self) -> None:
         messages = [ModelRequest(parts=[SpeechPart(speaker="user", transcript=None)])]
@@ -364,3 +412,95 @@ class TestToolApprovals:
         )
 
         assert isinstance(answer, ResolveVoiceToolApprovalsResultFailure)
+
+
+def _pcm(level: int, samples: int = 1600) -> bytes:
+    return array.array("h", [level] * samples).tobytes()
+
+
+def _click() -> bytes:
+    """A key click: one loud sample burst in an otherwise quiet 100 ms."""
+    pcm = array.array("h", [0] * 1600)
+    for index in range(20):
+        pcm[index] = 20000
+    return pcm.tobytes()
+
+
+class TestSpeechGate:
+    def test_speech_that_lasts_long_enough_passes(self) -> None:
+        gate = _SpeechGate(required_ms=300, candidate=True)
+
+        for _ in range(3):
+            gate.hear(_pcm(3000), 16000)
+
+        assert gate.passed()
+
+    def test_speech_that_is_too_short_does_not_pass(self) -> None:
+        gate = _SpeechGate(required_ms=300, candidate=True)
+
+        gate.hear(_pcm(3000), 16000)
+        gate.hear(_pcm(3000), 16000)
+
+        assert not gate.passed()
+
+    def test_a_key_click_does_not_count_as_speech(self) -> None:
+        gate = _SpeechGate(required_ms=300, candidate=True)
+
+        for _ in range(10):
+            gate.hear(_click(), 16000)
+
+        assert not gate.passed()
+
+    def test_silence_takes_away_what_speech_added(self) -> None:
+        gate = _SpeechGate(required_ms=300, candidate=True)
+
+        gate.hear(_pcm(3000), 16000)
+        gate.hear(_pcm(0), 16000)
+        gate.hear(_pcm(0), 16000)
+
+        assert gate.voiced_ms == 0
+
+    def test_nothing_passes_until_the_provider_has_heard_speech(self) -> None:
+        gate = _SpeechGate(required_ms=300)
+
+        for _ in range(5):
+            gate.hear(_pcm(3000), 16000)
+
+        assert not gate.passed()
+
+
+class TestSensitivity:
+    def test_low_sensitivity_is_passed_to_the_provider(self) -> None:
+        model = build_realtime_model(RealtimeProviderID.OPENAI, "k", sensitivity="low")
+
+        assert model.settings is not None
+        assert model.settings["turn_detection"]["sensitivity"] == "low"  # type: ignore[typeddict-item]
+
+    def test_medium_leaves_the_providers_own_setting_alone(self) -> None:
+        model = build_realtime_model(RealtimeProviderID.ELEVENLABS, "k", sensitivity="medium")
+
+        assert not model.settings or "turn_detection" not in model.settings
+
+
+class TestVoiceHistory:
+    def test_keeps_what_was_said_and_drops_images_and_tool_calls(self) -> None:
+        history = [
+            ModelRequest(parts=[UserPromptPart(content=["look at this", ImageUrl(url="https://example.com/a.png")])]),
+            ModelResponse(parts=[ToolCallPart(tool_name="t", args={}, tool_call_id="c1")]),
+            ModelRequest(parts=[ToolReturnPart(tool_name="t", content="done", tool_call_id="c1")]),
+            ModelResponse(parts=[TextPart(content="Here you go.")]),
+        ]
+
+        expected = ["look at this", "Here you go."]
+        saved = _text_only_history(history, 40)
+
+        assert len(saved) == len(expected)
+        assert saved[0].parts[0].content == "look at this"  # type: ignore[union-attr]
+        assert saved[1].parts[0].content == "Here you go."  # type: ignore[union-attr]
+
+    def test_keeps_only_the_latest_messages(self) -> None:
+        history = [ModelRequest(parts=[UserPromptPart(content=f"m{index}")]) for index in range(10)]
+
+        saved = _text_only_history(history, 3)
+
+        assert [message.parts[0].content for message in saved] == ["m7", "m8", "m9"]  # type: ignore[union-attr]
