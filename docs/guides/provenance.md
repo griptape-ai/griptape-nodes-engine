@@ -88,7 +88,7 @@ This record is for an image saved at **Full workflow**, the default. In its work
 "capture_policy": "full_workflow_snapshot"
 "relationship": "produced"
 "engine_version": "v0.114.0"
-"summary_line": "Edit Image [EditImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — output_file='edited_image.png' → {outputs}/images/edited_image_v001.png"
+"summary_line": "Edit Image [EditImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — image='{outputs}/images/made_image_v001.png' → {outputs}/images/edited_image_v001.png"
 
 # The engine that wrote this record, and the computer it runs on.
 "recorded_by":
@@ -123,14 +123,7 @@ This record is for an image saved at **Full workflow**, the default. In its work
 # here (and named in parameters_omitted) but present in the payload, when the
 # payload holds the node.
 "parameters_preview":
-  "image":
-    "$type": "griptape.artifacts.image_url_artifact:ImageUrlArtifact"
-    "type": "ImageUrlArtifact"
-    "id": "7aaad6ffbde4410fae20d03b53a74c3c"
-    "reference":
-    "meta": {}
-    "name": "7aaad6ffbde4410fae20d03b53a74c3c"
-    "value": "{outputs}/images/made_image_v001.png"
+  "image": "{outputs}/images/made_image_v001.png"
   "blur_radius": 3.0
   "output_file": "edited_image.png"
 
@@ -199,7 +192,7 @@ This record is for an image saved at **Full workflow**, the default. In its work
 | `recorded_by`, `ran_on` | Which engine wrote the record, and which engine saved the file, each with its ID, its name, and the network name of the computer it runs on. They are the same engine unless a node running in a library worker on another computer saved the file; `ran_on` then names that computer's engine. An engine's name can change later, so each block keeps the name the engine had at save time; when `ran_on` names another engine, it keeps the name that engine had when its library worker started.            |
 | `artifact`              | The saved file: where it landed, its project path (such as `{outputs}/...`, which works on any machine with the same project), its name, size and content hash. `extension_coerced_from` appears when Griptape Nodes changed the file's extension to match its contents, and holds the extension the node asked for. `machine` appears when a node on another computer saved the file outside every project directory: it names that computer, `path_at_save` is the path there, and there is no project path. |
 | `producing_node`        | The node that saved the file, its type, and the library and version it came from. `identity_source` is `explicit` when the node named itself, or `inferred_resolving_node` when the save didn't say and the record names the node that was running; that guess can be wrong when several nodes run at once, and it has no library or version. Missing when no node could be identified; the record then has no preview, no `sources` and no copy of the node.                                                  |
-| `parameters_preview`    | The node's settings at save time, such as the prompt, model, seed or blur radius, in a form that is easy to read. It is for reading only: the payload holds the exact values.                                                                                                                                                                                                                                                                                                                                  |
+| `parameters_preview`    | The node's settings at save time, such as the prompt, model, seed or blur radius, in a form that is easy to read: a media file appears as its path, and an image held in memory as one line with its name and size, such as `ImageArtifact 'render.png' (300 KB)`. It is for reading only: the payload holds the exact values.                                                                                                                                                                                 |
 | `parameters_omitted`    | The names of settings the node's library keeps out of the preview. Missing when nothing was left out.                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `workflow`              | The workflow the node ran in, with its creation and modification dates. Missing when the workflow had never been saved, or the file was saved outside a workflow.                                                                                                                                                                                                                                                                                                                                              |
 | `situation`             | The save rule the file went through, and the values it filled in.                                                                                                                                                                                                                                                                                                                                                                                                                                              |
