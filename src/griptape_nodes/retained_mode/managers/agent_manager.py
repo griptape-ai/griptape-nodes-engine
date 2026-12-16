@@ -20,9 +20,11 @@ Streaming tokens come straight off Pydantic AI's text deltas via the runner's
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import mimetypes
+import re
 import secrets
 import textwrap
 import threading
@@ -43,8 +45,11 @@ from pydantic_ai.messages import (
     ModelMessagesTypeAdapter,
     ModelRequest,
     ModelResponse,
+    RetryPromptPart,
     TextContent,
     TextPart,
+    ToolCallPart,
+    ToolReturnPart,
     UserPromptPart,
 )
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
@@ -220,7 +225,7 @@ from griptape_nodes.utils.engine_dirs import engine_data_dir
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
-    from pydantic_ai.messages import ModelMessage, ToolCallPart, UserContent
+    from pydantic_ai.messages import ModelMessage, UserContent
     from pydantic_ai.toolsets import AbstractToolset
 
     from griptape_nodes.drivers.thread_storage.base_thread_storage_driver import BaseThreadStorageDriver
@@ -2388,6 +2393,41 @@ async def _compose_prompt(text: str, url_artifacts: list[RunAgentRequestArtifact
     return ComposedPrompt(live=live, persist=persist)
 
 
+# What chat providers accept as a tool call id. Bedrock is the strictest: 64 characters of letters, digits, - and _.
+_ACCEPTED_TOOL_CALL_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _with_accepted_tool_call_ids(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """``messages`` with every tool call id a provider would refuse replaced by a short one.
+
+    A voice provider makes up its own ids, and some are longer than a chat provider allows, so a thread that
+    holds a voice call's tool calls fails on the next typed message. A call and its result keep matching, because
+    the new id is derived from the old one. Messages with nothing to change are the same objects, and when none
+    changes, the list itself is returned.
+    """
+    changed = False
+    fixed: list[ModelMessage] = []
+    for message in messages:
+        parts = [_with_accepted_tool_call_id(part) for part in message.parts]
+        if all(new is old for new, old in zip(parts, message.parts, strict=True)):
+            fixed.append(message)
+            continue
+        changed = True
+        fixed.append(replace(message, parts=parts))  # type: ignore[type-var]
+    if not changed:
+        return messages
+    return fixed
+
+
+def _with_accepted_tool_call_id(part: Any) -> Any:
+    if not isinstance(part, (ToolCallPart, ToolReturnPart, RetryPromptPart)):
+        return part
+    if _ACCEPTED_TOOL_CALL_ID.match(part.tool_call_id):
+        return part
+    digest = hashlib.sha256(part.tool_call_id.encode()).hexdigest()[:32]
+    return replace(part, tool_call_id=f"call_{digest}")
+
+
 async def _rehydrate_history(messages: list[ModelMessage]) -> list[ModelMessage]:
     """Return a copy of ``messages`` with ``ImageUrl`` attachments re-inlined.
 
@@ -2401,6 +2441,7 @@ async def _rehydrate_history(messages: list[ModelMessage]) -> list[ModelMessage]
     concurrently and against a short loopback timeout so an unreachable
     static server bounds, rather than serializes, the per-turn stall.
     """
+    messages = _with_accepted_tool_call_ids(messages)
     # _message_has_image_url is True only for a ModelRequest, so every entry
     # here is safe to hand to _rehydrate_message.
     image_requests = [
