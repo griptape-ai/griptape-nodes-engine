@@ -28,6 +28,7 @@ from griptape_nodes.retained_mode.managers.settings import (
     LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR,
     LIBRARY_ENVIRONMENTS_DIRECTORY_KEY,
 )
+from griptape_nodes.retained_mode.managers.worker_manager import WorkerManager
 from griptape_nodes.utils.uv_utils import venv_python_path
 
 if TYPE_CHECKING:
@@ -358,6 +359,45 @@ class TestFallbackLog:
             await environment.init_library_venv(venv)
 
         assert not any("read-only" in record.getMessage() for record in caplog.records)
+
+
+def _worker_manager(environments_root: Path | None, pre_project_environ: dict[str, str]) -> WorkerManager:
+    engine = MagicMock()
+    engine.project_manager.get_pre_project_environ.return_value = pre_project_environ
+    engine.library_manager.environment.execution_site_packages.return_value = None
+    engine.library_manager.environment.environments_root.return_value = environments_root
+    manager = WorkerManager(engine=engine, event_manager=MagicMock())
+    manager._orchestrator_static_server_base_url = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    return manager
+
+
+class TestWorkerEnvironment:
+    @pytest.mark.asyncio
+    async def test_worker_gets_the_orchestrators_snapshot(self, tmp_path: Path) -> None:
+        root = tmp_path / "envs"
+        manager = _worker_manager(root, {LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR: "/stale/from/launch"})
+
+        worker_environ = await manager._base_worker_environ("lib", "lib")
+
+        assert worker_environ[LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR] == str(root)
+
+    @pytest.mark.asyncio
+    async def test_worker_gets_no_variable_when_the_snapshot_is_unset(self) -> None:
+        """Set after the orchestrator started, the variable would make the worker disagree with it."""
+        manager = _worker_manager(None, {LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR: "/stale/from/launch"})
+
+        worker_environ = await manager._base_worker_environ("lib", "lib")
+
+        assert LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR not in worker_environ
+
+    @pytest.mark.asyncio
+    async def test_general_purpose_worker_gets_the_snapshot_too(self, tmp_path: Path) -> None:
+        root = tmp_path / "envs"
+        manager = _worker_manager(root, {})
+
+        worker_environ = await manager._base_worker_environ(None, None)
+
+        assert worker_environ[LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR] == str(root)
 
 
 @pytest.mark.skipif(

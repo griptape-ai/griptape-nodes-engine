@@ -49,6 +49,7 @@ from griptape_nodes.retained_mode.managers.settings import (
     DISTRIBUTED_EXECUTION_MAX_WORKERS_KEY,
     DISTRIBUTED_EXECUTION_RELEASE_HOW_KEY,
     DISTRIBUTED_EXECUTION_RELEASE_WHICH_KEY,
+    LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR,
     WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
     ReleaseSettings,
 )
@@ -790,6 +791,15 @@ class WorkerManager(EngineScoped):
                 worker_key,
                 execution_site_packages,
             )
+
+        # The orchestrator's snapshot of library.environments_directory, or none at all: a worker
+        # reading the setting itself after a config edit would look for every library's environment
+        # in a folder the orchestrator never built. GTN_CONFIG_ outranks the config file.
+        environments_root = self.engine.library_manager.environment.environments_root()
+        if environments_root is None:
+            worker_environ.pop(LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR, None)
+        else:
+            worker_environ[LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR] = str(environments_root)
 
         # No workspace variable here: GTN_CONFIG_ outranks the runtime project override, so a worker
         # handed one could never follow its orchestrator onto a project's workspace again.
