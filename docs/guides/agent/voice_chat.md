@@ -33,7 +33,7 @@ A microphone button now appears next to the message box in the chat panel.
 1. Interrupt the agent whenever you like. It stops talking and listens.
 1. Press the button again to hang up.
 
-An ElevenLabs call ends on its own after 30 minutes. Press the microphone to start another, and the agent still has the conversation so far from the thread. When you hang up, the conversation is saved to the thread as ordinary messages, so you can read it later or continue it by typing.
+An ElevenLabs call ends on its own after 30 minutes. Press the microphone to start another, and the agent still has the conversation so far from the thread. When you hang up, the conversation is saved to the thread as ordinary messages, so you can read it later or continue it by typing. If you reload or close the editor during a call, the engine notices the missing microphone audio and ends the call about 15 seconds later, saving the conversation the same way.
 
 ## What the agent can do by voice
 
@@ -43,10 +43,10 @@ The agent also hears the conversation so far, in text, when a call starts. It do
 
 ## If it doesn't work
 
-| What you see                              | What to do                                                                              |
-| ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| "no API key was found"                    | Save your provider's key under **Settings → Secrets** with the exact secret name above. |
-| "refused the API key"                     | The key is wrong or restricted. Create a new unrestricted key and save it again.        |
-| "already replying or talking"             | Wait for the agent to finish its reply, or stop it, then press the microphone again.    |
-| The agent says it is waiting for approval | Look in the chat for the approval card and answer it. The agent continues once you do.  |
-| The agent never hears you                 | Allow microphone access for the editor in your browser or system privacy settings.      |
+| What you see                              | What to do                                                                                                                                               |
+| ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "no API key was found"                    | Save your provider's key under **Settings → Secrets** with the exact secret name above.                                                                  |
+| "refused the API key"                     | The key is wrong or restricted. Create a new unrestricted key and save it again.                                                                         |
+| "already replying or talking"             | Wait for the agent to finish its reply, or stop it, then press the microphone again. After a page reload, wait about 15 seconds for the old call to end. |
+| The agent says it is waiting for approval | Look in the chat for the approval card and answer it. The agent continues once you do.                                                                   |
+| The agent never hears you                 | Allow microphone access for the editor in your browser or system privacy settings.                                                                       |

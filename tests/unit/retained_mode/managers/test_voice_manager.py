@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import array
 import asyncio
+import base64
 import functools
 from types import SimpleNamespace
-from typing import Any, Self
+from typing import TYPE_CHECKING, Any, Self
 
 import httpx2
 import pytest
@@ -35,6 +36,8 @@ from griptape_nodes.retained_mode.events.voice_events import (
     ResolveVoiceToolApprovalsRequest,
     ResolveVoiceToolApprovalsResultFailure,
     ResolveVoiceToolApprovalsResultSuccess,
+    SendVoiceAudioRequest,
+    SendVoiceAudioResultSuccess,
     StartVoiceSessionRequest,
     StartVoiceSessionResultFailure,
     VoiceToolApprovalEvent,
@@ -48,6 +51,9 @@ from griptape_nodes.retained_mode.managers.voice_manager import (
     _PendingApproval,
     _SpeechGate,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 _TWO_COMPLETE_MESSAGES = 2
 _HALF_AN_HOUR = 1800
@@ -254,9 +260,9 @@ class _FakeRealtimeSession:
         return False
 
 
-def _session_to_run(release: Any) -> tuple[_LiveVoiceSession, list[Any]]:
+def _session_to_run(release: Any, fake_session: Any = None) -> tuple[_LiveVoiceSession, list[Any]]:
     emitted: list[Any] = []
-    fake_session = _FakeRealtimeSession()
+    fake_session = fake_session or _FakeRealtimeSession()
     setup = SimpleNamespace(
         deps=SimpleNamespace(granted=frozenset()),
         agent=SimpleNamespace(realtime=lambda *_, **__: SimpleNamespace(session=lambda: fake_session)),
@@ -301,6 +307,81 @@ class TestACallThatDies:
         state = emitted[-1]
         assert state.state == "error"
         assert "30 minutes" in state.message
+
+
+class _IdleRealtimeSession(_FakeRealtimeSession):
+    """A connected session that never says or hears anything, as one whose editor has gone away."""
+
+    async def stream_audio(self) -> AsyncIterator[bytes]:
+        await asyncio.Event().wait()
+        yield b""
+
+    async def stream_transcripts(self, *, delta: bool = False) -> AsyncIterator[Any]:  # noqa: ARG002
+        await asyncio.Event().wait()
+        yield None
+
+    def __aiter__(self) -> AsyncIterator[Any]:
+        return self._never()
+
+    async def _never(self) -> AsyncIterator[Any]:
+        await asyncio.Event().wait()
+        yield None
+
+
+class TestAnEditorThatLeaves:
+    @pytest.mark.asyncio
+    async def test_a_call_with_no_microphone_audio_ends_and_is_saved(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(voice_manager, "_EDITOR_SILENCE_SECONDS", 0.05)
+        released: list[bool] = []
+        saved: list[Any] = []
+
+        async def release() -> None:
+            released.append(True)
+
+        live, emitted = _session_to_run(release, _IdleRealtimeSession())
+        manager = _manager_with(live)
+        manager._save_conversation = lambda *args: saved.append(args)  # type: ignore[method-assign]
+
+        await asyncio.wait_for(manager._run_session(live, object()), timeout=5)
+
+        assert len(saved) == 1
+        assert released == [True]
+        assert manager._sessions == {}
+        assert emitted[-1].state == "ended"
+
+    @pytest.mark.asyncio
+    async def test_audio_keeps_the_call_open(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(voice_manager, "_EDITOR_SILENCE_SECONDS", 0.2)
+        live, _ = _session_to_run(lambda: None)
+        manager = _manager_with(live)
+
+        watching = asyncio.create_task(manager._wait_for_editor_to_leave(live))
+        for _ in range(8):
+            await asyncio.sleep(0.05)
+            live.audio_seen.set()
+
+        assert not watching.done()
+        watching.cancel()
+
+    @pytest.mark.asyncio
+    async def test_receiving_audio_counts_as_the_editor_being_there(self) -> None:
+        sent: list[bytes] = []
+
+        class _Session(_FakeRealtimeSession):
+            async def send_audio(self, audio: bytes) -> None:
+                sent.append(audio)
+
+        live, _ = _session_to_run(lambda: None)
+        live.session = _Session()  # type: ignore[assignment]
+        manager = _manager_with(live)
+
+        result = await manager.on_handle_send_voice_audio_request(
+            SendVoiceAudioRequest(session_id="s1", audio=base64.b64encode(_pcm(0, 100)).decode())
+        )
+
+        assert isinstance(result, SendVoiceAudioResultSuccess)
+        assert live.audio_seen.is_set()
+        assert len(sent) == 1
 
 
 class TestATeardownThatFails:

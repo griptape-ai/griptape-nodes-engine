@@ -120,6 +120,10 @@ _XAI_VOICES = ("eve",)
 
 _STOP_TIMEOUT_SECONDS = 10.0
 _CONNECT_TIMEOUT_SECONDS = 30.0
+# The editor sends microphone audio all through a call. Once it stops for this long, the editor is gone: the
+# page was reloaded or closed, or the connection dropped. The call ends instead of running on to the provider's
+# own limit, which holds the thread and bills for the connection.
+_EDITOR_SILENCE_SECONDS = 15.0
 # How long the user must keep making voice-like sound, by sensitivity, before the agent stops talking.
 _INTERRUPT_GATE_MS = {"low": 500, "medium": 300, "high": 0}
 # Average loudness of a 16-bit sample, out of 32767, above which a short slice of microphone audio counts as
@@ -200,6 +204,7 @@ class _LiveVoiceSession:
     gate: _SpeechGate = field(default_factory=lambda: _SpeechGate(0))
     granted: frozenset[str] = frozenset()
     pending_approvals: list[_PendingApproval] = field(default_factory=list)
+    audio_seen: asyncio.Event = field(default_factory=asyncio.Event)
     session: RealtimeSession | None = None
     task: asyncio.Task[None] | None = None
 
@@ -333,6 +338,7 @@ class VoiceManager(EngineScoped):
             )
             return SendVoiceAudioResultFailure(result_details=details)
 
+        live.audio_seen.set()
         live.gate.hear(audio, live.session.audio_input_sample_rate)
         await live.session.send_audio(audio)
         if live.gate.passed():
@@ -533,17 +539,24 @@ class VoiceManager(EngineScoped):
         Returns why the session ended when the user did not ask for it, otherwise ``None``.
         """
         stop = asyncio.create_task(self._wait_for_stop(live))
+        editor_gone = asyncio.create_task(self._wait_for_editor_to_leave(live))
         streams = [
             asyncio.create_task(self._relay_audio(live, session)),
             asyncio.create_task(self._relay_transcripts(live, session)),
             asyncio.create_task(self._relay_events(live, session)),
         ]
-        done, pending = await asyncio.wait([stop, *streams], return_when=asyncio.FIRST_COMPLETED)
+        done, pending = await asyncio.wait([stop, editor_gone, *streams], return_when=asyncio.FIRST_COMPLETED)
         for task in pending:
             task.cancel()
         await asyncio.gather(*pending, return_exceptions=True)
 
         if stop in done:
+            return None
+        if editor_gone in done:
+            # Nobody is there to hear a reason, so this ends like a hang-up and the conversation is saved.
+            logger.info(
+                "Voice session %s: the editor sent no audio for a while, so the call was ended", live.session_id
+            )
             return None
         for task in done:
             error = task.exception()
@@ -553,6 +566,14 @@ class VoiceManager(EngineScoped):
 
     async def _wait_for_stop(self, live: _LiveVoiceSession) -> None:
         await live.stop_requested.wait()
+
+    async def _wait_for_editor_to_leave(self, live: _LiveVoiceSession) -> None:
+        while True:
+            live.audio_seen.clear()
+            try:
+                await asyncio.wait_for(live.audio_seen.wait(), timeout=_EDITOR_SILENCE_SECONDS)
+            except TimeoutError:
+                return
 
     async def _relay_audio(self, live: _LiveVoiceSession, session: RealtimeSession) -> None:
         async for chunk in session.stream_audio():
