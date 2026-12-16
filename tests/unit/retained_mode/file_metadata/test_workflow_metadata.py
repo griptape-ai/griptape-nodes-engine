@@ -85,6 +85,18 @@ class Span(NamedTuple):
     end: int
 
 
+class Frames(tuple):
+    """A subclass of a tuple with no codec of its own, which a saved workflow can't save."""
+
+    __slots__ = ()
+
+
+class Tags(frozenset):
+    """A subclass of a frozenset with no codec of its own, which a saved workflow can't save."""
+
+    __slots__ = ()
+
+
 class Label(str):
     """A subclass of text with no codec of its own."""
 
@@ -354,6 +366,15 @@ class TestMetadataFormOfValues:
 
         assert _metadata_value_of({1: image}) == {"1": "ImageArtifact 'a.png' (2 KB)"}
 
+    def test_dict_key_that_is_an_object_is_its_type_name(self) -> None:
+        assert _metadata_value_of({SceneDescription(): 1}) == {"SceneDescription": 1}
+
+    def test_dict_key_that_is_bytes_is_its_type_and_size(self) -> None:
+        assert _metadata_value_of({b"x" * 2 * KB: 1}) == {"bytes (2 KB)": 1}
+
+    def test_dict_key_with_a_short_form_that_is_not_text_is_its_json_text(self) -> None:
+        assert _metadata_value_of({Span(start=1, end=4): "a"}) == {'{"start": 1, "end": 4}': "a"}
+
     def test_subclass_of_a_container_keeps_its_shape(self) -> None:
         value = OrderedDict(scene=SceneDescription())
 
@@ -399,6 +420,24 @@ class TestMetadataFormOfValues:
         config = ClientConfig(endpoint="https://example.com", client=threading.Lock())
 
         assert _metadata_value_of([config, Span(start=1, end=4)]) == ["ClientConfig", {"start": 1, "end": 4}]
+
+    @pytest.mark.parametrize(
+        "client",
+        [
+            pytest.param({SceneDescription: 1}, id="dict keyed by a class"),
+            pytest.param(Frames((1, 2)), id="subclass of a tuple"),
+            pytest.param(Tags({"hero"}), id="subclass of a frozenset"),
+        ],
+    )
+    def test_object_holding_a_part_the_workflow_cannot_save_is_its_type_name(self, client: Any) -> None:
+        assert _metadata_value_of(ClientConfig(endpoint="https://example.com", client=client)) == "ClientConfig"
+
+    def test_object_whose_class_is_defined_in_a_function_is_its_type_name(self) -> None:
+        @dataclasses.dataclass
+        class LocalConfig:
+            endpoint: str
+
+        assert _metadata_value_of(LocalConfig(endpoint="https://example.com")) == "LocalConfig"
 
     def test_object_holding_a_list_that_holds_itself_is_its_type_name(self) -> None:
         looped: list[Any] = ["a"]

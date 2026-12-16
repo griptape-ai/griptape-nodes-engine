@@ -139,8 +139,9 @@ class _Walk:
     def __init__(self) -> None:
         # The ids of the values being walked, so one that holds itself ends at its type's name.
         self.entered: set[int] = set()
-        # Whether a part was found that a saved workflow can't save.
-        self.found_unsaveable_part = False
+        # Whether the walk is inside an object already found to have a saveable form, so every part of
+        # it has one too.
+        self.inside_saveable_object = False
 
 
 def _metadata_form(value: Any, walk: _Walk) -> JsonValue:
@@ -151,7 +152,7 @@ def _metadata_form(value: Any, walk: _Walk) -> JsonValue:
     - Any other artifact becomes the short form of its value: a URL artifact its path, a text
       artifact its text, a list artifact a list.
     - A list, tuple or dict keeps its shape, each item in its short form. A dict key that is not
-      text becomes its text; when two keys have the same text, the later one is kept.
+      text becomes its short form's text; when two keys have the same text, the later one is kept.
     - A set becomes a list of its items' short forms, sorted.
     - Any other object becomes the short form of the state its codec saves, such as a dataclass's
       fields, so an artifact inside it is shortened too. A griptape object's state is what its
@@ -166,7 +167,6 @@ def _metadata_form(value: Any, walk: _Walk) -> JsonValue:
     if _is_plain_scalar(value):
         return value
     if id(value) in walk.entered:
-        walk.found_unsaveable_part = True
         return type(value).__name__
     walk.entered.add(id(value))
     form = _parts_form(value, walk)
@@ -183,33 +183,41 @@ def _parts_form(value: Any, walk: _Walk) -> JsonValue:
     if not isinstance(state, Unencodable):
         return _codec_state_form(value, state, walk)
     if isinstance(value, dict):
-        return {str(key): _metadata_form(item, walk) for key, item in value.items()}
+        return {_key_text(key, walk): _metadata_form(item, walk) for key, item in value.items()}
     if isinstance(value, (list, tuple, set, frozenset)):
         return _items_form(value, walk)
     # Anything else: a subclass of a plain type, or a value with no plain-data form at all.
     encoded = try_encode(value)
     if isinstance(encoded, Unencodable):
-        walk.found_unsaveable_part = True
         return type(value).__name__
     return untag(encoded)
 
 
 def _codec_state_form(value: Any, state: Any, walk: _Walk) -> JsonValue:
-    """The short form of an object's codec state, or its type's name when a part of it can't be saved.
+    """The short form of an object's codec state, or its type's name when a saved workflow can't save it.
 
     A saved workflow leaves out an object with a part it can't save, so the metadata does too. Its
     state may hold a field the object keeps out of its text, such as a key marked `repr=False`, and
     recording that state part by part would put the field in a file meant to be shared.
     """
-    found_before = walk.found_unsaveable_part
-    walk.found_unsaveable_part = False
-    form = _metadata_form(state, walk)
-    found_inside = walk.found_unsaveable_part
-    # Whatever holds this object can't be saved either when this object can't.
-    walk.found_unsaveable_part = found_before or found_inside
-    if found_inside:
+    if walk.inside_saveable_object:
+        return _metadata_form(state, walk)
+    # The workflow encoder decides, so the two can't disagree. Only the outermost object is encoded: once
+    # it has a saveable form, so does every part of it, and each part's bytes are encoded once.
+    if isinstance(try_encode(value), Unencodable):
         return type(value).__name__
+    walk.inside_saveable_object = True
+    form = _metadata_form(state, walk)
+    walk.inside_saveable_object = False
     return form
+
+
+def _key_text(key: Any, walk: _Walk) -> str:
+    """A dict key as text: its short form, or that form's JSON text when it is not text itself."""
+    form = _metadata_form(key, walk)
+    if isinstance(form, str):
+        return form
+    return dump_json(form)
 
 
 def _items_form(value: list | tuple | set | frozenset, walk: _Walk) -> list[JsonValue]:
