@@ -2,10 +2,19 @@
 
 import logging
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import Mock, patch
 
 import pytest
+from griptape.artifacts import (
+    AudioArtifact,
+    BlobArtifact,
+    ImageArtifact,
+    ImageUrlArtifact,
+    ListArtifact,
+    VideoUrlArtifact,
+)
 
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
@@ -14,6 +23,29 @@ from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
     collect_workflow_metadata,
     parameter_values_for_metadata,
 )
+from griptape_nodes.serialization.values import encode_value
+
+KB = 1024
+MB = 1024 * 1024
+
+
+class SceneDescription:
+    """Stands in for an object a node library defines, which has no plain-data form."""
+
+
+def _metadata_value_of(value: Any) -> Any:
+    """What parameter_values_for_metadata records for one parameter holding `value`."""
+    param, _ = _make_param("value")
+    node = Mock()
+    # A Mock answers truthy to everything; this value is not a parked key.
+    node.local_objects.contains_a_parked_object.return_value = False
+    node.parameters = [param]
+    node._get_raw_parameter_value.return_value = value
+
+    result = parameter_values_for_metadata("my_node", node)
+
+    assert result is not None
+    return result.values["value"]
 
 
 def _make_param(
@@ -157,6 +189,65 @@ class TestParameterValuesOf:
         assert result is not None
         assert set(result.omitted) == {"api_password", "db_password"}
         assert result.values == {"prompt": "hello"}
+
+
+class TestMetadataFormOfValues:
+    def test_artifact_holding_bytes_is_one_line_with_its_name_and_size(self) -> None:
+        image = ImageArtifact(b"x" * 300 * KB, format="png", width=512, height=512, name="render.png")
+
+        assert _metadata_value_of(image) == "ImageArtifact 'render.png' (300 KB)"
+
+    def test_artifact_named_by_its_id_leaves_the_name_out(self) -> None:
+        blob = BlobArtifact(b"x" * 100 * KB)
+        assert blob.name == blob.id
+
+        assert _metadata_value_of(blob) == "BlobArtifact (100 KB)"
+
+    @pytest.mark.parametrize(
+        ("size_bytes", "size_text"),
+        [(500, "500 bytes"), (KB, "1 KB"), (MB - 1, "1023 KB"), (MB, "1.0 MB"), (5 * MB // 2, "2.5 MB")],
+    )
+    def test_size_is_written_in_the_largest_unit_under_its_value(self, size_bytes: int, size_text: str) -> None:
+        audio = AudioArtifact(b"x" * size_bytes, format="wav", name="take.wav")
+
+        assert _metadata_value_of(audio) == f"AudioArtifact 'take.wav' ({size_text})"
+
+    @pytest.mark.parametrize("artifact_type", [ImageUrlArtifact, VideoUrlArtifact])
+    def test_url_artifact_is_its_path(self, artifact_type: type) -> None:
+        assert _metadata_value_of(artifact_type("{outputs}/render.png")) == "{outputs}/render.png"
+
+    def test_value_with_no_plain_data_form_is_its_type_name(self) -> None:
+        assert _metadata_value_of(SceneDescription()) == "SceneDescription"
+
+    def test_list_artifact_is_a_list_of_its_items_short_forms(self) -> None:
+        images = ListArtifact([ImageArtifact(b"x" * 100 * KB, format="png", width=1, height=1, name="a.png")] * 3)
+
+        assert _metadata_value_of(images) == ["ImageArtifact 'a.png' (100 KB)"] * 3
+
+    def test_list_tuple_and_dict_keep_their_shape_with_each_item_shortened(self) -> None:
+        image = ImageArtifact(b"x" * 2 * KB, format="png", width=1, height=1, name="a.png")
+        value = {"shots": [image, (SceneDescription(), 3)], "label": "hero"}
+
+        assert _metadata_value_of(value) == {
+            "shots": ["ImageArtifact 'a.png' (2 KB)", ["SceneDescription", 3]],
+            "label": "hero",
+        }
+
+    def test_list_holding_itself_ends_at_its_type_name(self) -> None:
+        value: list[Any] = ["a"]
+        value.append(value)
+
+        assert _metadata_value_of(value) == ["a", "list"]
+
+    def test_the_same_list_twice_keeps_its_shape_both_times(self) -> None:
+        shots = [SceneDescription()]
+
+        assert _metadata_value_of([shots, shots]) == [["SceneDescription"], ["SceneDescription"]]
+
+    def test_other_values_are_encoded_as_everywhere_else(self) -> None:
+        value = {1: Path("render.png")}
+
+        assert _metadata_value_of(value) == encode_value(value)
 
 
 def _make_workflow(

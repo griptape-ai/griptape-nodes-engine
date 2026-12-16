@@ -6,6 +6,8 @@ import logging
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple
 
+from griptape.artifacts import BaseArtifact, ListArtifact, UrlArtifact
+
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.retained_mode.events.flow_events import (
@@ -13,9 +15,11 @@ from griptape_nodes.retained_mode.events.flow_events import (
     SerializeFlowToCommandsResultSuccess,
 )
 from griptape_nodes.serialization.commands import encode_commands
-from griptape_nodes.serialization.values import ValueEncodeError, dump_json, encode_for_display
+from griptape_nodes.serialization.values import JsonValue, Unencodable, ValueEncodeError, dump_json, try_encode
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
@@ -26,6 +30,9 @@ METADATA_NAMESPACE = "gtn_"
 
 # Metadata key for storing flow commands
 FLOW_COMMANDS_KEY = f"{METADATA_NAMESPACE}flow_commands"
+
+_BYTES_PER_KB = 1024
+_BYTES_PER_MB = 1024 * 1024
 
 
 class ParameterValueCollection(NamedTuple):
@@ -77,6 +84,9 @@ def parameter_values_for_metadata(node_name: str, node: BaseNode | None) -> Para
     in the omitted field instead, so callers can surface the omission without revealing
     the value.
 
+    Each value is recorded in a short form for a person to read, never to rebuild the value from:
+    see `_metadata_form`.
+
     Returns:
         ParameterValueCollection with serialized values and omitted exclude_from_metadata parameter names,
         or None when there is no node.
@@ -109,9 +119,76 @@ def parameter_values_for_metadata(node_name: str, node: BaseNode | None) -> Para
             omitted.append(param.name)
             continue
 
-        values[param.name] = encode_for_display(value)
+        values[param.name] = _metadata_form(value, set())
 
     return ParameterValueCollection(values=values, omitted=omitted)
+
+
+def _metadata_form(value: Any, containers_entered: set[int]) -> JsonValue:
+    """The short form of a parameter value for a saved file's metadata.
+
+    - A media file (any URL artifact) becomes its path.
+    - An artifact holding bytes becomes one line naming its type, its name and its size, such as
+      "ImageArtifact 'render.png' (300 KB)", so the metadata never carries a copy of the file.
+    - A list, tuple, dict with text keys, or ListArtifact keeps its shape, each item in its short form.
+    - A value with no plain-data form becomes its type's name.
+    - Anything else is encoded as it is everywhere else.
+
+    `containers_entered` holds the ids of the containers being walked, so one that holds itself
+    ends at its type's name.
+    """
+    if isinstance(value, UrlArtifact):
+        return str(value.value)
+    if isinstance(value, BaseArtifact) and isinstance(value.value, bytes):
+        return _bytes_artifact_line(value)
+    items = _container_items(value)
+    if items is not None:
+        if id(value) in containers_entered:
+            return type(value).__name__
+        containers_entered.add(id(value))
+        if isinstance(items, dict):
+            form: JsonValue = {key: _metadata_form(item, containers_entered) for key, item in items.items()}
+        else:
+            form = [_metadata_form(item, containers_entered) for item in items]
+        containers_entered.discard(id(value))
+        return form
+    encoded = try_encode(value)
+    if isinstance(encoded, Unencodable):
+        return type(value).__name__
+    return encoded
+
+
+def _container_items(value: Any) -> Sequence[Any] | dict[str, Any] | None:
+    """The items of a container whose short form keeps its shape, or None for any other value.
+
+    Only exact lists, tuples and text-keyed dicts count: a subclass, such as an undecoded value kept
+    as a dict, carries a meaning of its own that its encoding keeps.
+    """
+    if isinstance(value, ListArtifact):
+        return value.value
+    if type(value) in (list, tuple):
+        return value
+    if type(value) is dict and all(isinstance(key, str) for key in value):
+        return value
+    return None
+
+
+def _bytes_artifact_line(artifact: BaseArtifact) -> str:
+    """One line naming an artifact that holds bytes, such as "ImageArtifact 'render.png' (300 KB)"."""
+    parts = [type(artifact).__name__]
+    # An artifact nobody named takes its random id as its name, which tells a reader nothing.
+    if artifact.name and artifact.name != artifact.id:
+        parts.append(f"'{artifact.name}'")
+    parts.append(f"({_size_text(len(artifact.value))})")
+    return " ".join(parts)
+
+
+def _size_text(size_bytes: int) -> str:
+    if size_bytes < _BYTES_PER_KB:
+        return f"{size_bytes} bytes"
+    if size_bytes < _BYTES_PER_MB:
+        return f"{size_bytes // _BYTES_PER_KB} KB"
+    return f"{size_bytes / _BYTES_PER_MB:.1f} MB"
 
 
 def _collect_workflow_info(engine: Engine, workflow_name: str) -> dict[str, Any]:
