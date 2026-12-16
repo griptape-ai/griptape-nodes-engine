@@ -1724,12 +1724,21 @@ class TestShadowedComponentsAreRecordedOnTheLibrary:
 class TestAReadOnlyEnvironmentFolder:
     """A library in a read-only folder loads when its environment already exists and needs nothing.
 
-    Nothing is written to a reused environment with no dependencies, so checking whether its folder
-    is writable only refuses a library that works. One that still has something to install fails
-    with a message that names the folder and the setting that moves it.
+    Nothing is written to a reused environment with no dependencies, or one that already holds every
+    dependency, so checking whether its folder is writable only refuses a library that works. One
+    that still has something to install fails with a message that names the folder and the setting
+    that moves it.
     """
 
-    async def _install(self, engine: Engine, tmp_path: Path, *, reused: bool, pip_dependencies: list[str]) -> MagicMock:
+    async def _install(
+        self,
+        engine: Engine,
+        tmp_path: Path,
+        *,
+        reused: bool,
+        pip_dependencies: list[str],
+        already_satisfied: bool = False,
+    ) -> MagicMock:
         """Run the edit-time install against an unwritable folder; return the mocked uv install."""
         venv_init = MagicMock(python_path=tmp_path / ".venv" / "bin" / "python", reused=reused)
         environment = engine.library_manager.environment
@@ -1746,6 +1755,7 @@ class TestAReadOnlyEnvironmentFolder:
             ),
             patch.object(dependencies, "_install_deps_with_recovery", uv_install),
             patch.object(dependencies, "_run_uv_pip_install", uv_install),
+            patch.object(dependencies, "_requirements_already_satisfied", AsyncMock(return_value=already_satisfied)),
         ):
             await dependencies._install_dependency_set(
                 library_name="read_only_lib",
@@ -1763,7 +1773,17 @@ class TestAReadOnlyEnvironmentFolder:
         uv_install.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_a_reused_environment_with_dependencies_names_the_setting(
+    async def test_a_reused_environment_that_already_has_its_dependencies_loads(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        uv_install = await self._install(
+            engine, tmp_path, reused=True, pip_dependencies=["numpy"], already_satisfied=True
+        )
+
+        uv_install.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_reused_environment_missing_dependencies_names_the_setting(
         self, engine: Engine, tmp_path: Path
     ) -> None:
         with pytest.raises(DependencyInstallError) as exc_info:
@@ -1771,6 +1791,7 @@ class TestAReadOnlyEnvironmentFolder:
 
         message = str(exc_info.value)
         assert "read-only" in message
+        assert "missing some of the packages" in message
         assert "`library.environments_directory`" in message
         assert str(tmp_path / ".venv") in message
 
@@ -1780,3 +1801,20 @@ class TestAReadOnlyEnvironmentFolder:
     ) -> None:
         with pytest.raises(DependencyInstallError, match="read-only"):
             await self._install(engine, tmp_path, reused=False, pip_dependencies=[])
+
+    @pytest.mark.asyncio
+    async def test_uv_reports_installed_requirements_as_satisfied(self, engine: Engine) -> None:
+        # pytest is installed in the environment running these tests; uv checks it offline.
+        satisfied = await engine.library_manager.dependencies._requirements_already_satisfied(
+            Path(sys.executable), ["pytest"], []
+        )
+
+        assert satisfied
+
+    @pytest.mark.asyncio
+    async def test_uv_reports_a_missing_requirement_as_unsatisfied(self, engine: Engine) -> None:
+        satisfied = await engine.library_manager.dependencies._requirements_already_satisfied(
+            Path(sys.executable), ["griptape-nodes-package-that-does-not-exist"], []
+        )
+
+        assert not satisfied

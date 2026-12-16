@@ -228,8 +228,9 @@ and logs where they went. On Windows this doesn't happen, so set `library.enviro
 ### Environments built ahead of time
 
 If someone already built a working `.venv` next to a read-only library, the engine uses it as it
-is, as long as the library has nothing to install. If the library has packages to install, it
-fails to load. The error asks you to set `library.environments_directory`.
+is, as long as it already has every package the library needs. The engine checks this without
+writing to the folder or going online. If a package is missing, the library fails to load, and
+the error asks you to set `library.environments_directory`.
 
 If your environment already holds every package your libraries need, set
 `library.provisioned_by` to `environment` instead, as described in

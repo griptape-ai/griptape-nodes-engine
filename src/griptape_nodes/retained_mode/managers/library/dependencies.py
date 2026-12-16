@@ -656,7 +656,8 @@ class LibraryDependencies(EngineScoped):
 
         A reused environment with nothing to install is left as it is, without the write or
         disk-space checks: nothing will be written to it, so a working environment in a read-only
-        folder loads. A newly created one has already been written, so its checks still run.
+        folder loads. So does a reused read-only one that already holds every dependency. A newly
+        created one has already been written, so its checks still run.
         """
         venv_kind = "execution" if execution else "edit-time"
         if execution and not pip_dependencies:
@@ -677,12 +678,16 @@ class LibraryDependencies(EngineScoped):
             return
 
         if not self.engine.library_manager.environment.can_write_to_venv_location(library_venv_python_path):
-            msg = (
-                f"Attempted to set up the {venv_kind} environment for library '{library_name}' at {venv_path}. "
-                "Failed because the folder is read-only. Set `library.environments_directory` in your settings "
-                "to a writable folder, or make this folder writable."
+            await self._use_read_only_venv_as_is(
+                library_name=library_name,
+                venv_kind=venv_kind,
+                venv_path=venv_path,
+                library_venv_python_path=library_venv_python_path,
+                venv_reused=venv_init.reused,
+                pip_dependencies=pip_dependencies,
+                pip_install_flags=pip_install_flags,
             )
-            raise DependencyInstallError(msg)
+            return
 
         config_manager = self.engine.config_manager
         min_space_gb = config_manager.get_config_value("minimum_disk_space_gb_libraries")
@@ -786,6 +791,73 @@ class LibraryDependencies(EngineScoped):
                 msg = f"the existing environment at {venv_path} could not be removed: {e}"
                 raise RuntimeError(msg) from e
         return (await self.engine.library_manager.environment.init_library_venv(venv_path)).python_path
+
+    async def _use_read_only_venv_as_is(  # noqa: PLR0913
+        self,
+        *,
+        library_name: str,
+        venv_kind: str,
+        venv_path: Path,
+        library_venv_python_path: Path,
+        venv_reused: bool,
+        pip_dependencies: list[str],
+        pip_install_flags: list[str],
+    ) -> None:
+        """Accept an environment in a read-only folder only if nothing needs writing to it.
+
+        A venv someone built ahead of time loads as it is when it already holds every package.
+
+        Raises:
+            DependencyInstallError: When the environment is new or missing packages, naming the
+                folder and the setting that moves it.
+        """
+        satisfied = venv_reused and await self._requirements_already_satisfied(
+            library_venv_python_path, pip_dependencies, pip_install_flags
+        )
+        if not satisfied:
+            missing_detail = ""
+            if venv_reused:
+                missing_detail = " The environment there is missing some of the packages the library needs."
+            msg = (
+                f"Attempted to set up the {venv_kind} environment for library '{library_name}' at {venv_path}. "
+                f"Failed because the folder is read-only.{missing_detail} Set `library.environments_directory` "
+                "in your settings to a writable folder, or make this folder writable."
+            )
+            raise DependencyInstallError(msg)
+        logger.info(
+            "Using the %s environment for library '%s' at %s as it is: it is read-only and already has every "
+            "package the library needs.",
+            venv_kind,
+            library_name,
+            venv_path,
+        )
+
+    async def _requirements_already_satisfied(
+        self, library_venv_python_path: Path, pip_dependencies: list[str], pip_install_flags: list[str]
+    ) -> bool:
+        """Whether the venv already has every dependency, so installing would change nothing.
+
+        Asks uv for a dry run, offline: it writes nothing and needs no network when everything is
+        installed. Anything else (a missing package, a flag that forces changes, uv failing) counts
+        as not satisfied.
+        """
+        argv = [
+            sys.executable,
+            "-m",
+            "uv",
+            "pip",
+            "install",
+            "--dry-run",
+            "--offline",
+            *pip_dependencies,
+            *pip_install_flags,
+            "--python",
+            str(library_venv_python_path),
+        ]
+        result = await subprocess_run(argv, capture_output=True, text=True)
+        if result.returncode != 0:
+            return False
+        return "Would make no changes" in f"{result.stdout}{result.stderr}"
 
     async def _run_uv_pip_install(
         self,
