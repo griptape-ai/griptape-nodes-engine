@@ -125,6 +125,8 @@ _LIST_VOICES_TIMEOUT_SECONDS = 15.0
 _VOICES_PAGE_SIZE = 100
 _MAX_VOICE_PAGES = 20
 _TOOL_RESULT_LIMIT = 20_000
+# How much of a tool call's arguments or result the log keeps, so a session's log shows what was asked and answered.
+_TOOL_LOG_LIMIT = 600
 _THREAD_TITLE_WIDTH = 50
 _AUTH_FAILURE_MARKERS = ("401", "4001", "authentication", "unauthorized", "invalid api key")
 
@@ -572,7 +574,12 @@ class VoiceManager(EngineScoped):
             elif isinstance(event, RealtimeTurnCompleteEvent):
                 live.reply_generating = False
             elif isinstance(event, FunctionToolCallEvent):
-                logger.info("Voice session %s: the agent called tool %s.", live.session_id, event.part.tool_name)
+                logger.info(
+                    "Voice session %s: the agent called tool %s with %s",
+                    live.session_id,
+                    event.part.tool_name,
+                    event.part.args_as_json_str()[:_TOOL_LOG_LIMIT],
+                )
                 live.emit(
                     AgentToolCallEvent(
                         thread_id=thread_id,
@@ -604,6 +611,12 @@ class VoiceManager(EngineScoped):
 
     def _relay_tool_result(self, live: _LiveVoiceSession, event: FunctionToolResultEvent) -> None:
         result_event = self._tool_result_event(live.setup.thread_id, event)
+        logger.info(
+            "Voice session %s: tool %s answered %s",
+            live.session_id,
+            result_event.tool_name,
+            result_event.content[:_TOOL_LOG_LIMIT],
+        )
         if result_event.is_error:
             logger.warning(
                 "Voice session %s: tool %s failed: %s",
