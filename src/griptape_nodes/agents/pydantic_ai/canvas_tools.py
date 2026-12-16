@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import asyncio
 from enum import StrEnum
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import Tool
 from pydantic_ai.exceptions import ModelRetry
@@ -75,7 +75,7 @@ def image_input_support(provider: str, model_name: str, *, profile_supports_imag
 
 def build_canvas_toolset(
     read_scene: Callable[[], CanvasScene | None], support: ImageInputSupport
-) -> FunctionToolset[None] | None:
+) -> FunctionToolset[Any] | None:
     """The `view_canvas` tool for one run; None when the model can't read images.
 
     Args:

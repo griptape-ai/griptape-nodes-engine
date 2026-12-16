@@ -2797,6 +2797,8 @@ class TestRunTurnLaysOutNewNodes:
             laid_out.append((workflow_arg, before))
 
         monkeypatch.setattr(manager, "_lay_out_new_nodes", record_layout)
+        # The stand-in runner has no model to ask about image support.
+        monkeypatch.setattr(manager, "_canvas_toolsets", lambda *_a: [])
 
         with pytest.raises(RuntimeError, match="model went away"):
             await manager._run_turn(
