@@ -19,6 +19,7 @@ An ElevenLabs key must be unrestricted or allowed to use realtime voice. The Ele
 1. Open **Settings → Beta** and turn on **Voice chat**.
 1. Open **Settings → Secrets** and save your provider's key under the secret name in the table above.
 1. In the chat settings, turn on **Voice chat** and choose your provider.
+1. For ElevenLabs, optionally choose a **Voice model**. **Mini** answers faster and costs less. **Max** thinks before it answers, which helps with multi-step requests and tools, and costs more per minute. The default is Mini.
 1. Optionally, choose **Interruption sensitivity**. It sets how easily your voice stops the agent mid-sentence. **Low** waits for about half a second of clear speech, which helps if the microphone picks up typing. **High** stops the agent at the first sound.
 1. Optionally, pick a **Voice**. For ElevenLabs, search your voices or use a voice name or the ID of any voice in your account, including a cloned voice. For OpenAI, use a voice name such as `alloy`. Leave it empty for the provider's default voice.
 
