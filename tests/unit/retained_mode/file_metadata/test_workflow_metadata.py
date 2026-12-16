@@ -245,8 +245,11 @@ class TestMetadataFormOfValues:
 
         assert _metadata_value_of([shots, shots]) == [["SceneDescription"], ["SceneDescription"]]
 
-    def test_bytes_on_their_own_are_their_size(self) -> None:
-        assert _metadata_value_of(b"x" * 3 * KB) == "bytes (3 KB)"
+    @pytest.mark.parametrize(
+        ("value", "line"), [(b"x" * 3 * KB, "bytes (3 KB)"), (bytearray(5), "bytearray (5 bytes)")]
+    )
+    def test_bytes_on_their_own_are_their_type_and_size(self, value: bytes | bytearray, line: str) -> None:
+        assert _metadata_value_of(value) == line
 
     def test_dict_with_keys_that_are_not_text_keeps_its_shape_with_text_keys(self) -> None:
         image = ImageArtifact(b"x" * 2 * KB, format="png", width=1, height=1, name="a.png")

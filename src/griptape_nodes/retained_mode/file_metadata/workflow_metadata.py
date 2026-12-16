@@ -137,7 +137,7 @@ def _metadata_form(value: Any, containers_entered: set[int]) -> JsonValue:
     - An artifact holding bytes becomes one line naming its type, its name and its size, such as
       "ImageArtifact 'render.png' (300 KB)", and bytes on their own become "bytes (300 KB)".
     - A list, tuple, dict or ListArtifact keeps its shape, each item in its short form. A dict key
-      that is not text becomes its text.
+      that is not text becomes its text; when two keys have the same text, the later one is kept.
     - A value with no plain-data form becomes its type's name.
     - Anything else is encoded as it is everywhere else, including any bytes held inside another
       kind of object, such as a dataclass.
@@ -149,8 +149,8 @@ def _metadata_form(value: Any, containers_entered: set[int]) -> JsonValue:
         return str(value.value)
     if isinstance(value, BaseArtifact) and isinstance(value.value, bytes):
         return _bytes_artifact_line(value)
-    if isinstance(value, bytes):
-        return f"bytes ({_size_text(len(value))})"
+    if isinstance(value, (bytes, bytearray)):
+        return f"{type(value).__name__} ({_size_text(len(value))})"
     items = _container_items(value)
     if items is not None:
         return _container_form(value, items, containers_entered)
