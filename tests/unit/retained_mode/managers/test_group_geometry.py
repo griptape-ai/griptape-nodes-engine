@@ -29,14 +29,18 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     GROUP_MEMBER_GAP,
     GROUP_PADDING_X,
     GROUP_PADDING_Y,
+    GROUP_WALL_BOTTOM,
     GROUP_WALL_GAP,
+    GROUP_WALL_INSET,
     BoxSize,
     group_wall_area_height,
+    group_wall_width,
 )
 from griptape_nodes.retained_mode.managers.group_geometry import (
     EMPTY_GROUP_SIZE,
     group_insets,
     group_wall_rows,
+    group_walls,
     node_canvas_size,
 )
 from tests.unit.retained_mode.managers.test_workflow_save_load_roundtrip import (
@@ -288,9 +292,10 @@ class TestAddNodesToGroup:
         scene.add("Loop", "A")
 
         assert scene.engine.current_workflow().nodes.name_to_parent_flow_name["A"] != scene.flow_name
-        # A subflow group draws its own parameters under its header, so its members start below them.
+        # A subflow group draws its own parameters down its walls, so its members start beside them.
         insets = group_insets(group)
-        assert insets.top > GROUP_PADDING_Y + GROUP_HEADER_HEIGHT
+        assert insets.left > GROUP_PADDING_X
+        assert insets.top == GROUP_PADDING_Y + GROUP_HEADER_HEIGHT
         assert scene.position("Loop") == {"x": 300.0 - insets.left, "y": 400.0 - insets.top}
         assert scene.position("A") == {"x": insets.left, "y": insets.top}
 
@@ -390,8 +395,24 @@ class TestGroupWallRows:
         left = [name for name in group.metadata["left_parameters"] if group.get_parameter_by_name(name)]
         right = [name for name in group.metadata["right_parameters"] if group.get_parameter_by_name(name)]
 
+        walls = group_walls(group)
+        assert walls.left.rows == len(left) + 1
+        assert walls.right.rows == len(right) + 1
         assert group_wall_rows(group) == max(len(left), len(right)) + 1
-        assert group_insets(group).top == group_wall_area_height(group_wall_rows(group)) + GROUP_WALL_GAP
+        insets = group_insets(group)
+        assert insets.left == GROUP_WALL_INSET + walls.left.width + GROUP_WALL_GAP
+        assert insets.min_height == group_wall_area_height(group_wall_rows(group)) + GROUP_WALL_BOTTOM
+
+    def test_wall_width_follows_the_longest_label(self) -> None:
+        group = _SubflowGroup("Sub")
+        width_before = group_walls(group).left.width
+        name = group.metadata["left_parameters"][-1]
+        parameter = group.get_parameter_by_name(name)
+        assert parameter is not None
+        parameter.ui_options = {"display_name": "a much longer parameter label"}
+
+        assert group_walls(group).left.width == group_wall_width(len("a much longer parameter label"))
+        assert group_walls(group).left.width > width_before
 
     def test_hidden_parameters_and_the_hidden_add_row_take_no_space(self) -> None:
         group = _SubflowGroup("Sub")
@@ -402,8 +423,8 @@ class TestGroupWallRows:
 
     def test_names_without_a_parameter_take_no_row(self) -> None:
         group = _SubflowGroup("Sub")
-        top_before = group_insets(group).top
+        walls_before = group_walls(group)
         group.metadata["left_parameters"] = [*group.metadata["left_parameters"], "missing", 7]
 
         # Names the group has no parameter for, or that are not names, take no row.
-        assert group_insets(group).top == top_before
+        assert group_walls(group) == walls_before

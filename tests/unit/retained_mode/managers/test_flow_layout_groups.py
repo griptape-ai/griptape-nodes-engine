@@ -12,12 +12,19 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     GROUP_MEMBER_GAP,
     GROUP_PADDING_X,
     GROUP_PADDING_Y,
+    GROUP_WALL_BOTTOM,
     GROUP_WALL_GAP,
+    GROUP_WALL_INSET,
+    GROUP_WALL_MAX_WIDTH,
     GROUP_WALL_ROW_HEIGHT,
     GROUP_WALL_TOP,
+    NO_WALL,
+    NO_WALLS,
     BoxSize,
     CanvasPoint,
     GroupInsets,
+    GroupWall,
+    GroupWalls,
     LayoutBoundary,
     LayoutEdge,
     LayoutSpacing,
@@ -25,9 +32,10 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     PlacedBox,
     fit_group_box,
     group_content_origin,
-    group_insets_for_wall_rows,
+    group_insets_for_walls,
     group_size_from_metadata,
     group_wall_area_height,
+    group_wall_width,
     grow_group_box,
     layout_nodes,
     point_from_metadata,
@@ -142,30 +150,55 @@ class TestMetadataReaders:
 
 
 class TestWallInsets:
-    """A group's own parameter rows sit under its header; its members start below the tallest wall."""
+    """A group's own parameter rows are columns down its walls; its members sit beside them, not under them."""
 
-    def test_no_rows_keeps_the_editor_padding(self) -> None:
-        assert group_insets_for_wall_rows(0) == DEFAULT_GROUP_INSETS
+    def test_no_walls_keeps_the_editor_padding(self) -> None:
+        assert group_insets_for_walls(NO_WALLS) == DEFAULT_GROUP_INSETS
 
-    def test_rows_push_the_members_below_them(self) -> None:
-        insets = group_insets_for_wall_rows(4)
+    def test_members_start_one_gap_right_of_the_left_wall_at_the_top(self) -> None:
+        walls = GroupWalls(left=GroupWall(rows=4, width=150.0), right=GroupWall(rows=2, width=90.0))
 
-        expected_top = GROUP_HEADER_HEIGHT + GROUP_WALL_TOP + 4 * GROUP_WALL_ROW_HEIGHT + GROUP_WALL_GAP
+        insets = group_insets_for_walls(walls)
+
         assert insets == GroupInsets(
-            left=GROUP_PADDING_X, top=expected_top, right=GROUP_PADDING_X, bottom=GROUP_PADDING_Y
+            left=GROUP_WALL_INSET + 150.0 + GROUP_WALL_GAP,
+            top=GROUP_PADDING_Y + GROUP_HEADER_HEIGHT,
+            right=GROUP_WALL_INSET + 90.0 + GROUP_WALL_GAP,
+            bottom=GROUP_PADDING_Y,
+            min_height=GROUP_HEADER_HEIGHT + GROUP_WALL_TOP + 4 * GROUP_WALL_ROW_HEIGHT + GROUP_WALL_BOTTOM,
         )
-        assert group_content_origin(insets) == CanvasPoint(x=GROUP_PADDING_X, y=expected_top)
+        assert group_content_origin(insets).y == DEFAULT_GROUP_INSETS.top
 
-    def test_fitting_with_rows_leaves_room_above_the_members(self) -> None:
-        insets = group_insets_for_wall_rows(3)
-        member = PlacedBox(name="A", x=100.0, y=500.0, width=400.0, height=200.0)
+    def test_a_side_without_rows_keeps_the_padding(self) -> None:
+        insets = group_insets_for_walls(GroupWalls(left=GroupWall(rows=3, width=100.0), right=NO_WALL))
+
+        assert insets.right == GROUP_PADDING_X
+
+    def test_wall_width_grows_with_the_longest_label_up_to_the_editor_cap(self) -> None:
+        assert group_wall_width(4) < group_wall_width(12)
+        assert group_wall_width(500) == GROUP_WALL_MAX_WIDTH
+
+    def test_fitting_leaves_the_wall_beside_the_members(self) -> None:
+        walls = GroupWalls(left=GroupWall(rows=3, width=120.0), right=GroupWall(rows=3, width=120.0))
+        insets = group_insets_for_walls(walls)
+        member = PlacedBox(name="A", x=1000.0, y=500.0, width=400.0, height=600.0)
 
         box = fit_group_box("G", [member], insets)
 
         assert box is not None
-        assert box.y == member.y - insets.top
-        assert box.height == member.height + insets.top + insets.bottom
-        assert box.y + group_wall_area_height(3) < member.y
+        # The wall's inner edge is a full gap left of the member, and the member is at the normal top inset.
+        assert box.x + GROUP_WALL_INSET + walls.left.width + GROUP_WALL_GAP == member.x
+        assert box.y == member.y - DEFAULT_GROUP_INSETS.top
+
+    def test_a_group_is_never_shorter_than_its_taller_wall(self) -> None:
+        walls = GroupWalls(left=GroupWall(rows=20, width=120.0), right=NO_WALL)
+        insets = group_insets_for_walls(walls)
+        short_member = PlacedBox(name="A", x=0.0, y=0.0, width=400.0, height=50.0)
+
+        box = fit_group_box("G", [short_member], insets)
+
+        assert box is not None
+        assert box.height == group_wall_area_height(20) + GROUP_WALL_BOTTOM
 
 
 class TestLayoutBoundary:

@@ -49,24 +49,57 @@ GROUP_HEADER_HEIGHT = 44.0
 # Gap between members the engine stacks below the others because they had no position.
 GROUP_MEMBER_GAP = 50.0
 # A subflow or loop group draws its own parameters as rows down its left and right walls, under the
-# header, matching the editor's group node (griptape-vsl-gui src/components/GroupNode.tsx: wall
-# rows of 32, starting 16 below the header, at most 240 wide, 12 in from the edge).
+# header, matching the editor's group node (griptape-vsl-gui src/components/GroupNode.tsx and
+# GroupNodeWallParameter.tsx: wall rows of 32, starting 16 below the header and ending 8 above the
+# bottom edge, 12 in from the edge, at most 240 wide). A row is a 20 wide handle cell, the label, and
+# another 20 wide handle cell, 4 apart; the inner handle is the one the members' wires attach to.
 GROUP_WALL_TOP = 16.0
+GROUP_WALL_BOTTOM = 8.0
 GROUP_WALL_ROW_HEIGHT = 32.0
 GROUP_WALL_INSET = 12.0
 GROUP_WALL_MAX_WIDTH = 240.0
-# Space between a group's last wall row and the members below it.
-GROUP_WALL_GAP = 24.0
+GROUP_WALL_HANDLE_CELLS_WIDTH = 2 * 20.0 + 2 * 4.0
+# Width of one label character in the editor's 14 px wall font, rounded up so the estimate is not short.
+GROUP_WALL_LABEL_CHAR_WIDTH = 8.0
+# Space between a wall and the members beside it. Narrower than the layout's column gap, which
+# spaces whole nodes: this only has to let a wire leave a wall handle and reach a member's input.
+GROUP_WALL_GAP = 120.0
 
 
 @dataclass(frozen=True)
 class GroupInsets:
-    """Space a group leaves between its edges and its members."""
+    """Space a group leaves between its edges and its members, and the least height its walls need."""
 
     left: float
     top: float
     right: float
     bottom: float
+    min_height: float = 0.0
+
+
+@dataclass(frozen=True)
+class GroupWall:
+    """The parameter rows down one wall of a group: how many, and how wide the widest is."""
+
+    rows: int
+    width: float
+
+
+@dataclass(frozen=True)
+class GroupWalls:
+    """A group's left wall (its inputs) and right wall (its outputs)."""
+
+    left: GroupWall
+    right: GroupWall
+
+    @property
+    def rows(self) -> int:
+        """Rows on the taller wall."""
+        return max(self.left.rows, self.right.rows)
+
+
+NO_WALL = GroupWall(rows=0, width=0.0)
+NO_WALLS = GroupWalls(left=NO_WALL, right=NO_WALL)
 
 
 # A group that draws no parameters: the padding and the header.
@@ -468,17 +501,33 @@ def point_from_metadata(metadata_position: object) -> CanvasPoint | None:
     return CanvasPoint(x=float(x), y=float(y))
 
 
-def group_insets_for_wall_rows(wall_rows: int) -> GroupInsets:
-    """A group's insets when its tallest wall has `wall_rows` parameter rows: the members start below the rows."""
-    if wall_rows <= 0:
+def group_insets_for_walls(walls: GroupWalls) -> GroupInsets:
+    """A group's insets with `walls`: its members sit beside the walls, one gap clear of the inner handles.
+
+    The walls are columns, so the members start at the top, under the header, and the group is at least
+    as tall as its taller wall so every row shows.
+    """
+    if walls.rows <= 0:
         return DEFAULT_GROUP_INSETS
-    wall_bottom = group_wall_area_height(wall_rows) + GROUP_WALL_GAP
     return GroupInsets(
-        left=DEFAULT_GROUP_INSETS.left,
-        top=max(DEFAULT_GROUP_INSETS.top, wall_bottom),
-        right=DEFAULT_GROUP_INSETS.right,
+        left=_beside_wall(walls.left),
+        top=DEFAULT_GROUP_INSETS.top,
+        right=_beside_wall(walls.right),
         bottom=DEFAULT_GROUP_INSETS.bottom,
+        min_height=group_wall_area_height(walls.rows) + GROUP_WALL_BOTTOM,
     )
+
+
+def group_wall_width(label_chars: int) -> float:
+    """How wide a wall is whose longest label has `label_chars` characters, as the editor draws it."""
+    return min(GROUP_WALL_MAX_WIDTH, GROUP_WALL_HANDLE_CELLS_WIDTH + label_chars * GROUP_WALL_LABEL_CHAR_WIDTH)
+
+
+def _beside_wall(wall: GroupWall) -> float:
+    """Inset from a group edge for members beside `wall`: the padding alone when the wall has no rows."""
+    if wall.rows <= 0:
+        return GROUP_PADDING_X
+    return max(GROUP_PADDING_X, GROUP_WALL_INSET + wall.width + GROUP_WALL_GAP)
 
 
 def group_wall_area_height(wall_rows: int) -> float:
@@ -506,7 +555,7 @@ def fit_group_box(
         x=left - insets.left,
         y=top - insets.top,
         width=right - left + insets.left + insets.right,
-        height=bottom - top + insets.top + insets.bottom,
+        height=max(insets.min_height, bottom - top + insets.top + insets.bottom),
     )
 
 

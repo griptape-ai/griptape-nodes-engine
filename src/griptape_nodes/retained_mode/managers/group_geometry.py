@@ -11,15 +11,19 @@ from griptape_nodes.exe_types.elements.parameter_types import ParameterMode
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
 from griptape_nodes.exe_types.node_types import NODE_DEFAULT_SIZE, BaseNode
 from griptape_nodes.retained_mode.managers.flow_layout import (
+    NO_WALLS,
     BoxSize,
     CanvasPoint,
     GroupInsets,
+    GroupWall,
+    GroupWalls,
     PlacedBox,
     estimate_size,
     fit_group_box,
     group_content_origin,
-    group_insets_for_wall_rows,
+    group_insets_for_walls,
     group_size_from_metadata,
+    group_wall_width,
     point_from_metadata,
 )
 
@@ -28,6 +32,9 @@ EMPTY_GROUP_SIZE = BoxSize(width=400.0, height=300.0)
 # Metadata keys naming the parameters a group draws down its left and right walls (SubflowNodeGroup).
 LEFT_WALL_KEY = "left_parameters"
 RIGHT_WALL_KEY = "right_parameters"
+# Labels of the rows the editor adds to the walls (GroupNode.tsx: renderAddParameter, renderAddIntegerButton).
+ADD_PARAMETER_LABEL = "Add parameter"
+ADD_INTEGER_LABEL = "Add Integer"
 # Loop groups the editor gives an extra "add integer" row on the left wall (GroupNode.tsx, ITERATIVE_GROUP_TYPES).
 ITERATIVE_GROUP_TYPES = frozenset({"ForLoopGroupNode", "ForEachGroupNode"})
 
@@ -71,28 +78,33 @@ def node_absolute_position(node: BaseNode) -> CanvasPoint:
 
 
 def group_insets(group: BaseNode) -> GroupInsets:
-    """The space `group` leaves around its members: its padding and header, and room for the parameters it draws."""
-    return group_insets_for_wall_rows(group_wall_rows(group))
+    """The space `group` leaves around its members: its padding and header, and room beside the walls it draws."""
+    return group_insets_for_walls(group_walls(group))
 
 
-def group_wall_rows(group: BaseNode) -> int:
-    """How many rows the taller of `group`'s parameter walls has, as the editor draws them; 0 for a plain group.
+def group_walls(group: BaseNode) -> GroupWalls:
+    """The parameter rows down `group`'s left and right walls, as the editor draws them; none for a plain group.
 
     A wall lists the group's visible input and output parameters named in its metadata. The editor adds
     an "add parameter" row to each wall unless `hideaddparameter` is set, and an "add integer" row to a
     loop group's left wall.
     """
-    left = _wall_parameter_count(group, LEFT_WALL_KEY)
-    right = _wall_parameter_count(group, RIGHT_WALL_KEY)
-    if left == 0 and right == 0:
-        return 0
+    left_labels = _wall_labels(group, LEFT_WALL_KEY)
+    right_labels = _wall_labels(group, RIGHT_WALL_KEY)
+    if not left_labels and not right_labels:
+        return NO_WALLS
     if group.metadata.get("hideaddparameter") is not True:
-        left += 1
-        right += 1
+        left_labels.append(ADD_PARAMETER_LABEL)
+        right_labels.append(ADD_PARAMETER_LABEL)
     node_type = group.metadata.get("node_type") or type(group).__name__
     if node_type in ITERATIVE_GROUP_TYPES:
-        left += 1
-    return max(left, right)
+        left_labels.append(ADD_INTEGER_LABEL)
+    return GroupWalls(left=_wall(left_labels), right=_wall(right_labels))
+
+
+def group_wall_rows(group: BaseNode) -> int:
+    """How many rows the taller of `group`'s parameter walls has; 0 for a plain group."""
+    return group_walls(group).rows
 
 
 def group_depth(node: BaseNode) -> int:
@@ -105,11 +117,18 @@ def group_depth(node: BaseNode) -> int:
     return depth
 
 
-def _wall_parameter_count(group: BaseNode, metadata_key: str) -> int:
+def _wall(labels: list[str]) -> GroupWall:
+    if not labels:
+        return GroupWall(rows=0, width=0.0)
+    return GroupWall(rows=len(labels), width=group_wall_width(max(len(label) for label in labels)))
+
+
+def _wall_labels(group: BaseNode, metadata_key: str) -> list[str]:
+    """The labels of the parameter rows `group` draws on the wall named by `metadata_key`."""
     names = group.metadata.get(metadata_key)
     if not isinstance(names, list):
-        return 0
-    count = 0
+        return []
+    labels: list[str] = []
     for name in names:
         if not isinstance(name, str):
             continue
@@ -118,8 +137,8 @@ def _wall_parameter_count(group: BaseNode, metadata_key: str) -> int:
             continue
         if not parameter.allowed_modes & {ParameterMode.INPUT, ParameterMode.OUTPUT}:
             continue
-        count += 1
-    return count
+        labels.append(parameter.display_name or name)
+    return labels
 
 
 def _group_canvas_size(group: BaseNodeGroup) -> BoxSize:
