@@ -214,7 +214,8 @@ Each library gets its own folder in there, named after the library plus a short 
 location. A relative path is read relative to the workspace. Restart the engine for a change to
 take effect.
 
-Environments the engine already built next to a library stay there until you reset the library.
+Environments the engine already built next to a library stay there. Resetting the library doesn't
+remove them, so delete them yourself once you no longer need them.
 Libraries installed by package name aren't affected. They live in the engine data directory, which
 `GTN_ENGINE_DATA_DIR` moves.
 

@@ -591,7 +591,8 @@ class LibrarySettings(BaseModel):
             "folder of the engine data directory when that folder is read-only (macOS and Linux only). "
             "Libraries installed by package name are not affected. Relative paths are interpreted relative "
             "to the workspace directory. Takes effect when the engine restarts. Environments already built "
-            "in the old location stay there until the library is reset."
+            "in the old location are left there, and resetting a library does not remove them; delete them "
+            "yourself once you no longer need them."
         ),
     )
     sandbox_enabled: bool | None = Field(
