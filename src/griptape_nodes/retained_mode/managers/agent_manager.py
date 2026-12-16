@@ -379,6 +379,11 @@ def _render_node_types(libraries: Mapping[str, Mapping[str, NodeMetadata]]) -> s
 
 def _render_node_type(node_type: str, metadata: NodeMetadata) -> str:
     label = node_type
+    # The name users say out loud is the display name ("Nano Banana"), which a type name like
+    # GoogleImageGeneration may not contain.
+    display_name = " ".join(metadata.display_name.split())
+    if display_name and display_name.replace(" ", "").lower() not in node_type.lower():
+        label = f'{label} ("{display_name}")'
     if metadata.deprecation is not None:
         label = f"{label} (deprecated, do not use for new work)"
     description = " ".join(metadata.description.split())

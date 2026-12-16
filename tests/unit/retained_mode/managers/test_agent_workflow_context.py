@@ -118,6 +118,22 @@ class TestRenderNodeTypes:
             "    - Blur: Blurs",
         ]
 
+    def test_display_name_is_shown_when_it_differs_from_the_type_name(self) -> None:
+        nano_banana = NodeMetadata(
+            category="image",
+            description="Generate images",
+            display_name="Google Nano Banana Image Generation",
+        )
+        same_name = NodeMetadata(category="image", description="Blurs", display_name="Blur")
+        spaced_name = NodeMetadata(category="image", description="Loads", display_name="Load Image")
+        libraries = {"L": {"GoogleImageGeneration": nano_banana, "Blur": same_name, "LoadImage": spaced_name}}
+
+        lines = _render_node_types(libraries).splitlines()
+
+        assert '    - GoogleImageGeneration ("Google Nano Banana Image Generation"): Generate images' in lines
+        assert "    - Blur: Blurs" in lines
+        assert "    - LoadImage: Loads" in lines
+
     def test_long_description_is_cut(self) -> None:
         libraries = {"L": {"Wordy": _metadata("c", "word " * 100)}}
 
