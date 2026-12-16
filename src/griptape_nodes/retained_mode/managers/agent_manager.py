@@ -86,6 +86,7 @@ from griptape_nodes.drivers.cloud_models import (
     provider_catalog_entries,
 )
 from griptape_nodes.drivers.thread_storage.local_thread_storage_driver import LocalThreadStorageDriver
+from griptape_nodes.exe_types.node_groups import BaseNodeGroup
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.agent_events import (
     TOOL_APPROVAL_APPROVE_FOR_CONVERSATION,
@@ -1250,6 +1251,7 @@ class AgentManager(EngineScoped):
         """Arrange the nodes added to `workflow`'s flow since `before`, leaving every other node where it is.
 
         Does nothing without a workflow or a snapshot, when the flow is gone, or when no node is new.
+        New group nodes and new nodes inside a group are left alone.
         A layout failure is only logged: the run's result stays what the agent did.
         """
         if workflow is None or before is None:
@@ -1264,7 +1266,13 @@ class AgentManager(EngineScoped):
         except KeyError:
             logger.info("Did not arrange the chat's new nodes because flow '%s' no longer exists.", flow_name)
             return
-        new_node_names = sorted(name for name in flow.nodes if name not in before.node_names)
+        # Groups and their members are left where they are: the layout would move a new group as a box
+        # sized by its parameters, away from its members. A later change makes the layout group-aware.
+        new_node_names = sorted(
+            name
+            for name, node in flow.nodes.items()
+            if name not in before.node_names and not isinstance(node, BaseNodeGroup) and node.parent_group is None
+        )
         if not new_node_names:
             return
         result = await workflow.ahandle_request(AutoLayoutFlowRequest(flow_name=flow_name, node_names=new_node_names))
