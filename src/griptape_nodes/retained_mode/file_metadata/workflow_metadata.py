@@ -39,6 +39,8 @@ FLOW_COMMANDS_KEY = f"{METADATA_NAMESPACE}flow_commands"
 
 _BYTES_PER_KB = 1024
 _BYTES_PER_MB = 1024 * 1024
+# Long enough for a file name or a path, short enough to read at a glance.
+_SUMMARY_NAME_CHARS = 200
 
 
 class ParameterValueCollection(NamedTuple):
@@ -148,7 +150,7 @@ def _metadata_form(value: Any, containers_entered: set[int]) -> JsonValue:
     if isinstance(value, UrlArtifact):
         return str(value.value)
     if isinstance(value, BaseArtifact) and isinstance(value.value, bytes):
-        return _bytes_artifact_line(value)
+        return artifact_summary_line(value)
     if isinstance(value, (bytes, bytearray)):
         return f"{type(value).__name__} ({_size_text(len(value))})"
     items = _container_items(value)
@@ -182,14 +184,26 @@ def _container_form(container: Any, items: Sequence[Any] | dict[Any, Any], conta
     return form
 
 
-def _bytes_artifact_line(artifact: BaseArtifact) -> str:
-    """One line naming an artifact that holds bytes, such as "ImageArtifact 'render.png' (300 KB)"."""
+def artifact_summary_line(artifact: BaseArtifact) -> str:
+    """One line naming an artifact for a person to read, such as "ImageArtifact 'render.png' (300 KB)".
+
+    It gives the artifact's type, its name when it has one of its own (cut to 200 characters), and its
+    size when it holds bytes. Saved-file metadata and provenance records describe an artifact with
+    this line, so the same artifact reads the same way in both.
+    """
     parts = [type(artifact).__name__]
     # An artifact nobody named takes its random id as its name, which tells a reader nothing.
     if artifact.name and artifact.name != artifact.id:
-        parts.append(f"'{artifact.name}'")
-    parts.append(f"({_size_text(len(artifact.value))})")
+        parts.append(f"'{_cut_name(artifact.name)}'")
+    if isinstance(artifact.value, bytes):
+        parts.append(f"({_size_text(len(artifact.value))})")
     return " ".join(parts)
+
+
+def _cut_name(name: str) -> str:
+    if len(name) <= _SUMMARY_NAME_CHARS:
+        return name
+    return name[: _SUMMARY_NAME_CHARS - 1] + "…"
 
 
 def _size_text(size_bytes: int) -> str:

@@ -14,12 +14,14 @@ from griptape.artifacts import (
     ImageArtifact,
     ImageUrlArtifact,
     ListArtifact,
+    TextArtifact,
     VideoUrlArtifact,
 )
 
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
     _collect_workflow_info,
+    artifact_summary_line,
     collect_sidecar_provenance,
     collect_workflow_metadata,
     parameter_values_for_metadata,
@@ -190,6 +192,24 @@ class TestParameterValuesOf:
         assert result is not None
         assert set(result.omitted) == {"api_password", "db_password"}
         assert result.values == {"prompt": "hello"}
+
+
+class TestArtifactSummaryLine:
+    def test_artifact_without_bytes_has_no_size(self) -> None:
+        assert artifact_summary_line(TextArtifact("a prompt", name="prompt.txt")) == "TextArtifact 'prompt.txt'"
+
+    def test_artifact_named_by_its_id_is_its_type_alone(self) -> None:
+        assert artifact_summary_line(TextArtifact("a prompt")) == "TextArtifact"
+
+    def test_long_name_is_cut_to_200_characters(self) -> None:
+        blob = BlobArtifact(b"x", name="n" * 300)
+
+        assert artifact_summary_line(blob) == f"BlobArtifact '{'n' * 199}…' (1 bytes)"
+
+    def test_name_of_200_characters_is_kept_whole(self) -> None:
+        blob = BlobArtifact(b"x", name="n" * 200)
+
+        assert artifact_summary_line(blob) == f"BlobArtifact '{'n' * 200}' (1 bytes)"
 
 
 class TestMetadataFormOfValues:
