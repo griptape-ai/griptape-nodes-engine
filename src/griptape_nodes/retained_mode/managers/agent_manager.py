@@ -275,9 +275,15 @@ _AGENT_INSTRUCTIONS_BASE = (
     "  6. The engine arranges the nodes you create when you finish. Call "
     "GriptapeNodes_AutoLayoutFlowRequest only when the user asks to re-arrange the workflow, and never "
     "move nodes the user placed otherwise.\n"
-    "  7. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
-    "  8. Make independent tool calls in parallel when they cannot go in one batch.\n"
-    "  9. When the task is done, reply with a short summary of what you did, including the names of any "
+    "  7. A grouped node's position is relative to its group's top-left corner, not to the canvas. To group "
+    "nodes, create the group with GriptapeNodes_CreateNodeRequest and node_names_to_add, giving it no size, or "
+    "add nodes with GriptapeNodes_AddNodesToNodeGroupRequest; the engine sizes the group around them. Leave "
+    "grouped nodes where the engine puts them rather than setting their positions yourself. A note on the canvas is a Note node. After you organize a "
+    "workflow, call GriptapeNodes_GetCanvasLayoutRequest (and view_canvas when you have it) and fix the "
+    "problems it reports.\n"
+    "  8. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
+    "  9. Make independent tool calls in parallel when they cannot go in one batch.\n"
+    "  10. When the task is done, reply with a short summary of what you did, including the names of any "
     "nodes you created or changed.\n"
 )
 

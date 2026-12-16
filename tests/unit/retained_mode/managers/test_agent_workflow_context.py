@@ -89,6 +89,14 @@ class TestAgentInstructions:
         assert "Do not" not in instructions
         assert "NEVER" not in instructions
 
+    def test_base_instructions_explain_group_positions_and_the_layout_check(self) -> None:
+        """Without these the agent wrote canvas positions for grouped nodes and left them outside their group."""
+        instructions = _build_agent_instructions(include_image_tool=False)
+
+        assert "position is relative to its group's top-left corner" in instructions
+        assert "node_names_to_add" in instructions
+        assert "GriptapeNodes_GetCanvasLayoutRequest" in instructions
+
     def test_run_instructions_put_the_node_types_first_and_the_flow_last(self) -> None:
         composed = _compose_run_instructions(_WorkflowContext(node_types="NODE TYPES", flow="FLOW"), "RULES")
 
