@@ -35,6 +35,10 @@ DEFAULT_REALTIME_MODELS = {
 # Where Hugging Face speech-to-speech listens unless told otherwise.
 DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:8765/v1"
 
+# ElevenLabs ends a call after 10 minutes unless told otherwise. It bills per connected minute, so the cap also
+# limits what a call left open by mistake costs.
+ELEVENLABS_MAX_CALL_SECONDS = 1800
+
 # The OpenAI client will not start without a key, and most local servers check none.
 _LOCAL_PLACEHOLDER_KEY = "local"
 
@@ -73,7 +77,9 @@ def build_realtime_model(  # noqa: PLR0913, PLR0917
     if sensitivity in ("low", "high") and provider != RealtimeProviderID.LOCAL:
         turn_detection = TurnDetection(sensitivity=sensitivity)  # type: ignore[typeddict-item]
     if provider == RealtimeProviderID.ELEVENLABS:
-        elevenlabs_settings = ElevenLabsRealtimeModelSettings()
+        elevenlabs_settings = ElevenLabsRealtimeModelSettings(
+            elevenlabs_max_duration_seconds=ELEVENLABS_MAX_CALL_SECONDS
+        )
         if voice:
             elevenlabs_settings["elevenlabs_voice"] = voice
         if turn_detection is not None:

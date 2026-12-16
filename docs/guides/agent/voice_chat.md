@@ -44,7 +44,7 @@ The server decides when you have stopped talking. **Interruption sensitivity** s
 1. Interrupt the agent whenever you like. It stops talking and listens.
 1. Press the button again to hang up.
 
-When you hang up, the conversation is saved to the thread as ordinary messages, so you can read it later or continue it by typing.
+An ElevenLabs call ends on its own after 30 minutes. Press the microphone to start another, and the agent still has the conversation so far from the thread. When you hang up, the conversation is saved to the thread as ordinary messages, so you can read it later or continue it by typing.
 
 ## What the agent can do by voice
 

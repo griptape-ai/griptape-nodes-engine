@@ -45,7 +45,12 @@ from pydantic_ai.realtime.openai import KnownOpenAIRealtimeVoiceName
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
 
 from griptape_nodes.agents.pydantic_ai.mcp_servers import grant_keys_for_call
-from griptape_nodes.agents.pydantic_ai.realtime import DEFAULT_LOCAL_BASE_URL, RealtimeProviderID, build_realtime_model
+from griptape_nodes.agents.pydantic_ai.realtime import (
+    DEFAULT_LOCAL_BASE_URL,
+    ELEVENLABS_MAX_CALL_SECONDS,
+    RealtimeProviderID,
+    build_realtime_model,
+)
 from griptape_nodes.agents.pydantic_ai.runner import pending_approval_for
 from griptape_nodes.retained_mode.beta_features import REALTIME_VOICE, is_beta_enabled
 from griptape_nodes.retained_mode.engine import EngineScoped
@@ -465,7 +470,7 @@ class VoiceManager(EngineScoped):
             if not live.ready.done():
                 live.ready.set_exception(e)
                 return
-            failure = str(e) or f"the voice connection failed unexpectedly ({type(e).__name__})."
+            failure = self._explain_session_failure(e)
             logger.exception("Voice session %s failed.", live.session_id)
         finally:
             for pending in live.pending_approvals:
@@ -682,6 +687,17 @@ class VoiceManager(EngineScoped):
             )
 
         return emit
+
+    @staticmethod
+    def _explain_session_failure(error: Exception) -> str:
+        text = str(error)
+        if "max call duration" in text.lower():
+            minutes = ELEVENLABS_MAX_CALL_SECONDS // 60
+            return (
+                f"ElevenLabs ended the call because it reached the longest length allowed, {minutes} minutes. "
+                "Press the microphone to start another call."
+            )
+        return text or f"the voice connection failed unexpectedly ({type(error).__name__})."
 
     @staticmethod
     def _explain_local_failure(error: Exception, base_url: str) -> str:

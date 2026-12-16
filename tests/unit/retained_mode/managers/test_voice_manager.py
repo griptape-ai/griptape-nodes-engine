@@ -47,6 +47,7 @@ from griptape_nodes.retained_mode.managers.voice_manager import (
 )
 
 _TWO_COMPLETE_MESSAGES = 2
+_HALF_AN_HOUR = 1800
 
 
 class _FakeConfig:
@@ -233,6 +234,19 @@ class TestErrorWithoutAMessage:
         assert "(TimeoutError)" in VoiceManager._explain_local_failure(TimeoutError(), "http://127.0.0.1:8765/v1")
 
 
+class TestExplainSessionFailure:
+    def test_says_when_elevenlabs_ended_the_call_for_its_length(self) -> None:
+        error = RuntimeError("ElevenLabs Realtime connection closed: received 1000 Max call duration exceeded")
+
+        text = VoiceManager._explain_session_failure(error)
+
+        assert "reached the longest length allowed, 30 minutes" in text
+
+    def test_keeps_other_messages_and_names_the_kind_when_there_is_none(self) -> None:
+        assert VoiceManager._explain_session_failure(RuntimeError("socket closed")) == "socket closed"
+        assert "(TimeoutError)" in VoiceManager._explain_session_failure(TimeoutError())
+
+
 class TestExplainLocalFailure:
     def test_names_the_address_and_what_to_check(self) -> None:
         text = VoiceManager._explain_local_failure(ConnectionRefusedError("refused"), "http://127.0.0.1:8765/v1")
@@ -315,6 +329,12 @@ class TestBuildRealtimeModel:
 
         assert model.settings is not None
         assert model.settings["openai_voice"] == "alloy"  # type: ignore[typeddict-item]
+
+    def test_lets_an_elevenlabs_call_run_for_half_an_hour(self) -> None:
+        model = build_realtime_model(RealtimeProviderID.ELEVENLABS, "k")
+
+        assert model.settings is not None
+        assert model.settings["elevenlabs_max_duration_seconds"] == _HALF_AN_HOUR  # type: ignore[typeddict-item]
 
     def test_sets_no_voice_when_none_is_chosen(self) -> None:
         model = build_realtime_model(RealtimeProviderID.ELEVENLABS, "k", voice="")
