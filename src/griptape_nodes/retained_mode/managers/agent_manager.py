@@ -1771,6 +1771,12 @@ class AgentManager(EngineScoped):
             api_key = (
                 secrets_manager.get_secret(secret_name, should_error_on_not_found=False) or "" if secret_name else ""
             )
+            if secret_name and not api_key:
+                msg = (
+                    f"Attempted to start the agent with provider '{provider.name}'. "
+                    f"Failed because secret '{secret_name}' is not set."
+                )
+                raise ValueError(msg)
             model_base_url = base_url or None
             # Image generation is Griptape Cloud-specific; disable for other providers.
             image_config = None
