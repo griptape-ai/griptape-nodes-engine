@@ -521,6 +521,22 @@ class AgentSettings(BaseModel):
         default="",
         description="Additional text appended to the agent's built-in system prompt. Use to customize tone, preferred patterns, or domain context.",
     )
+    voice_enabled: bool = Field(
+        default=False,
+        description="Show the microphone button in the chat panel so you can talk to the agent. Needs the Voice chat beta feature.",
+    )
+    voice_provider: Literal["elevenlabs", "openai"] = Field(
+        default="elevenlabs",
+        description="Which service provides the agent's voice. ElevenLabs needs a secret named ELEVEN_LABS_API_KEY and OpenAI needs OPENAI_API_KEY.",
+    )
+    voice_name: str = Field(
+        default="",
+        description="Voice the agent speaks with. For ElevenLabs, a voice name or the ID of a voice in your account. For OpenAI, a voice name such as alloy. Leave empty for the provider's default voice.",
+    )
+    voice_model: str = Field(
+        default="",
+        description="Realtime voice model to use. Leave empty for the provider's default.",
+    )
 
 
 class LibraryDependencyInstallBehavior(StrEnum):

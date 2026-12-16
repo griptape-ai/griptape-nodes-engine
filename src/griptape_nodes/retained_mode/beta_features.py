@@ -354,3 +354,17 @@ ISOLATED_EXECUTION_IN_WORKER = register_beta_feature(
         remove_by=date(2027, 4, 1),
     )
 )
+
+
+REALTIME_VOICE = register_beta_feature(
+    BetaFeature(
+        id="realtime_voice",
+        name="Voice chat",
+        description=(
+            "Adds a microphone button to the chat panel so you can talk to the agent and hear it answer. "
+            "You choose a voice provider in the chat settings and add that provider's API key under Secrets."
+        ),
+        owner="@shhlife",
+        remove_by=date(2027, 6, 1),
+    )
+)

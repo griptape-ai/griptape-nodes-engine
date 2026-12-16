@@ -124,9 +124,13 @@ Settings for artifact providers and preview generation
 
 Agent behavior and system prompt
 
-| Setting               | Type   | Default | Environment variable              | Description                                                                                                                   |
-| --------------------- | ------ | ------- | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `agent.system_prompt` | string | `""`    | `GTN_CONFIG_AGENT__SYSTEM_PROMPT` | Additional text appended to the agent's built-in system prompt. Use to customize tone, preferred patterns, or domain context. |
+| Setting                | Type                          | Default        | Environment variable               | Description                                                                                                                                                                           |
+| ---------------------- | ----------------------------- | -------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `agent.system_prompt`  | string                        | `""`           | `GTN_CONFIG_AGENT__SYSTEM_PROMPT`  | Additional text appended to the agent's built-in system prompt. Use to customize tone, preferred patterns, or domain context.                                                         |
+| `agent.voice_enabled`  | boolean                       | `false`        | `GTN_CONFIG_AGENT__VOICE_ENABLED`  | Show the microphone button in the chat panel so you can talk to the agent. Needs the Voice chat beta feature.                                                                         |
+| `agent.voice_provider` | one of `elevenlabs`, `openai` | `"elevenlabs"` | `GTN_CONFIG_AGENT__VOICE_PROVIDER` | Which service provides the agent's voice. ElevenLabs needs a secret named ELEVEN_LABS_API_KEY and OpenAI needs OPENAI_API_KEY.                                                        |
+| `agent.voice_name`     | string                        | `""`           | `GTN_CONFIG_AGENT__VOICE_NAME`     | Voice the agent speaks with. For ElevenLabs, a voice name or the ID of a voice in your account. For OpenAI, a voice name such as alloy. Leave empty for the provider's default voice. |
+| `agent.voice_model`    | string                        | `""`           | `GTN_CONFIG_AGENT__VOICE_MODEL`    | Realtime voice model to use. Leave empty for the provider's default.                                                                                                                  |
 
 ## Libraries
 

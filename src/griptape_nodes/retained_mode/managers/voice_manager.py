@@ -1,0 +1,671 @@
+"""Voice chat: live speech-to-speech sessions on a chat thread.
+
+A session borrows the chat agent's tools and instructions from the ``AgentManager``, connects straight
+to the voice provider with the user's own API key, and relays audio and transcripts to the editor as
+execution events. Hanging up saves the conversation to the chat thread as ordinary text messages.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import dataclasses
+import logging
+import textwrap
+import typing
+import uuid
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, Any
+
+import httpx2
+from pydantic_ai.capabilities import HandleDeferredToolCalls
+from pydantic_ai.exceptions import UserError
+from pydantic_ai.messages import (
+    FunctionToolCallEvent,
+    FunctionToolResultEvent,
+    ModelRequest,
+    ModelResponse,
+    RealtimeInputSpeechStartEvent,
+    RealtimeResponseInterruptedEvent,
+    RealtimeSessionErrorEvent,
+    RealtimeTurnCompleteEvent,
+    RetryPromptPart,
+    SpeechPart,
+    TextPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.realtime import RealtimeError
+from pydantic_ai.realtime.openai import KnownOpenAIRealtimeVoiceName
+from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
+
+from griptape_nodes.agents.pydantic_ai.mcp_servers import grant_keys_for_call
+from griptape_nodes.agents.pydantic_ai.realtime import RealtimeProviderID, build_realtime_model
+from griptape_nodes.agents.pydantic_ai.runner import pending_approval_for
+from griptape_nodes.retained_mode.beta_features import REALTIME_VOICE, is_beta_enabled
+from griptape_nodes.retained_mode.engine import EngineScoped
+from griptape_nodes.retained_mode.events.agent_events import AgentToolCallEvent, AgentToolResultEvent
+from griptape_nodes.retained_mode.events.base_events import ExecutionEvent, ExecutionGriptapeNodeEvent, ResultPayload
+from griptape_nodes.retained_mode.events.voice_events import (
+    ListVoicesRequest,
+    ListVoicesResultFailure,
+    ListVoicesResultSuccess,
+    ResolveVoiceToolApprovalsRequest,
+    ResolveVoiceToolApprovalsResultFailure,
+    ResolveVoiceToolApprovalsResultSuccess,
+    SendVoiceAudioRequest,
+    SendVoiceAudioResultFailure,
+    SendVoiceAudioResultSuccess,
+    StartVoiceSessionRequest,
+    StartVoiceSessionResultFailure,
+    StartVoiceSessionResultSuccess,
+    StopVoiceSessionRequest,
+    StopVoiceSessionResultFailure,
+    StopVoiceSessionResultSuccess,
+    VoiceAudioEvent,
+    VoiceInterruptedEvent,
+    VoiceSessionStateEvent,
+    VoiceToolApprovalEvent,
+    VoiceTranscriptEvent,
+)
+from griptape_nodes.retained_mode.managers.agent_manager import plan_tool_approvals
+from griptape_nodes.retained_mode.request_handlers import handles
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Sequence
+
+    from pydantic_ai.messages import ModelMessage, ModelRequestPart, ModelResponsePart
+    from pydantic_ai.realtime import RealtimeSession
+    from pydantic_ai.tools import DeferredToolRequests, RunContext, ToolCallPart
+
+    from griptape_nodes.retained_mode.engine import Engine
+    from griptape_nodes.retained_mode.managers.agent_manager import VoiceAgentSetup
+    from griptape_nodes.retained_mode.managers.event_manager import EventManager
+    from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
+
+logger = logging.getLogger("griptape_nodes")
+
+VOICE_PROVIDER_CONFIG_KEY = "agent.voice_provider"
+VOICE_MODEL_CONFIG_KEY = "agent.voice_model"
+VOICE_NAME_CONFIG_KEY = "agent.voice_name"
+DEFAULT_VOICE_PROVIDER = RealtimeProviderID.ELEVENLABS
+
+_PROVIDER_LABELS = {
+    RealtimeProviderID.ELEVENLABS: "ElevenLabs",
+    RealtimeProviderID.OPENAI: "OpenAI",
+}
+_PROVIDER_SECRET_NAMES = {
+    RealtimeProviderID.ELEVENLABS: "ELEVEN_LABS_API_KEY",
+    RealtimeProviderID.OPENAI: "OPENAI_API_KEY",
+}
+
+_STOP_TIMEOUT_SECONDS = 10.0
+_ELEVENLABS_API_URL = "https://api.elevenlabs.io"
+_LIST_VOICES_TIMEOUT_SECONDS = 15.0
+_VOICES_PAGE_SIZE = 100
+_MAX_VOICE_PAGES = 20
+_TOOL_RESULT_LIMIT = 20_000
+_THREAD_TITLE_WIDTH = 50
+_AUTH_FAILURE_MARKERS = ("401", "4001", "authentication", "unauthorized", "invalid api key")
+
+
+@dataclass
+class _SessionRates:
+    input_sample_rate: int
+    output_sample_rate: int
+
+
+@dataclass
+class _PendingApproval:
+    """Tool calls the agent is waiting on, and the answer the user's decisions will resolve."""
+
+    calls: list[ToolCallPart]
+    answer: asyncio.Future[DeferredToolResults]
+
+
+@dataclass
+class _LiveVoiceSession:
+    """One open voice session and the handles used to feed and end it."""
+
+    session_id: str
+    provider: RealtimeProviderID
+    setup: VoiceAgentSetup
+    emit: Callable[[Any], None]
+    ready: asyncio.Future[_SessionRates]
+    stop_requested: asyncio.Event = field(default_factory=asyncio.Event)
+    reply_generating: bool = False
+    granted: frozenset[str] = frozenset()
+    pending_approvals: list[_PendingApproval] = field(default_factory=list)
+    session: RealtimeSession | None = None
+    task: asyncio.Task[None] | None = None
+
+
+class VoiceManager(EngineScoped):
+    """Owns the open voice sessions."""
+
+    def __init__(self, event_manager: EventManager | None = None, *, engine: Engine | None = None) -> None:
+        super().__init__(engine)
+        self._sessions: dict[str, _LiveVoiceSession] = {}
+        if event_manager is not None:
+            event_manager.register_request_handlers(self)
+
+    @handles(StartVoiceSessionRequest)
+    async def on_handle_start_voice_session_request(
+        self, request: StartVoiceSessionRequest, workflow: WorkflowRuntime | None = None
+    ) -> ResultPayload:
+        if not is_beta_enabled(REALTIME_VOICE, self.engine.config_manager):
+            details = (
+                f"Attempted to start voice chat on thread {request.thread_id}. "
+                "Failed because the Voice chat beta feature is turned off. Turn it on in the Beta settings."
+            )
+            return StartVoiceSessionResultFailure(result_details=details)
+
+        provider_value = self.engine.config_manager.get_config_value(
+            VOICE_PROVIDER_CONFIG_KEY, default=DEFAULT_VOICE_PROVIDER.value
+        )
+        try:
+            provider = RealtimeProviderID(provider_value)
+        except ValueError:
+            details = (
+                f"Attempted to start voice chat on thread {request.thread_id}. "
+                f"Failed because the voice provider '{provider_value}' is not supported. "
+                "Choose ElevenLabs or OpenAI in the chat settings."
+            )
+            return StartVoiceSessionResultFailure(result_details=details)
+
+        label = _PROVIDER_LABELS[provider]
+        secret_name = _PROVIDER_SECRET_NAMES[provider]
+        api_key = self.engine.secrets_manager.get_secret(secret_name, should_error_on_not_found=False)
+        if not api_key:
+            details = (
+                f"Attempted to start voice chat on thread {request.thread_id}. "
+                f"Failed because no {label} API key was found. Add your {label} API key as a secret named "
+                f"{secret_name} in Settings, then try again."
+            )
+            return StartVoiceSessionResultFailure(result_details=details)
+
+        model_name = self.engine.config_manager.get_config_value(VOICE_MODEL_CONFIG_KEY, default="")
+        voice_name = self.engine.config_manager.get_config_value(VOICE_NAME_CONFIG_KEY, default="")
+        model = build_realtime_model(provider, api_key, model_name or None, voice_name.strip() or None)
+
+        setup = await self.engine.agent_manager.prepare_voice_agent(
+            request.thread_id,
+            workflow,
+            mcp_server_names=request.additional_mcp_servers,
+            library_mcp_server_names=request.library_mcp_servers,
+        )
+        if setup is None:
+            details = (
+                f"Attempted to start voice chat on thread {request.thread_id}. "
+                "Failed because the agent is already replying or talking on this conversation. "
+                "Wait for it to finish, or stop it, and try again."
+            )
+            return StartVoiceSessionResultFailure(result_details=details)
+
+        live = _LiveVoiceSession(
+            session_id=uuid.uuid4().hex,
+            provider=provider,
+            setup=setup,
+            emit=self._emitter(workflow),
+            ready=asyncio.get_running_loop().create_future(),
+        )
+        live.task = asyncio.create_task(self._run_session(live, model))
+        try:
+            rates = await live.ready
+        except Exception as e:
+            details = (
+                f"Attempted to start voice chat on thread {setup.thread_id}. "
+                f"Failed because {self._explain_failure(e, label, secret_name)}"
+            )
+            logger.warning(details)
+            return StartVoiceSessionResultFailure(result_details=details)
+
+        self._sessions[live.session_id] = live
+        return StartVoiceSessionResultSuccess(
+            session_id=live.session_id,
+            thread_id=setup.thread_id,
+            provider=label,
+            input_sample_rate=rates.input_sample_rate,
+            output_sample_rate=rates.output_sample_rate,
+            result_details=f"Voice chat connected through {label}.",
+        )
+
+    @handles(SendVoiceAudioRequest)
+    async def on_handle_send_voice_audio_request(self, request: SendVoiceAudioRequest) -> ResultPayload:
+        live = self._sessions.get(request.session_id)
+        if live is None or live.session is None:
+            details = (
+                f"Attempted to send microphone audio to voice session {request.session_id}. "
+                "Failed because that session is not open."
+            )
+            return SendVoiceAudioResultFailure(result_details=details)
+
+        try:
+            audio = base64.b64decode(request.audio, validate=True)
+        except binascii.Error:
+            details = (
+                f"Attempted to send microphone audio to voice session {request.session_id}. "
+                "Failed because the audio was not valid base64."
+            )
+            return SendVoiceAudioResultFailure(result_details=details)
+
+        await live.session.send_audio(audio)
+        return SendVoiceAudioResultSuccess(result_details="Audio sent.")
+
+    @handles(StopVoiceSessionRequest)
+    async def on_handle_stop_voice_session_request(self, request: StopVoiceSessionRequest) -> ResultPayload:
+        live = self._sessions.get(request.session_id)
+        if live is None or live.task is None:
+            details = f"Attempted to stop voice session {request.session_id}. Failed because that session is not open."
+            return StopVoiceSessionResultFailure(result_details=details)
+
+        live.stop_requested.set()
+        try:
+            await asyncio.wait_for(asyncio.shield(live.task), timeout=_STOP_TIMEOUT_SECONDS)
+        except TimeoutError:
+            details = (
+                f"Attempted to stop voice session {request.session_id}. "
+                f"Failed because it did not finish closing within {_STOP_TIMEOUT_SECONDS:.0f} seconds."
+            )
+            return StopVoiceSessionResultFailure(result_details=details)
+
+        return StopVoiceSessionResultSuccess(result_details="Voice chat ended and saved to the conversation.")
+
+    @handles(ResolveVoiceToolApprovalsRequest)
+    async def on_handle_resolve_voice_tool_approvals_request(
+        self, request: ResolveVoiceToolApprovalsRequest
+    ) -> ResultPayload:
+        live = self._sessions.get(request.session_id)
+        if live is None:
+            details = (
+                f"Attempted to answer an approval request on voice session {request.session_id}. "
+                "Failed because that session is not open."
+            )
+            return ResolveVoiceToolApprovalsResultFailure(result_details=details)
+
+        answered_ids = {decision.tool_call_id for decision in request.decisions}
+        pending = next(
+            (item for item in live.pending_approvals if answered_ids & {call.tool_call_id for call in item.calls}),
+            None,
+        )
+        if pending is None:
+            details = (
+                f"Attempted to answer an approval request on voice session {request.session_id}. "
+                "Failed because the agent is not waiting on those calls. They may already have been answered."
+            )
+            return ResolveVoiceToolApprovalsResultFailure(result_details=details)
+
+        try:
+            plan = plan_tool_approvals(pending.calls, request.decisions, live.granted)
+        except ValueError as e:
+            return ResolveVoiceToolApprovalsResultFailure(result_details=str(e))
+
+        if plan.granted != live.granted:
+            live.granted = plan.granted
+            live.setup.thread_storage.update_thread_metadata(live.setup.thread_id, tool_grants=sorted(plan.granted))
+        pending.answer.set_result(plan.results)
+        return ResolveVoiceToolApprovalsResultSuccess(result_details="The agent has your answer.")
+
+    @handles(ListVoicesRequest)
+    async def on_handle_list_voices_request(self, request: ListVoicesRequest) -> ResultPayload:
+        provider_value = request.provider or self.engine.config_manager.get_config_value(
+            VOICE_PROVIDER_CONFIG_KEY, default=DEFAULT_VOICE_PROVIDER.value
+        )
+        try:
+            provider = RealtimeProviderID(provider_value)
+        except ValueError:
+            details = (
+                f"Attempted to list voices. Failed because the voice provider '{provider_value}' is not supported. "
+                "Choose ElevenLabs or OpenAI."
+            )
+            return ListVoicesResultFailure(result_details=details)
+
+        if provider == RealtimeProviderID.OPENAI:
+            names = sorted(typing.get_args(KnownOpenAIRealtimeVoiceName.__value__))
+            voices = [
+                {"id": name, "name": name, "category": "", "description": "", "preview_url": ""} for name in names
+            ]
+            return ListVoicesResultSuccess(
+                provider=provider.value, voices=voices, result_details=f"Found {len(voices)} OpenAI voices."
+            )
+
+        secret_name = _PROVIDER_SECRET_NAMES[provider]
+        api_key = self.engine.secrets_manager.get_secret(secret_name, should_error_on_not_found=False)
+        if not api_key:
+            details = (
+                "Attempted to list ElevenLabs voices. Failed because no ElevenLabs API key was found. "
+                f"Add your ElevenLabs API key as a secret named {secret_name} in Settings, then try again."
+            )
+            return ListVoicesResultFailure(result_details=details)
+
+        try:
+            voices = await _fetch_elevenlabs_voices(api_key)
+        except httpx2.HTTPStatusError as e:
+            details = f"Attempted to list ElevenLabs voices. Failed because {_explain_voices_status(e, secret_name)}"
+            return ListVoicesResultFailure(result_details=details)
+        except httpx2.RequestError as e:
+            details = (
+                "Attempted to list ElevenLabs voices. Failed because ElevenLabs could not be reached. "
+                f"Check your internet connection and try again. ({e})"
+            )
+            return ListVoicesResultFailure(result_details=details)
+
+        return ListVoicesResultSuccess(
+            provider=provider.value, voices=voices, result_details=f"Found {len(voices)} ElevenLabs voices."
+        )
+
+    async def _run_session(self, live: _LiveVoiceSession, model: Any) -> None:
+        """Hold the provider connection open until the user hangs up or the connection fails."""
+        setup = live.setup
+        failure: str | None = None
+        try:
+            live.granted = setup.deps.granted
+
+            async def resolve_deferred(_ctx: RunContext[Any], requests: DeferredToolRequests) -> DeferredToolResults:
+                return await self._resolve_deferred(live, requests)
+
+            realtime = setup.agent.realtime(
+                model,
+                deps=setup.deps,
+                toolsets=setup.toolsets,
+                capabilities=[HandleDeferredToolCalls(handler=resolve_deferred)],
+            )
+            async with realtime.session() as session:
+                live.session = session
+                live.ready.set_result(_SessionRates(session.audio_input_sample_rate, session.audio_output_sample_rate))
+                self._emit_state(live, "listening")
+                failure = await self._relay(live, session)
+                self._save_conversation(live, session)
+        except Exception as e:
+            if not live.ready.done():
+                live.ready.set_exception(e)
+                return
+            failure = str(e)
+            logger.exception("Voice session %s failed.", live.session_id)
+        finally:
+            for pending in live.pending_approvals:
+                pending.answer.cancel()
+            await setup.release()
+            self._sessions.pop(live.session_id, None)
+
+        if failure is not None:
+            self._emit_state(live, "error", failure)
+            return
+        self._emit_state(live, "ended")
+
+    async def _resolve_deferred(self, live: _LiveVoiceSession, requests: DeferredToolRequests) -> DeferredToolResults:
+        """Answer the calls that need approval: grants cover some, the user's card answers the rest."""
+        approvals: dict[str, bool | ToolApproved | ToolDenied] = {}
+        waiting: list[ToolCallPart] = []
+        for call in requests.approvals:
+            grant_keys = grant_keys_for_call(call.tool_name, call.args_as_dict())
+            if grant_keys and live.granted.issuperset(grant_keys):
+                approvals[call.tool_call_id] = ToolApproved()
+            else:
+                waiting.append(call)
+
+        if waiting:
+            pending = _PendingApproval(calls=waiting, answer=asyncio.get_running_loop().create_future())
+            live.pending_approvals.append(pending)
+            live.emit(
+                VoiceToolApprovalEvent(
+                    session_id=live.session_id,
+                    thread_id=live.setup.thread_id,
+                    approvals=[asdict(pending_approval_for(call)) for call in waiting],
+                )
+            )
+            try:
+                answered = await pending.answer
+            finally:
+                live.pending_approvals.remove(pending)
+            approvals.update(answered.approvals)
+
+        return DeferredToolResults(approvals=approvals)
+
+    async def _relay(self, live: _LiveVoiceSession, session: RealtimeSession) -> str | None:
+        """Pass audio, transcripts and tool activity to the editor until the session ends.
+
+        Returns why the session ended when the user did not ask for it, otherwise ``None``.
+        """
+        stop = asyncio.create_task(self._wait_for_stop(live))
+        streams = [
+            asyncio.create_task(self._relay_audio(live, session)),
+            asyncio.create_task(self._relay_transcripts(live, session)),
+            asyncio.create_task(self._relay_events(live, session)),
+        ]
+        done, pending = await asyncio.wait([stop, *streams], return_when=asyncio.FIRST_COMPLETED)
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+        if stop in done:
+            return None
+        for task in done:
+            error = task.exception()
+            if error is not None:
+                raise error
+        return "The voice connection closed."
+
+    async def _wait_for_stop(self, live: _LiveVoiceSession) -> None:
+        await live.stop_requested.wait()
+
+    async def _relay_audio(self, live: _LiveVoiceSession, session: RealtimeSession) -> None:
+        async for chunk in session.stream_audio():
+            live.reply_generating = True
+            live.emit(
+                VoiceAudioEvent(
+                    session_id=live.session_id,
+                    thread_id=live.setup.thread_id,
+                    audio=base64.b64encode(chunk).decode("ascii"),
+                )
+            )
+
+    async def _relay_transcripts(self, live: _LiveVoiceSession, session: RealtimeSession) -> None:
+        async for update in session.stream_transcripts(delta=True):
+            live.emit(
+                VoiceTranscriptEvent(
+                    session_id=live.session_id,
+                    thread_id=live.setup.thread_id,
+                    turn_id=str(update.index),
+                    speaker=update.speaker,
+                    transcript=update.transcript,
+                    is_final=False,
+                )
+            )
+
+    async def _relay_events(self, live: _LiveVoiceSession, session: RealtimeSession) -> None:
+        thread_id = live.setup.thread_id
+        async for event in session:
+            if isinstance(event, RealtimeInputSpeechStartEvent):
+                await self._interrupt_reply(live, session)
+            elif isinstance(event, RealtimeResponseInterruptedEvent):
+                live.reply_generating = False
+                live.emit(VoiceInterruptedEvent(session_id=live.session_id, thread_id=thread_id))
+            elif isinstance(event, RealtimeTurnCompleteEvent):
+                live.reply_generating = False
+            elif isinstance(event, FunctionToolCallEvent):
+                live.emit(
+                    AgentToolCallEvent(
+                        thread_id=thread_id,
+                        tool_call_id=event.part.tool_call_id,
+                        tool_name=event.part.tool_name,
+                        args=event.part.args_as_json_str(),
+                    )
+                )
+            elif isinstance(event, FunctionToolResultEvent):
+                live.emit(self._tool_result_event(thread_id, event))
+            elif isinstance(event, RealtimeSessionErrorEvent):
+                logger.warning("Voice session %s reported a provider error: %s", live.session_id, event)
+
+    async def _interrupt_reply(self, live: _LiveVoiceSession, session: RealtimeSession) -> None:
+        """The user started talking: stop the reply, including audio the editor has buffered but not played.
+
+        The model generates speech much faster than it plays, so a reply is often fully generated while
+        the editor is still playing it. The editor is told to drop its queue every time, and the provider
+        is only asked to stop when it is still generating.
+        """
+        live.emit(VoiceInterruptedEvent(session_id=live.session_id, thread_id=live.setup.thread_id))
+        if not live.reply_generating:
+            return
+        live.reply_generating = False
+        try:
+            await session.interrupt()
+        except (UserError, RealtimeError) as e:
+            logger.debug("Voice session %s could not cancel the reply it was interrupting: %s", live.session_id, e)
+
+    def _tool_result_event(self, thread_id: str, event: FunctionToolResultEvent) -> AgentToolResultEvent:
+        part = event.part
+        if isinstance(part, ToolReturnPart):
+            content = part.model_response_str()
+            tool_name = part.tool_name
+        elif isinstance(part, RetryPromptPart):
+            content = part.model_response()
+            tool_name = part.tool_name or "?"
+        else:
+            content = str(part)
+            tool_name = "?"
+        return AgentToolResultEvent(
+            thread_id=thread_id,
+            tool_call_id=event.tool_call_id,
+            tool_name=tool_name,
+            content=content[:_TOOL_RESULT_LIMIT],
+            is_error=isinstance(part, RetryPromptPart),
+        )
+
+    def _save_conversation(self, live: _LiveVoiceSession, session: RealtimeSession) -> None:
+        """Append what was said to the thread as ordinary text messages, so it reloads like any chat."""
+        new_messages = _as_text_messages(session.new_messages())
+        if not new_messages:
+            return
+        storage = live.setup.thread_storage
+        thread_id = live.setup.thread_id
+        history = storage.load_history(thread_id)
+        storage.save_history(thread_id, [*history, *new_messages])
+        if history:
+            return
+        title = _first_user_text(new_messages)
+        if title:
+            storage.update_thread_metadata(
+                thread_id, title=textwrap.shorten(title, _THREAD_TITLE_WIDTH, placeholder="...")
+            )
+
+    def _emit_state(self, live: _LiveVoiceSession, state: Any, message: str | None = None) -> None:
+        live.emit(
+            VoiceSessionStateEvent(
+                session_id=live.session_id, thread_id=live.setup.thread_id, state=state, message=message
+            )
+        )
+
+    def _emitter(self, workflow: WorkflowRuntime | None) -> Callable[[Any], None]:
+        """Return a function that broadcasts a payload, naming ``workflow`` when the chat belongs to one."""
+        event_manager = self.engine.event_manager
+
+        def emit(payload: Any) -> None:
+            if workflow is not None:
+                event_manager.put_event(workflow.execution_event(payload))
+                return
+            event_manager.put_event(
+                ExecutionGriptapeNodeEvent(wrapped_event=ExecutionEvent(payload=payload, open_workflow_id=None))
+            )
+
+        return emit
+
+    @staticmethod
+    def _explain_failure(error: Exception, provider_label: str, secret_name: str) -> str:
+        text = str(error)
+        lowered = text.lower()
+        if any(marker in lowered for marker in _AUTH_FAILURE_MARKERS):
+            return (
+                f"{provider_label} refused the API key. Check that the secret {secret_name} holds a valid "
+                f"{provider_label} key that is allowed to use realtime voice. ({text})"
+            )
+        return text
+
+
+async def _fetch_elevenlabs_voices(api_key: str) -> list[dict[str, str]]:
+    """Every voice the key can use, sorted by name, read a page at a time from the ElevenLabs API."""
+    raw_voices: list[dict[str, Any]] = []
+    page_token: str | None = None
+    async with httpx2.AsyncClient(timeout=_LIST_VOICES_TIMEOUT_SECONDS) as client:
+        for _ in range(_MAX_VOICE_PAGES):
+            params: dict[str, str | int] = {"page_size": _VOICES_PAGE_SIZE}
+            if page_token:
+                params["next_page_token"] = page_token
+            response = await client.get(
+                f"{_ELEVENLABS_API_URL}/v2/voices", params=params, headers={"xi-api-key": api_key}
+            )
+            response.raise_for_status()
+            body = response.json()
+            raw_voices.extend(body.get("voices", []))
+            page_token = body.get("next_page_token")
+            if not body.get("has_more") or not page_token:
+                break
+
+    voices = [
+        {
+            "id": str(voice.get("voice_id") or ""),
+            "name": str(voice.get("name") or ""),
+            "category": str(voice.get("category") or ""),
+            "description": str(voice.get("description") or ""),
+            "preview_url": str(voice.get("preview_url") or ""),
+        }
+        for voice in raw_voices
+        if voice.get("voice_id")
+    ]
+    return sorted(voices, key=lambda voice: voice["name"].lower())
+
+
+def _explain_voices_status(error: httpx2.HTTPStatusError, secret_name: str) -> str:
+    status = error.response.status_code
+    if status in (httpx2.codes.UNAUTHORIZED, httpx2.codes.FORBIDDEN):
+        return (
+            f"ElevenLabs refused the API key. Check that the secret {secret_name} holds a valid key that is "
+            "allowed to read voices."
+        )
+    return f"ElevenLabs answered with an error (status {status})."
+
+
+def _as_text_messages(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """Turn spoken turns into the plain text messages the chat and text models already understand."""
+    converted: list[ModelMessage] = []
+    for message in messages:
+        if isinstance(message, ModelRequest):
+            parts = _spoken_to_prompt_parts(message.parts)
+        elif isinstance(message, ModelResponse):
+            parts = _spoken_to_text_parts(message.parts)
+        else:
+            continue
+        if parts:
+            converted.append(dataclasses.replace(message, parts=parts))
+    return converted
+
+
+def _spoken_to_prompt_parts(parts: Sequence[ModelRequestPart]) -> list[ModelRequestPart]:
+    converted: list[ModelRequestPart] = []
+    for part in parts:
+        if not isinstance(part, SpeechPart):
+            converted.append(part)
+        elif part.transcript:
+            converted.append(UserPromptPart(content=part.transcript))
+    return converted
+
+
+def _spoken_to_text_parts(parts: Sequence[ModelResponsePart]) -> list[ModelResponsePart]:
+    converted: list[ModelResponsePart] = []
+    for part in parts:
+        if not isinstance(part, SpeechPart):
+            converted.append(part)
+        elif part.transcript:
+            converted.append(TextPart(content=part.transcript))
+    return converted
+
+
+def _first_user_text(messages: Sequence[ModelMessage]) -> str | None:
+    for message in messages:
+        if not isinstance(message, ModelRequest):
+            continue
+        for part in message.parts:
+            if isinstance(part, UserPromptPart) and isinstance(part.content, str):
+                return part.content
+    return None

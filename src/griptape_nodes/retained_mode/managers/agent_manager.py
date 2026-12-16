@@ -26,6 +26,7 @@ import mimetypes
 import secrets
 import textwrap
 import threading
+from contextlib import AsyncExitStack
 from dataclasses import asdict, dataclass, replace
 from http import HTTPStatus
 from pathlib import Path
@@ -34,6 +35,7 @@ from urllib.parse import urlsplit
 
 import anthropic
 import httpx2
+from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
@@ -206,11 +208,12 @@ from griptape_nodes.utils.budget_refusal import log_line as budget_log_line
 from griptape_nodes.utils.engine_dirs import engine_data_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
     from pydantic_ai.messages import ModelMessage, ToolCallPart, UserContent
     from pydantic_ai.toolsets import AbstractToolset
 
+    from griptape_nodes.drivers.thread_storage.base_thread_storage_driver import BaseThreadStorageDriver
     from griptape_nodes.node_library.library_registry import NodeMetadata
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.managers.event_manager import EventManager
@@ -409,7 +412,7 @@ def _render_flow_node(node: FlowSummaryNode) -> str:
     return " ".join(parts)
 
 
-def _plan_tool_approvals(
+def plan_tool_approvals(
     waiting: Sequence[ToolCallPart],
     decisions: Sequence[ToolApprovalDecision],
     granted: frozenset[str],
@@ -657,6 +660,30 @@ class _PausedRunConfig(NamedTuple):
     model_name: str | None
     mcp_servers: list[str]
     library_mcp_servers: list[str]
+
+
+_VOICE_INSTRUCTIONS = (
+    "You are speaking with the user out loud, so reply the way a person talks. Keep answers short, use plain "
+    "sentences, and do not use markdown, bullet lists, code blocks or URLs. Say node and parameter names "
+    "naturally. When a tool needs the user's approval, they see an approval card in the chat. Say in a few words "
+    "what you are about to do and that you are waiting for their approval, then wait for the answer."
+)
+
+
+@dataclass
+class VoiceAgentSetup:
+    """What a voice session borrows from the chat agent: its tools, instructions and thread.
+
+    ``release`` must be called when the session ends, or the thread stays busy and no reply or voice
+    session can start on it.
+    """
+
+    thread_id: str
+    agent: Agent[ToolApprovalDeps, str]
+    toolsets: list[AbstractToolset[Any]]
+    deps: ToolApprovalDeps
+    thread_storage: BaseThreadStorageDriver
+    release: Callable[[], Awaitable[None]]
 
 
 class _RunnerCacheKey(NamedTuple):
@@ -1043,7 +1070,7 @@ class AgentManager(EngineScoped):
 
         granted_before = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
         try:
-            plan = _plan_tool_approvals(waiting, request.decisions, granted_before)
+            plan = plan_tool_approvals(waiting, request.decisions, granted_before)
         except ValueError as e:
             details = str(e)
             return RunAgentResultFailure(error={"message": details}, result_details=details)
@@ -1736,6 +1763,60 @@ class AgentManager(EngineScoped):
         if not isinstance(result, GetAttributionContextResultSuccess):
             return {}
         return {result.header_name: result.header_value}
+
+    async def prepare_voice_agent(
+        self,
+        thread_id: str,
+        workflow: WorkflowRuntime | None,
+        *,
+        mcp_server_names: list[str],
+        library_mcp_server_names: list[str],
+    ) -> VoiceAgentSetup | None:
+        """Claim ``thread_id`` and assemble the chat agent's tools and instructions for a voice session.
+
+        Returns ``None`` when the thread already has a reply or voice session running. The agent gets the
+        engine's own tools plus the MCP servers the user picked, the same as a text reply. A tool that needs
+        approval waits for the user's answer on an approval card in the chat. Tools the user already approved
+        for the whole conversation run without asking.
+        """
+        thread_id = self._validate_thread_for_run(thread_id)
+        active = self._claim_thread(thread_id)
+        if active is None:
+            return None
+        stack = AsyncExitStack()
+        try:
+            workflow_context = await self._workflow_context(workflow)
+            granted = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
+            library_toolsets = self._library_toolsets(library_mcp_server_names, workflow)
+            # Nothing may sit between this and the `try` that closes the stack: a server left with a
+            # stray use count is never shut down.
+            mcp = await self._acquire_mcp_toolsets(mcp_server_names)
+            await stack.enter_async_context(mcp.lease)
+        except Exception:
+            await stack.aclose()
+            self._release_thread(thread_id, active)
+            raise
+
+        instructions = "\n\n".join(
+            (
+                _build_agent_instructions(include_image_tool=False),
+                _VOICE_INSTRUCTIONS,
+                _compose_run_instructions(workflow_context, mcp.instructions),
+            )
+        )
+
+        async def release() -> None:
+            await stack.aclose()
+            self._release_thread(thread_id, active)
+
+        return VoiceAgentSetup(
+            thread_id=thread_id,
+            agent=Agent(instructions=instructions, deps_type=ToolApprovalDeps),
+            toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
+            deps=ToolApprovalDeps(granted=granted),
+            thread_storage=self._thread_storage,
+            release=release,
+        )
 
     def _build_runner(
         self,

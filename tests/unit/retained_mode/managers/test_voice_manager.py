@@ -1,0 +1,366 @@
+"""Tests for the voice chat manager's start-up checks and for how a spoken conversation is saved."""
+
+from __future__ import annotations
+
+import asyncio
+import functools
+from types import SimpleNamespace
+from typing import Any
+
+import httpx2
+import pytest
+from pydantic_ai.messages import ModelRequest, ModelResponse, SpeechPart, TextPart, ToolCallPart, UserPromptPart
+from pydantic_ai.realtime.elevenlabs import ElevenLabsRealtimeModel
+from pydantic_ai.realtime.openai import OpenAIRealtimeModel
+from pydantic_ai.tools import DeferredToolRequests, ToolApproved, ToolDenied
+
+from griptape_nodes.agents.pydantic_ai.realtime import RealtimeProviderID, build_realtime_model
+from griptape_nodes.retained_mode.events.agent_events import ToolApprovalDecision
+from griptape_nodes.retained_mode.events.voice_events import (
+    ListVoicesRequest,
+    ListVoicesResultFailure,
+    ListVoicesResultSuccess,
+    ResolveVoiceToolApprovalsRequest,
+    ResolveVoiceToolApprovalsResultFailure,
+    ResolveVoiceToolApprovalsResultSuccess,
+    StartVoiceSessionRequest,
+    StartVoiceSessionResultFailure,
+    VoiceToolApprovalEvent,
+)
+from griptape_nodes.retained_mode.managers.voice_manager import VoiceManager, _as_text_messages, _LiveVoiceSession
+
+
+class _FakeConfig:
+    def __init__(self, values: dict[str, Any]) -> None:
+        self._values = values
+
+    def get_config_value(self, key: str, *, default: Any = None, **_: Any) -> Any:
+        return self._values.get(key, default)
+
+
+class _FakeSecrets:
+    def __init__(self, values: dict[str, str]) -> None:
+        self._values = values
+
+    def get_secret(self, name: str, *, should_error_on_not_found: bool) -> str | None:  # noqa: ARG002
+        return self._values.get(name)
+
+
+class _BusyAgentManager:
+    def __init__(self) -> None:
+        self.requested: dict[str, object] = {}
+
+    async def prepare_voice_agent(self, thread_id: str, workflow: object, **kwargs: object) -> None:  # noqa: ARG002
+        self.requested = kwargs
+
+
+def _manager(config: dict[str, Any], secrets: dict[str, str]) -> VoiceManager:
+    manager = VoiceManager.__new__(VoiceManager)
+    manager._engine = SimpleNamespace(  # type: ignore[assignment]
+        config_manager=_FakeConfig(config),
+        secrets_manager=_FakeSecrets(secrets),
+        agent_manager=_BusyAgentManager(),
+    )
+    manager._sessions = {}
+    return manager
+
+
+async def _start(manager: VoiceManager) -> StartVoiceSessionResultFailure:
+    result = await manager.on_handle_start_voice_session_request(StartVoiceSessionRequest(thread_id="t1"))
+    assert isinstance(result, StartVoiceSessionResultFailure)
+    return result
+
+
+class TestStartChecks:
+    @pytest.mark.asyncio
+    async def test_refuses_when_the_beta_feature_is_off(self) -> None:
+        result = await _start(_manager({}, {"ELEVEN_LABS_API_KEY": "k"}))
+
+        assert "Voice chat beta feature is turned off" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_names_the_secret_to_add_when_the_key_is_missing(self) -> None:
+        result = await _start(_manager({"beta_features.realtime_voice": True}, {}))
+
+        assert "ElevenLabs API key" in str(result.result_details)
+        assert "ELEVEN_LABS_API_KEY" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_asks_for_the_openai_key_when_openai_is_chosen(self) -> None:
+        config = {"beta_features.realtime_voice": True, "agent.voice_provider": "openai"}
+
+        result = await _start(_manager(config, {"ELEVEN_LABS_API_KEY": "k"}))
+
+        assert "OPENAI_API_KEY" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_rejects_an_unknown_provider(self) -> None:
+        config = {"beta_features.realtime_voice": True, "agent.voice_provider": "nope"}
+
+        result = await _start(_manager(config, {}))
+
+        assert "'nope' is not supported" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_refuses_when_the_thread_is_busy(self) -> None:
+        config = {"beta_features.realtime_voice": True}
+
+        result = await _start(_manager(config, {"ELEVEN_LABS_API_KEY": "k"}))
+
+        assert "already replying or talking" in str(result.result_details)
+
+
+class TestExplainFailure:
+    def test_points_to_the_key_when_the_provider_refuses_it(self) -> None:
+        text = VoiceManager._explain_failure(RuntimeError("received 4001 Authentication required"), "ElevenLabs", "K")
+
+        assert "refused the API key" in text
+        assert "K" in text
+
+    def test_keeps_other_errors_as_they_are(self) -> None:
+        assert VoiceManager._explain_failure(RuntimeError("socket closed"), "ElevenLabs", "K") == "socket closed"
+
+
+class TestSavedConversation:
+    def test_spoken_turns_become_plain_text_messages(self) -> None:
+        messages = [
+            ModelRequest(parts=[SpeechPart(speaker="user", transcript="what time is it")]),
+            ModelResponse(parts=[SpeechPart(speaker="assistant", transcript="It is noon.")]),
+        ]
+
+        saved = _as_text_messages(messages)
+
+        assert [part.content for part in saved[0].parts if isinstance(part, UserPromptPart)] == ["what time is it"]
+        assert [part.content for part in saved[1].parts if isinstance(part, TextPart)] == ["It is noon."]
+
+    def test_a_turn_without_a_transcript_is_dropped(self) -> None:
+        messages = [ModelRequest(parts=[SpeechPart(speaker="user", transcript=None)])]
+
+        assert _as_text_messages(messages) == []
+
+
+class TestBuildRealtimeModel:
+    def test_builds_an_elevenlabs_model(self) -> None:
+        assert isinstance(build_realtime_model(RealtimeProviderID.ELEVENLABS, "k"), ElevenLabsRealtimeModel)
+
+    def test_builds_an_openai_model(self) -> None:
+        assert isinstance(build_realtime_model(RealtimeProviderID.OPENAI, "k"), OpenAIRealtimeModel)
+
+    @pytest.mark.parametrize(
+        ("provider", "expected"),
+        [(RealtimeProviderID.ELEVENLABS, "eleven_realtime_v1_mini"), (RealtimeProviderID.OPENAI, "gpt-realtime")],
+    )
+    def test_uses_the_providers_default_model(self, provider: RealtimeProviderID, expected: str) -> None:
+        assert build_realtime_model(provider, "k").model_name == expected
+
+    def test_passes_the_chosen_elevenlabs_voice_to_the_session(self) -> None:
+        model = build_realtime_model(RealtimeProviderID.ELEVENLABS, "k", voice="JBFqnCBsd6RMkjVDRZzb")
+
+        assert model.settings is not None
+        assert model.settings["elevenlabs_voice"] == "JBFqnCBsd6RMkjVDRZzb"  # type: ignore[typeddict-item]
+
+    def test_passes_the_chosen_openai_voice_to_the_session(self) -> None:
+        model = build_realtime_model(RealtimeProviderID.OPENAI, "k", voice="alloy")
+
+        assert model.settings is not None
+        assert model.settings["openai_voice"] == "alloy"  # type: ignore[typeddict-item]
+
+    def test_sets_no_voice_when_none_is_chosen(self) -> None:
+        model = build_realtime_model(RealtimeProviderID.ELEVENLABS, "k", voice="")
+
+        assert not model.settings or "elevenlabs_voice" not in model.settings
+
+
+def _serve_voices(monkeypatch: pytest.MonkeyPatch, handler: Any) -> None:
+    transport = httpx2.MockTransport(handler)
+    monkeypatch.setattr(httpx2, "AsyncClient", functools.partial(httpx2.AsyncClient, transport=transport))
+
+
+class TestListVoices:
+    @pytest.mark.asyncio
+    async def test_lists_openai_voices_without_a_key(self) -> None:
+        manager = _manager({"agent.voice_provider": "openai"}, {})
+
+        result = await manager.on_handle_list_voices_request(ListVoicesRequest())
+
+        assert isinstance(result, ListVoicesResultSuccess)
+        assert "alloy" in [voice["id"] for voice in result.voices]
+
+    @pytest.mark.asyncio
+    async def test_asks_for_the_elevenlabs_key_when_it_is_missing(self) -> None:
+        result = await _manager({}, {}).on_handle_list_voices_request(ListVoicesRequest())
+
+        assert isinstance(result, ListVoicesResultFailure)
+        assert "ELEVEN_LABS_API_KEY" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_reads_every_page_of_elevenlabs_voices_sorted_by_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen_tokens: list[str | None] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            assert request.headers["xi-api-key"] == "k"
+            token = request.url.params.get("next_page_token")
+            seen_tokens.append(token)
+            if token is None:
+                body = {
+                    "voices": [{"voice_id": "b1", "name": "Zed", "category": "premade"}],
+                    "has_more": True,
+                    "next_page_token": "p2",
+                }
+            else:
+                body = {
+                    "voices": [
+                        {"voice_id": "a1", "name": "adam", "description": "Deep", "preview_url": "https://x/a.mp3"}
+                    ],
+                    "has_more": False,
+                }
+            return httpx2.Response(200, json=body)
+
+        _serve_voices(monkeypatch, handler)
+
+        result = await _manager({}, {"ELEVEN_LABS_API_KEY": "k"}).on_handle_list_voices_request(ListVoicesRequest())
+
+        assert isinstance(result, ListVoicesResultSuccess)
+        assert seen_tokens == [None, "p2"]
+        assert [voice["name"] for voice in result.voices] == ["adam", "Zed"]
+        assert result.voices[0]["preview_url"] == "https://x/a.mp3"
+
+    @pytest.mark.asyncio
+    async def test_points_to_the_key_when_elevenlabs_refuses_it(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _serve_voices(monkeypatch, lambda _request: httpx2.Response(401, json={"detail": "no"}))
+
+        result = await _manager({}, {"ELEVEN_LABS_API_KEY": "k"}).on_handle_list_voices_request(ListVoicesRequest())
+
+        assert isinstance(result, ListVoicesResultFailure)
+        assert "refused the API key" in str(result.result_details)
+
+
+class TestToolsForTheSession:
+    @pytest.mark.asyncio
+    async def test_asks_for_the_mcp_servers_chosen_in_the_chat(self) -> None:
+        manager = _manager({"beta_features.realtime_voice": True}, {"ELEVEN_LABS_API_KEY": "k"})
+        request = StartVoiceSessionRequest(
+            thread_id="t1", additional_mcp_servers=["notes"], library_mcp_servers=["standard"]
+        )
+
+        await manager.on_handle_start_voice_session_request(request)
+
+        assert manager.engine.agent_manager.requested == {  # type: ignore[attr-defined]
+            "mcp_server_names": ["notes"],
+            "library_mcp_server_names": ["standard"],
+        }
+
+
+class _FakeStorage:
+    def __init__(self) -> None:
+        self.metadata: dict[str, Any] = {}
+
+    def update_thread_metadata(self, thread_id: str, **updates: Any) -> None:  # noqa: ARG002
+        self.metadata.update(updates)
+
+
+def _live_session(granted: frozenset[str] = frozenset()) -> tuple[_LiveVoiceSession, list[Any], _FakeStorage]:
+    emitted: list[Any] = []
+    storage = _FakeStorage()
+    live = _LiveVoiceSession(
+        session_id="s1",
+        provider=RealtimeProviderID.ELEVENLABS,
+        setup=SimpleNamespace(thread_id="t1", thread_storage=storage),  # type: ignore[arg-type]
+        emit=emitted.append,
+        ready=asyncio.get_running_loop().create_future(),
+    )
+    live.granted = granted
+    return live, emitted, storage
+
+
+def _manager_with(live: _LiveVoiceSession) -> VoiceManager:
+    manager = _manager({}, {})
+    manager._sessions[live.session_id] = live
+    return manager
+
+
+def _call(tool_call_id: str, tool_name: str = "mcp_tool") -> ToolCallPart:
+    return ToolCallPart(tool_name=tool_name, args={}, tool_call_id=tool_call_id)
+
+
+class TestToolApprovals:
+    @pytest.mark.asyncio
+    async def test_a_call_covered_by_a_grant_runs_without_asking(self) -> None:
+        live, emitted, _ = _live_session(granted=frozenset({"mcp_tool"}))
+        manager = _manager_with(live)
+
+        results = await manager._resolve_deferred(live, DeferredToolRequests(approvals=[_call("c1")]))
+
+        assert isinstance(results.approvals["c1"], ToolApproved)
+        assert emitted == []
+
+    @pytest.mark.asyncio
+    async def test_an_uncovered_call_waits_for_the_users_answer(self) -> None:
+        live, emitted, _ = _live_session()
+        manager = _manager_with(live)
+
+        waiting = asyncio.create_task(manager._resolve_deferred(live, DeferredToolRequests(approvals=[_call("c1")])))
+        await asyncio.sleep(0)
+        assert [type(event) for event in emitted] == [VoiceToolApprovalEvent]
+        assert emitted[0].approvals[0]["tool_call_id"] == "c1"
+        assert not waiting.done()
+
+        answer = await manager.on_handle_resolve_voice_tool_approvals_request(
+            ResolveVoiceToolApprovalsRequest(
+                session_id="s1", decisions=[ToolApprovalDecision(tool_call_id="c1", decision="approve_once")]
+            )
+        )
+        results = await waiting
+
+        assert isinstance(answer, ResolveVoiceToolApprovalsResultSuccess)
+        assert isinstance(results.approvals["c1"], ToolApproved)
+        assert live.pending_approvals == []
+
+    @pytest.mark.asyncio
+    async def test_a_denied_call_is_reported_to_the_agent(self) -> None:
+        live, _, _ = _live_session()
+        manager = _manager_with(live)
+
+        waiting = asyncio.create_task(manager._resolve_deferred(live, DeferredToolRequests(approvals=[_call("c1")])))
+        await asyncio.sleep(0)
+        await manager.on_handle_resolve_voice_tool_approvals_request(
+            ResolveVoiceToolApprovalsRequest(
+                session_id="s1", decisions=[ToolApprovalDecision(tool_call_id="c1", decision="deny")]
+            )
+        )
+
+        assert isinstance((await waiting).approvals["c1"], ToolDenied)
+
+    @pytest.mark.asyncio
+    async def test_approving_for_the_conversation_is_saved_and_covers_later_calls(self) -> None:
+        live, emitted, storage = _live_session()
+        manager = _manager_with(live)
+
+        first = asyncio.create_task(manager._resolve_deferred(live, DeferredToolRequests(approvals=[_call("c1")])))
+        await asyncio.sleep(0)
+        await manager.on_handle_resolve_voice_tool_approvals_request(
+            ResolveVoiceToolApprovalsRequest(
+                session_id="s1",
+                decisions=[ToolApprovalDecision(tool_call_id="c1", decision="approve_for_conversation")],
+            )
+        )
+        await first
+        emitted.clear()
+        later = await manager._resolve_deferred(live, DeferredToolRequests(approvals=[_call("c2")]))
+
+        assert storage.metadata["tool_grants"] == ["mcp_tool"]
+        assert isinstance(later.approvals["c2"], ToolApproved)
+        assert emitted == []
+
+    @pytest.mark.asyncio
+    async def test_an_answer_for_a_call_nobody_asked_about_is_refused(self) -> None:
+        live, _, _ = _live_session()
+        manager = _manager_with(live)
+
+        answer = await manager.on_handle_resolve_voice_tool_approvals_request(
+            ResolveVoiceToolApprovalsRequest(
+                session_id="s1", decisions=[ToolApprovalDecision(tool_call_id="nope", decision="approve_once")]
+            )
+        )
+
+        assert isinstance(answer, ResolveVoiceToolApprovalsResultFailure)

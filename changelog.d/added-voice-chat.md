@@ -1,0 +1,3 @@
+- Added a beta "Voice chat" feature. Turn it on under Beta settings, save an ElevenLabs or OpenAI API key
+  as a secret, and a microphone button in the chat panel lets you talk to the agent and hear it answer.
+  Voice chat uses your own provider key. The conversation is saved to the thread when you hang up.

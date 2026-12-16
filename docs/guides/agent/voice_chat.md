@@ -1,0 +1,49 @@
+# Voice Chat (Beta)
+
+Voice chat lets you talk to the agent with your microphone and hear it answer out loud. It is a [beta feature](../configuration.md), so it is off until you turn it on.
+
+## What you need
+
+- A microphone and headphones. Use headphones, or the agent hears its own voice and interrupts itself.
+- An API key from a voice provider. Voice chat connects to the provider directly with your own key, so it is billed to your account with them and not to Griptape Cloud.
+
+| Provider   | Secret name           | Where to get a key                                |
+| ---------- | --------------------- | ------------------------------------------------- |
+| ElevenLabs | `ELEVEN_LABS_API_KEY` | Your ElevenLabs profile, under **API Keys**       |
+| OpenAI     | `OPENAI_API_KEY`      | The API keys page of your OpenAI platform account |
+
+An ElevenLabs key must be unrestricted or allowed to use realtime voice. The ElevenLabs secret has the same name the ElevenLabs nodes use, so a key you already saved for them works here.
+
+## Turn it on
+
+1. Open **Settings → Beta** and turn on **Voice chat**.
+1. Open **Settings → Secrets** and save your provider's key under the secret name in the table above.
+1. In the chat settings, turn on **Voice chat** and choose your provider.
+1. Optionally, enter a **Voice**. For ElevenLabs, use a voice name or the ID of any voice in your account, including a cloned voice. For OpenAI, use a voice name such as `alloy`. Leave it empty for the provider's default voice.
+
+A microphone button now appears next to the message box in the chat panel.
+
+## Talk to the agent
+
+1. Press the microphone button. The first time, your browser or computer asks to allow the microphone.
+1. Start talking. What you say and what the agent says appear in the conversation as you go.
+1. Interrupt the agent whenever you like. It stops talking and listens.
+1. Press the button again to hang up.
+
+When you hang up, the conversation is saved to the thread as ordinary messages, so you can read it later or continue it by typing.
+
+## What the agent can do by voice
+
+The agent can use the same tools as in text chat: the engine's own tools, such as looking at your flow or listing node types, and the MCP servers you have switched on for the chat. A tool that needs your [approval](./approvals.md) shows the same approval card in the chat as in a text reply. The agent says it is waiting, and carries on when you choose **Approve once**, **Approve for conversation** or **Deny**. Tools you already chose to **Approve for conversation** run without asking.
+
+Voice chat starts a fresh conversation each time. It does not hear the earlier messages in the thread.
+
+## If it doesn't work
+
+| What you see                              | What to do                                                                              |
+| ----------------------------------------- | --------------------------------------------------------------------------------------- |
+| "no API key was found"                    | Save your provider's key under **Settings → Secrets** with the exact secret name above. |
+| "refused the API key"                     | The key is wrong or restricted. Create a new unrestricted key and save it again.        |
+| "already replying or talking"             | Wait for the agent to finish its reply, or stop it, then press the microphone again.    |
+| The agent says it is waiting for approval | Look in the chat for the approval card and answer it. The agent continues once you do.  |
+| The agent never hears you                 | Allow microphone access for the editor in your browser or system privacy settings.      |
