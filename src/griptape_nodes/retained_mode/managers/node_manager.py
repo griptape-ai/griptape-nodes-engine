@@ -1139,9 +1139,10 @@ class NodeManager(EngineScoped):
                             f"Failed because node was not found."
                         )
                         logger.warning(warning_details)
-                if nodes_to_add and request.initial_setup:
-                    # Loading a saved workflow: the members' positions are already relative to the group
-                    # and the group already has its size, so add them without fitting.
+                if nodes_to_add and self._create_brings_group_geometry(request):
+                    # The caller drew the group: a saved workflow being loaded, whose members already hold
+                    # positions relative to the group, or the editor, which places the members itself.
+                    # Add them as they are; fitting would read relative positions as canvas positions.
                     try:
                         node.add_nodes_to_group(nodes_to_add)
                     except Exception as err:
@@ -1529,6 +1530,18 @@ class NodeManager(EngineScoped):
                     broadcast_result=False,
                 )
             )
+
+    def _create_brings_group_geometry(self, request: CreateNodeRequest) -> bool:
+        """Whether a group's CreateNodeRequest already says where its box is, so its members are not fitted.
+
+        Saved workflows and the editor both create a group with its size in the metadata. Saved
+        workflows do not mark the group's request with initial_setup, so the size is what tells.
+        """
+        if request.initial_setup:
+            return True
+        metadata = request.metadata or {}
+        size = group_size_from_metadata(metadata.get("expanded_dimensions"), metadata.get("size"))
+        return size is not None
 
     def _all_nodes(self, workflow: WorkflowRuntime) -> list[BaseNode]:
         return list(workflow.objects.get_filtered_subset(type=BaseNode).values())
