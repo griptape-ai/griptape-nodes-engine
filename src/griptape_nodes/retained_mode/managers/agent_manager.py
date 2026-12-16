@@ -57,6 +57,7 @@ from pydantic_ai.usage import UsageLimits
 
 from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig, register_image_tools
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
+    GTN_BATCH_TOOL_NAME,
     grant_keys_for_call,
     streamable_http_library,
     streamable_http_local,
@@ -686,7 +687,9 @@ _VOICE_INSTRUCTIONS = (
     "You are speaking with the user out loud, so reply the way a person talks. Keep answers short, use plain "
     "sentences, and do not use markdown, bullet lists, code blocks or URLs. Say node and parameter names "
     "naturally. When a tool needs the user's approval, they see an approval card in the chat. Say in a few words "
-    "what you are about to do and that you are waiting for their approval, then wait for the answer."
+    "what you are about to do and that you are waiting for their approval, then wait for the answer. "
+    "There is no GriptapeNodes_EventRequestBatch tool in a voice call. Wherever these instructions say to put "
+    "calls in a batch, make each of those calls on its own, all in the same turn."
 )
 
 
@@ -714,6 +717,15 @@ def _build_voice_instructions(
         parts.append(_VOICE_SKILLS_INSTRUCTIONS.format(catalog=catalog))
     parts.append(run_instructions)
     return "\n\n".join(parts)
+
+
+def _without_batch_tool(toolset: AbstractToolset[Any]) -> AbstractToolset[Any]:
+    """Hide the engine's batch tool from a voice model.
+
+    The batch tool takes each inner request as a free-form object. A realtime model fills those with
+    ``{}``, so every request in the batch fails, while the same requests work as separate calls.
+    """
+    return toolset.filtered(lambda _ctx, tool_def: tool_def.name != GTN_BATCH_TOOL_NAME)
 
 
 @dataclass
@@ -1874,7 +1886,7 @@ class AgentManager(EngineScoped):
         return VoiceAgentSetup(
             thread_id=thread_id,
             agent=agent,
-            toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
+            toolsets=[_without_batch_tool(self._engine_mcp_toolset(workflow)), *mcp.lease.toolsets, *library_toolsets],
             deps=ToolApprovalDeps(granted=granted),
             thread_storage=self._thread_storage,
             release=release,

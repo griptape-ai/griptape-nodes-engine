@@ -1,8 +1,9 @@
-"""A thread that holds a voice call's tool calls must still run as a typed conversation."""
+"""Voice call tool handling: ids a typed chat accepts, and the tools a voice model is offered."""
 
 from __future__ import annotations
 
 import pytest
+from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -13,8 +14,15 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models.test import TestModel
+from pydantic_ai.toolsets import FunctionToolset
 
-from griptape_nodes.retained_mode.managers.agent_manager import _rehydrate_history, _with_accepted_tool_call_ids
+from griptape_nodes.retained_mode.managers.agent_manager import (
+    _VOICE_INSTRUCTIONS,
+    _rehydrate_history,
+    _with_accepted_tool_call_ids,
+    _without_batch_tool,
+)
 
 _LONG_ID = "call_" + "x" * 80
 _BEDROCK_LIMIT = 64
@@ -99,3 +107,23 @@ class TestAcceptedToolCallIds:
         call = sent[0].parts[0]
         assert isinstance(call, ToolCallPart)
         assert len(call.tool_call_id) <= _BEDROCK_LIMIT
+
+
+class TestVoiceToolset:
+    @pytest.mark.asyncio
+    async def test_a_voice_model_is_not_offered_the_batch_tool(self) -> None:
+        toolset = FunctionToolset()
+        toolset.add_function(lambda: "ok", name="GriptapeNodes_EventRequestBatch")
+        toolset.add_function(lambda: "ok", name="GriptapeNodes_CreateNodeRequest")
+        model = TestModel(call_tools=[])
+        agent = Agent(model, toolsets=[_without_batch_tool(toolset)])
+
+        await agent.run("hi")
+
+        assert model.last_model_request_parameters is not None
+        offered = [tool.name for tool in model.last_model_request_parameters.function_tools]
+        assert offered == ["GriptapeNodes_CreateNodeRequest"]
+
+    def test_the_voice_instructions_say_there_is_no_batch_tool(self) -> None:
+        assert "GriptapeNodes_EventRequestBatch" in _VOICE_INSTRUCTIONS
+        assert "no GriptapeNodes_EventRequestBatch tool" in _VOICE_INSTRUCTIONS
