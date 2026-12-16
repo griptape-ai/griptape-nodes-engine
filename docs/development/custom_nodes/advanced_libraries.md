@@ -415,19 +415,19 @@ bad one stay active, and are still removed when the library unloads.
 ### `get_execution_event_listeners`
 
 ```python
-def get_execution_event_listeners(self) -> list[tuple[type[ExecutionPayload], Callable]]: ...
+def get_execution_event_listeners(self) -> list[tuple[type[ExecutionPayload], Callable] | ExecutionEventListener]: ...
 ```
 
 Returns `(event_type, callback)` pairs. While Griptape Nodes runs a workflow, it calls
 your callback with the event each time one of that type happens. The engine registers
 the pairs when your library loads and removes them when it unloads.
 
-|               | `get_post_dispatch_hooks`    | `get_execution_event_listeners`  | `get_app_event_listeners`          |
-| ------------- | ---------------------------- | -------------------------------- | ---------------------------------- |
-| Reacts to     | A request the engine handled | Something that happened in a run | Something that happened to the app |
-| Called with   | `(request, result)`          | The event                        | The event                          |
-| Sync or async | Both                         | Sync only                        | Both                               |
-| When it runs  | After the request is handled | As the event happens             | As the event happens               |
+|               | `get_post_dispatch_hooks`    | `get_execution_event_listeners`                  | `get_app_event_listeners`          |
+| ------------- | ---------------------------- | ------------------------------------------------ | ---------------------------------- |
+| Reacts to     | A request the engine handled | Something that happened in a run                 | Something that happened to the app |
+| Called with   | `(request, result)`          | The event, and the workflow id if you ask for it | The event                          |
+| Sync or async | Both                         | Sync only                                        | Both                               |
+| When it runs  | After the request is handled | As the event happens                             | As the event happens               |
 
 Rules for writing a listener:
 
@@ -451,16 +451,21 @@ registered before the bad one stay active, and are still removed when the librar
 
 #### Which workflow an event came from
 
-Call `current_execution_event_workflow_id()` inside your callback. It returns the id of the open
-workflow the event came from, or `None` for an event that belongs to no workflow. Read it in the
-callback itself, not later from a thread you start.
+Return an `ExecutionEventListener` with `with_workflow_id=True` in place of the pair. Your
+callback is then called with a second argument: the id of the open workflow the event came from,
+or `None` for an event that belongs to no workflow.
 
 ```python
-from griptape_nodes.retained_mode.managers.event_manager import current_execution_event_workflow_id
+from griptape_nodes.node_library.advanced_node_library import ExecutionEventListener
 
 
-def _on_node_finish(self, event: NodeFinishProcessEvent) -> None:
-    workflow_id = current_execution_event_workflow_id()
+def get_execution_event_listeners(self):
+    return [
+        ExecutionEventListener(NodeFinishProcessEvent, self._on_node_finish, with_workflow_id=True),
+    ]
+
+
+def _on_node_finish(self, event: NodeFinishProcessEvent, workflow_id: str | None) -> None: ...
 ```
 
 ### `get_app_event_listeners`
