@@ -45,6 +45,10 @@ if TYPE_CHECKING:
 # pydantic-ai converts it for the SDK.
 DEFAULT_REQUEST_TIMEOUT = httpx.Timeout(600.0, connect=60.0)
 
+# Sent to endpoints that need no auth. The OpenAI client requires a non-empty key, and
+# given none it falls back to `OPENAI_API_KEY`, sending the user's OpenAI key to that endpoint.
+PLACEHOLDER_API_KEY = "no-api-key"
+
 
 def build_griptape_cloud_model(
     model_name: str,
@@ -142,7 +146,7 @@ def build_model(
             # Ollama doesn't require auth but the OpenAI client needs a non-empty key.
             return OpenAIChatModel(
                 model_name,
-                provider=OpenAIProvider(base_url=resolved_url, api_key="ollama"),
+                provider=OpenAIProvider(base_url=resolved_url, api_key=PLACEHOLDER_API_KEY),
                 settings=_with_request_timeout(settings),
             )
         case ProviderID.LMSTUDIO:
@@ -150,7 +154,7 @@ def build_model(
             # LM Studio doesn't require auth but the OpenAI client needs a non-empty key.
             return OpenAIChatModel(
                 model_name,
-                provider=OpenAIProvider(base_url=resolved_url, api_key="lm-studio"),
+                provider=OpenAIProvider(base_url=resolved_url, api_key=PLACEHOLDER_API_KEY),
                 settings=_with_request_timeout(settings),
             )
         case ProviderID.ANTHROPIC:
@@ -174,11 +178,9 @@ def build_model(
             if not base_url:
                 msg = f"base_url is required for provider '{provider}'."
                 raise ValueError(msg)
-            # Without a key the OpenAI client falls back to `OPENAI_API_KEY`, which would
-            # send the user's OpenAI key to an arbitrary endpoint.
             return OpenAIChatModel(
                 model_name,
-                provider=OpenAIProvider(base_url=base_url.rstrip("/"), api_key=api_key or "no-api-key"),
+                provider=OpenAIProvider(base_url=base_url.rstrip("/"), api_key=api_key or PLACEHOLDER_API_KEY),
                 settings=_with_request_timeout(settings),
             )
 

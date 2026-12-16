@@ -13,7 +13,7 @@ from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.openai import OpenAIChatModel
 
-from griptape_nodes.agents.pydantic_ai.model import build_model
+from griptape_nodes.agents.pydantic_ai.model import PLACEHOLDER_API_KEY, build_model
 from griptape_nodes.drivers.cloud_models import ProviderID
 
 if TYPE_CHECKING:
@@ -106,7 +106,7 @@ def test_custom_without_a_key_never_sends_the_environment_openai_key(monkeypatch
     model = build_model("m", provider=ProviderID.CUSTOM, api_key=None, base_url="http://localhost:8000/v1")
 
     assert isinstance(model, OpenAIChatModel)
-    assert model.client.api_key != "sk-users-real-key"
+    assert model.client.api_key == PLACEHOLDER_API_KEY
 
 
 def test_anthropic_requires_an_api_key() -> None:
