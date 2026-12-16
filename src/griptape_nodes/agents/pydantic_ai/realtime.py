@@ -11,9 +11,11 @@ from typing import TYPE_CHECKING
 
 from pydantic_ai.providers.elevenlabs import ElevenLabsProvider
 from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.providers.xai import XaiProvider
 from pydantic_ai.realtime import TurnDetection
 from pydantic_ai.realtime.elevenlabs import ElevenLabsRealtimeModel, ElevenLabsRealtimeModelSettings
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel, OpenAIRealtimeModelSettings
+from pydantic_ai.realtime.xai import XaiRealtimeModel, XaiRealtimeModelSettings
 
 if TYPE_CHECKING:
     from pydantic_ai.realtime import RealtimeModel
@@ -22,11 +24,13 @@ if TYPE_CHECKING:
 class RealtimeProviderID(StrEnum):
     OPENAI = "openai"
     ELEVENLABS = "elevenlabs"
+    XAI = "xai"
 
 
 DEFAULT_REALTIME_MODELS = {
     RealtimeProviderID.OPENAI: "gpt-realtime",
     RealtimeProviderID.ELEVENLABS: "eleven_realtime_v1_mini",
+    RealtimeProviderID.XAI: "grok-voice-latest",
 }
 
 # ElevenLabs ends a call after 10 minutes unless told otherwise. It bills per connected minute, so the cap also
@@ -64,6 +68,13 @@ def build_realtime_model(
             provider=ElevenLabsProvider(api_key=api_key),  # type: ignore[arg-type]
             settings=elevenlabs_settings,
         )
+    if provider == RealtimeProviderID.XAI:
+        xai_settings = XaiRealtimeModelSettings()
+        if voice:
+            xai_settings["xai_voice"] = voice
+        if turn_detection is not None:
+            xai_settings["turn_detection"] = turn_detection
+        return XaiRealtimeModel(resolved_name, provider=XaiProvider(api_key=api_key), settings=xai_settings)
     openai_settings = OpenAIRealtimeModelSettings()
     if voice:
         openai_settings["openai_voice"] = voice

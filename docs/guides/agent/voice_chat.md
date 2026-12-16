@@ -7,12 +7,13 @@ Voice chat lets you talk to the agent with your microphone and hear it answer ou
 - A microphone and headphones. Use headphones, or the agent hears its own voice and interrupts itself.
 - An API key from a voice provider. Voice chat connects to the provider directly with your own key, so it is billed to your account with them and not to Griptape Cloud.
 
-| Provider   | Secret name           | Where to get a key                                |
-| ---------- | --------------------- | ------------------------------------------------- |
-| ElevenLabs | `ELEVEN_LABS_API_KEY` | Your ElevenLabs profile, under **API Keys**       |
-| OpenAI     | `OPENAI_API_KEY`      | The API keys page of your OpenAI platform account |
+| Provider   | Secret name           | Where to get a key                                                          |
+| ---------- | --------------------- | --------------------------------------------------------------------------- |
+| ElevenLabs | `ELEVEN_LABS_API_KEY` | Your ElevenLabs profile, under **API Keys**                                 |
+| OpenAI     | `OPENAI_API_KEY`      | The API keys page of your OpenAI platform account                           |
+| xAI (Grok) | `GROK_API_KEY`        | The [xAI console](https://console.x.ai), as described in the Grok key guide |
 
-An ElevenLabs key must be unrestricted or allowed to use realtime voice. The ElevenLabs secret has the same name the ElevenLabs nodes use, so a key you already saved for them works here.
+An ElevenLabs key must be unrestricted or allowed to use realtime voice. The ElevenLabs and xAI secrets have the same names the ElevenLabs and Grok nodes use, so a key you already saved for them works here. See [How to get and use an xAI Grok API key](../integrations/grok.md) for the xAI steps.
 
 ## Turn it on
 
@@ -21,7 +22,7 @@ An ElevenLabs key must be unrestricted or allowed to use realtime voice. The Ele
 1. In the chat settings, turn on **Voice chat** and choose your provider.
 1. For ElevenLabs, optionally choose a **Voice model**. **Mini** answers faster and costs less. **Max** thinks before it answers, which helps with multi-step requests and tools, and costs more per minute. The default is Mini.
 1. Optionally, choose **Interruption sensitivity**. It sets how easily your voice stops the agent mid-sentence. **Low** waits for about half a second of clear speech, which helps if the microphone picks up typing. **High** stops the agent at the first sound.
-1. Optionally, pick a **Voice**. For ElevenLabs, search your voices or use a voice name or the ID of any voice in your account, including a cloned voice. For OpenAI, use a voice name such as `alloy`. Leave it empty for the provider's default voice. Each provider remembers its own voice and model, so switching providers doesn't lose your choices.
+1. Optionally, pick a **Voice**. For ElevenLabs, search your voices or use a voice name or the ID of any voice in your account, including a cloned voice. For OpenAI, use a voice name such as `alloy`. For xAI, the default voice is `eve`, and you can type the ID of a custom voice you created with xAI. Leave it empty for the provider's default voice. Each provider remembers its own voice and model, so switching providers doesn't lose your choices.
 
 A microphone button now appears next to the message box in the chat panel.
 

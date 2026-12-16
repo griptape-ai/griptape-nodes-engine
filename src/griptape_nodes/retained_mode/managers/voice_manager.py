@@ -106,11 +106,17 @@ DEFAULT_VOICE_PROVIDER = RealtimeProviderID.ELEVENLABS
 _PROVIDER_LABELS = {
     RealtimeProviderID.ELEVENLABS: "ElevenLabs",
     RealtimeProviderID.OPENAI: "OpenAI",
+    RealtimeProviderID.XAI: "xAI",
 }
 _PROVIDER_SECRET_NAMES = {
     RealtimeProviderID.ELEVENLABS: "ELEVEN_LABS_API_KEY",
     RealtimeProviderID.OPENAI: "OPENAI_API_KEY",
+    # The same secret the Grok nodes read, so a user who set those up already has it.
+    RealtimeProviderID.XAI: "GROK_API_KEY",
 }
+# xAI documents only its default voice and has no endpoint that lists voices. Any other voice, including a
+# cloned one, is typed by its ID.
+_XAI_VOICES = ("eve",)
 
 _STOP_TIMEOUT_SECONDS = 10.0
 _CONNECT_TIMEOUT_SECONDS = 30.0
@@ -227,7 +233,7 @@ class VoiceManager(EngineScoped):
             details = (
                 f"Attempted to start voice chat on thread {request.thread_id}. "
                 f"Failed because the voice provider '{provider_value}' is not supported. "
-                "Choose ElevenLabs or OpenAI in the chat settings."
+                "Choose ElevenLabs, OpenAI or xAI in the chat settings."
             )
             return StartVoiceSessionResultFailure(result_details=details)
 
@@ -398,17 +404,19 @@ class VoiceManager(EngineScoped):
         except ValueError:
             details = (
                 f"Attempted to list voices. Failed because the voice provider '{provider_value}' is not supported. "
-                "Choose ElevenLabs or OpenAI."
+                "Choose ElevenLabs, OpenAI or xAI."
             )
             return ListVoicesResultFailure(result_details=details)
 
-        if provider == RealtimeProviderID.OPENAI:
-            names = sorted(typing.get_args(KnownOpenAIRealtimeVoiceName.__value__))
+        fixed_names = _fixed_voice_names(provider)
+        if fixed_names is not None:
             voices = [
-                {"id": name, "name": name, "category": "", "description": "", "preview_url": ""} for name in names
+                {"id": name, "name": name, "category": "", "description": "", "preview_url": ""} for name in fixed_names
             ]
             return ListVoicesResultSuccess(
-                provider=provider.value, voices=voices, result_details=f"Found {len(voices)} OpenAI voices."
+                provider=provider.value,
+                voices=voices,
+                result_details=f"Found {len(voices)} {_PROVIDER_LABELS[provider]} voices.",
             )
 
         secret_name = _PROVIDER_SECRET_NAMES[provider]
@@ -726,6 +734,15 @@ class VoiceManager(EngineScoped):
                 f"{provider_label} key that is allowed to use realtime voice. ({text})"
             )
         return f"{provider_label} could not start the call. Check your internet connection and try again. ({text})"
+
+
+def _fixed_voice_names(provider: RealtimeProviderID) -> list[str] | None:
+    """The voices of a provider that has a fixed list, or ``None`` when its voices are fetched from its API."""
+    if provider == RealtimeProviderID.OPENAI:
+        return sorted(typing.get_args(KnownOpenAIRealtimeVoiceName.__value__))
+    if provider == RealtimeProviderID.XAI:
+        return list(_XAI_VOICES)
+    return None
 
 
 async def _fetch_elevenlabs_voices(api_key: str) -> list[dict[str, str]]:

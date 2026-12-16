@@ -23,6 +23,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.realtime.elevenlabs import ElevenLabsRealtimeModel
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel
+from pydantic_ai.realtime.xai import XaiRealtimeModel
 from pydantic_ai.tools import DeferredToolRequests, ToolApproved, ToolDenied
 
 from griptape_nodes.agents.pydantic_ai.realtime import RealtimeProviderID, build_realtime_model
@@ -116,6 +117,15 @@ class TestStartChecks:
         assert "OPENAI_API_KEY" in str(result.result_details)
 
     @pytest.mark.asyncio
+    async def test_asks_for_the_grok_key_when_xai_is_chosen(self) -> None:
+        config = {"beta_features.realtime_voice": True, "agent.voice_provider": "xai"}
+
+        result = await _start(_manager(config, {"OPENAI_API_KEY": "k"}))
+
+        assert "xAI API key" in str(result.result_details)
+        assert "GROK_API_KEY" in str(result.result_details)
+
+    @pytest.mark.asyncio
     async def test_rejects_an_unknown_provider(self) -> None:
         config = {"beta_features.realtime_voice": True, "agent.voice_provider": "nope"}
 
@@ -136,7 +146,11 @@ class TestVoiceAndModelPerProvider:
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("provider", "expected_model", "expected_voice"),
-        [("elevenlabs", "eleven_realtime_v1_max", "JBFqnCBsd6RMkjVDRZzb"), ("openai", "gpt-realtime-mini", "alloy")],
+        [
+            ("elevenlabs", "eleven_realtime_v1_max", "JBFqnCBsd6RMkjVDRZzb"),
+            ("openai", "gpt-realtime-mini", "alloy"),
+            ("xai", "grok-voice-think-fast-2.0", "eve"),
+        ],
     )
     async def test_each_provider_gets_only_its_own_voice_and_model(
         self,
@@ -157,11 +171,13 @@ class TestVoiceAndModelPerProvider:
             "agent.voice_provider": provider,
             "agent.voice_names.elevenlabs": "JBFqnCBsd6RMkjVDRZzb",
             "agent.voice_names.openai": "alloy",
+            "agent.voice_names.xai": "eve",
             "agent.voice_models.elevenlabs": "eleven_realtime_v1_max",
             "agent.voice_models.openai": "gpt-realtime-mini",
+            "agent.voice_models.xai": "grok-voice-think-fast-2.0",
         }
 
-        await _start(_manager(config, {"ELEVEN_LABS_API_KEY": "k", "OPENAI_API_KEY": "k"}))
+        await _start(_manager(config, {"ELEVEN_LABS_API_KEY": "k", "OPENAI_API_KEY": "k", "GROK_API_KEY": "k"}))
 
         _, _, model_name, voice_name, _ = built["args"]
         assert model_name == expected_model
@@ -371,9 +387,16 @@ class TestBuildRealtimeModel:
     def test_builds_an_openai_model(self) -> None:
         assert isinstance(build_realtime_model(RealtimeProviderID.OPENAI, "k"), OpenAIRealtimeModel)
 
+    def test_builds_an_xai_model(self) -> None:
+        assert isinstance(build_realtime_model(RealtimeProviderID.XAI, "k"), XaiRealtimeModel)
+
     @pytest.mark.parametrize(
         ("provider", "expected"),
-        [(RealtimeProviderID.ELEVENLABS, "eleven_realtime_v1_mini"), (RealtimeProviderID.OPENAI, "gpt-realtime")],
+        [
+            (RealtimeProviderID.ELEVENLABS, "eleven_realtime_v1_mini"),
+            (RealtimeProviderID.OPENAI, "gpt-realtime"),
+            (RealtimeProviderID.XAI, "grok-voice-latest"),
+        ],
     )
     def test_uses_the_providers_default_model(self, provider: RealtimeProviderID, expected: str) -> None:
         assert build_realtime_model(provider, "k").model_name == expected
@@ -402,6 +425,26 @@ class TestBuildRealtimeModel:
         assert not model.settings or "elevenlabs_voice" not in model.settings
 
 
+class TestXaiModel:
+    def test_passes_the_chosen_voice_to_the_session(self) -> None:
+        model = build_realtime_model(RealtimeProviderID.XAI, "k", voice="eve")
+
+        assert isinstance(model, XaiRealtimeModel)
+        assert model.settings is not None
+        assert model.settings["xai_voice"] == "eve"  # type: ignore[typeddict-item]
+
+    def test_sets_no_voice_when_none_is_chosen(self) -> None:
+        model = build_realtime_model(RealtimeProviderID.XAI, "k", voice="")
+
+        assert not model.settings or "xai_voice" not in model.settings
+
+    def test_passes_the_interruption_sensitivity_to_the_session(self) -> None:
+        model = build_realtime_model(RealtimeProviderID.XAI, "k", sensitivity="low")
+
+        assert model.settings is not None
+        assert "turn_detection" in model.settings
+
+
 class TestOpenAIModel:
     def test_passes_the_chosen_voice_to_the_session(self) -> None:
         model = build_realtime_model(RealtimeProviderID.OPENAI, "k", voice="alloy")
@@ -425,6 +468,15 @@ class TestListVoices:
 
         assert isinstance(result, ListVoicesResultSuccess)
         assert "alloy" in [voice["id"] for voice in result.voices]
+
+    @pytest.mark.asyncio
+    async def test_lists_the_xai_default_voice_without_a_key(self) -> None:
+        manager = _manager({"agent.voice_provider": "xai"}, {})
+
+        result = await manager.on_handle_list_voices_request(ListVoicesRequest())
+
+        assert isinstance(result, ListVoicesResultSuccess)
+        assert [voice["id"] for voice in result.voices] == ["eve"]
 
     @pytest.mark.asyncio
     async def test_asks_for_the_elevenlabs_key_when_it_is_missing(self) -> None:
