@@ -276,9 +276,11 @@ Workflow).
 
 11. griptape_nodes_AutoLayoutFlowRequest()
     → required after any multi-node build. Without it, every node lands at (0, 0)
-      and the canvas shows them stacked on top of each other. Topologically sorts
-      the graph and assigns column-and-row positions. Omit `flow_name` to lay out
-      your workflow's top-level flow.
+      and the canvas shows them stacked on top of each other. Places nodes in
+      columns so data reads left to right. Omit `flow_name` to lay out your
+      workflow's top-level flow. Omit `node_names` in a new workflow; when you add
+      to an existing one, pass `node_names` with only the nodes you created.
+      `layer_spacing` and `row_spacing` are the gaps between nodes.
 
 12. griptape_nodes_StartFlowRequest()
     → omit flow_name; the handler uses your workflow's top-level flow.
@@ -356,8 +358,12 @@ against stale state.
     dependencies, so `exec_out` → `exec_in` connections are usually noise. Only add
     them when two nodes must run in a specific order but don't exchange data.
 - **Always run AutoLayout after a multi-node build.** Without it nodes land at
-    (0, 0) and stack on top of each other. `AutoLayoutFlowRequest` is one round trip
-    and idempotent; treat it as the closing step of any build phase.
+    (0, 0) and stack on top of each other. `AutoLayoutFlowRequest` is one round trip;
+    treat it as the closing step of any build phase.
+- **Arrange only the nodes you created.** In an existing workflow, pass `node_names`
+    with just your new nodes. They land next to the nodes that feed them, and the
+    user's nodes stay where they are. Omit `node_names`, which re-arranges every
+    node, only for a new workflow or when the user asks for it.
 - **`StartFlowRequest` returns when the run ends.** Read outputs straight after it;
     no polling needed.
 - **Omit `flow_name` on `StartFlowRequest`** when you just finished building a
@@ -494,7 +500,7 @@ and `CancelAllRunsRequest` cancels everything. A run request's result carries it
 | Create a node                                                                       | `CreateNodeRequest`                                                                                                                                       |
 | Wire a single edge                                                                  | `CreateConnectionRequest`                                                                                                                                 |
 | Add an item slot to a ParameterList input                                           | `AddParameterToNodeRequest(parent_container_name=...)` (returns the slot name to target)                                                                  |
-| Lay out the canvas after a multi-node build                                         | `AutoLayoutFlowRequest`                                                                                                                                   |
+| Lay out the canvas after a multi-node build                                         | `AutoLayoutFlowRequest` (in an existing workflow, `node_names` = only the nodes you created)                                                              |
 | Move a single node to an explicit position                                          | `SetNodeMetadataRequest` (set `metadata.position`)                                                                                                        |
 | Set a parameter value                                                               | `SetParameterValueRequest`                                                                                                                                |
 | Read a parameter value                                                              | `GetParameterValueRequest`                                                                                                                                |

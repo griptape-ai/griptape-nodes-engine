@@ -86,6 +86,7 @@ from griptape_nodes.drivers.cloud_models import (
     provider_catalog_entries,
 )
 from griptape_nodes.drivers.thread_storage.local_thread_storage_driver import LocalThreadStorageDriver
+from griptape_nodes.exe_types.node_groups import BaseNodeGroup
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.agent_events import (
     TOOL_APPROVAL_APPROVE_FOR_CONVERSATION,
@@ -166,6 +167,7 @@ from griptape_nodes.retained_mode.events.budget_events import (
     GetAttributionContextResultSuccess,
 )
 from griptape_nodes.retained_mode.events.flow_events import (
+    AutoLayoutFlowRequest,
     FlowSummaryNode,
     GetFlowSummaryRequest,
     GetFlowSummaryResultSuccess,
@@ -266,9 +268,12 @@ _AGENT_INSTRUCTIONS_BASE = (
     "model look at, describe, or critique an image, use a node with such an input, such as DescribeImage, "
     "which answers a prompt about the images it is given, even when the user calls it an agent. Text "
     "inputs, such as an Agent's prompt or additional_context, receive an image only as text.\n"
-    "  6. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
-    "  7. Make independent tool calls in parallel when they cannot go in one batch.\n"
-    "  8. When the task is done, reply with a short summary of what you did, including the names of any "
+    "  6. The engine arranges the nodes you create when you finish. Call "
+    "GriptapeNodes_AutoLayoutFlowRequest only when the user asks to re-arrange the workflow, and never "
+    "move nodes the user placed otherwise.\n"
+    "  7. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
+    "  8. Make independent tool calls in parallel when they cannot go in one batch.\n"
+    "  9. When the task is done, reply with a short summary of what you did, including the names of any "
     "nodes you created or changed.\n"
 )
 
@@ -335,6 +340,25 @@ class _WorkflowContext:
 
     node_types: str
     flow: str
+
+
+@dataclass(frozen=True)
+class _FlowSnapshot:
+    """The flow a run starts in and the nodes it already holds, so the run's new nodes can be arranged at its end."""
+
+    # None when the workflow had no flow yet: every node in the flow the run makes is new.
+    flow_name: str | None
+    node_names: frozenset[str]
+
+
+def _snapshot_flow(workflow: WorkflowRuntime | None) -> _FlowSnapshot | None:
+    """The current flow of `workflow` and its node names; None when the run has no workflow to arrange."""
+    if workflow is None:
+        return None
+    if not workflow.context.has_current_flow():
+        return _FlowSnapshot(flow_name=None, node_names=frozenset())
+    flow = workflow.context.get_current_flow()
+    return _FlowSnapshot(flow_name=flow.name, node_names=frozenset(flow.nodes))
 
 
 def _compose_run_instructions(workflow_context: _WorkflowContext, server_rules: str) -> str:
@@ -1200,22 +1224,63 @@ class AgentManager(EngineScoped):
             )
 
         library_toolsets = self._library_toolsets(library_mcp_server_names, workflow)
-        # Nothing may sit between this and the `async with` that releases
-        # it: a server left with a stray use count is never shut down.
-        mcp = await self._acquire_mcp_toolsets(mcp_server_names)
-        async with mcp.lease:
-            return await runner.run(
-                prompt,
-                thread_id=thread_id,
-                event_sink=emit,
-                cancel_event=active.cancel_event,
-                persist_prompt=persist_prompt,
-                history_rehydrator=_rehydrate_history,
-                extra_toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
-                extra_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
-                extra_headers=attribution_headers,
-                approval=approval,
-                deferred_tool_results=deferred_tool_results,
+        flow_before = _snapshot_flow(workflow)
+        try:
+            # Nothing may sit between this and the `async with` that releases
+            # it: a server left with a stray use count is never shut down.
+            mcp = await self._acquire_mcp_toolsets(mcp_server_names)
+            async with mcp.lease:
+                return await runner.run(
+                    prompt,
+                    thread_id=thread_id,
+                    event_sink=emit,
+                    cancel_event=active.cancel_event,
+                    persist_prompt=persist_prompt,
+                    history_rehydrator=_rehydrate_history,
+                    extra_toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
+                    extra_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
+                    extra_headers=attribution_headers,
+                    approval=approval,
+                    deferred_tool_results=deferred_tool_results,
+                )
+        finally:
+            # Also after a cancel, an error, or a pause for approval, so a partial build is arranged too.
+            await self._lay_out_new_nodes(workflow, flow_before)
+
+    async def _lay_out_new_nodes(self, workflow: WorkflowRuntime | None, before: _FlowSnapshot | None) -> None:
+        """Arrange the nodes added to `workflow`'s flow since `before`, leaving every other node where it is.
+
+        Does nothing without a workflow or a snapshot, when the flow is gone, or when no node is new.
+        New group nodes and new nodes inside a group are left alone.
+        A layout failure is only logged: the run's result stays what the agent did.
+        """
+        if workflow is None or before is None:
+            return
+        if not workflow.context.has_current_flow():
+            return
+        flow_name = before.flow_name
+        if flow_name is None:
+            flow_name = workflow.context.get_current_flow().name
+        try:
+            flow = self.engine.flow_manager.get_flow_by_name_in(workflow, flow_name)
+        except KeyError:
+            logger.info("Did not arrange the chat's new nodes because flow '%s' no longer exists.", flow_name)
+            return
+        # Groups and their members are left where they are: the layout would move a new group as a box
+        # sized by its parameters, away from its members. A later change makes the layout group-aware.
+        new_node_names = sorted(
+            name
+            for name, node in flow.nodes.items()
+            if name not in before.node_names and not isinstance(node, BaseNodeGroup) and node.parent_group is None
+        )
+        if not new_node_names:
+            return
+        result = await workflow.ahandle_request(AutoLayoutFlowRequest(flow_name=flow_name, node_names=new_node_names))
+        if result.failed():
+            logger.warning(
+                "Attempted to arrange the nodes the chat added to flow '%s'. Failed because: %s",
+                flow_name,
+                result.result_details,
             )
 
     def _invoke_denial(self, provider: ProviderConfig, model_name: str | None) -> str | None:
