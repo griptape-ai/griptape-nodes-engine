@@ -91,9 +91,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger("griptape_nodes")
 
 VOICE_PROVIDER_CONFIG_KEY = "agent.voice_provider"
-VOICE_MODEL_CONFIG_KEY = "agent.voice_model"
+# Each provider keeps its own voice and model, under its id: agent.voice_names.elevenlabs, and so on.
+VOICE_MODELS_CONFIG_KEY = "agent.voice_models"
 VOICE_BASE_URL_CONFIG_KEY = "agent.voice_base_url"
-VOICE_NAME_CONFIG_KEY = "agent.voice_name"
+VOICE_NAMES_CONFIG_KEY = "agent.voice_names"
 VOICE_SENSITIVITY_CONFIG_KEY = "agent.voice_interrupt_sensitivity"
 DEFAULT_SENSITIVITY = "medium"
 DEFAULT_VOICE_PROVIDER = RealtimeProviderID.ELEVENLABS
@@ -245,8 +246,12 @@ class VoiceManager(EngineScoped):
             )
             return StartVoiceSessionResultFailure(result_details=details)
 
-        model_name = self.engine.config_manager.get_config_value(VOICE_MODEL_CONFIG_KEY, default="")
-        voice_name = self.engine.config_manager.get_config_value(VOICE_NAME_CONFIG_KEY, default="")
+        model_name = self.engine.config_manager.get_config_value(
+            f"{VOICE_MODELS_CONFIG_KEY}.{provider.value}", default=""
+        )
+        voice_name = self.engine.config_manager.get_config_value(
+            f"{VOICE_NAMES_CONFIG_KEY}.{provider.value}", default=""
+        )
         sensitivity = self.engine.config_manager.get_config_value(
             VOICE_SENSITIVITY_CONFIG_KEY, default=DEFAULT_SENSITIVITY
         )

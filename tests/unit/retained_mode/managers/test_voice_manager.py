@@ -37,6 +37,7 @@ from griptape_nodes.retained_mode.events.voice_events import (
     StartVoiceSessionResultFailure,
     VoiceToolApprovalEvent,
 )
+from griptape_nodes.retained_mode.managers import voice_manager
 from griptape_nodes.retained_mode.managers.agent_manager import _text_only_history
 from griptape_nodes.retained_mode.managers.voice_manager import (
     VoiceManager,
@@ -146,6 +147,64 @@ class TestStartChecks:
         result = await _start(_manager(config, {"ELEVEN_LABS_API_KEY": "k"}))
 
         assert "already replying or talking" in str(result.result_details)
+
+
+class TestVoiceAndModelPerProvider:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("provider", "expected_model", "expected_voice"),
+        [("elevenlabs", "eleven_realtime_v1_max", "JBFqnCBsd6RMkjVDRZzb"), ("local", "my-model", "af_heart")],
+    )
+    async def test_each_provider_gets_only_its_own_voice_and_model(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        provider: str,
+        expected_model: str,
+        expected_voice: str,
+    ) -> None:
+        built: dict[str, Any] = {}
+
+        def fake_build(*args: Any) -> object:
+            built["args"] = args
+            return object()
+
+        monkeypatch.setattr(voice_manager, "build_realtime_model", fake_build)
+        config = {
+            "beta_features.realtime_voice": True,
+            "agent.voice_provider": provider,
+            "agent.voice_base_url": "http://127.0.0.1:8765/v1",
+            "agent.voice_names.elevenlabs": "JBFqnCBsd6RMkjVDRZzb",
+            "agent.voice_names.local": "af_heart",
+            "agent.voice_models.elevenlabs": "eleven_realtime_v1_max",
+            "agent.voice_models.local": "my-model",
+        }
+
+        await _start(_manager(config, {"ELEVEN_LABS_API_KEY": "k"}))
+
+        _, _, model_name, voice_name, _, _ = built["args"]
+        assert model_name == expected_model
+        assert voice_name == expected_voice
+
+    @pytest.mark.asyncio
+    async def test_a_provider_with_no_entry_uses_its_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        built: dict[str, Any] = {}
+
+        def fake_build(*args: Any) -> object:
+            built["args"] = args
+            return object()
+
+        monkeypatch.setattr(voice_manager, "build_realtime_model", fake_build)
+        config = {
+            "beta_features.realtime_voice": True,
+            "agent.voice_provider": "openai",
+            "agent.voice_names.elevenlabs": "JBFqnCBsd6RMkjVDRZzb",
+        }
+
+        await _start(_manager(config, {"OPENAI_API_KEY": "k"}))
+
+        _, _, model_name, voice_name, _, _ = built["args"]
+        assert model_name is None
+        assert voice_name is None
 
 
 class TestExplainFailure:

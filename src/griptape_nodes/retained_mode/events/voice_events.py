@@ -189,7 +189,7 @@ class ListVoicesResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
 
     Args:
         provider: The provider the voices belong to.
-        voices: One dict per voice with ``id`` (what to save as ``agent.voice_name``), ``name``, ``category``
+        voices: One dict per voice with ``id`` (what to save under ``agent.voice_names``), ``name``, ``category``
             (for example ``premade`` or ``cloned``, empty when the provider has none), ``description``
             (empty when there is none) and ``preview_url`` (a sample the editor can play, empty when there
             is none).

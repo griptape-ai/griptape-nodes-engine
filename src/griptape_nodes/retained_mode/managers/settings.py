@@ -537,13 +537,13 @@ class AgentSettings(BaseModel):
         default="medium",
         description="How easily your voice stops the agent mid-sentence. Low needs clear, sustained speech, which helps when the microphone picks up typing or background noise. High stops the agent at the first sound.",
     )
-    voice_name: str = Field(
-        default="",
-        description="Voice the agent speaks with. For ElevenLabs, a voice name or the ID of a voice in your account. For OpenAI, a voice name such as alloy. Leave empty for the provider's default voice.",
+    voice_names: dict[str, str] = Field(
+        default_factory=dict,
+        description="Voice the agent speaks with, by provider: elevenlabs, openai or local. For ElevenLabs, a voice name or the ID of a voice in your account. For OpenAI, a voice name such as alloy. A provider with no entry uses its default voice.",
     )
-    voice_model: str = Field(
-        default="",
-        description="Realtime voice model to use. Leave empty for the provider's default. A local server may need the name of the model it serves.",
+    voice_models: dict[str, str] = Field(
+        default_factory=dict,
+        description="Realtime voice model to use, by provider: elevenlabs, openai or local. A provider with no entry uses its default. A local server may need the name of the model it serves.",
     )
 
 
