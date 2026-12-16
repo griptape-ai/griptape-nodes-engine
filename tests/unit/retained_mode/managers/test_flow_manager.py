@@ -1,6 +1,7 @@
 """Tests for FlowManager.on_extract_flow_commands_from_image_metadata."""
 
 import asyncio
+import copy
 import itertools
 import json
 from collections.abc import Awaitable, Callable, Generator
@@ -52,6 +53,9 @@ from griptape_nodes.retained_mode.events.execution_events import (
 )
 from griptape_nodes.retained_mode.events.flow_events import (
     TRANSIENT_KEY,
+    AutoLayoutFlowRequest,
+    AutoLayoutFlowResultFailure,
+    AutoLayoutFlowResultSuccess,
     CreateFlowRequest,
     CreateFlowResultSuccess,
     DeleteFlowRequest,
@@ -79,6 +83,7 @@ from griptape_nodes.retained_mode.events.validation_events import (
     ValidateFlowDependenciesResultSuccess,
 )
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import FLOW_COMMANDS_KEY
+from griptape_nodes.retained_mode.managers.flow_layout import PlacedBox
 from griptape_nodes.retained_mode.managers.flow_manager import StartFlowFromNodeSpec, StartFlowSpec
 from griptape_nodes.retained_mode.managers.node_manager import ResolveNodeSpec
 from griptape_nodes.retained_mode.managers.run_queue import Run, RunSpec
@@ -731,127 +736,206 @@ class TestListNodesInFlowRequest:
         assert set(result.node_names) == {"note_1", "agent_1"}
 
 
+class _LayoutNode(DataNode):
+    """A node with two data inputs and one output, so layout tests can wire fan-ins."""
+
+    def __init__(self, name: str, metadata: dict | None = None) -> None:
+        super().__init__(name, metadata)
+        for parameter_name in ("first", "second"):
+            self.add_parameter(
+                Parameter(
+                    name=parameter_name,
+                    type="str",
+                    default_value="",
+                    tooltip="",
+                    allowed_modes={ParameterMode.INPUT},
+                )
+            )
+        self.add_parameter(
+            Parameter(name="out", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.OUTPUT})
+        )
+
+    def process(self) -> None: ...
+
+
+class _LayoutPlainGroup(BaseNodeGroup):
+    """A group with no subflow of its own; its children keep positions relative to it."""
+
+    def process(self) -> None:
+        return None
+
+
+LAYOUT_FLOW = "layout_flow"
+
+
 class TestAutoLayoutFlowRequest:
     """Tests for FlowManager.on_auto_layout_flow_request."""
 
-    def _cleanup(self, engine: Engine) -> None:
-        from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
-
+    @pytest.fixture
+    def layout_workflow(self, engine: Engine) -> Generator[WorkflowRuntime, None, None]:
         engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
-
-    def _bootstrap_workflow_and_flow(self, engine: Engine, workflow: str, flow: str) -> None:
-        """Push a workflow + create a flow without depending on any sibling bootstrap PR."""
-        from griptape_nodes.retained_mode.events.flow_events import CreateFlowRequest, CreateFlowResultSuccess
-
-        self._cleanup(engine)
-        engine.context_manager.push_workflow(workflow)
-        result = engine.handle_request(
-            CreateFlowRequest(parent_flow_name=None, flow_name=flow, set_as_new_context=True)
-        )
+        engine.context_manager.push_workflow("layout_wf")
+        result = engine.handle_request(CreateFlowRequest(parent_flow_name=None, flow_name=LAYOUT_FLOW))
         assert isinstance(result, CreateFlowResultSuccess)
+        assert result.flow_name == LAYOUT_FLOW
+        try:
+            yield engine.current_workflow()
+        finally:
+            engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
 
-    def _bootstrap_graph(self, engine: Engine) -> str:
-        """Create a small Workflow + Flow + 3 chained Note nodes (A -> B -> C) for layout tests.
+    def _add_node(self, engine: Engine, workflow: WorkflowRuntime, node: BaseNode) -> BaseNode:
+        engine.flow_manager.get_flow_by_name_in(workflow, LAYOUT_FLOW).add_node(node)
+        engine.object_manager.add_object_by_name_in(workflow, node.name, node)
+        workflow.nodes.name_to_parent_flow_name[node.name] = LAYOUT_FLOW
+        return node
 
-        Uses `Note` from the registered Griptape Nodes Library because it has data params that
-        can actually be connected end to end without triggering LLM calls or external deps.
-        """
-        from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest
-        from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest, CreateNodeResultSuccess
+    def _add_layout_node(self, engine: Engine, workflow: WorkflowRuntime, name: str, height: float = 200.0) -> BaseNode:
+        return self._add_node(engine, workflow, _LayoutNode(name, metadata={"size": {"width": 400, "height": height}}))
 
-        self._bootstrap_workflow_and_flow(engine, workflow="layout_wf", flow="layout_flow")
+    def _connect(self, engine: Engine, source: str, target: str, target_parameter: str = "first") -> None:
+        result = engine.handle_request(
+            CreateConnectionRequest(
+                source_node_name=source,
+                source_parameter_name="out",
+                target_node_name=target,
+                target_parameter_name=target_parameter,
+            )
+        )
+        assert isinstance(result, CreateConnectionResultSuccess), result.result_details
 
-        names = []
-        for desired in ("A", "B", "C"):
-            result = engine.handle_request(CreateNodeRequest(node_type="Note", node_name=desired))
-            assert isinstance(result, CreateNodeResultSuccess)
-            names.append(result.node_name)
+    async def _lay_out(
+        self, engine: Engine, workflow: WorkflowRuntime, request: AutoLayoutFlowRequest
+    ) -> ResultPayload:
+        return await engine.flow_manager.on_auto_layout_flow_request(request, workflow)
 
-        # Wire A -> B -> C on the Note node's text parameter.
-        for source, target in itertools.pairwise(names):
-            conn_result = engine.handle_request(
-                CreateConnectionRequest(
-                    source_node_name=source,
-                    source_parameter_name="note",
-                    target_node_name=target,
-                    target_parameter_name="note",
+    @staticmethod
+    def _placed_boxes(engine: Engine, workflow: WorkflowRuntime, names: list[str]) -> list[PlacedBox]:
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, LAYOUT_FLOW)
+        boxes = []
+        for name in names:
+            metadata = flow.nodes[name].metadata
+            boxes.append(
+                PlacedBox(
+                    name=name,
+                    x=metadata["position"]["x"],
+                    y=metadata["position"]["y"],
+                    width=metadata["size"]["width"],
+                    height=metadata["size"]["height"],
                 )
             )
-            # We don't strictly need this to succeed for layout tests (layout runs even without edges),
-            # but the chain is what makes the topological case interesting.
-            _ = conn_result
-
-        return "layout_flow"
+        return boxes
 
     @pytest.mark.asyncio
     async def test_fails_cleanly_when_no_flow_in_context_and_no_name(self, engine: Engine) -> None:
-        from griptape_nodes.retained_mode.events.flow_events import (
-            AutoLayoutFlowRequest,
-            AutoLayoutFlowResultFailure,
-        )
-
-        self._cleanup(engine)
+        engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
         engine.context_manager.push_workflow("no_flow_wf")
-        flow_manager = engine.flow_manager
 
-        result = await flow_manager.on_auto_layout_flow_request(AutoLayoutFlowRequest(), engine.current_workflow())
+        result = await self._lay_out(engine, engine.current_workflow(), AutoLayoutFlowRequest())
 
         assert isinstance(result, AutoLayoutFlowResultFailure)
+        engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
 
     @pytest.mark.asyncio
-    async def test_lays_out_linear_chain_into_columns(self, engine: Engine) -> None:
-        from griptape_nodes.retained_mode.events.flow_events import (
-            AutoLayoutFlowRequest,
-            AutoLayoutFlowResultSuccess,
-        )
+    async def test_lays_out_chain_left_to_right_without_overlap(
+        self, engine: Engine, layout_workflow: WorkflowRuntime
+    ) -> None:
+        # Mixed heights: the old fixed-pitch grid stacked a tall node over its neighbor.
+        self._add_layout_node(engine, layout_workflow, "A", height=700)
+        self._add_layout_node(engine, layout_workflow, "B", height=150)
+        self._add_layout_node(engine, layout_workflow, "C", height=400)
+        tall_height = 900
+        self._add_layout_node(engine, layout_workflow, "D", height=tall_height)
+        self._connect(engine, "A", "B")
+        self._connect(engine, "B", "C")
+        self._connect(engine, "A", "D")
 
-        flow_name = self._bootstrap_graph(engine)
-        flow_manager = engine.flow_manager
-
-        result = await flow_manager.on_auto_layout_flow_request(
-            AutoLayoutFlowRequest(
-                flow_name=flow_name,
-                origin_x=10.0,
-                origin_y=20.0,
-                layer_spacing=100.0,
-                row_spacing=50.0,
-            ),
-            engine.current_workflow(),
+        result = await self._lay_out(
+            engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW, origin_x=10.0, origin_y=20.0)
         )
 
         assert isinstance(result, AutoLayoutFlowResultSuccess)
-
-        # A -> B -> C on the single data edge makes them land in three separate columns at y=20.
-        positions = {p.node_name: (p.x, p.y) for p in result.positioned_nodes}
-        assert positions["A"] == (10.0, 20.0)
-        assert positions["B"] == (110.0, 20.0)
-        assert positions["C"] == (210.0, 20.0)
-
-        # Metadata was actually written on the live node objects.
-        flow = flow_manager.get_flow_by_name(flow_name)
-        assert flow.nodes["A"].metadata["position"] == {"x": 10.0, "y": 20.0}
-        assert flow.nodes["C"].metadata["position"] == {"x": 210.0, "y": 20.0}
-
-        self._cleanup(engine)
+        assert {position.node_name for position in result.positioned_nodes} == {"A", "B", "C", "D"}
+        boxes = {box.name: box for box in self._placed_boxes(engine, layout_workflow, ["A", "B", "C", "D"])}
+        assert (boxes["A"].x, boxes["A"].y) == (10.0, 20.0)
+        assert boxes["A"].x < boxes["B"].x < boxes["C"].x
+        assert boxes["B"].x == boxes["D"].x
+        for first, second in itertools.combinations(boxes.values(), 2):
+            assert not first.overlaps(second), f"{first.name} overlaps {second.name}"
+        # Other metadata keys survive the position write.
+        assert boxes["D"].height == tall_height
 
     @pytest.mark.asyncio
-    async def test_empty_flow_is_handled_gracefully(self, engine: Engine) -> None:
-        from griptape_nodes.retained_mode.events.flow_events import (
-            AutoLayoutFlowRequest,
-            AutoLayoutFlowResultSuccess,
+    async def test_node_names_moves_only_those_nodes(self, engine: Engine, layout_workflow: WorkflowRuntime) -> None:
+        for name in ("A", "B", "C"):
+            self._add_layout_node(engine, layout_workflow, name)
+        self._connect(engine, "A", "B")
+        self._connect(engine, "B", "C")
+        first = await self._lay_out(engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW))
+        assert isinstance(first, AutoLayoutFlowResultSuccess)
+        flow = engine.flow_manager.get_flow_by_name_in(layout_workflow, LAYOUT_FLOW)
+        # Hand-arranged: nudge A somewhere the layout would never put it.
+        flow.nodes["A"].metadata["position"] = {"x": -333.5, "y": 77.25}
+        before = {name: copy.deepcopy(flow.nodes[name].metadata) for name in ("A", "B", "C")}
+
+        self._add_layout_node(engine, layout_workflow, "New")
+        self._connect(engine, "B", "New")
+        result = await self._lay_out(
+            engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW, node_names=["New"])
         )
 
-        self._bootstrap_workflow_and_flow(engine, workflow="empty_wf", flow="empty_flow")
+        assert isinstance(result, AutoLayoutFlowResultSuccess)
+        assert [position.node_name for position in result.positioned_nodes] == ["New"]
+        assert {name: flow.nodes[name].metadata for name in ("A", "B", "C")} == before
+        boxes = {box.name: box for box in self._placed_boxes(engine, layout_workflow, ["A", "B", "C", "New"])}
+        assert boxes["New"].x > boxes["B"].x
+        for name in ("A", "B", "C"):
+            assert not boxes["New"].overlaps(boxes[name]), f"New overlaps {name}"
 
-        flow_manager = engine.flow_manager
-        result = await flow_manager.on_auto_layout_flow_request(
-            AutoLayoutFlowRequest(flow_name="empty_flow"), engine.current_workflow()
+    @pytest.mark.asyncio
+    async def test_unknown_node_name_fails_and_moves_nothing(
+        self, engine: Engine, layout_workflow: WorkflowRuntime
+    ) -> None:
+        self._add_layout_node(engine, layout_workflow, "A")
+        self._add_layout_node(engine, layout_workflow, "B")
+        self._connect(engine, "A", "B")
+        flow = engine.flow_manager.get_flow_by_name_in(layout_workflow, LAYOUT_FLOW)
+        before = {name: copy.deepcopy(flow.nodes[name].metadata) for name in ("A", "B")}
+
+        result = await self._lay_out(
+            engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW, node_names=["A", "Missing"])
         )
+
+        assert isinstance(result, AutoLayoutFlowResultFailure)
+        assert "'Missing'" in str(result.result_details)
+        assert LAYOUT_FLOW in str(result.result_details)
+        assert {name: flow.nodes[name].metadata for name in ("A", "B")} == before
+
+    @pytest.mark.asyncio
+    async def test_plain_group_child_keeps_its_position(self, engine: Engine, layout_workflow: WorkflowRuntime) -> None:
+        self._add_layout_node(engine, layout_workflow, "Outside")
+        child = self._add_layout_node(engine, layout_workflow, "Child")
+        child.metadata["position"] = {"x": 5.0, "y": 6.0}
+        group = _LayoutPlainGroup("Group", metadata={"size": {"width": 600, "height": 500}})
+        self._add_node(engine, layout_workflow, group)
+        group.add_nodes_to_group([child])
+        self._connect(engine, "Outside", "Child")
+
+        result = await self._lay_out(engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW))
+
+        assert isinstance(result, AutoLayoutFlowResultSuccess)
+        assert {position.node_name for position in result.positioned_nodes} == {"Outside", "Group"}
+        assert child.metadata["position"] == {"x": 5.0, "y": 6.0}
+        assert "'Child'" in str(result.result_details)
+        # The wire into the child counts as a wire into its group.
+        positions = {position.node_name: position for position in result.positioned_nodes}
+        assert positions["Group"].x > positions["Outside"].x
+
+    @pytest.mark.asyncio
+    async def test_empty_flow_is_handled_gracefully(self, engine: Engine, layout_workflow: WorkflowRuntime) -> None:
+        result = await self._lay_out(engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW))
 
         assert isinstance(result, AutoLayoutFlowResultSuccess)
         assert result.positioned_nodes == []
-
-        self._cleanup(engine)
 
 
 class TestExcludeSubflowGroupChildren:
