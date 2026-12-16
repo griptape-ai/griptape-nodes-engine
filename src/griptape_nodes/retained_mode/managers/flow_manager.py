@@ -146,6 +146,7 @@ from griptape_nodes.retained_mode.managers.flow.packaging import FlowPackaging
 from griptape_nodes.retained_mode.managers.flow.serialization import FlowSerialization
 from griptape_nodes.retained_mode.managers.flow.summary import FlowSummarizer
 from griptape_nodes.retained_mode.managers.flow_layout import (
+    LayoutBoundary,
     LayoutEdge,
     LayoutSpacing,
     NodeBox,
@@ -300,6 +301,25 @@ def _layout_edges(
             LayoutEdge(source=source.name, target=target.name, source_port=source_port, target_port=target_port)
         )
     return edges
+
+
+def _group_boundary(
+    connections: Iterable[Connection], members: dict[str, BaseNode], group: BaseNodeGroup
+) -> LayoutBoundary:
+    """Which of `group`'s members are wired to the group's own ports: fed by its inputs, or feeding its outputs."""
+    fed_by_inputs: dict[str, int] = {}
+    feeding_outputs: set[str] = set()
+    for connection in connections:
+        if connection.source_node is group:
+            member = _owner_in_scope(connection.target_node, members, group)
+            if member is not None:
+                port = _parameter_index(group, connection.source_parameter)
+                fed_by_inputs[member.name] = min(fed_by_inputs.get(member.name, port), port)
+        if connection.target_node is group:
+            member = _owner_in_scope(connection.source_node, members, group)
+            if member is not None:
+                feeding_outputs.add(member.name)
+    return LayoutBoundary(fed_by_inputs=fed_by_inputs, feeding_outputs=frozenset(feeding_outputs))
 
 
 def _owner_in_scope(node: BaseNode, arranged: dict[str, BaseNode], scope: BaseNodeGroup | None) -> BaseNode | None:
@@ -2472,7 +2492,8 @@ class FlowManager(EngineScoped):
             layer_spacing=spacing.layer_spacing,
             row_spacing=spacing.row_spacing,
         )
-        layout = layout_nodes(boxes, _layout_edges(connections, members, group), inside_spacing, fixed)
+        boundary = _group_boundary(connections, members, group)
+        layout = layout_nodes(boxes, _layout_edges(connections, members, group), inside_spacing, fixed, boundary)
         positioned = await self._write_layout_positions(workflow, group.name, layout.placed)
         self.engine.node_manager.fit_group(workflow, group, refit=not fixed)
         return _GroupLayout(positioned=positioned, column_count=layout.layer_count)
