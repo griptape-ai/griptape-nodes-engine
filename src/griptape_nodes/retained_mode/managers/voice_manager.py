@@ -46,7 +46,6 @@ from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
 
 from griptape_nodes.agents.pydantic_ai.mcp_servers import grant_keys_for_call
 from griptape_nodes.agents.pydantic_ai.realtime import (
-    DEFAULT_LOCAL_BASE_URL,
     ELEVENLABS_MAX_CALL_SECONDS,
     RealtimeProviderID,
     build_realtime_model,
@@ -98,7 +97,6 @@ logger = logging.getLogger("griptape_nodes")
 VOICE_PROVIDER_CONFIG_KEY = "agent.voice_provider"
 # Each provider keeps its own voice and model, under its id: agent.voice_names.elevenlabs, and so on.
 VOICE_MODELS_CONFIG_KEY = "agent.voice_models"
-VOICE_BASE_URL_CONFIG_KEY = "agent.voice_base_url"
 VOICE_NAMES_CONFIG_KEY = "agent.voice_names"
 VOICE_SENSITIVITY_CONFIG_KEY = "agent.voice_interrupt_sensitivity"
 DEFAULT_SENSITIVITY = "medium"
@@ -107,13 +105,10 @@ DEFAULT_VOICE_PROVIDER = RealtimeProviderID.ELEVENLABS
 _PROVIDER_LABELS = {
     RealtimeProviderID.ELEVENLABS: "ElevenLabs",
     RealtimeProviderID.OPENAI: "OpenAI",
-    RealtimeProviderID.LOCAL: "Local server",
 }
 _PROVIDER_SECRET_NAMES = {
     RealtimeProviderID.ELEVENLABS: "ELEVEN_LABS_API_KEY",
     RealtimeProviderID.OPENAI: "OPENAI_API_KEY",
-    # Optional: most local servers check no key.
-    RealtimeProviderID.LOCAL: "LOCAL_VOICE_API_KEY",
 }
 
 _STOP_TIMEOUT_SECONDS = 10.0
@@ -230,18 +225,14 @@ class VoiceManager(EngineScoped):
             details = (
                 f"Attempted to start voice chat on thread {request.thread_id}. "
                 f"Failed because the voice provider '{provider_value}' is not supported. "
-                "Choose ElevenLabs, OpenAI or Local server in the chat settings."
+                "Choose ElevenLabs or OpenAI in the chat settings."
             )
             return StartVoiceSessionResultFailure(result_details=details)
 
         label = _PROVIDER_LABELS[provider]
         secret_name = _PROVIDER_SECRET_NAMES[provider]
         api_key = self.engine.secrets_manager.get_secret(secret_name, should_error_on_not_found=False)
-        base_url = (
-            self.engine.config_manager.get_config_value(VOICE_BASE_URL_CONFIG_KEY, default="").strip()
-            or DEFAULT_LOCAL_BASE_URL
-        )
-        if provider != RealtimeProviderID.LOCAL and not api_key:
+        if not api_key:
             details = (
                 f"Attempted to start voice chat on thread {request.thread_id}. "
                 f"Failed because no {label} API key was found. Add your {label} API key as a secret named "
@@ -260,9 +251,7 @@ class VoiceManager(EngineScoped):
         )
         if sensitivity not in _INTERRUPT_GATE_MS:
             sensitivity = DEFAULT_SENSITIVITY
-        model = build_realtime_model(
-            provider, api_key or "", model_name or None, voice_name.strip() or None, sensitivity, base_url
-        )
+        model = build_realtime_model(provider, api_key, model_name or None, voice_name.strip() or None, sensitivity)
 
         setup = await self.engine.agent_manager.prepare_voice_agent(
             request.thread_id,
@@ -290,10 +279,7 @@ class VoiceManager(EngineScoped):
         try:
             rates = await live.ready
         except Exception as e:
-            if provider == RealtimeProviderID.LOCAL:
-                reason = self._explain_local_failure(e, base_url)
-            else:
-                reason = self._explain_failure(e, label, secret_name)
+            reason = self._explain_failure(e, label, secret_name)
             details = f"Attempted to start voice chat on thread {setup.thread_id}. Failed because {reason}"
             logger.warning(details)
             return StartVoiceSessionResultFailure(result_details=details)
@@ -389,7 +375,7 @@ class VoiceManager(EngineScoped):
         return ResolveVoiceToolApprovalsResultSuccess(result_details="The agent has your answer.")
 
     @handles(ListVoicesRequest)
-    async def on_handle_list_voices_request(self, request: ListVoicesRequest) -> ResultPayload:  # noqa: PLR0911
+    async def on_handle_list_voices_request(self, request: ListVoicesRequest) -> ResultPayload:
         provider_value = request.provider or self.engine.config_manager.get_config_value(
             VOICE_PROVIDER_CONFIG_KEY, default=DEFAULT_VOICE_PROVIDER.value
         )
@@ -398,16 +384,9 @@ class VoiceManager(EngineScoped):
         except ValueError:
             details = (
                 f"Attempted to list voices. Failed because the voice provider '{provider_value}' is not supported. "
-                "Choose ElevenLabs, OpenAI or Local server."
+                "Choose ElevenLabs or OpenAI."
             )
             return ListVoicesResultFailure(result_details=details)
-
-        if provider == RealtimeProviderID.LOCAL:
-            return ListVoicesResultSuccess(
-                provider=provider.value,
-                voices=[],
-                result_details="A local server does not list its voices. Type the voice name it expects.",
-            )
 
         if provider == RealtimeProviderID.OPENAI:
             names = sorted(typing.get_args(KnownOpenAIRealtimeVoiceName.__value__))
@@ -714,14 +693,6 @@ class VoiceManager(EngineScoped):
                 "Press the microphone to start another call."
             )
         return text or f"the voice connection failed unexpectedly ({type(error).__name__})."
-
-    @staticmethod
-    def _explain_local_failure(error: Exception, base_url: str) -> str:
-        return (
-            f"the local server at {base_url} did not start a voice session. Check that it is running, that the "
-            f"address in the chat settings is right, and that the model name matches the one it serves. "
-            f"({str(error) or type(error).__name__})"
-        )
 
     @staticmethod
     def _explain_failure(error: Exception, provider_label: str, secret_name: str) -> str:

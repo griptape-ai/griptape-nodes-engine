@@ -4,7 +4,6 @@ A dev harness for proving realtime voice before it is wired into the editor. Run
 
     ELEVENLABS_API_KEY=... uv run --with sounddevice scripts/realtime_demo.py elevenlabs
     OPENAI_API_KEY=...     uv run --with sounddevice scripts/realtime_demo.py openai
-    uv run --with sounddevice scripts/realtime_demo.py local --base-url http://127.0.0.1:8765/v1
 
 Use headphones, or the model hears itself and interrupts. Press Ctrl+C to hang up.
 """
@@ -90,10 +89,8 @@ async def print_events(session: RealtimeSession) -> None:
             print(f"[event] {type(event).__name__}")
 
 
-async def main(provider: RealtimeProviderID, model_name: str | None, base_url: str | None) -> None:
-    key_name = f"{provider.value.upper()}_API_KEY"
-    key = os.environ.get(key_name, "") if provider == RealtimeProviderID.LOCAL else os.environ[key_name]
-    model = build_realtime_model(provider, key, model_name, base_url=base_url)
+async def main(provider: RealtimeProviderID, model_name: str | None) -> None:
+    model = build_realtime_model(provider, os.environ[f"{provider.value.upper()}_API_KEY"], model_name)
     loop = asyncio.get_running_loop()
     async with build_agent().realtime(model).session() as session:
         print(f"Connected to {provider.value}. Speak now. Ctrl+C to hang up.")
@@ -115,7 +112,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("provider", type=RealtimeProviderID, choices=list(RealtimeProviderID))
     parser.add_argument("--model", default=None)
-    parser.add_argument("--base-url", default=None, help="Where the local server listens, for the local provider.")
     args = parser.parse_args()
     with contextlib.suppress(KeyboardInterrupt):
-        asyncio.run(main(args.provider, args.model, args.base_url))
+        asyncio.run(main(args.provider, args.model))

@@ -525,13 +525,9 @@ class AgentSettings(BaseModel):
         default=False,
         description="Show the microphone button in the chat panel so you can talk to the agent. Needs the Voice chat beta feature.",
     )
-    voice_provider: Literal["elevenlabs", "openai", "local"] = Field(
+    voice_provider: Literal["elevenlabs", "openai"] = Field(
         default="elevenlabs",
-        description="Which service provides the agent's voice. ElevenLabs needs a secret named ELEVEN_LABS_API_KEY and OpenAI needs OPENAI_API_KEY. Local server connects to a speech server you run yourself, set with voice_base_url.",
-    )
-    voice_base_url: str = Field(
-        default="",
-        description="Where your local speech server listens when voice_provider is local. Empty uses http://127.0.0.1:8765/v1, where Hugging Face speech-to-speech listens. If the server needs a key, save it as a secret named LOCAL_VOICE_API_KEY.",
+        description="Which service provides the agent's voice. ElevenLabs needs a secret named ELEVEN_LABS_API_KEY and OpenAI needs OPENAI_API_KEY.",
     )
     voice_interrupt_sensitivity: Literal["low", "medium", "high"] = Field(
         default="medium",
@@ -539,11 +535,11 @@ class AgentSettings(BaseModel):
     )
     voice_names: dict[str, str] = Field(
         default_factory=dict,
-        description="Voice the agent speaks with, by provider: elevenlabs, openai or local. For ElevenLabs, a voice name or the ID of a voice in your account. For OpenAI, a voice name such as alloy. A provider with no entry uses its default voice.",
+        description="Voice the agent speaks with, by provider: elevenlabs or openai. For ElevenLabs, a voice name or the ID of a voice in your account. For OpenAI, a voice name such as alloy. A provider with no entry uses its default voice.",
     )
     voice_models: dict[str, str] = Field(
         default_factory=dict,
-        description="Realtime voice model to use, by provider: elevenlabs, openai or local. A provider with no entry uses its default. A local server may need the name of the model it serves.",
+        description="Realtime voice model to use, by provider: elevenlabs or openai. A provider with no entry uses its default.",
     )
 
 
