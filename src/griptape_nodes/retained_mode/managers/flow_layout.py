@@ -67,6 +67,34 @@ GROUP_PADDING_Y = 50.0
 GROUP_HEADER_HEIGHT = 44.0
 # Gap between members the engine stacks below the others because they had no position.
 GROUP_MEMBER_GAP = 50.0
+# A subflow or loop group draws its own parameters as rows down its left and right walls, under the
+# header, matching the editor's group node (griptape-vsl-gui src/components/GroupNode.tsx: wall
+# rows of 32, starting 16 below the header, at most 240 wide, 12 in from the edge).
+GROUP_WALL_TOP = 16.0
+GROUP_WALL_ROW_HEIGHT = 32.0
+GROUP_WALL_INSET = 12.0
+GROUP_WALL_MAX_WIDTH = 240.0
+# Space between a group's last wall row and the members below it.
+GROUP_WALL_GAP = 24.0
+
+
+@dataclass(frozen=True)
+class GroupInsets:
+    """Space a group leaves between its edges and its members."""
+
+    left: float
+    top: float
+    right: float
+    bottom: float
+
+
+# A group that draws no parameters: the padding and the header.
+DEFAULT_GROUP_INSETS = GroupInsets(
+    left=GROUP_PADDING_X,
+    top=GROUP_PADDING_Y + GROUP_HEADER_HEIGHT,
+    right=GROUP_PADDING_X,
+    bottom=GROUP_PADDING_Y,
+)
 
 
 class FlowDirection(Enum):
@@ -558,8 +586,30 @@ def point_from_metadata(metadata_position: object) -> CanvasPoint | None:
     return CanvasPoint(x=float(x), y=float(y))
 
 
-def fit_group_box(name: str, member_boxes: Sequence[PlacedBox]) -> PlacedBox | None:
-    """The box a group needs to surround `member_boxes` with the editor's padding and header.
+def group_insets_for_wall_rows(wall_rows: int) -> GroupInsets:
+    """A group's insets when its tallest wall has `wall_rows` parameter rows: the members start below the rows."""
+    if wall_rows <= 0:
+        return DEFAULT_GROUP_INSETS
+    wall_bottom = group_wall_area_height(wall_rows) + GROUP_WALL_GAP
+    return GroupInsets(
+        left=DEFAULT_GROUP_INSETS.left,
+        top=max(DEFAULT_GROUP_INSETS.top, wall_bottom),
+        right=DEFAULT_GROUP_INSETS.right,
+        bottom=DEFAULT_GROUP_INSETS.bottom,
+    )
+
+
+def group_wall_area_height(wall_rows: int) -> float:
+    """How far below the group's top edge its parameter rows reach; 0 with no rows."""
+    if wall_rows <= 0:
+        return 0.0
+    return GROUP_HEADER_HEIGHT + GROUP_WALL_TOP + wall_rows * GROUP_WALL_ROW_HEIGHT
+
+
+def fit_group_box(
+    name: str, member_boxes: Sequence[PlacedBox], insets: GroupInsets = DEFAULT_GROUP_INSETS
+) -> PlacedBox | None:
+    """The box a group needs to surround `member_boxes` with `insets` (the editor's padding and header by default).
 
     Member boxes are absolute; so is the returned box. None when there are no members.
     """
@@ -571,16 +621,18 @@ def fit_group_box(name: str, member_boxes: Sequence[PlacedBox]) -> PlacedBox | N
     bottom = max(box.bottom for box in member_boxes)
     return PlacedBox(
         name=name,
-        x=left - GROUP_PADDING_X,
-        y=top - GROUP_PADDING_Y - GROUP_HEADER_HEIGHT,
-        width=right - left + 2 * GROUP_PADDING_X,
-        height=bottom - top + 2 * GROUP_PADDING_Y + GROUP_HEADER_HEIGHT,
+        x=left - insets.left,
+        y=top - insets.top,
+        width=right - left + insets.left + insets.right,
+        height=bottom - top + insets.top + insets.bottom,
     )
 
 
-def grow_group_box(current: PlacedBox, member_boxes: Sequence[PlacedBox]) -> PlacedBox:
+def grow_group_box(
+    current: PlacedBox, member_boxes: Sequence[PlacedBox], insets: GroupInsets = DEFAULT_GROUP_INSETS
+) -> PlacedBox:
     """`current` grown just enough to also hold the fitted box of `member_boxes`. Never smaller than `current`."""
-    fitted = fit_group_box(current.name, member_boxes)
+    fitted = fit_group_box(current.name, member_boxes, insets)
     if fitted is None:
         return current
     left = min(current.x, fitted.x)
@@ -611,9 +663,9 @@ def stack_below(
     return stacked
 
 
-def group_content_origin() -> CanvasPoint:
+def group_content_origin(insets: GroupInsets = DEFAULT_GROUP_INSETS) -> CanvasPoint:
     """Where a group's first member goes, relative to the group's top-left: inside the padding, under the header."""
-    return CanvasPoint(x=GROUP_PADDING_X, y=GROUP_PADDING_Y + GROUP_HEADER_HEIGHT)
+    return CanvasPoint(x=insets.left, y=insets.top)
 
 
 def to_relative(point: CanvasPoint, origin: CanvasPoint) -> CanvasPoint:

@@ -289,6 +289,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
 from griptape_nodes.retained_mode.managers.context_manager import ContextManager
 from griptape_nodes.retained_mode.managers.flow_layout import (
     CanvasPoint,
+    GroupInsets,
     NodeBox,
     PlacedBox,
     fit_group_box,
@@ -300,6 +301,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     to_relative,
 )
 from griptape_nodes.retained_mode.managers.group_geometry import (
+    group_insets,
     node_absolute_position,
     node_canvas_size,
     node_position,
@@ -1434,7 +1436,8 @@ class NodeManager(EngineScoped):
             return
 
         group_origin = node_absolute_position(group)
-        member_boxes = self._member_canvas_boxes(group, group_origin, joined_at or {})
+        insets = group_insets(group)
+        member_boxes = self._member_canvas_boxes(group, group_origin, joined_at or {}, insets)
         current_size = group_size_from_metadata(group.metadata.get("expanded_dimensions"), group.metadata.get("size"))
         current_box = None
         if current_size is not None:
@@ -1447,9 +1450,9 @@ class NodeManager(EngineScoped):
             )
 
         if current_box is None or refit:
-            new_box = fit_group_box(group.name, member_boxes)
+            new_box = fit_group_box(group.name, member_boxes, insets)
         else:
-            new_box = grow_group_box(current_box, member_boxes)
+            new_box = grow_group_box(current_box, member_boxes, insets)
         if new_box is None:
             return
 
@@ -1475,7 +1478,11 @@ class NodeManager(EngineScoped):
             self.fit_group(workflow, group.parent_group)
 
     def _member_canvas_boxes(
-        self, group: BaseNodeGroup, group_origin: CanvasPoint, joined_at: Mapping[str, CanvasPoint]
+        self,
+        group: BaseNodeGroup,
+        group_origin: CanvasPoint,
+        joined_at: Mapping[str, CanvasPoint],
+        insets: GroupInsets,
     ) -> list[PlacedBox]:
         """Each member's box on the canvas, with members that have no position stacked below the rest."""
         placed: list[PlacedBox] = []
@@ -1491,7 +1498,7 @@ class NodeManager(EngineScoped):
                 unplaced.append(NodeBox(name=member.name, width=size.width, height=size.height))
                 continue
             placed.append(PlacedBox(name=member.name, x=absolute.x, y=absolute.y, width=size.width, height=size.height))
-        stacked = stack_below(placed, unplaced, to_absolute(group_content_origin(), group_origin))
+        stacked = stack_below(placed, unplaced, to_absolute(group_content_origin(insets), group_origin))
         return placed + stacked
 
     def _write_group_box(self, workflow: WorkflowRuntime, group: BaseNodeGroup, box: PlacedBox) -> None:

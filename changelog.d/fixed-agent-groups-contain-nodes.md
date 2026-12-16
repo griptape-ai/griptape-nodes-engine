@@ -1,5 +1,6 @@
 - Groups made by the chat agent in the sidebar, or with `CreateNodeRequest` and `node_names_to_add`,
   now surround their nodes instead of opening as an empty box beside them. Adding nodes with
   `AddNodesToNodeGroupRequest` grows a group to fit them but never shrinks a group you sized, and
-  nodes taken out with `RemoveNodeFromNodeGroupRequest` stay where they were on the canvas.
+  nodes taken out with `RemoveNodeFromNodeGroupRequest` stay where they were on the canvas. In
+  subflow and loop groups, nodes go below the group's own parameter rows instead of covering them.
   [#6503](https://github.com/griptape-ai/griptape-nodes-engine/issues/6503)
