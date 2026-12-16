@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12.0, <3.16"
 resolution-markers = [
     "python_full_version >= '3.15'",
@@ -696,7 +696,7 @@ wheels = [
 
 [[package]]
 name = "griptape"
-version = "1.13.0"
+version = "1.14.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "attrs" },
@@ -718,9 +718,9 @@ dependencies = [
     { name = "urllib3" },
     { name = "wrapt" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/de/df/c7ae7a3fd540ef65fdd0aea94eb113e17097c4ec027f2cc710cddbc7203a/griptape-1.13.0.tar.gz", hash = "sha256:d21dda8124eceea2af40e96d4824d11bd8764f4c7b219173947a1a2eb36bea49", size = 198406, upload-time = "2026-08-26T19:57:42.678Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/2f/d3/588f7b76f8e90f9ea7228f728d0c39f9e00f3ab6192637be6f489bb6af94/griptape-1.14.1.tar.gz", hash = "sha256:02daa25a2ae7b43dab78f3a9064710e3ce444e91a947c72c9d5322b394abd536", size = 202273, upload-time = "2026-12-16T17:42:22.964Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/b0/78/8e86e7402b88a3b64007e385bae2149c9eadf92dc9b45c20aca65fa34bd8/griptape-1.13.0-py3-none-any.whl", hash = "sha256:1e0ddfee56a1917f1bac65c674dc44a2bd4b549033f08f08b5cd58fc6d79729a", size = 436197, upload-time = "2026-08-26T19:57:41.032Z" },
+    { url = "https://files.pythonhosted.org/packages/a2/1b/ff62ac122730ca868cc23560107c9dd30090dea762950c3ba8c31fe91469/griptape-1.14.1-py3-none-any.whl", hash = "sha256:e91d950fdd9ef5f39c6b8b0e8f56f091b518396f50264aae743cdd2b23e547d4", size = 441587, upload-time = "2026-12-16T17:42:21.325Z" },
 ]
 
 [[package]]
@@ -824,7 +824,7 @@ requires-dist = [
     { name = "cattrs", specifier = ">=26.1.0" },
     { name = "fastapi", specifier = ">=0.115.12" },
     { name = "fileseq", specifier = ">=3.2.0" },
-    { name = "griptape", specifier = ">=1.10.2" },
+    { name = "griptape", specifier = ">=1.14.1" },
     { name = "httpx", specifier = ">=0.28.0,<1.0.0" },
     { name = "httpx2", specifier = ">=2.12.0,<3.0.0" },
     { name = "huggingface-hub", specifier = ">=1.9.0,<2" },
