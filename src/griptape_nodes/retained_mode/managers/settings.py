@@ -36,6 +36,9 @@ LIBRARIES_DIRECTORY_KEY = "libraries_directory"
 DEFAULT_LIBRARIES_DIRECTORY = "libraries"
 LIBRARY_DEPENDENCY_INSTALL_BEHAVIOR_KEY = "library.dependency_install_behavior"
 LIBRARY_PROVISIONED_BY_KEY = "library.provisioned_by"
+LIBRARY_ENVIRONMENTS_DIRECTORY_KEY = "library.environments_directory"
+# Handed to every local worker so it uses the orchestrator's snapshot of the setting, not its own read.
+LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR = "GTN_CONFIG_LIBRARY__ENVIRONMENTS_DIRECTORY"
 LIBRARY_SANDBOX_ENABLED_KEY = "library.sandbox_enabled"
 LIBRARY_MINIMUM_RELEASE_AGE_KEY = "library.minimum_release_age"
 LIBRARY_LAZY_NODE_LOADING_KEY = "library.lazy_node_loading"
@@ -583,6 +586,18 @@ class LibrarySettings(BaseModel):
             "virtual environment is built for it, so everything its nodes import must already be in "
             "the environment, and every other library the environment does not provide is still "
             "refused. False turns it off in either mode."
+        ),
+    )
+    environments_directory: str | None = Field(
+        default=None,
+        description=(
+            "Folder where the engine builds the Python environments for libraries registered by path "
+            "(GTN_LIBRARY_PATHS or libraries_to_register). Each library gets its own subfolder. Unset "
+            "(the default) keeps each environment in the library's own folder, or in the engine data "
+            "directory when that folder is read-only. Set it when library folders are shared or "
+            "read-only and the environments should live somewhere writable. A relative path is resolved "
+            "against the workspace directory. Libraries installed by package name are not affected. "
+            "Changes take effect when the engine restarts."
         ),
     )
     dependency_install_behavior: LibraryDependencyInstallBehavior = Field(

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -13,6 +15,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import anyio
 
+from griptape_nodes.files.path_utils import canonicalize_for_identity, resolve_workspace_path
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.resource_events import (
     GetResourceInstanceStatusRequest,
@@ -25,6 +28,7 @@ from griptape_nodes.retained_mode.managers.fitness_problems.libraries import (
     IncompatibleRequirementsProblem,
 )
 from griptape_nodes.retained_mode.managers.os_manager import OSManager
+from griptape_nodes.retained_mode.managers.settings import LIBRARY_ENVIRONMENTS_DIRECTORY_KEY
 from griptape_nodes.utils.async_utils import subprocess_run
 from griptape_nodes.utils.engine_dirs import engine_data_dir
 from griptape_nodes.utils.uv_utils import find_uv_bin, is_venv_functional, venv_python_path
@@ -33,6 +37,18 @@ if TYPE_CHECKING:
     from griptape_nodes.retained_mode.engine import Engine
 
 logger = logging.getLogger("griptape_nodes")
+
+# Folder under the engine data directory for the environments of path-registered libraries whose own
+# folder is read-only. Separate from `libraries/`, which holds package-installed libraries by bare
+# name, so a hashed key here can never collide with one of those.
+FALLBACK_ENVIRONMENTS_DIR_NAME = "library_environments"
+
+# Characters kept as-is when a library name becomes a folder name; everything else turns into "_",
+# so a manifest name holding "/" or ".." cannot nest or escape the environments folder.
+_UNSAFE_FOLDER_NAME_CHARS = re.compile(r"[^A-Za-z0-9._-]")
+
+# Hex characters of the library folder's SHA-256 kept in an environment folder's key.
+_LIBRARY_DIR_HASH_LENGTH = 12
 
 
 class LibraryVenvInitResult(NamedTuple):
@@ -70,6 +86,11 @@ def describe_unmet_requirements(problem: IncompatibleRequirementsProblem) -> str
 class LibraryEnvironment(EngineScoped):
     def __init__(self, engine: Engine | None = None) -> None:
         super().__init__(engine)
+        # `library.environments_directory`, read once on first use and never again: a venv path
+        # that moved mid-session would leave new workers without their `.venv-exec` and have a
+        # reset delete an empty folder while the real environment stays behind.
+        self._environments_root: Path | None = None
+        self._environments_root_read = False
 
     def execution_env_failure_reason(self, library_name: str) -> str | None:
         """Why this library's execution environment cannot be used, or None when it can.
@@ -178,6 +199,13 @@ class LibraryEnvironment(EngineScoped):
             msg = f"Failed to create virtual environment at {library_venv_path} with Python {python_version}: return code={e.returncode}, stdout={e.stdout}, stderr={e.stderr}"
             raise RuntimeError(msg) from e
         logger.debug("Created virtual environment at %s", library_venv_path)
+        if library_venv_path.is_relative_to(self._fallback_environments_root()):
+            logger.info(
+                "Built the library environment at %s, in the engine data directory, because the "
+                "library's own folder is read-only. Set library.environments_directory to choose "
+                "another folder.",
+                library_venv_path,
+            )
 
         return LibraryVenvInitResult(python_path=venv_python_path(library_venv_path), reused=False)
 
@@ -265,15 +293,42 @@ class LibraryEnvironment(EngineScoped):
             Path to the virtual environment directory
         """
         venv_dir_name = ".venv-exec" if execution else ".venv"
-        clean_library_name = library_name.replace(" ", "_").strip()
 
-        if library_file_path is not None:
-            # Create venv relative to the library.json file
-            library_dir = Path(library_file_path).parent.absolute()
-            return library_dir / venv_dir_name
+        # Installed by package name: the engine data directory, which GTN_ENGINE_DATA_DIR already
+        # moves. library.environments_directory deliberately does not apply here.
+        if library_file_path is None:
+            clean_library_name = library_name.replace(" ", "_").strip()
+            return engine_data_dir() / "libraries" / clean_library_name / venv_dir_name
 
-        # Create venv relative to the engine data directory
-        return engine_data_dir() / "libraries" / clean_library_name / venv_dir_name
+        library_dir = Path(library_file_path).parent.absolute()
+
+        environments_root = self.environments_root()
+        if environments_root is not None:
+            return environments_root / self._library_environment_key(library_name, library_dir) / venv_dir_name
+
+        # An existing venv wins even in a read-only folder, so a developer's `uv sync` venv and every
+        # venv built before the fallback existed stay where they are.
+        in_place_venv_path = library_dir / venv_dir_name
+        if is_venv_functional(in_place_venv_path) or self._is_directory_writable(library_dir):
+            return in_place_venv_path
+
+        return (
+            self._fallback_environments_root()
+            / self._library_environment_key(library_name, library_dir)
+            / venv_dir_name
+        )
+
+    def environments_root(self) -> Path | None:
+        """The absolute `library.environments_directory` this process uses, or None when unset.
+
+        Read on first use and kept for the life of the process, so changing the setting takes
+        effect when the engine restarts. Workers are handed this value rather than reading their
+        own, so a worker spawned after a config edit agrees with the orchestrator.
+        """
+        if not self._environments_root_read:
+            self._environments_root = self._read_environments_root()
+            self._environments_root_read = True
+        return self._environments_root
 
     async def add_library_paths_to_sys_path(self, library_name: str, library_file_path: str, base_dir: Path) -> None:
         """Add a library's directory and edit-time venv site-packages to sys.path.
@@ -409,10 +464,52 @@ class LibraryEnvironment(EngineScoped):
         sys.path.insert(0, site_packages)
         logger.debug("Added library '%s' edit-time venv to sys.path: %s", library_name, site_packages)
 
+    def _read_environments_root(self) -> Path | None:
+        """Resolve `library.environments_directory` to an absolute path, or None when it is unset or blank."""
+        config_manager = self.engine.config_manager
+        configured = config_manager.get_config_value(
+            LIBRARY_ENVIRONMENTS_DIRECTORY_KEY, default=None, should_load_env_var_if_detected=False
+        )
+        if configured is None:
+            return None
+        configured_text = str(configured).strip()
+        if not configured_text:
+            return None
+        return resolve_workspace_path(Path(configured_text).expanduser(), config_manager.workspace_path)
+
     @staticmethod
     def venv_site_packages(venv_path: Path) -> Path:
         """The venv's site-packages directory, as the engine puts it on `sys.path`."""
         return Path(sysconfig.get_path("purelib", vars={"base": str(venv_path), "platbase": str(venv_path)}))
+
+    @staticmethod
+    def _library_environment_key(library_name: str, library_dir: Path) -> str:
+        """Folder name for a path-registered library's environments: `<safe name>-<folder hash>`.
+
+        The name keeps the folder recognizable; the hash of the library's folder keeps two
+        libraries with the same name in different folders apart.
+        """
+        safe_name = _UNSAFE_FOLDER_NAME_CHARS.sub("_", library_name)
+        library_dir_identity = str(canonicalize_for_identity(library_dir))
+        library_dir_hash = hashlib.sha256(library_dir_identity.encode("utf-8")).hexdigest()
+        return f"{safe_name}-{library_dir_hash[:_LIBRARY_DIR_HASH_LENGTH]}"
+
+    @staticmethod
+    def _fallback_environments_root() -> Path:
+        """Where environments go when a path-registered library's own folder is read-only."""
+        return engine_data_dir() / FALLBACK_ENVIRONMENTS_DIR_NAME
+
+    @staticmethod
+    def _is_directory_writable(directory: Path) -> bool:
+        """Whether a venv can be built in `directory`.
+
+        Always True on Windows, matching `can_write_to_venv_location`: `os.access` there ignores
+        ACLs, so it cannot answer reliably. Windows users who need another location set
+        library.environments_directory.
+        """
+        if OSManager.is_windows():
+            return True
+        return os.access(directory, os.W_OK)
 
     @staticmethod
     def _is_on_sys_path(directory: Path) -> bool:
