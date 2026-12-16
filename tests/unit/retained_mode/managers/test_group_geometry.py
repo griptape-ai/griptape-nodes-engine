@@ -24,13 +24,21 @@ from griptape_nodes.retained_mode.events.node_events import (
     SetNodeMetadataResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.flow_layout import (
+    DEFAULT_GROUP_INSETS,
     GROUP_HEADER_HEIGHT,
     GROUP_MEMBER_GAP,
     GROUP_PADDING_X,
     GROUP_PADDING_Y,
+    GROUP_WALL_GAP,
     BoxSize,
+    group_wall_area_height,
 )
-from griptape_nodes.retained_mode.managers.group_geometry import EMPTY_GROUP_SIZE, node_canvas_size
+from griptape_nodes.retained_mode.managers.group_geometry import (
+    EMPTY_GROUP_SIZE,
+    group_insets,
+    group_wall_rows,
+    node_canvas_size,
+)
 from tests.unit.retained_mode.managers.test_workflow_save_load_roundtrip import (
     _fresh_flow,
     _reload_from_disk,
@@ -280,8 +288,11 @@ class TestAddNodesToGroup:
         scene.add("Loop", "A")
 
         assert scene.engine.current_workflow().nodes.name_to_parent_flow_name["A"] != scene.flow_name
-        assert scene.position("Loop") == {"x": 250.0, "y": 400.0 - GROUP_PADDING_Y - GROUP_HEADER_HEIGHT}
-        assert scene.position("A") == INSIDE
+        # A subflow group draws its own parameters under its header, so its members start below them.
+        insets = group_insets(group)
+        assert insets.top > GROUP_PADDING_Y + GROUP_HEADER_HEIGHT
+        assert scene.position("Loop") == {"x": 300.0 - insets.left, "y": 400.0 - insets.top}
+        assert scene.position("A") == {"x": insets.left, "y": insets.top}
 
 
 class TestCreateNodeInGroup:
@@ -363,3 +374,36 @@ class TestGroupCanvasSize:
 
     def test_empty_unsized_group_uses_the_editor_default(self) -> None:
         assert node_canvas_size(_PlainGroup("G")) == EMPTY_GROUP_SIZE
+
+
+class TestGroupWallRows:
+    """A group that draws parameters on its walls keeps its members below them; a plain group does not."""
+
+    def test_plain_group_has_no_wall_rows(self) -> None:
+        group = _PlainGroup("G")
+
+        assert group_wall_rows(group) == 0
+        assert group_insets(group) == DEFAULT_GROUP_INSETS
+
+    def test_subflow_group_counts_its_wall_parameters_and_the_add_row(self) -> None:
+        group = _SubflowGroup("Sub")
+        left = [name for name in group.metadata["left_parameters"] if group.get_parameter_by_name(name)]
+        right = [name for name in group.metadata["right_parameters"] if group.get_parameter_by_name(name)]
+
+        assert group_wall_rows(group) == max(len(left), len(right)) + 1
+        assert group_insets(group).top == group_wall_area_height(group_wall_rows(group)) + GROUP_WALL_GAP
+
+    def test_hidden_parameters_and_the_hidden_add_row_take_no_space(self) -> None:
+        group = _SubflowGroup("Sub")
+        rows_before = group_wall_rows(group)
+        group.metadata["hideaddparameter"] = True
+
+        assert group_wall_rows(group) == rows_before - 1
+
+    def test_names_without_a_parameter_take_no_row(self) -> None:
+        group = _SubflowGroup("Sub")
+        top_before = group_insets(group).top
+        group.metadata["left_parameters"] = [*group.metadata["left_parameters"], "missing", 7]
+
+        # Names the group has no parameter for, or that are not names, take no row.
+        assert group_insets(group).top == top_before

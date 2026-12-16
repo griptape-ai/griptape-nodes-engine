@@ -153,7 +153,12 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     group_content_origin,
     layout_nodes,
 )
-from griptape_nodes.retained_mode.managers.group_geometry import group_depth, node_canvas_size, node_position
+from griptape_nodes.retained_mode.managers.group_geometry import (
+    group_depth,
+    group_insets,
+    node_canvas_size,
+    node_position,
+)
 from griptape_nodes.retained_mode.managers.run_queue import Run, RunSpec, RunState
 from griptape_nodes.retained_mode.managers.settings import WorkflowExecutionMode
 from griptape_nodes.retained_mode.request_handlers import handles
@@ -2460,7 +2465,7 @@ class FlowManager(EngineScoped):
             for name, member in sorted(members.items())
             if name not in moving and node_position(member) is not None
         ]
-        origin = group_content_origin()
+        origin = group_content_origin(group_insets(group))
         inside_spacing = LayoutSpacing(
             origin_x=origin.x,
             origin_y=origin.y,

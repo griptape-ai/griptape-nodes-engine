@@ -3,17 +3,24 @@
 from __future__ import annotations
 
 from griptape_nodes.retained_mode.managers.flow_layout import (
+    DEFAULT_GROUP_INSETS,
     GROUP_HEADER_HEIGHT,
     GROUP_MEMBER_GAP,
     GROUP_PADDING_X,
     GROUP_PADDING_Y,
+    GROUP_WALL_GAP,
+    GROUP_WALL_ROW_HEIGHT,
+    GROUP_WALL_TOP,
     BoxSize,
     CanvasPoint,
+    GroupInsets,
     NodeBox,
     PlacedBox,
     fit_group_box,
     group_content_origin,
+    group_insets_for_wall_rows,
     group_size_from_metadata,
+    group_wall_area_height,
     grow_group_box,
     point_from_metadata,
     stack_below,
@@ -123,3 +130,30 @@ class TestMetadataReaders:
     def test_group_size_falls_back_to_size(self) -> None:
         assert group_size_from_metadata(None, {"width": 300, "height": 100}) == BoxSize(width=300.0, height=100.0)
         assert group_size_from_metadata(None, None) is None
+
+
+class TestWallInsets:
+    """A group's own parameter rows sit under its header; its members start below the tallest wall."""
+
+    def test_no_rows_keeps_the_editor_padding(self) -> None:
+        assert group_insets_for_wall_rows(0) == DEFAULT_GROUP_INSETS
+
+    def test_rows_push_the_members_below_them(self) -> None:
+        insets = group_insets_for_wall_rows(4)
+
+        expected_top = GROUP_HEADER_HEIGHT + GROUP_WALL_TOP + 4 * GROUP_WALL_ROW_HEIGHT + GROUP_WALL_GAP
+        assert insets == GroupInsets(
+            left=GROUP_PADDING_X, top=expected_top, right=GROUP_PADDING_X, bottom=GROUP_PADDING_Y
+        )
+        assert group_content_origin(insets) == CanvasPoint(x=GROUP_PADDING_X, y=expected_top)
+
+    def test_fitting_with_rows_leaves_room_above_the_members(self) -> None:
+        insets = group_insets_for_wall_rows(3)
+        member = PlacedBox(name="A", x=100.0, y=500.0, width=400.0, height=200.0)
+
+        box = fit_group_box("G", [member], insets)
+
+        assert box is not None
+        assert box.y == member.y - insets.top
+        assert box.height == member.height + insets.top + insets.bottom
+        assert box.y + group_wall_area_height(3) < member.y
