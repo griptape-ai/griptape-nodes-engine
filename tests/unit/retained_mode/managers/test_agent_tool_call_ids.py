@@ -127,3 +127,6 @@ class TestVoiceToolset:
     def test_the_voice_instructions_say_there_is_no_batch_tool(self) -> None:
         assert "GriptapeNodes_EventRequestBatch" in _VOICE_INSTRUCTIONS
         assert "no GriptapeNodes_EventRequestBatch tool" in _VOICE_INSTRUCTIONS
+
+    def test_the_voice_instructions_say_to_call_the_tool_in_the_turn_that_announces_it(self) -> None:
+        assert "make the tool call in that same turn" in _VOICE_INSTRUCTIONS

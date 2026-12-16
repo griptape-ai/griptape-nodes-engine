@@ -686,8 +686,10 @@ class _PausedRunConfig(NamedTuple):
 _VOICE_INSTRUCTIONS = (
     "You are speaking with the user out loud, so reply the way a person talks. Keep answers short, use plain "
     "sentences, and do not use markdown, bullet lists, code blocks or URLs. Say node and parameter names "
-    "naturally. When a tool needs the user's approval, they see an approval card in the chat. Say in a few words "
-    "what you are about to do and that you are waiting for their approval, then wait for the answer. "
+    "naturally. When you say you are about to do something, say it in a few words and make the tool call in that "
+    "same turn. Never end a turn after only saying you will do it: the user sees nothing happening and has to "
+    "ask again. When a tool needs the user's approval, they see an approval card in the chat and the call "
+    "returns once they answer, so say so in a few words, then wait for the result without speaking again. "
     "There is no GriptapeNodes_EventRequestBatch tool in a voice call. Wherever these instructions say to put "
     "calls in a batch, make each of those calls on its own, all in the same turn."
 )
