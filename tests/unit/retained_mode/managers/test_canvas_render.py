@@ -33,6 +33,7 @@ def _box(  # noqa: PLR0913 - one keyword per box property
     width: float = 400,
     height: float = 300,
     wall_rows: int = 0,
+    color: str | None = None,
 ) -> CanvasLayoutBox:
     return CanvasLayoutBox(
         name=name,
@@ -46,6 +47,7 @@ def _box(  # noqa: PLR0913 - one keyword per box property
         is_note=is_note,
         size_estimated=False,
         wall_rows=wall_rows,
+        color=color,
     )
 
 
@@ -118,6 +120,19 @@ class TestOverview:
 
         assert _GROUP_WALL_BLUE not in {color for _, color in plain.getcolors(maxcolors=1_000_000) or []}
         assert _GROUP_WALL_BLUE in {color for _, color in with_rows.getcolors(maxcolors=1_000_000) or []}
+
+    def test_a_group_is_drawn_in_its_own_color(self) -> None:
+        image = _image(render_canvas(_scene([_box("G", 0, 0, is_group=True, color="#10b981")]), []).png)
+        colors = {color for _, color in image.getcolors(maxcolors=1_000_000) or []}
+
+        # The emerald outline, and its light tint as the fill.
+        assert (16, 185, 129) in colors
+        assert (219, 244, 236) in colors
+
+    def test_a_group_with_an_unreadable_color_falls_back_to_blue(self) -> None:
+        image = _image(render_canvas(_scene([_box("G", 0, 0, is_group=True, color="not a color")]), []).png)
+
+        assert (226, 235, 250) in {color for _, color in image.getcolors(maxcolors=1_000_000) or []}
 
     def test_empty_flow_says_so(self) -> None:
         picture = render_canvas(_scene([]), [])

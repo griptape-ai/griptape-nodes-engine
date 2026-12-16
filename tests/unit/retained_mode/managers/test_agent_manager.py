@@ -260,6 +260,12 @@ class TestBuildAgentInstructions:
         assert "GriptapeNodes" in result
         assert "generate_image" not in result
 
+    def test_instructions_say_how_to_color_a_group(self) -> None:
+        result = _build_agent_instructions(include_image_tool=False)
+        assert "A group's color is metadata color" in result
+        assert "#10b981 emerald" in result
+        assert "GriptapeNodes_SetNodeMetadataRequest" in result
+
     def test_image_tool_included_when_requested(self) -> None:
         result = _build_agent_instructions(include_image_tool=True)
         assert "generate_image" in result

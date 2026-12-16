@@ -369,6 +369,11 @@ against stale state.
     around its nodes. Don't create empty groups to fill later, and don't set the
     size or position of a group or of the nodes in it. A grouped node's
     `metadata.position` is relative to its group's top-left corner.
+- **Color a group with `metadata.color`.** Use one of the editor's colors:
+    `#3b82f6` blue (the default), `#8b5cf6` purple, `#ec4899` pink, `#f59e0b`
+    amber, `#10b981` emerald, `#06b6d4` cyan, `#f97316` orange, `#ef4444` red.
+    Pass `metadata={"color": ...}` on the group's `CreateNodeRequest`, or call
+    `SetNodeMetadataRequest` later. The flow summary shows each group's color.
 - **Arrange the groups you made.** After grouping existing nodes, call
     `AutoLayoutFlowRequest` with `node_names` set to the groups you created, so
     each group moves as one box. Omit `node_names` only when the user asked to

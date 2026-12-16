@@ -23,6 +23,7 @@ from griptape_nodes.retained_mode.events.flow_events import (
 from griptape_nodes.retained_mode.managers.flow.summary import walk_nodes
 from griptape_nodes.retained_mode.managers.flow_layout import PlacedBox, group_wall_boxes
 from griptape_nodes.retained_mode.managers.group_geometry import (
+    group_color,
     group_wall_rows,
     node_absolute_position,
     node_canvas_size,
@@ -194,6 +195,7 @@ def _canvas_box(node: BaseNode) -> CanvasLayoutBox:
         is_note=node_type == NOTE_NODE_TYPE,
         size_estimated=node_size_is_estimated(node),
         wall_rows=wall_rows,
+        color=group_color(node),
     )
 
 

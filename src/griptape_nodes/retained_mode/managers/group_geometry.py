@@ -135,6 +135,16 @@ def group_depth(node: BaseNode) -> int:
     return depth
 
 
+def group_color(node: BaseNode) -> str | None:
+    """The color the editor draws a group in (`metadata["color"]`); None for other nodes or no color set."""
+    if not isinstance(node, BaseNodeGroup):
+        return None
+    color = node.metadata.get("color")
+    if not isinstance(color, str) or not color:
+        return None
+    return color
+
+
 def _wall(labels: list[str]) -> GroupWall:
     if not labels:
         return GroupWall(rows=0, width=0.0)

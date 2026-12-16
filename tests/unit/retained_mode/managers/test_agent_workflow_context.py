@@ -166,6 +166,7 @@ class TestRenderFlow:
                 position={"x": 1500.0, "y": -40.0},
                 size={"width": 1200.0, "height": 800.0},
                 is_group=True,
+                color="#10b981",
             ),
             FlowSummaryNode(
                 name="save", type="Save", library="L", group=None, values={}, multi_inputs=[], position=None
@@ -181,7 +182,7 @@ class TestRenderFlow:
                 "  - gen (Generate from 'L') in group 'loop' at (10, 20.5) relative to the group, "
                 'size 400x330 (estimated) values {"prompt": "a fox"} list inputs images'
             ),
-            "  - loop (Group from 'L') group box at (1500, -40), size 1200x800",
+            "  - loop (Group from 'L') group box color #10b981 at (1500, -40), size 1200x800",
             "  - save (Save from 'L')",
             "Connections:",
             "  - gen.image -> save.image",

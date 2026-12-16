@@ -204,6 +204,8 @@ class FlowSummaryNode:
         position_relative_to_group: True when `position` is relative to `group` rather than to
             the canvas.
         is_group: True when the node is a group that holds other nodes.
+        color: A group's color as the editor draws it (`metadata["color"]`, such as "#10b981"), or
+            None for other nodes and for groups left at the editor's default.
     """
 
     name: str
@@ -217,6 +219,7 @@ class FlowSummaryNode:
     size_estimated: bool = False
     position_relative_to_group: bool = False
     is_group: bool = False
+    color: str | None = None
 
 
 @dataclass
@@ -295,6 +298,7 @@ class CanvasLayoutBox:
         size_estimated: True when the editor has not measured the node, so its size is an estimate
         wall_rows: For a subflow or loop group, how many parameter rows its taller wall draws under its
             header; its members belong below them. 0 for other nodes
+        color: A group's color (`metadata["color"]`), or None for other nodes and default-colored groups
     """
 
     name: str
@@ -308,6 +312,7 @@ class CanvasLayoutBox:
     is_note: bool
     size_estimated: bool
     wall_rows: int = 0
+    color: str | None = None
 
 
 class CanvasLayoutProblemKind(StrEnum):
