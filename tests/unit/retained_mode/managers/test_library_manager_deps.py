@@ -1719,3 +1719,64 @@ class TestShadowedComponentsAreRecordedOnTheLibrary:
         problems = [p for p in lib_info.problems if isinstance(p, ShadowedEnginePackagesProblem)]
         assert len(problems) == 1
         assert problems[0].packages == current
+
+
+class TestAReadOnlyEnvironmentFolder:
+    """A library in a read-only folder loads when its environment already exists and needs nothing.
+
+    Nothing is written to a reused environment with no dependencies, so checking whether its folder
+    is writable only refuses a library that works. One that still has something to install fails
+    with a message that names the folder and the setting that moves it.
+    """
+
+    async def _install(self, engine: Engine, tmp_path: Path, *, reused: bool, pip_dependencies: list[str]) -> MagicMock:
+        """Run the edit-time install against an unwritable folder; return the mocked uv install."""
+        venv_init = MagicMock(python_path=tmp_path / ".venv" / "bin" / "python", reused=reused)
+        environment = engine.library_manager.environment
+        dependencies = engine.library_manager.dependencies
+        uv_install = AsyncMock()
+
+        with (
+            patch.object(environment, "get_library_venv_path", return_value=tmp_path / ".venv"),
+            patch.object(environment, "init_library_venv", AsyncMock(return_value=venv_init)),
+            patch.object(environment, "can_write_to_venv_location", return_value=False),
+            patch(
+                "griptape_nodes.retained_mode.managers.library.dependencies.OSManager.check_available_disk_space",
+                return_value=True,
+            ),
+            patch.object(dependencies, "_install_deps_with_recovery", uv_install),
+            patch.object(dependencies, "_run_uv_pip_install", uv_install),
+        ):
+            await dependencies._install_dependency_set(
+                library_name="read_only_lib",
+                library_file_path=str(tmp_path / "griptape_nodes_library.json"),
+                pip_dependencies=pip_dependencies,
+                pip_install_flags=[],
+                execution=False,
+            )
+        return uv_install
+
+    @pytest.mark.asyncio
+    async def test_a_reused_environment_with_nothing_to_install_loads(self, engine: Engine, tmp_path: Path) -> None:
+        uv_install = await self._install(engine, tmp_path, reused=True, pip_dependencies=[])
+
+        uv_install.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_reused_environment_with_dependencies_names_the_setting(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        with pytest.raises(DependencyInstallError) as exc_info:
+            await self._install(engine, tmp_path, reused=True, pip_dependencies=["numpy"])
+
+        message = str(exc_info.value)
+        assert "read-only" in message
+        assert "`library.environments_directory`" in message
+        assert str(tmp_path / ".venv") in message
+
+    @pytest.mark.asyncio
+    async def test_a_new_environment_with_nothing_to_install_is_still_checked(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        with pytest.raises(DependencyInstallError, match="read-only"):
+            await self._install(engine, tmp_path, reused=False, pip_dependencies=[])
