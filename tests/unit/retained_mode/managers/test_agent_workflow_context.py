@@ -141,6 +141,20 @@ class TestRenderFlow:
                 values={"prompt": "a fox"},
                 multi_inputs=["images"],
                 position={"x": 10.0, "y": 20.5},
+                size={"width": 400.0, "height": 329.96},
+                size_estimated=True,
+                position_relative_to_group=True,
+            ),
+            FlowSummaryNode(
+                name="loop",
+                type="Group",
+                library="L",
+                group=None,
+                values={},
+                multi_inputs=[],
+                position={"x": 1500.0, "y": -40.0},
+                size={"width": 1200.0, "height": 800.0},
+                is_group=True,
             ),
             FlowSummaryNode(
                 name="save", type="Save", library="L", group=None, values={}, multi_inputs=[], position=None
@@ -152,7 +166,11 @@ class TestRenderFlow:
 
         assert lines[1:] == [
             "Nodes:",
-            "  - gen (Generate from 'L') in group 'loop' at (10.0, 20.5) values {\"prompt\": \"a fox\"} list inputs images",
+            (
+                "  - gen (Generate from 'L') in group 'loop' at (10, 20.5) relative to the group, "
+                'size 400x330 (estimated) values {"prompt": "a fox"} list inputs images'
+            ),
+            "  - loop (Group from 'L') group box at (1500, -40), size 1200x800",
             "  - save (Save from 'L')",
             "Connections:",
             "  - gen.image -> save.image",

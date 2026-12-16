@@ -26,6 +26,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     group_insets_for_walls,
     group_size_from_metadata,
     group_wall_width,
+    measured_size,
     point_from_metadata,
 )
 
@@ -58,6 +59,18 @@ def node_canvas_size(node: BaseNode) -> BoxSize:
         [parameter.hide for parameter in node.parameters],
         NODE_CANVAS_MIN_WIDTH,
     )
+
+
+def node_size_is_estimated(node: BaseNode) -> bool:
+    """Whether `node_canvas_size(node)` is a guess rather than the size the editor drew or measured.
+
+    A group with no stored size is sized around its members; any other node without a measured size
+    is estimated from its visible parameters.
+    """
+    if isinstance(node, BaseNodeGroup):
+        stored = group_size_from_metadata(node.metadata.get("expanded_dimensions"), node.metadata.get("size"))
+        return stored is None
+    return measured_size(node.metadata.get("size")) is None
 
 
 def node_position(node: BaseNode) -> CanvasPoint | None:

@@ -195,7 +195,15 @@ class FlowSummaryNode:
             the items not fed by a connection, as {item parameter name: value}.
         multi_inputs: Names of the node's ParameterList inputs. Each item of one is its own
             parameter, so a connection into an item names the item's parameter.
-        position: Editor position as {"x": ..., "y": ...}, or None if the node has none
+        position: Editor position as {"x": ..., "y": ...}, or None if the node has none. For a node
+            in a group it is relative to the group's top-left corner, not to the canvas.
+        size: The box the node takes on the canvas as {"width": ..., "height": ...}. A group's is
+            its drawn size, or the box around its members when it has none.
+        size_estimated: True when the editor has not measured the node, so `size` is an estimate
+            from its visible parameters (for a group: from its members).
+        position_relative_to_group: True when `position` is relative to `group` rather than to
+            the canvas.
+        is_group: True when the node is a group that holds other nodes.
     """
 
     name: str
@@ -205,6 +213,10 @@ class FlowSummaryNode:
     values: dict[str, Any]
     multi_inputs: list[str]
     position: dict[str, float] | None
+    size: dict[str, float] | None = None
+    size_estimated: bool = False
+    position_relative_to_group: bool = False
+    is_group: bool = False
 
 
 @dataclass

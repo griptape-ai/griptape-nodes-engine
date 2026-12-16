@@ -494,6 +494,11 @@ def group_size_from_metadata(expanded_dimensions: object, metadata_size: object)
     return _size_from_metadata(metadata_size)
 
 
+def measured_size(metadata_size: object) -> BoxSize | None:
+    """The size the editor measured (`metadata["size"]`); None when it has no positive width and height."""
+    return _size_from_metadata(metadata_size)
+
+
 def point_from_metadata(metadata_position: object) -> CanvasPoint | None:
     """The `metadata["position"]` value as a point; None when it is missing or not two finite numbers."""
     if not isinstance(metadata_position, dict):
