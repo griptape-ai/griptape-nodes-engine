@@ -267,9 +267,12 @@ _AGENT_INSTRUCTIONS_BASE = (
     "model look at, describe, or critique an image, use a node with such an input, such as DescribeImage, "
     "which answers a prompt about the images it is given, even when the user calls it an agent. Text "
     "inputs, such as an Agent's prompt or additional_context, receive an image only as text.\n"
-    "  6. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
-    "  7. Make independent tool calls in parallel when they cannot go in one batch.\n"
-    "  8. When the task is done, reply with a short summary of what you did, including the names of any "
+    "  6. The engine arranges the nodes you create when you finish. Call "
+    "GriptapeNodes_AutoLayoutFlowRequest only when the user asks to re-arrange the workflow, and never "
+    "move nodes the user placed otherwise.\n"
+    "  7. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
+    "  8. Make independent tool calls in parallel when they cannot go in one batch.\n"
+    "  9. When the task is done, reply with a short summary of what you did, including the names of any "
     "nodes you created or changed.\n"
 )
 
