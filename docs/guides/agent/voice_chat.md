@@ -40,7 +40,7 @@ The server decides when you have stopped talking. **Interruption sensitivity** s
 ## Talk to the agent
 
 1. Press the microphone button. The first time, your browser or computer asks to allow the microphone.
-1. Start talking. What you say and what the agent says appear in the conversation as you go.
+1. Start talking. What you say and what the agent says appear in the conversation as you go. The message box shows a label and an animated curve. The curve follows your voice while you talk and the agent's while it speaks. **Thinking** appears while the agent works on your request, and **Waiting for your approval** appears while a tool call needs your answer.
 1. Interrupt the agent whenever you like. It stops talking and listens.
 1. Press the button again to hang up.
 
