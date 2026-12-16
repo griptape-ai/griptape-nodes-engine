@@ -112,6 +112,26 @@ class TestStartChecks:
         assert "OPENAI_API_KEY" in str(result.result_details)
 
     @pytest.mark.asyncio
+    async def test_asks_for_the_address_when_a_local_server_is_chosen_without_one(self) -> None:
+        config = {"beta_features.realtime_voice": True, "agent.voice_provider": "local"}
+
+        result = await _start(_manager(config, {}))
+
+        assert "no address is set for the local server" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_a_local_server_needs_no_key(self) -> None:
+        config = {
+            "beta_features.realtime_voice": True,
+            "agent.voice_provider": "local",
+            "agent.voice_base_url": "http://127.0.0.1:8765/v1",
+        }
+
+        result = await _start(_manager(config, {}))
+
+        assert "already replying or talking" in str(result.result_details)
+
+    @pytest.mark.asyncio
     async def test_rejects_an_unknown_provider(self) -> None:
         config = {"beta_features.realtime_voice": True, "agent.voice_provider": "nope"}
 
@@ -137,6 +157,15 @@ class TestExplainFailure:
 
     def test_keeps_other_errors_as_they_are(self) -> None:
         assert VoiceManager._explain_failure(RuntimeError("socket closed"), "ElevenLabs", "K") == "socket closed"
+
+
+class TestExplainLocalFailure:
+    def test_names_the_address_and_what_to_check(self) -> None:
+        text = VoiceManager._explain_local_failure(ConnectionRefusedError("refused"), "http://127.0.0.1:8765/v1")
+
+        assert "http://127.0.0.1:8765/v1" in text
+        assert "is running" in text
+        assert "refused" in text
 
 
 class TestSavedConversation:
@@ -217,6 +246,54 @@ class TestBuildRealtimeModel:
         model = build_realtime_model(RealtimeProviderID.ELEVENLABS, "k", voice="")
 
         assert not model.settings or "elevenlabs_voice" not in model.settings
+
+
+class TestLocalServer:
+    @pytest.mark.parametrize(
+        "typed",
+        [
+            "http://127.0.0.1:8765/v1",
+            "http://127.0.0.1:8765/v1/",
+            " ws://127.0.0.1:8765/v1/realtime ",
+        ],
+    )
+    def test_connects_to_the_realtime_endpoint_of_the_address_typed(self, typed: str) -> None:
+        model = build_realtime_model(RealtimeProviderID.LOCAL, "", base_url=typed)
+
+        assert isinstance(model, OpenAIRealtimeModel)
+        assert model._realtime_url() == "ws://127.0.0.1:8765/v1/realtime?model=gpt-realtime"
+
+    def test_asks_the_server_for_the_chosen_model(self) -> None:
+        model = build_realtime_model(
+            RealtimeProviderID.LOCAL, "", "Qwen/Qwen3-Omni-30B-A3B-Instruct", base_url="https://gpu.example.com/v1"
+        )
+
+        assert isinstance(model, OpenAIRealtimeModel)
+        assert model._realtime_url() == "wss://gpu.example.com/v1/realtime?model=Qwen%2FQwen3-Omni-30B-A3B-Instruct"
+
+    def test_leaves_the_servers_own_voice_detection_alone(self) -> None:
+        model = build_realtime_model(
+            RealtimeProviderID.LOCAL, "", sensitivity="low", base_url="http://localhost:8765/v1"
+        )
+
+        assert not model.settings or "turn_detection" not in model.settings
+
+    def test_passes_the_chosen_voice_to_the_session(self) -> None:
+        model = build_realtime_model(
+            RealtimeProviderID.LOCAL, "", voice="af_heart", base_url="http://localhost:8765/v1"
+        )
+
+        assert model.settings is not None
+        assert model.settings["openai_voice"] == "af_heart"  # type: ignore[typeddict-item]
+
+    @pytest.mark.asyncio
+    async def test_lists_no_voices(self) -> None:
+        manager = _manager({"agent.voice_provider": "local"}, {})
+
+        result = await manager.on_handle_list_voices_request(ListVoicesRequest())
+
+        assert isinstance(result, ListVoicesResultSuccess)
+        assert result.voices == []
 
 
 def _serve_voices(monkeypatch: pytest.MonkeyPatch, handler: Any) -> None:

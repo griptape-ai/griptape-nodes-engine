@@ -525,9 +525,13 @@ class AgentSettings(BaseModel):
         default=False,
         description="Show the microphone button in the chat panel so you can talk to the agent. Needs the Voice chat beta feature.",
     )
-    voice_provider: Literal["elevenlabs", "openai"] = Field(
+    voice_provider: Literal["elevenlabs", "openai", "local"] = Field(
         default="elevenlabs",
-        description="Which service provides the agent's voice. ElevenLabs needs a secret named ELEVEN_LABS_API_KEY and OpenAI needs OPENAI_API_KEY.",
+        description="Which service provides the agent's voice. ElevenLabs needs a secret named ELEVEN_LABS_API_KEY and OpenAI needs OPENAI_API_KEY. Local server connects to a speech server you run yourself, set with voice_base_url.",
+    )
+    voice_base_url: str = Field(
+        default="",
+        description="Where your local speech server listens when voice_provider is local, such as http://127.0.0.1:8765/v1. If the server needs a key, save it as a secret named LOCAL_VOICE_API_KEY.",
     )
     voice_interrupt_sensitivity: Literal["low", "medium", "high"] = Field(
         default="medium",
@@ -539,7 +543,7 @@ class AgentSettings(BaseModel):
     )
     voice_model: str = Field(
         default="",
-        description="Realtime voice model to use. Leave empty for the provider's default.",
+        description="Realtime voice model to use. Leave empty for the provider's default. A local server may need the name of the model it serves.",
     )
 
 

@@ -92,6 +92,7 @@ logger = logging.getLogger("griptape_nodes")
 
 VOICE_PROVIDER_CONFIG_KEY = "agent.voice_provider"
 VOICE_MODEL_CONFIG_KEY = "agent.voice_model"
+VOICE_BASE_URL_CONFIG_KEY = "agent.voice_base_url"
 VOICE_NAME_CONFIG_KEY = "agent.voice_name"
 VOICE_SENSITIVITY_CONFIG_KEY = "agent.voice_interrupt_sensitivity"
 DEFAULT_SENSITIVITY = "medium"
@@ -100,10 +101,13 @@ DEFAULT_VOICE_PROVIDER = RealtimeProviderID.ELEVENLABS
 _PROVIDER_LABELS = {
     RealtimeProviderID.ELEVENLABS: "ElevenLabs",
     RealtimeProviderID.OPENAI: "OpenAI",
+    RealtimeProviderID.LOCAL: "Local server",
 }
 _PROVIDER_SECRET_NAMES = {
     RealtimeProviderID.ELEVENLABS: "ELEVEN_LABS_API_KEY",
     RealtimeProviderID.OPENAI: "OPENAI_API_KEY",
+    # Optional: most local servers check no key.
+    RealtimeProviderID.LOCAL: "LOCAL_VOICE_API_KEY",
 }
 
 _STOP_TIMEOUT_SECONDS = 10.0
@@ -199,7 +203,7 @@ class VoiceManager(EngineScoped):
             event_manager.register_request_handlers(self)
 
     @handles(StartVoiceSessionRequest)
-    async def on_handle_start_voice_session_request(
+    async def on_handle_start_voice_session_request(  # noqa: PLR0911
         self, request: StartVoiceSessionRequest, workflow: WorkflowRuntime | None = None
     ) -> ResultPayload:
         if not is_beta_enabled(REALTIME_VOICE, self.engine.config_manager):
@@ -218,14 +222,22 @@ class VoiceManager(EngineScoped):
             details = (
                 f"Attempted to start voice chat on thread {request.thread_id}. "
                 f"Failed because the voice provider '{provider_value}' is not supported. "
-                "Choose ElevenLabs or OpenAI in the chat settings."
+                "Choose ElevenLabs, OpenAI or Local server in the chat settings."
             )
             return StartVoiceSessionResultFailure(result_details=details)
 
         label = _PROVIDER_LABELS[provider]
         secret_name = _PROVIDER_SECRET_NAMES[provider]
         api_key = self.engine.secrets_manager.get_secret(secret_name, should_error_on_not_found=False)
-        if not api_key:
+        base_url = self.engine.config_manager.get_config_value(VOICE_BASE_URL_CONFIG_KEY, default="").strip()
+        if provider == RealtimeProviderID.LOCAL and not base_url:
+            details = (
+                f"Attempted to start voice chat on thread {request.thread_id}. "
+                "Failed because no address is set for the local server. Enter the address your speech server "
+                "listens on, such as http://127.0.0.1:8765/v1, in the chat settings, then try again."
+            )
+            return StartVoiceSessionResultFailure(result_details=details)
+        if provider != RealtimeProviderID.LOCAL and not api_key:
             details = (
                 f"Attempted to start voice chat on thread {request.thread_id}. "
                 f"Failed because no {label} API key was found. Add your {label} API key as a secret named "
@@ -240,7 +252,9 @@ class VoiceManager(EngineScoped):
         )
         if sensitivity not in _INTERRUPT_GATE_MS:
             sensitivity = DEFAULT_SENSITIVITY
-        model = build_realtime_model(provider, api_key, model_name or None, voice_name.strip() or None, sensitivity)
+        model = build_realtime_model(
+            provider, api_key or "", model_name or None, voice_name.strip() or None, sensitivity, base_url or None
+        )
 
         setup = await self.engine.agent_manager.prepare_voice_agent(
             request.thread_id,
@@ -268,10 +282,11 @@ class VoiceManager(EngineScoped):
         try:
             rates = await live.ready
         except Exception as e:
-            details = (
-                f"Attempted to start voice chat on thread {setup.thread_id}. "
-                f"Failed because {self._explain_failure(e, label, secret_name)}"
-            )
+            if provider == RealtimeProviderID.LOCAL:
+                reason = self._explain_local_failure(e, base_url)
+            else:
+                reason = self._explain_failure(e, label, secret_name)
+            details = f"Attempted to start voice chat on thread {setup.thread_id}. Failed because {reason}"
             logger.warning(details)
             return StartVoiceSessionResultFailure(result_details=details)
 
@@ -366,7 +381,7 @@ class VoiceManager(EngineScoped):
         return ResolveVoiceToolApprovalsResultSuccess(result_details="The agent has your answer.")
 
     @handles(ListVoicesRequest)
-    async def on_handle_list_voices_request(self, request: ListVoicesRequest) -> ResultPayload:
+    async def on_handle_list_voices_request(self, request: ListVoicesRequest) -> ResultPayload:  # noqa: PLR0911
         provider_value = request.provider or self.engine.config_manager.get_config_value(
             VOICE_PROVIDER_CONFIG_KEY, default=DEFAULT_VOICE_PROVIDER.value
         )
@@ -375,9 +390,16 @@ class VoiceManager(EngineScoped):
         except ValueError:
             details = (
                 f"Attempted to list voices. Failed because the voice provider '{provider_value}' is not supported. "
-                "Choose ElevenLabs or OpenAI."
+                "Choose ElevenLabs, OpenAI or Local server."
             )
             return ListVoicesResultFailure(result_details=details)
+
+        if provider == RealtimeProviderID.LOCAL:
+            return ListVoicesResultSuccess(
+                provider=provider.value,
+                voices=[],
+                result_details="A local server does not list its voices. Type the voice name it expects.",
+            )
 
         if provider == RealtimeProviderID.OPENAI:
             names = sorted(typing.get_args(KnownOpenAIRealtimeVoiceName.__value__))
@@ -646,6 +668,13 @@ class VoiceManager(EngineScoped):
             )
 
         return emit
+
+    @staticmethod
+    def _explain_local_failure(error: Exception, base_url: str) -> str:
+        return (
+            f"the local server at {base_url} did not start a voice session. Check that it is running, that the "
+            f"address in the chat settings is right, and that the model name matches the one it serves. ({error})"
+        )
 
     @staticmethod
     def _explain_failure(error: Exception, provider_label: str, secret_name: str) -> str:
