@@ -44,6 +44,7 @@ from griptape_nodes.retained_mode.managers.voice_manager import (
     VoiceManager,
     _as_text_messages,
     _LiveVoiceSession,
+    _PendingApproval,
     _SpeechGate,
 )
 
@@ -195,13 +196,21 @@ class TestExplainFailure:
         assert "refused the API key" in text
         assert "K" in text
 
-    def test_keeps_other_errors_as_they_are(self) -> None:
-        assert VoiceManager._explain_failure(RuntimeError("socket closed"), "ElevenLabs", "K") == "socket closed"
+    def test_tells_the_user_what_to_check_and_keeps_the_detail_for_other_errors(self) -> None:
+        text = VoiceManager._explain_failure(RuntimeError("socket closed"), "ElevenLabs", "K")
+
+        assert "Check your internet connection" in text
+        assert "(socket closed)" in text
+
+    def test_a_status_number_inside_other_text_is_not_an_auth_failure(self) -> None:
+        text = VoiceManager._explain_failure(RuntimeError("could not reach port 14015"), "ElevenLabs", "K")
+
+        assert "refused the API key" not in text
 
 
 class TestErrorWithoutAMessage:
     def test_a_start_failure_with_no_message_names_its_kind(self) -> None:
-        assert VoiceManager._explain_failure(TimeoutError(), "ElevenLabs", "K") == "TimeoutError"
+        assert "(TimeoutError)" in VoiceManager._explain_failure(TimeoutError(), "ElevenLabs", "K")
 
 
 class _FakeRealtimeSession:
@@ -215,31 +224,36 @@ class _FakeRealtimeSession:
         return False
 
 
+def _session_to_run(release: Any) -> tuple[_LiveVoiceSession, list[Any]]:
+    emitted: list[Any] = []
+    fake_session = _FakeRealtimeSession()
+    setup = SimpleNamespace(
+        deps=SimpleNamespace(granted=frozenset()),
+        agent=SimpleNamespace(realtime=lambda *_, **__: SimpleNamespace(session=lambda: fake_session)),
+        toolsets=[],
+        message_history=[],
+        release=release,
+        thread_id="t1",
+    )
+    live = _LiveVoiceSession(
+        session_id="s1",
+        provider=RealtimeProviderID.ELEVENLABS,
+        setup=setup,  # type: ignore[arg-type]
+        emit=emitted.append,
+        ready=asyncio.get_running_loop().create_future(),
+    )
+    return live, emitted
+
+
 class TestACallThatDies:
     @pytest.mark.asyncio
     async def test_still_saves_the_conversation_and_says_why_it_ended(self) -> None:
-        emitted: list[Any] = []
         released: list[bool] = []
 
         async def release() -> None:
             released.append(True)
 
-        fake_session = _FakeRealtimeSession()
-        setup = SimpleNamespace(
-            deps=SimpleNamespace(granted=frozenset()),
-            agent=SimpleNamespace(realtime=lambda *_, **__: SimpleNamespace(session=lambda: fake_session)),
-            toolsets=[],
-            message_history=[],
-            release=release,
-            thread_id="t1",
-        )
-        live = _LiveVoiceSession(
-            session_id="s1",
-            provider=RealtimeProviderID.ELEVENLABS,
-            setup=setup,  # type: ignore[arg-type]
-            emit=emitted.append,
-            ready=asyncio.get_running_loop().create_future(),
-        )
+        live, emitted = _session_to_run(release)
         saved: list[Any] = []
 
         async def dying_relay(*_: object) -> None:
@@ -259,6 +273,33 @@ class TestACallThatDies:
         assert "30 minutes" in state.message
 
 
+class TestATeardownThatFails:
+    @pytest.mark.asyncio
+    async def test_the_session_is_off_the_list_and_the_editor_hears_the_call_ended(self) -> None:
+        listed_while_releasing: list[bool] = []
+
+        async def release() -> None:
+            listed_while_releasing.append("s1" in manager._sessions)
+            msg = "could not close the tool servers"
+            raise RuntimeError(msg)
+
+        live, emitted = _session_to_run(release)
+
+        async def calm_relay(*_: object) -> None:
+            return None
+
+        manager = _manager_with(live)
+        manager._relay = calm_relay  # type: ignore[method-assign]
+        manager._save_conversation = lambda *_: None  # type: ignore[method-assign]
+
+        with pytest.raises(RuntimeError, match="could not close"):
+            await manager._run_session(live, object())
+
+        assert listed_while_releasing == [False]
+        assert manager._sessions == {}
+        assert emitted[-1].state == "ended"
+
+
 class TestExplainSessionFailure:
     def test_says_when_elevenlabs_ended_the_call_for_its_length(self) -> None:
         error = RuntimeError("ElevenLabs Realtime connection closed: received 1000 Max call duration exceeded")
@@ -267,8 +308,11 @@ class TestExplainSessionFailure:
 
         assert "reached the longest length allowed, 30 minutes" in text
 
-    def test_keeps_other_messages_and_names_the_kind_when_there_is_none(self) -> None:
-        assert VoiceManager._explain_session_failure(RuntimeError("socket closed")) == "socket closed"
+    def test_says_the_call_dropped_and_keeps_the_detail_or_names_the_kind(self) -> None:
+        text = VoiceManager._explain_session_failure(RuntimeError("socket closed"))
+
+        assert "the voice connection dropped" in text
+        assert "(socket closed)" in text
         assert "(TimeoutError)" in VoiceManager._explain_session_failure(TimeoutError())
 
 
@@ -560,6 +604,82 @@ class TestToolApprovals:
         )
 
         assert isinstance(answer, ResolveVoiceToolApprovalsResultFailure)
+
+
+class TestAnAnswerThatArrivesTooLate:
+    @pytest.mark.asyncio
+    async def test_is_refused_instead_of_crashing_when_the_agent_stopped_waiting(self) -> None:
+        live, _, _ = _live_session()
+        gone: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        gone.cancel()
+        live.pending_approvals.append(_PendingApproval(calls=[_call("c1")], answer=gone))
+        manager = _manager_with(live)
+
+        answer = await manager.on_handle_resolve_voice_tool_approvals_request(
+            ResolveVoiceToolApprovalsRequest(
+                session_id="s1", decisions=[ToolApprovalDecision(tool_call_id="c1", decision="approve_once")]
+            )
+        )
+
+        assert isinstance(answer, ResolveVoiceToolApprovalsResultFailure)
+
+
+class _ReadyAgentManager:
+    def __init__(self, release: Any) -> None:
+        self._release = release
+
+    async def prepare_voice_agent(self, thread_id: str, workflow: object, **_: object) -> object:  # noqa: ARG002
+        return SimpleNamespace(thread_id=thread_id, release=self._release)
+
+
+class TestAStartThatNeverConnects:
+    @staticmethod
+    def _manager_that_never_connects(monkeypatch: pytest.MonkeyPatch) -> tuple[VoiceManager, list[bool]]:
+        cancelled: list[bool] = []
+
+        async def release() -> None:
+            return None
+
+        async def never_connects(*_: object) -> None:
+            try:
+                await asyncio.sleep(3600)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+        manager = _manager({"beta_features.realtime_voice": True}, {"ELEVEN_LABS_API_KEY": "k"})
+        manager._engine.agent_manager = _ReadyAgentManager(release)  # type: ignore[attr-defined]
+        manager._engine.event_manager = SimpleNamespace(put_event=lambda _event: None)  # type: ignore[attr-defined]
+        manager._run_session = never_connects  # type: ignore[method-assign]
+        monkeypatch.setattr(voice_manager, "_CONNECT_TIMEOUT_SECONDS", 0.05)
+        return manager, cancelled
+
+    @pytest.mark.asyncio
+    async def test_gives_up_and_stops_the_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        manager, cancelled = self._manager_that_never_connects(monkeypatch)
+
+        result = await _start(manager)
+        await asyncio.sleep(0)
+
+        assert "did not answer" in str(result.result_details)
+        assert cancelled == [True]
+        assert manager._sessions == {}
+
+    @pytest.mark.asyncio
+    async def test_stops_the_session_when_the_start_request_is_cancelled(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        manager, cancelled = self._manager_that_never_connects(monkeypatch)
+        monkeypatch.setattr(voice_manager, "_CONNECT_TIMEOUT_SECONDS", 3600)
+
+        start = asyncio.create_task(
+            manager.on_handle_start_voice_session_request(StartVoiceSessionRequest(thread_id="t1"))
+        )
+        await asyncio.sleep(0.01)
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await start
+        await asyncio.sleep(0)
+
+        assert cancelled == [True]
 
 
 def _pcm(level: int, samples: int = 1600) -> bytes:

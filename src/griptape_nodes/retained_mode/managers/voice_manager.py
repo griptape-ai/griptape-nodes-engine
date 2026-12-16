@@ -14,6 +14,7 @@ import binascii
 import dataclasses
 import logging
 import math
+import re
 import textwrap
 import typing
 import uuid
@@ -112,6 +113,7 @@ _PROVIDER_SECRET_NAMES = {
 }
 
 _STOP_TIMEOUT_SECONDS = 10.0
+_CONNECT_TIMEOUT_SECONDS = 30.0
 # How long the user must keep making voice-like sound, by sensitivity, before the agent stops talking.
 _INTERRUPT_GATE_MS = {"low": 500, "medium": 300, "high": 0}
 # Average loudness of a 16-bit sample, out of 32767, above which a short slice of microphone audio counts as
@@ -125,10 +127,10 @@ _LIST_VOICES_TIMEOUT_SECONDS = 15.0
 _VOICES_PAGE_SIZE = 100
 _MAX_VOICE_PAGES = 20
 _TOOL_RESULT_LIMIT = 20_000
-# How much of a tool call's arguments or result the log keeps, so a session's log shows what was asked and answered.
+# How much of a tool call's arguments or result the debug log keeps.
 _TOOL_LOG_LIMIT = 600
 _THREAD_TITLE_WIDTH = 50
-_AUTH_FAILURE_MARKERS = ("401", "4001", "authentication", "unauthorized", "invalid api key")
+_AUTH_FAILURE = re.compile(r"\b(?:401|4001)\b|authentication|unauthorized|invalid api key", re.IGNORECASE)
 
 
 @dataclass
@@ -275,11 +277,23 @@ class VoiceManager(EngineScoped):
             ready=asyncio.get_running_loop().create_future(),
             gate=_SpeechGate(required_ms=_INTERRUPT_GATE_MS[sensitivity]),
         )
-        live.task = asyncio.create_task(self._run_session(live, model))
+        task = asyncio.create_task(self._run_session(live, model))
+        live.task = task
         try:
-            rates = await live.ready
+            rates = await asyncio.wait_for(asyncio.shield(live.ready), timeout=_CONNECT_TIMEOUT_SECONDS)
+        except asyncio.CancelledError:
+            # Nothing can stop a session that was never registered, and the provider bills while it is open.
+            task.cancel()
+            raise
         except Exception as e:
-            reason = self._explain_failure(e, label, secret_name)
+            if live.ready.done():
+                reason = self._explain_failure(e, label, secret_name)
+            else:
+                task.cancel()
+                reason = (
+                    f"{label} did not answer within {_CONNECT_TIMEOUT_SECONDS:.0f} seconds. "
+                    "Check your internet connection and try again."
+                )
             details = f"Attempted to start voice chat on thread {setup.thread_id}. Failed because {reason}"
             logger.warning(details)
             return StartVoiceSessionResultFailure(result_details=details)
@@ -356,7 +370,7 @@ class VoiceManager(EngineScoped):
             (item for item in live.pending_approvals if answered_ids & {call.tool_call_id for call in item.calls}),
             None,
         )
-        if pending is None:
+        if pending is None or pending.answer.done():
             details = (
                 f"Attempted to answer an approval request on voice session {request.session_id}. "
                 "Failed because the agent is not waiting on those calls. They may already have been answered."
@@ -426,6 +440,7 @@ class VoiceManager(EngineScoped):
         """Hold the provider connection open until the user hangs up or the connection fails."""
         setup = live.setup
         failure: str | None = None
+        connected = False
         try:
             live.granted = setup.deps.granted
 
@@ -442,6 +457,7 @@ class VoiceManager(EngineScoped):
             async with realtime.session() as session:
                 live.session = session
                 live.ready.set_result(_SessionRates(session.audio_input_sample_rate, session.audio_output_sample_rate))
+                connected = True
                 self._emit_state(live, "listening")
                 try:
                     failure = await self._relay(live, session)
@@ -449,7 +465,7 @@ class VoiceManager(EngineScoped):
                     # A call that dies, at its length limit or on a dropped connection, still keeps what was said.
                     self._save_conversation(live, session)
         except Exception as e:
-            if not live.ready.done():
+            if not connected:
                 live.ready.set_exception(e)
                 return
             failure = self._explain_session_failure(e)
@@ -457,13 +473,16 @@ class VoiceManager(EngineScoped):
         finally:
             for pending in live.pending_approvals:
                 pending.answer.cancel()
-            await setup.release()
+            # Off the list before the slow part, so no audio or stop request reaches a session that is closing.
             self._sessions.pop(live.session_id, None)
-
-        if failure is not None:
-            self._emit_state(live, "error", failure)
-            return
-        self._emit_state(live, "ended")
+            try:
+                await setup.release()
+            finally:
+                # The editor must hear the call is over even when giving the tools back failed.
+                if connected and failure is not None:
+                    self._emit_state(live, "error", failure)
+                elif connected:
+                    self._emit_state(live, "ended")
 
     async def _resolve_deferred(self, live: _LiveVoiceSession, requests: DeferredToolRequests) -> DeferredToolResults:
         """Answer the calls that need approval: grants cover some, the user's card answers the rest."""
@@ -574,11 +593,9 @@ class VoiceManager(EngineScoped):
                 logger.info("Voice session %s: the agent finished its turn", live.session_id)
                 live.reply_generating = False
             elif isinstance(event, FunctionToolCallEvent):
-                logger.info(
-                    "Voice session %s: the agent called tool %s with %s",
-                    live.session_id,
-                    event.part.tool_name,
-                    event.part.args_as_json_str()[:_TOOL_LOG_LIMIT],
+                logger.info("Voice session %s: the agent called tool %s", live.session_id, event.part.tool_name)
+                logger.debug(
+                    "Voice session %s: arguments %s", live.session_id, event.part.args_as_json_str()[:_TOOL_LOG_LIMIT]
                 )
                 live.emit(
                     AgentToolCallEvent(
@@ -611,12 +628,15 @@ class VoiceManager(EngineScoped):
 
     def _relay_tool_result(self, live: _LiveVoiceSession, event: FunctionToolResultEvent) -> None:
         result_event = self._tool_result_event(live.setup.thread_id, event)
+        # What a tool takes and returns can be private, and the log goes into diagnostics bundles, so the content
+        # is only logged at debug level.
         logger.info(
-            "Voice session %s: tool %s answered %s",
+            "Voice session %s: tool %s answered with %d characters",
             live.session_id,
             result_event.tool_name,
-            result_event.content[:_TOOL_LOG_LIMIT],
+            len(result_event.content),
         )
+        logger.debug("Voice session %s: result %s", live.session_id, result_event.content[:_TOOL_LOG_LIMIT])
         if result_event.is_error:
             logger.warning(
                 "Voice session %s: tool %s failed: %s",
@@ -692,18 +712,20 @@ class VoiceManager(EngineScoped):
                 f"ElevenLabs ended the call because it reached the longest length allowed, {minutes} minutes. "
                 "Press the microphone to start another call."
             )
-        return text or f"the voice connection failed unexpectedly ({type(error).__name__})."
+        return (
+            "the voice connection dropped. Press the microphone to start another call. "
+            f"({text or type(error).__name__})"
+        )
 
     @staticmethod
     def _explain_failure(error: Exception, provider_label: str, secret_name: str) -> str:
         text = str(error) or type(error).__name__
-        lowered = text.lower()
-        if any(marker in lowered for marker in _AUTH_FAILURE_MARKERS):
+        if _AUTH_FAILURE.search(text):
             return (
                 f"{provider_label} refused the API key. Check that the secret {secret_name} holds a valid "
                 f"{provider_label} key that is allowed to use realtime voice. ({text})"
             )
-        return text
+        return f"{provider_label} could not start the call. Check your internet connection and try again. ({text})"
 
 
 async def _fetch_elevenlabs_voices(api_key: str) -> list[dict[str, str]]:

@@ -2,8 +2,8 @@
 
 A dev harness for proving realtime voice before it is wired into the editor. Run it from the repo root:
 
-    ELEVENLABS_API_KEY=... uv run --with sounddevice scripts/realtime_demo.py elevenlabs
-    OPENAI_API_KEY=...     uv run --with sounddevice scripts/realtime_demo.py openai
+    ELEVEN_LABS_API_KEY=... uv run --with sounddevice scripts/realtime_demo.py elevenlabs
+    OPENAI_API_KEY=...      uv run --with sounddevice scripts/realtime_demo.py openai
 
 Use headphones, or the model hears itself and interrupts. Press Ctrl+C to hang up.
 """
@@ -33,6 +33,8 @@ if TYPE_CHECKING:
     from pydantic_ai.realtime import RealtimeSession
 
 _BLOCK_SECONDS = 0.02
+# The same secret names the engine reads for each provider.
+_API_KEY_VARIABLES = {RealtimeProviderID.ELEVENLABS: "ELEVEN_LABS_API_KEY", RealtimeProviderID.OPENAI: "OPENAI_API_KEY"}
 
 
 def build_agent() -> Agent:
@@ -90,7 +92,7 @@ async def print_events(session: RealtimeSession) -> None:
 
 
 async def main(provider: RealtimeProviderID, model_name: str | None) -> None:
-    model = build_realtime_model(provider, os.environ[f"{provider.value.upper()}_API_KEY"], model_name)
+    model = build_realtime_model(provider, os.environ[_API_KEY_VARIABLES[provider]], model_name)
     loop = asyncio.get_running_loop()
     async with build_agent().realtime(model).session() as session:
         print(f"Connected to {provider.value}. Speak now. Ctrl+C to hang up.")

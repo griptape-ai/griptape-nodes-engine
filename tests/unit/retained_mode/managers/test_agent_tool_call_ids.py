@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from collections import Counter
+from types import SimpleNamespace
+from typing import Any, Self
 
 import pytest
 from pydantic_ai import Agent
@@ -26,6 +28,7 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _MAX_IDENTICAL_VOICE_CALLS,
     _REPEATED_CALL_NOTE,
     _VOICE_INSTRUCTIONS,
+    AgentManager,
     _rehydrate_history,
     _VoiceToolResults,
     _with_accepted_tool_call_ids,
@@ -218,3 +221,55 @@ class TestVoiceToolLoop:
         await agent.run("go")
 
         assert len(runs) == _MAX_IDENTICAL_VOICE_CALLS + 1
+
+
+class _FakeLease:
+    def __init__(self) -> None:
+        self.toolsets: list[Any] = []
+        self.entered = 0
+        self.exited = 0
+
+    async def __aenter__(self) -> Self:
+        self.entered += 1
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self.exited += 1
+
+
+class TestAVoiceSetupThatFails:
+    @pytest.mark.asyncio
+    async def test_gives_back_the_thread_and_the_lease_when_it_fails_after_taking_them(self) -> None:
+        lease = _FakeLease()
+
+        async def workflow_context(_workflow: object) -> str:
+            return ""
+
+        async def skills() -> SimpleNamespace:
+            return SimpleNamespace(names=[], descriptions={}, instructions={})
+
+        async def acquire(_names: list[str]) -> SimpleNamespace:
+            return SimpleNamespace(lease=lease, instructions="")
+
+        def image_config() -> None:
+            msg = "no image settings"
+            raise RuntimeError(msg)
+
+        manager = AgentManager.__new__(AgentManager)
+        manager._active_runs = {}
+        manager._system_prompt_extra = ""
+        manager._thread_storage = SimpleNamespace(  # type: ignore[assignment]
+            get_thread_metadata=lambda _thread_id: SimpleNamespace(tool_grants=[]), load_history=lambda _thread_id: []
+        )
+        manager._validate_thread_for_run = lambda thread_id: thread_id  # type: ignore[method-assign]
+        manager._workflow_context = workflow_context  # type: ignore[method-assign]
+        manager._library_toolsets = lambda *_: []  # type: ignore[method-assign]
+        manager._voice_skills = skills  # type: ignore[method-assign]
+        manager._acquire_mcp_toolsets = acquire  # type: ignore[method-assign]
+        manager._voice_image_config = image_config  # type: ignore[method-assign]
+
+        with pytest.raises(RuntimeError, match="no image settings"):
+            await manager.prepare_voice_agent("t1", None, mcp_server_names=[], library_mcp_server_names=[])
+
+        assert manager._active_runs == {}
+        assert (lease.entered, lease.exited) == (1, 1)

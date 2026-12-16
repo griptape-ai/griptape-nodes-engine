@@ -1903,58 +1903,59 @@ class AgentManager(EngineScoped):
             message_history = _text_only_history(self._thread_storage.load_history(thread_id), _VOICE_HISTORY_LIMIT)
             library_toolsets = self._library_toolsets(library_mcp_server_names, workflow)
             skills = await self._voice_skills()
-            # Nothing may sit between this and the `try` that closes the stack: a server left with a
-            # stray use count is never shut down.
+            # Everything from here to the return stays inside this `try`: a failure after the lease or the
+            # thread claim is taken must give both back, or the server keeps a stray use count and the thread
+            # stays busy.
             mcp = await self._acquire_mcp_toolsets(mcp_server_names)
             await stack.enter_async_context(mcp.lease)
+
+            image_config = self._voice_image_config()
+            instructions = _build_voice_instructions(
+                include_image_tool=image_config is not None,
+                personalization=self._system_prompt_extra,
+                skills=skills,
+                run_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
+            )
+            agent: Agent[Any, str] = Agent(instructions=instructions, deps_type=ToolApprovalDeps)
+            if skills.names:
+                skill_instructions = skills.instructions
+
+                @agent.tool_plain
+                def load_skill(name: str) -> str:
+                    """Get the instructions of a skill from the skills list, to follow for this request."""
+                    if name not in skill_instructions:
+                        return f"There is no skill named '{name}'. The skills are: {', '.join(sorted(skill_instructions))}."
+                    return skill_instructions[name]
+
+            if image_config is not None:
+                register_image_tools(agent, image_config, self.static_files_manager, self.engine.access_manager)
+
+            async def release() -> None:
+                await stack.aclose()
+                self._release_thread(thread_id, active)
+
+            repeated_calls: Counter[str] = Counter()
+            return VoiceAgentSetup(
+                thread_id=thread_id,
+                agent=agent,
+                toolsets=[
+                    _VoiceToolResults(toolset, repeats=repeated_calls)
+                    for toolset in (
+                        _without_batch_tool(self._engine_mcp_toolset(workflow)),
+                        *mcp.lease.toolsets,
+                        *library_toolsets,
+                    )
+                ],
+                deps=ToolApprovalDeps(granted=granted),
+                thread_storage=self._thread_storage,
+                release=release,
+                message_history=message_history,
+                repeated_calls=repeated_calls,
+            )
         except Exception:
             await stack.aclose()
             self._release_thread(thread_id, active)
             raise
-
-        image_config = self._voice_image_config()
-        instructions = _build_voice_instructions(
-            include_image_tool=image_config is not None,
-            personalization=self._system_prompt_extra,
-            skills=skills,
-            run_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
-        )
-        agent: Agent[Any, str] = Agent(instructions=instructions, deps_type=ToolApprovalDeps)
-        if skills.names:
-            skill_instructions = skills.instructions
-
-            @agent.tool_plain
-            def load_skill(name: str) -> str:
-                """Get the instructions of a skill from the skills list, to follow for this request."""
-                if name not in skill_instructions:
-                    return f"There is no skill named '{name}'. The skills are: {', '.join(sorted(skill_instructions))}."
-                return skill_instructions[name]
-
-        if image_config is not None:
-            register_image_tools(agent, image_config, self.static_files_manager, self.engine.access_manager)
-
-        async def release() -> None:
-            await stack.aclose()
-            self._release_thread(thread_id, active)
-
-        repeated_calls: Counter[str] = Counter()
-        return VoiceAgentSetup(
-            thread_id=thread_id,
-            agent=agent,
-            toolsets=[
-                _VoiceToolResults(toolset, repeats=repeated_calls)
-                for toolset in (
-                    _without_batch_tool(self._engine_mcp_toolset(workflow)),
-                    *mcp.lease.toolsets,
-                    *library_toolsets,
-                )
-            ],
-            deps=ToolApprovalDeps(granted=granted),
-            thread_storage=self._thread_storage,
-            release=release,
-            message_history=message_history,
-            repeated_calls=repeated_calls,
-        )
 
     async def _voice_skills(self) -> WorkspaceSkills:
         """The workspace's skills, read for one voice session. Empty when there is no skills folder."""
