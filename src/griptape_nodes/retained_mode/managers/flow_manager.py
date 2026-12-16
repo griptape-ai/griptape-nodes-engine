@@ -142,6 +142,7 @@ from griptape_nodes.retained_mode.events.validation_events import (
     ValidateFlowDependenciesResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.event_manager import current_request_id
+from griptape_nodes.retained_mode.managers.flow.canvas_layout import CanvasLayoutInspector
 from griptape_nodes.retained_mode.managers.flow.packaging import FlowPackaging
 from griptape_nodes.retained_mode.managers.flow.serialization import FlowSerialization
 from griptape_nodes.retained_mode.managers.flow.summary import FlowSummarizer
@@ -424,6 +425,7 @@ class FlowManager(EngineScoped):
         self.packaging = FlowPackaging(event_manager, engine=engine)
         self.serialization = FlowSerialization(event_manager, engine=engine)
         self.summarizer = FlowSummarizer(event_manager, engine=engine)
+        self.canvas_layout = CanvasLayoutInspector(event_manager, engine=engine)
 
     @property
     def node_executor(self) -> NodeExecutor:
