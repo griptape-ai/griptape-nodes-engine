@@ -90,11 +90,14 @@ class TestAgentInstructions:
         assert "NEVER" not in instructions
 
     def test_base_instructions_explain_group_positions_and_the_layout_check(self) -> None:
-        """Without these the agent wrote canvas positions for grouped nodes and left them outside their group."""
+        """Without these the agent made empty groups, wrote canvas positions for grouped nodes, and left groups overlapping."""
         instructions = _build_agent_instructions(include_image_tool=False)
 
         assert "position is relative to its group's top-left corner" in instructions
-        assert "node_names_to_add" in instructions
+        assert "Create each group together with its nodes" in instructions
+        assert "node_names_to_add listing them, with no size and no position" in instructions
+        assert "pass node_names with only the groups you created" in instructions
+        assert "A note or comment on the canvas is a Note node" in instructions
         assert "GriptapeNodes_GetCanvasLayoutRequest" in instructions
 
     def test_run_instructions_put_the_node_types_first_and_the_flow_last(self) -> None:

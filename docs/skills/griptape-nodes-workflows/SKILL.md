@@ -366,9 +366,13 @@ against stale state.
     node, only for a new workflow or when the user asks for it.
 - **Let the engine place grouped nodes.** A grouped node's `metadata.position` is
     relative to its group's top-left corner, not to the canvas. To group nodes,
-    create the group with `CreateNodeRequest(node_type="Group",   node_names_to_add=[...])` and no size, or call `AddNodesToNodeGroupRequest`.
-    The engine sizes the group around its nodes. Don't set grouped nodes'
-    positions yourself. A note on the canvas is a `Note` node.
+    create the group with `CreateNodeRequest(node_type="Group", node_names_to_add=[...])`
+    and no size, or call `AddNodesToNodeGroupRequest`. The engine sizes the group
+    around its nodes. Don't create empty groups to fill later, and don't set a
+    group's size or a grouped node's position yourself. A note on the canvas is a
+    `Note` node. Add it to the group it describes.
+- **Re-arrange after grouping.** When the user asked you to organize the workflow,
+    call `AutoLayoutFlowRequest` after grouping. It places each group as one block.
 - **Check the layout after you organize.** Call `GetCanvasLayoutRequest` and fix
     what it reports: nodes overlapping at the same level, and grouped nodes that
     reach past their group's box. Its boxes are in canvas coordinates.
