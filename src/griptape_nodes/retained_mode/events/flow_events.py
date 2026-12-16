@@ -293,6 +293,8 @@ class CanvasLayoutBox:
         is_group: True when the node is a group; its box is the frame around its members
         is_note: True when the node is a Note
         size_estimated: True when the editor has not measured the node, so its size is an estimate
+        wall_rows: For a subflow or loop group, how many parameter rows its taller wall draws under its
+            header; its members belong below them. 0 for other nodes
     """
 
     name: str
@@ -305,6 +307,7 @@ class CanvasLayoutBox:
     is_group: bool
     is_note: bool
     size_estimated: bool
+    wall_rows: int = 0
 
 
 class CanvasLayoutProblemKind(StrEnum):
@@ -314,6 +317,8 @@ class CanvasLayoutProblemKind(StrEnum):
     OVERLAP = "overlap"
     # A node in a group reaches past the edge of the group's box.
     OUTSIDE_GROUP = "outside_group"
+    # A node in a subflow or loop group covers the parameter rows the group draws on its walls.
+    COVERS_GROUP_PARAMETERS = "covers_group_parameters"
 
 
 @dataclass

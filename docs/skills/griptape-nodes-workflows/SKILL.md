@@ -379,8 +379,9 @@ against stale state.
     other nodes.
 - **Check the layout after you organize.** Call `GetCanvasLayoutRequest` and fix
     what it reports, then check again. It reports boxes that overlap at the same
-    level (nodes, notes, and group boxes) and grouped nodes that reach past
-    their group's box. Its boxes are in canvas coordinates.
+    level (nodes, notes, and group boxes), grouped nodes that reach past
+    their group's box, and grouped nodes covering the parameter rows a subflow
+    or loop group shows under its header. Its boxes are in canvas coordinates.
 - **`StartFlowRequest` returns when the run ends.** Read outputs straight after it;
     no polling needed.
 - **Omit `flow_name` on `StartFlowRequest`** when you just finished building a

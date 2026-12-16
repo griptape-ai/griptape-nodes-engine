@@ -714,6 +714,25 @@ def group_wall_area_height(wall_rows: int) -> float:
     return GROUP_HEADER_HEIGHT + GROUP_WALL_TOP + wall_rows * GROUP_WALL_ROW_HEIGHT
 
 
+def group_wall_boxes(group: PlacedBox, wall_rows: int) -> list[PlacedBox]:
+    """The areas down `group`'s left and right walls where it draws its own parameter rows; none with no rows."""
+    if wall_rows <= 0:
+        return []
+    top = group.y + GROUP_HEADER_HEIGHT
+    height = group_wall_area_height(wall_rows) - GROUP_HEADER_HEIGHT
+    width = min(GROUP_WALL_MAX_WIDTH, max(0.0, group.width / 2 - GROUP_WALL_INSET))
+    return [
+        PlacedBox(name=f"{group.name} left wall", x=group.x + GROUP_WALL_INSET, y=top, width=width, height=height),
+        PlacedBox(
+            name=f"{group.name} right wall",
+            x=group.right - GROUP_WALL_INSET - width,
+            y=top,
+            width=width,
+            height=height,
+        ),
+    ]
+
+
 def fit_group_box(
     name: str, member_boxes: Sequence[PlacedBox], insets: GroupInsets = DEFAULT_GROUP_INSETS
 ) -> PlacedBox | None:

@@ -21,8 +21,9 @@ from griptape_nodes.retained_mode.events.flow_events import (
     GetCanvasLayoutResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.flow.summary import walk_nodes
-from griptape_nodes.retained_mode.managers.flow_layout import PlacedBox
+from griptape_nodes.retained_mode.managers.flow_layout import PlacedBox, group_wall_boxes
 from griptape_nodes.retained_mode.managers.group_geometry import (
+    group_wall_rows,
     node_absolute_position,
     node_canvas_size,
     node_size_is_estimated,
@@ -119,7 +120,7 @@ def read_canvas_scene(flow: ControlFlow, connections: Connections) -> CanvasScen
 
 
 def find_layout_problems(boxes: Sequence[CanvasLayoutBox]) -> list[CanvasLayoutProblem]:
-    """Overlapping boxes at the same level, then members reaching past their group's box."""
+    """Overlapping boxes at the same level, then members reaching past their group's box or covering its parameters."""
     by_name = {box.name: box for box in boxes}
     problems: list[CanvasLayoutProblem] = []
 
@@ -139,9 +140,19 @@ def find_layout_problems(boxes: Sequence[CanvasLayoutBox]) -> list[CanvasLayoutP
         group = by_name.get(box.group)
         if group is None:
             continue
-        problem = _outside_group_problem(box, group)
-        if problem is not None:
-            problems.append(problem)
+        problems.extend(_member_problems(box, group))
+    return problems
+
+
+def _member_problems(member: CanvasLayoutBox, group: CanvasLayoutBox) -> list[CanvasLayoutProblem]:
+    """A grouped node reaching past its group's box, and covering the group's own parameter rows."""
+    problems: list[CanvasLayoutProblem] = []
+    outside = _outside_group_problem(member, group)
+    if outside is not None:
+        problems.append(outside)
+    covering = _covers_parameters_problem(member, group)
+    if covering is not None:
+        problems.append(covering)
     return problems
 
 
@@ -168,6 +179,9 @@ def _canvas_box(node: BaseNode) -> CanvasLayoutBox:
     group_name = None
     if node.parent_group is not None:
         group_name = node.parent_group.name
+    wall_rows = 0
+    if isinstance(node, BaseNodeGroup):
+        wall_rows = group_wall_rows(node)
     return CanvasLayoutBox(
         name=node.name,
         type=node_type,
@@ -179,6 +193,7 @@ def _canvas_box(node: BaseNode) -> CanvasLayoutBox:
         is_group=isinstance(node, BaseNodeGroup),
         is_note=node_type == NOTE_NODE_TYPE,
         size_estimated=node_size_is_estimated(node),
+        wall_rows=wall_rows,
     )
 
 
@@ -226,4 +241,18 @@ def _outside_group_problem(member: CanvasLayoutBox, group: CanvasLayoutBox) -> C
         node_names=[member.name],
         group=group.name,
         description=f"'{member.name}' is in group '{group.name}' but reaches {', '.join(sides)}.",
+    )
+
+
+def _covers_parameters_problem(member: CanvasLayoutBox, group: CanvasLayoutBox) -> CanvasLayoutProblem | None:
+    member_box = _placed(member)
+    if not any(wall.overlaps(member_box) for wall in group_wall_boxes(_placed(group), group.wall_rows)):
+        return None
+    return CanvasLayoutProblem(
+        kind=CanvasLayoutProblemKind.COVERS_GROUP_PARAMETERS,
+        node_names=[member.name],
+        group=group.name,
+        description=(
+            f"'{member.name}' covers the parameters group '{group.name}' shows under its header; it belongs below them."
+        ),
     )
