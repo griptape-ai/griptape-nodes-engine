@@ -696,12 +696,18 @@ _VOICE_INSTRUCTIONS = (
     "asks whether something worked, call a tool to find out instead of answering with only a promise. When a tool needs the user's approval, they see an approval card in the chat and the call "
     "returns once they answer, so say so in a few words, then wait for the result without speaking again. "
     "There is no GriptapeNodes_EventRequestBatch tool in a voice call. Wherever these instructions say to put "
-    "calls in a batch, make each of those calls on its own, all in the same turn."
+    "calls in a batch, make each of those calls on its own, all in the same turn. You cannot see images in a "
+    "voice call. If the user asks about an image they attached earlier, say you cannot see it while you are "
+    "talking and ask them to describe it, or to type the question in the chat once the call ends."
 )
 
 
 # How many of the thread's latest messages a voice session starts out knowing about.
 _VOICE_HISTORY_LIMIT = 40
+
+# Stands in for an image the user attached in the typed chat. Without it the voice agent would not know the
+# image exists and would answer a question about it as if nothing had been attached.
+_ATTACHED_IMAGE_NOTE = "[The user attached an image here. You cannot see images during a voice call.]"
 
 _VOICE_SKILLS_INSTRUCTIONS = (
     "Skills you can load with the load_skill tool when a request matches one. Say what you are doing in a few "
@@ -2421,6 +2427,8 @@ def _prompt_texts(part: UserPromptPart) -> list[str]:
             texts.append(item)
         elif isinstance(item, TextContent):
             texts.append(item.content)
+        elif isinstance(item, ImageUrl) or (isinstance(item, BinaryContent) and item.is_image):
+            texts.append(_ATTACHED_IMAGE_NOTE)
     return [text for text in texts if text]
 
 

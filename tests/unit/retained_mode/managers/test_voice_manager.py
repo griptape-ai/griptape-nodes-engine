@@ -12,6 +12,7 @@ import httpx2
 import pytest
 from pydantic_ai.messages import (
     ImageUrl,
+    ModelMessage,
     ModelRequest,
     ModelResponse,
     SpeechPart,
@@ -629,8 +630,15 @@ class TestSensitivity:
         assert not model.settings or "turn_detection" not in model.settings
 
 
+def _said(message: ModelMessage) -> str:
+    part = message.parts[0]
+    assert isinstance(part, UserPromptPart | TextPart)
+    assert isinstance(part.content, str)
+    return part.content
+
+
 class TestVoiceHistory:
-    def test_keeps_what_was_said_and_drops_images_and_tool_calls(self) -> None:
+    def test_keeps_what_was_said_and_drops_tool_calls_but_notes_images(self) -> None:
         history = [
             ModelRequest(parts=[UserPromptPart(content=["look at this", ImageUrl(url="https://example.com/a.png")])]),
             ModelResponse(parts=[ToolCallPart(tool_name="t", args={}, tool_call_id="c1")]),
@@ -638,12 +646,20 @@ class TestVoiceHistory:
             ModelResponse(parts=[TextPart(content="Here you go.")]),
         ]
 
-        expected = ["look at this", "Here you go."]
-        saved = _text_only_history(history, 40)
+        saved = [_said(message) for message in _text_only_history(history, 40)]
 
-        assert len(saved) == len(expected)
-        assert saved[0].parts[0].content == "look at this"  # type: ignore[union-attr]
-        assert saved[1].parts[0].content == "Here you go."  # type: ignore[union-attr]
+        assert saved[0].startswith("look at this\n")
+        assert "attached an image" in saved[0]
+        assert "https://example.com/a.png" not in saved[0]
+        assert saved[1:] == ["Here you go."]
+
+    def test_keeps_a_message_that_was_only_an_image(self) -> None:
+        history = [ModelRequest(parts=[UserPromptPart(content=[ImageUrl(url="https://example.com/a.png")])])]
+
+        saved = [_said(message) for message in _text_only_history(history, 40)]
+
+        assert len(saved) == 1
+        assert "attached an image" in saved[0]
 
     def test_keeps_only_the_latest_messages(self) -> None:
         history = [ModelRequest(parts=[UserPromptPart(content=f"m{index}")]) for index in range(10)]
