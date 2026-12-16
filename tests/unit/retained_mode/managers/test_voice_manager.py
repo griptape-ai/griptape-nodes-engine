@@ -212,11 +212,25 @@ class TestExplainFailure:
         assert "refused the API key" in text
         assert "K" in text
 
-    def test_tells_the_user_what_to_check_and_keeps_the_detail_for_other_errors(self) -> None:
+    def test_points_to_the_key_when_xai_calls_it_incorrect_with_a_400(self) -> None:
+        error = RuntimeError('status_code: 400, body: {"error":"Incorrect API key provided."}')
+
+        text = VoiceManager._explain_failure(error, "xAI", "GROK_API_KEY")
+
+        assert "xAI refused the API key" in text
+        assert "GROK_API_KEY" in text
+
+    def test_keeps_the_detail_for_other_errors_without_blaming_the_connection(self) -> None:
         text = VoiceManager._explain_failure(RuntimeError("socket closed"), "ElevenLabs", "K")
 
-        assert "Check your internet connection" in text
+        assert "could not start the call" in text
         assert "(socket closed)" in text
+        assert "internet" not in text
+
+    def test_suggests_checking_the_connection_when_the_provider_could_not_be_reached(self) -> None:
+        text = VoiceManager._explain_failure(ConnectionRefusedError("refused"), "ElevenLabs", "K")
+
+        assert "Check your internet connection" in text
 
     def test_a_status_number_inside_other_text_is_not_an_auth_failure(self) -> None:
         text = VoiceManager._explain_failure(RuntimeError("could not reach port 14015"), "ElevenLabs", "K")

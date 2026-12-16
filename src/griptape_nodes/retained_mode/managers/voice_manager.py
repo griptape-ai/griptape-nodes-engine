@@ -136,7 +136,7 @@ _TOOL_RESULT_LIMIT = 20_000
 # How much of a tool call's arguments or result the debug log keeps.
 _TOOL_LOG_LIMIT = 600
 _THREAD_TITLE_WIDTH = 50
-_AUTH_FAILURE = re.compile(r"\b(?:401|4001)\b|authentication|unauthorized|invalid api key", re.IGNORECASE)
+_AUTH_FAILURE = re.compile(r"\b(?:401|4001)\b|authentication|unauthorized|(?:incorrect|invalid) api key", re.IGNORECASE)
 
 
 @dataclass
@@ -733,7 +733,9 @@ class VoiceManager(EngineScoped):
                 f"{provider_label} refused the API key. Check that the secret {secret_name} holds a valid "
                 f"{provider_label} key that is allowed to use realtime voice. ({text})"
             )
-        return f"{provider_label} could not start the call. Check your internet connection and try again. ({text})"
+        if isinstance(error, OSError):
+            return f"{provider_label} could not be reached. Check your internet connection and try again. ({text})"
+        return f"{provider_label} could not start the call. ({text})"
 
 
 def _fixed_voice_names(provider: RealtimeProviderID) -> list[str] | None:
