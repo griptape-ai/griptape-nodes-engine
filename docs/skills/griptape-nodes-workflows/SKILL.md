@@ -386,7 +386,7 @@ against stale state.
     what it reports, then check again. It reports boxes that overlap at the same
     level (nodes, notes, and group boxes), grouped nodes that reach past
     their group's box, and grouped nodes covering the parameter rows a subflow
-    or loop group shows under its header. Its boxes are in canvas coordinates.
+    or loop group shows down its walls. Its boxes are in canvas coordinates.
 - **`StartFlowRequest` returns when the run ends.** Read outputs straight after it;
     no polling needed.
 - **Omit `flow_name` on `StartFlowRequest`** when you just finished building a
