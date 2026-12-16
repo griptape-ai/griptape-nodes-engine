@@ -17,7 +17,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 from griptape_nodes.retained_mode.managers.flow_layout import GROUP_HEADER_HEIGHT, PlacedBox, group_wall_boxes
 
@@ -55,6 +55,10 @@ _GROUP_FILL = (226, 235, 250)
 _GROUP_HEADER = (196, 212, 240)
 _GROUP_WALL = (206, 220, 244)
 _GROUP_OUTLINE = (70, 110, 190)
+# How much of a group's own color its fill, header and wall bands take; the rest is white.
+_GROUP_FILL_TINT = 0.15
+_GROUP_HEADER_TINT = 0.35
+_GROUP_WALL_TINT = 0.25
 _PROBLEM_OUTLINE = (215, 40, 40)
 _WIRE = (125, 125, 125)
 _TEXT = (25, 25, 25)
@@ -69,6 +73,15 @@ class TilePosition(NamedTuple):
 
     column: int
     row: int
+
+
+class GroupPalette(NamedTuple):
+    """The colors one group is drawn in."""
+
+    fill: tuple[int, int, int]
+    header: tuple[int, int, int]
+    wall: tuple[int, int, int]
+    outline: tuple[int, int, int]
 
 
 class ImageRect(NamedTuple):
@@ -249,14 +262,15 @@ def _draw(scene: CanvasScene, area: PlacedBox, scale: float, problem_names: set[
     groups = sorted((box for box in scene.boxes if box.is_group), key=lambda box: _depth(box, by_name))
     for group in groups:
         rect = to_image(group)
-        draw.rectangle(rect, fill=_GROUP_FILL, outline=_GROUP_OUTLINE, width=3)
+        palette = _group_palette(group.color)
+        draw.rectangle(rect, fill=palette.fill, outline=palette.outline, width=3)
         header = rect._replace(bottom=min(rect.bottom, rect.top + GROUP_HEADER_HEIGHT * scale))
-        draw.rectangle(header, fill=_GROUP_HEADER, outline=_GROUP_OUTLINE, width=3)
+        draw.rectangle(header, fill=palette.header, outline=palette.outline, width=3)
         # The group's own parameter rows, which its members must stay clear of.
         for wall in group_wall_boxes(_placed(group), group.wall_rows):
             left = (wall.x - area.x) * scale
             top = (wall.y - area.y) * scale
-            draw.rectangle((left, top, left + wall.width * scale, top + wall.height * scale), fill=_GROUP_WALL)
+            draw.rectangle((left, top, left + wall.width * scale, top + wall.height * scale), fill=palette.wall)
         _label(draw, font, group.name, rect)
 
     for wire in scene.wires:
@@ -398,3 +412,27 @@ def _encode(image: Image.Image) -> bytes:
     buffer = io.BytesIO()
     image.save(buffer, format="PNG")
     return buffer.getvalue()
+
+
+def _group_palette(color: str | None) -> GroupPalette:
+    """Tints of the group's own color, as the editor draws it; the default blue tints for none or an unreadable one."""
+    default = GroupPalette(fill=_GROUP_FILL, header=_GROUP_HEADER, wall=_GROUP_WALL, outline=_GROUP_OUTLINE)
+    if color is None:
+        return default
+    try:
+        rgb = ImageColor.getrgb(color)
+    except ValueError:
+        return default
+    base = (rgb[0], rgb[1], rgb[2])
+    return GroupPalette(
+        fill=_tint(base, _GROUP_FILL_TINT),
+        header=_tint(base, _GROUP_HEADER_TINT),
+        wall=_tint(base, _GROUP_WALL_TINT),
+        outline=base,
+    )
+
+
+def _tint(color: tuple[int, int, int], amount: float) -> tuple[int, int, int]:
+    """`color` mixed with white, `amount` of the way to the color."""
+    red, green, blue = (round(255 + (channel - 255) * amount) for channel in color)
+    return (red, green, blue)

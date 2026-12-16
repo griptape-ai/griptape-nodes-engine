@@ -389,6 +389,29 @@ class TestGetFlowSummary:
         assert member.position_relative_to_group is True
         assert _node(summary, "source").position_relative_to_group is False
 
+    def test_a_group_created_with_a_color_and_members_reports_its_color(self, engine: Engine) -> None:
+        created = engine.handle_request(
+            CreateNodeRequest(
+                node_type="_PlainGroup",
+                node_name="pg",
+                metadata={"color": "#10b981"},
+                node_names_to_add=["target"],
+            )
+        )
+        assert isinstance(created, CreateNodeResultSuccess), created
+
+        summary = _summary(engine)
+
+        assert _node(summary, "pg").color == "#10b981"
+        assert _node(summary, "target").group == "pg"
+        assert _node(summary, "target").color is None
+
+    def test_a_group_without_a_color_reports_none(self, engine: Engine) -> None:
+        created = engine.handle_request(CreateNodeRequest(node_type="_PlainGroup", node_name="pg"))
+        assert isinstance(created, CreateNodeResultSuccess), created
+
+        assert _node(_summary(engine), "pg").color is None
+
     def test_summarizes_a_flow_by_name(self, engine: Engine) -> None:
         assert _summary(engine, flow_name="main").flow_name == "main"
 

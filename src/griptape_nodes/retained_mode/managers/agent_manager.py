@@ -280,7 +280,11 @@ _AGENT_INSTRUCTIONS_BASE = (
     "node_names_to_add listing them, with no size and no position. To add nodes to an existing group, use "
     "GriptapeNodes_AddNodesToNodeGroupRequest. The engine sizes the group around its nodes. Create a group only "
     "when you have nodes to put in it, and leave the size and position of groups and of the nodes inside them "
-    "to the engine. A grouped node's position is relative to its group's top-left corner, not to the canvas.\n"
+    "to the engine. A grouped node's position is relative to its group's top-left corner, not to the canvas. "
+    "A group's color is metadata color, one of the editor's colors: #3b82f6 blue (the default), #8b5cf6 purple, "
+    "#ec4899 pink, #f59e0b amber, #10b981 emerald, #06b6d4 cyan, #f97316 orange, #ef4444 red. Set it with "
+    'metadata {{"color": ...}} on the group\'s GriptapeNodes_CreateNodeRequest, or later with '
+    "GriptapeNodes_SetNodeMetadataRequest.\n"
     "  8. A note or comment on the canvas is a Note node. Put it in the group it describes, with "
     "node_names_to_add or GriptapeNodes_AddNodesToNodeGroupRequest, or leave it at the top level with no "
     "position so the engine places it beside the other nodes.\n"
@@ -455,8 +459,7 @@ def _render_flow(summary: GetFlowSummaryResultSuccess) -> str:
 
 def _render_flow_node(node: FlowSummaryNode) -> str:
     parts = [f"{node.name} ({node.type} from '{node.library}')"]
-    if node.is_group:
-        parts.append("group box")
+    parts.extend(_render_group_box(node))
     if node.group is not None:
         parts.append(f"in group '{node.group}'")
     geometry = []
@@ -477,6 +480,15 @@ def _render_flow_node(node: FlowSummaryNode) -> str:
     if node.multi_inputs:
         parts.append(f"list inputs {', '.join(node.multi_inputs)}")
     return " ".join(parts)
+
+
+def _render_group_box(node: FlowSummaryNode) -> list[str]:
+    """The words that mark a group, with its color when it has one; nothing for other nodes."""
+    if not node.is_group:
+        return []
+    if node.color is None:
+        return ["group box"]
+    return ["group box", f"color {node.color}"]
 
 
 def _render_number(value: float) -> str:

@@ -24,7 +24,7 @@ from griptape_nodes.retained_mode.events.flow_events import (
     GetFlowSummaryResultFailure,
     GetFlowSummaryResultSuccess,
 )
-from griptape_nodes.retained_mode.managers.group_geometry import node_canvas_size, node_size_is_estimated
+from griptape_nodes.retained_mode.managers.group_geometry import group_color, node_canvas_size, node_size_is_estimated
 from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.serialization.values import TYPE_KEY, VALUE_KEY, Unencodable, try_encode, untag, value_key
 
@@ -197,6 +197,7 @@ def _summarize_node(node: BaseNode, connections: Connections) -> FlowSummaryNode
         size_estimated=node_size_is_estimated(node),
         position_relative_to_group=group_name is not None and position_summary is not None,
         is_group=isinstance(node, BaseNodeGroup),
+        color=group_color(node),
     )
 
 
