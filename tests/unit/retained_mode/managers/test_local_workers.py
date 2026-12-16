@@ -167,6 +167,19 @@ class TestHello:
         assert reply["records_provenance"] is records
 
     @pytest.mark.asyncio
+    async def test_its_reply_names_this_engine(self, pair: _Pair) -> None:
+        """The worker sends the name back with each save it forwards."""
+        manager = _worker_manager()
+        _engine(manager).engine_identity_manager.engine_name = "artist-engine"
+        _Worker(pair.worker)
+        manager.expect_worker(_LIBRARY)
+        worker_id, _ = await _connected(manager, _LIBRARY, pair)
+
+        reply = await manager._accept_hello(worker_id, _hello())
+
+        assert reply["engine_name"] == "artist-engine"
+
+    @pytest.mark.asyncio
     async def test_a_refused_worker_is_cut_off_and_forgotten_even_if_its_process_stays_up(self, pair: _Pair) -> None:
         """Library code can keep a refused worker's process alive, so ending its channel is what ends it."""
         manager = _worker_manager()
