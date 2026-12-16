@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic_ai import Agent, capture_run_messages
 from pydantic_ai.exceptions import UsageLimitExceeded
 from pydantic_ai.messages import (
+    BinaryContent,
     FinalResultEvent,
     FunctionToolCallEvent,
     FunctionToolResultEvent,
@@ -73,6 +74,7 @@ if TYPE_CHECKING:
 
     from pydantic_ai._run_context import RunContext
     from pydantic_ai.messages import ModelMessage, UserContent
+    from pydantic_ai.models import Model
     from pydantic_ai.settings import ModelSettings
     from pydantic_ai.tools import DeferredToolResults
     from pydantic_ai.toolsets import AbstractToolset
@@ -216,6 +218,7 @@ class PydanticAgentRunner:
     model_settings: ModelSettings | None = None
 
     _agent: Agent[Any, str] = field(init=False)
+    _model: Model = field(init=False)
     _image_toolset: ImageGenerationToolset | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
@@ -233,6 +236,7 @@ class PydanticAgentRunner:
             base_url=self.base_url,
             settings=self.model_settings,
         )
+        self._model = model
         self._agent = Agent(model, **agent_kwargs)
         if self.image_config is not None:
             if self.static_files_manager is None:
@@ -290,6 +294,11 @@ class PydanticAgentRunner:
     @property
     def agent(self) -> Agent[Any, str]:
         return self._agent
+
+    @property
+    def model(self) -> Model:
+        """The model this runner's agent talks to; its profile says what the model accepts."""
+        return self._model
 
     @property
     def image_toolset(self) -> ImageGenerationToolset | None:
@@ -935,10 +944,20 @@ def _stringify(value: Any) -> str:
         return ""
     if isinstance(value, str):
         return value
+    if isinstance(value, BinaryContent):
+        return _describe_binary(value)
+    if isinstance(value, list) and any(isinstance(item, BinaryContent) for item in value):
+        # A tool that returns text and an image, such as view_canvas: show the text and name the image,
+        # rather than pasting its bytes into the tool result the editor shows.
+        return "\n".join(_stringify(item) for item in value)
     try:
         return json.dumps(value, default=str)
     except (TypeError, ValueError):
         return str(value)
+
+
+def _describe_binary(content: BinaryContent) -> str:
+    return f"<{content.media_type}, {len(content.data)} bytes>"
 
 
 def _args_str(args: Any) -> str:
