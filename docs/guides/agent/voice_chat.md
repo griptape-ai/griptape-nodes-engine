@@ -30,7 +30,7 @@ A microphone button now appears next to the message box in the chat panel.
 Choose **Local server** as the provider to connect to a speech server on your own computer or network instead of a paid service. This is experimental. The server has to speak OpenAI's realtime protocol, as [Hugging Face speech-to-speech](https://github.com/huggingface/speech-to-speech) does on a Mac, or [vLLM-Omni](https://docs.vllm.ai/projects/vllm-omni/en/latest/serving/realtime_openai_duplex_api/) on a GPU machine.
 
 1. Start the server and note the address it prints. For Hugging Face speech-to-speech on a Mac, install it with `pip install speech-to-speech` in a Python 3.11 environment, then run `speech-to-speech serve --mac-optimal-settings`. It listens on `ws://127.0.0.1:8765/v1/realtime`. The first start downloads the speech models.
-1. In the chat settings, enter that address under **Server address**. You can paste it as printed, or use the form `http://127.0.0.1:8765/v1`.
+1. In the chat settings, leave **Server address** empty to use `http://127.0.0.1:8765/v1`, where Hugging Face speech-to-speech listens. For another server, enter its address. You can paste it as printed, or use the form `http://127.0.0.1:8765/v1`.
 1. If the server serves a specific model, such as vLLM-Omni, enter its name under **Voice model**. Many servers ignore it.
 1. If the server needs a key, save it under **Settings → Secrets** as `LOCAL_VOICE_API_KEY`. Most local servers need none.
 1. Optionally, type the **Voice** name the server expects. Voice chat can't list a local server's voices.

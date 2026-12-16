@@ -45,7 +45,7 @@ from pydantic_ai.realtime.openai import KnownOpenAIRealtimeVoiceName
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
 
 from griptape_nodes.agents.pydantic_ai.mcp_servers import grant_keys_for_call
-from griptape_nodes.agents.pydantic_ai.realtime import RealtimeProviderID, build_realtime_model
+from griptape_nodes.agents.pydantic_ai.realtime import DEFAULT_LOCAL_BASE_URL, RealtimeProviderID, build_realtime_model
 from griptape_nodes.agents.pydantic_ai.runner import pending_approval_for
 from griptape_nodes.retained_mode.beta_features import REALTIME_VOICE, is_beta_enabled
 from griptape_nodes.retained_mode.engine import EngineScoped
@@ -204,7 +204,7 @@ class VoiceManager(EngineScoped):
             event_manager.register_request_handlers(self)
 
     @handles(StartVoiceSessionRequest)
-    async def on_handle_start_voice_session_request(  # noqa: PLR0911
+    async def on_handle_start_voice_session_request(
         self, request: StartVoiceSessionRequest, workflow: WorkflowRuntime | None = None
     ) -> ResultPayload:
         if not is_beta_enabled(REALTIME_VOICE, self.engine.config_manager):
@@ -230,14 +230,10 @@ class VoiceManager(EngineScoped):
         label = _PROVIDER_LABELS[provider]
         secret_name = _PROVIDER_SECRET_NAMES[provider]
         api_key = self.engine.secrets_manager.get_secret(secret_name, should_error_on_not_found=False)
-        base_url = self.engine.config_manager.get_config_value(VOICE_BASE_URL_CONFIG_KEY, default="").strip()
-        if provider == RealtimeProviderID.LOCAL and not base_url:
-            details = (
-                f"Attempted to start voice chat on thread {request.thread_id}. "
-                "Failed because no address is set for the local server. Enter the address your speech server "
-                "listens on, such as http://127.0.0.1:8765/v1, in the chat settings, then try again."
-            )
-            return StartVoiceSessionResultFailure(result_details=details)
+        base_url = (
+            self.engine.config_manager.get_config_value(VOICE_BASE_URL_CONFIG_KEY, default="").strip()
+            or DEFAULT_LOCAL_BASE_URL
+        )
         if provider != RealtimeProviderID.LOCAL and not api_key:
             details = (
                 f"Attempted to start voice chat on thread {request.thread_id}. "
@@ -258,7 +254,7 @@ class VoiceManager(EngineScoped):
         if sensitivity not in _INTERRUPT_GATE_MS:
             sensitivity = DEFAULT_SENSITIVITY
         model = build_realtime_model(
-            provider, api_key or "", model_name or None, voice_name.strip() or None, sensitivity, base_url or None
+            provider, api_key or "", model_name or None, voice_name.strip() or None, sensitivity, base_url
         )
 
         setup = await self.engine.agent_manager.prepare_voice_agent(
@@ -467,7 +463,7 @@ class VoiceManager(EngineScoped):
             if not live.ready.done():
                 live.ready.set_exception(e)
                 return
-            failure = str(e)
+            failure = str(e) or f"the voice connection failed unexpectedly ({type(e).__name__})."
             logger.exception("Voice session %s failed.", live.session_id)
         finally:
             for pending in live.pending_approvals:
@@ -678,12 +674,13 @@ class VoiceManager(EngineScoped):
     def _explain_local_failure(error: Exception, base_url: str) -> str:
         return (
             f"the local server at {base_url} did not start a voice session. Check that it is running, that the "
-            f"address in the chat settings is right, and that the model name matches the one it serves. ({error})"
+            f"address in the chat settings is right, and that the model name matches the one it serves. "
+            f"({str(error) or type(error).__name__})"
         )
 
     @staticmethod
     def _explain_failure(error: Exception, provider_label: str, secret_name: str) -> str:
-        text = str(error)
+        text = str(error) or type(error).__name__
         lowered = text.lower()
         if any(marker in lowered for marker in _AUTH_FAILURE_MARKERS):
             return (

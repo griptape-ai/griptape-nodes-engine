@@ -113,12 +113,21 @@ class TestStartChecks:
         assert "OPENAI_API_KEY" in str(result.result_details)
 
     @pytest.mark.asyncio
-    async def test_asks_for_the_address_when_a_local_server_is_chosen_without_one(self) -> None:
+    async def test_a_local_server_with_no_address_uses_the_hugging_face_default(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        built: dict[str, Any] = {}
+
+        def fake_build(*args: Any) -> object:
+            built["args"] = args
+            return object()
+
+        monkeypatch.setattr(voice_manager, "build_realtime_model", fake_build)
         config = {"beta_features.realtime_voice": True, "agent.voice_provider": "local"}
 
-        result = await _start(_manager(config, {}))
+        await _start(_manager(config, {}))
 
-        assert "no address is set for the local server" in str(result.result_details)
+        assert built["args"][-1] == "http://127.0.0.1:8765/v1"
 
     @pytest.mark.asyncio
     async def test_a_local_server_needs_no_key(self) -> None:
@@ -216,6 +225,12 @@ class TestExplainFailure:
 
     def test_keeps_other_errors_as_they_are(self) -> None:
         assert VoiceManager._explain_failure(RuntimeError("socket closed"), "ElevenLabs", "K") == "socket closed"
+
+
+class TestErrorWithoutAMessage:
+    def test_a_start_failure_with_no_message_names_its_kind(self) -> None:
+        assert VoiceManager._explain_failure(TimeoutError(), "ElevenLabs", "K") == "TimeoutError"
+        assert "(TimeoutError)" in VoiceManager._explain_local_failure(TimeoutError(), "http://127.0.0.1:8765/v1")
 
 
 class TestExplainLocalFailure:

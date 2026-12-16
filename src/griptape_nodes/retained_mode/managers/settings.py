@@ -531,7 +531,7 @@ class AgentSettings(BaseModel):
     )
     voice_base_url: str = Field(
         default="",
-        description="Where your local speech server listens when voice_provider is local, such as http://127.0.0.1:8765/v1. If the server needs a key, save it as a secret named LOCAL_VOICE_API_KEY.",
+        description="Where your local speech server listens when voice_provider is local. Empty uses http://127.0.0.1:8765/v1, where Hugging Face speech-to-speech listens. If the server needs a key, save it as a secret named LOCAL_VOICE_API_KEY.",
     )
     voice_interrupt_sensitivity: Literal["low", "medium", "high"] = Field(
         default="medium",

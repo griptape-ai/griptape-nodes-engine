@@ -32,6 +32,9 @@ DEFAULT_REALTIME_MODELS = {
     RealtimeProviderID.LOCAL: "local",
 }
 
+# Where Hugging Face speech-to-speech listens unless told otherwise.
+DEFAULT_LOCAL_BASE_URL = "http://127.0.0.1:8765/v1"
+
 # The OpenAI client will not start without a key, and most local servers check none.
 _LOCAL_PLACEHOLDER_KEY = "local"
 
@@ -62,8 +65,8 @@ def build_realtime_model(  # noqa: PLR0913, PLR0917
 
     ``model_name`` and ``voice`` fall back to the provider's defaults when empty. ``sensitivity`` is how readily the
     provider decides the user is speaking: ``low``, ``medium`` or ``high``. ``medium`` and empty leave the provider's
-    own setting alone. ``base_url`` is where the ``local`` provider's server listens, and ``api_key`` may be empty
-    for it. A local server keeps its own voice detection settings whatever ``sensitivity`` says.
+    own setting alone. ``base_url`` is where the ``local`` provider's server listens, which defaults to the Hugging Face server's
+    address, and ``api_key`` may be empty for it. A local server keeps its own voice detection settings whatever ``sensitivity`` says.
     """
     resolved_name = model_name or DEFAULT_REALTIME_MODELS[provider]
     turn_detection: TurnDetection | None = None
@@ -87,7 +90,8 @@ def build_realtime_model(  # noqa: PLR0913, PLR0917
         openai_settings["turn_detection"] = turn_detection
     if provider == RealtimeProviderID.LOCAL:
         openai_provider = OpenAIProvider(
-            api_key=api_key or _LOCAL_PLACEHOLDER_KEY, base_url=normalize_local_base_url(base_url or "")
+            api_key=api_key or _LOCAL_PLACEHOLDER_KEY,
+            base_url=normalize_local_base_url(base_url or DEFAULT_LOCAL_BASE_URL),
         )
     else:
         openai_provider = OpenAIProvider(api_key=api_key)
