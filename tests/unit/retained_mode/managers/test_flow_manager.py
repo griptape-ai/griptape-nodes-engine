@@ -83,7 +83,7 @@ from griptape_nodes.retained_mode.events.validation_events import (
     ValidateFlowDependenciesResultSuccess,
 )
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import FLOW_COMMANDS_KEY
-from griptape_nodes.retained_mode.managers.flow_layout import PlacedBox
+from griptape_nodes.retained_mode.managers.flow_layout import PlacedBox, group_content_origin
 from griptape_nodes.retained_mode.managers.flow_manager import StartFlowFromNodeSpec, StartFlowSpec
 from griptape_nodes.retained_mode.managers.node_manager import ResolveNodeSpec
 from griptape_nodes.retained_mode.managers.run_queue import Run, RunSpec
@@ -911,7 +911,9 @@ class TestAutoLayoutFlowRequest:
         assert {name: flow.nodes[name].metadata for name in ("A", "B")} == before
 
     @pytest.mark.asyncio
-    async def test_plain_group_child_keeps_its_position(self, engine: Engine, layout_workflow: WorkflowRuntime) -> None:
+    async def test_whole_flow_layout_arranges_group_members(
+        self, engine: Engine, layout_workflow: WorkflowRuntime
+    ) -> None:
         self._add_layout_node(engine, layout_workflow, "Outside")
         child = self._add_layout_node(engine, layout_workflow, "Child")
         child.metadata["position"] = {"x": 5.0, "y": 6.0}
@@ -923,9 +925,11 @@ class TestAutoLayoutFlowRequest:
         result = await self._lay_out(engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW))
 
         assert isinstance(result, AutoLayoutFlowResultSuccess)
-        assert {position.node_name for position in result.positioned_nodes} == {"Outside", "Group"}
-        assert child.metadata["position"] == {"x": 5.0, "y": 6.0}
-        assert "'Child'" in str(result.result_details)
+        assert {position.node_name for position in result.positioned_nodes} == {"Outside", "Group", "Child"}
+        # Arranged inside the group, relative to its top-left corner.
+        origin = group_content_origin()
+        assert child.metadata["position"] == {"x": origin.x, "y": origin.y}
+        assert "'Child'" not in str(result.result_details)
         # The wire into the child counts as a wire into its group.
         positions = {position.node_name: position for position in result.positioned_nodes}
         assert positions["Group"].x > positions["Outside"].x
