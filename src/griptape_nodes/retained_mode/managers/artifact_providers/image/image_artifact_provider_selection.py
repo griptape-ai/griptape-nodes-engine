@@ -6,6 +6,7 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_a
     BaseImageArtifactProvider,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import ImageArtifactProvider
+from griptape_nodes.retained_mode.managers.settings import OPENIMAGEIO_BACKEND
 
 try:
     from griptape_nodes.retained_mode.managers.artifact_providers.image.openimageio_artifact_provider import (
@@ -19,9 +20,6 @@ else:
     _OPENIMAGEIO_PROVIDER_CLASS = OpenImageIOArtifactProvider
 
 logger = logging.getLogger("griptape_nodes")
-
-PILLOW_BACKEND = "pillow"
-OPENIMAGEIO_BACKEND = "openimageio"
 
 
 def get_image_artifact_provider_class(backend: str) -> type[BaseImageArtifactProvider]:

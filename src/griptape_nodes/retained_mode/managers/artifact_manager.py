@@ -107,7 +107,6 @@ from griptape_nodes.retained_mode.managers.artifact_providers.artifact_schema_mo
     ProviderSchema,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider_selection import (
-    PILLOW_BACKEND,
     get_image_artifact_provider_class,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.utils import (
@@ -115,6 +114,11 @@ from griptape_nodes.retained_mode.managers.artifact_providers.utils import (
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointDenial
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
+from griptape_nodes.retained_mode.managers.settings import (
+    IMAGE_PROCESSING_BACKEND_KEY,
+    PILLOW_BACKEND,
+    coerce_image_processing_backend,
+)
 from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.utils.async_utils import to_thread
 from griptape_nodes.utils.ffmpeg_cache import install_ffmpeg_resolution
@@ -470,8 +474,11 @@ class ArtifactManager(EngineScoped):
         # Register default providers (order matters: Image, Video, Audio)
         # Generator settings are now registered automatically via _register_provider_settings()
         failures = []
+        image_processing_backend = self.engine.config_manager.get_config_value(
+            IMAGE_PROCESSING_BACKEND_KEY, default=PILLOW_BACKEND
+        )
         image_provider_class = get_image_artifact_provider_class(
-            self.engine.config_manager.get_config_value("image_processing_backend", default=PILLOW_BACKEND)
+            coerce_image_processing_backend(image_processing_backend)
         )
         for provider_class in [image_provider_class, VideoArtifactProvider, AudioArtifactProvider]:
             request = RegisterArtifactProviderRequest(provider_class=provider_class)
