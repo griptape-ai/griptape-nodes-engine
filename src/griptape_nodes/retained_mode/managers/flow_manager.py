@@ -27,7 +27,6 @@ from griptape_nodes.exe_types.elements.parameter_types import accepts_incoming_t
 from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_groups import BaseNodeGroup, SubflowNodeGroup
 from griptape_nodes.exe_types.node_types import (
-    NODE_DEFAULT_SIZE,
     BaseNode,
     Connection,
     ErrorProxyNode,
@@ -151,9 +150,10 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     LayoutSpacing,
     NodeBox,
     PlacedBox,
-    estimate_size,
+    group_content_origin,
     layout_nodes,
 )
+from griptape_nodes.retained_mode.managers.group_geometry import group_depth, node_canvas_size, node_position
 from griptape_nodes.retained_mode.managers.run_queue import Run, RunSpec, RunState
 from griptape_nodes.retained_mode.managers.settings import WorkflowExecutionMode
 from griptape_nodes.retained_mode.request_handlers import handles
@@ -236,6 +236,14 @@ class DagExecutionType(StrEnum):
     DATA_NODE = "data_node"
 
 
+@dataclass(frozen=True)
+class _GroupLayout:
+    """What arranging nodes inside one group moved, and how many columns it used."""
+
+    positioned: list[NodePosition]
+    column_count: int
+
+
 class QueueItem(NamedTuple):
     """Represents an item in the flow execution queue."""
 
@@ -244,37 +252,37 @@ class QueueItem(NamedTuple):
 
 
 def _layout_box(node: BaseNode) -> NodeBox:
-    """The node's canvas size for auto-layout: measured by the editor, else estimated."""
-    size = estimate_size(
-        node.metadata.get("size"),
-        [parameter.hide for parameter in node.parameters],
-        NODE_DEFAULT_SIZE["width"],
-    )
+    """The node's canvas size for auto-layout: a group's drawn size, else measured by the editor, else estimated."""
+    size = node_canvas_size(node)
     return NodeBox(name=node.name, width=size.width, height=size.height)
 
 
 def _fixed_layout_box(node: BaseNode) -> PlacedBox:
-    """A node auto-layout must not move, at its saved position (the canvas origin when it has none)."""
+    """A node auto-layout must not move, at its saved position (the origin when it has none).
+
+    A grouped node's position is relative to its group, so the box is too.
+    """
     box = _layout_box(node)
     x = 0.0
     y = 0.0
-    position = node.metadata.get("position")
-    if isinstance(position, dict):
-        raw_x = position.get("x")
-        raw_y = position.get("y")
-        if isinstance(raw_x, (int, float)) and not isinstance(raw_x, bool):
-            x = float(raw_x)
-        if isinstance(raw_y, (int, float)) and not isinstance(raw_y, bool):
-            y = float(raw_y)
+    position = node_position(node)
+    if position is not None:
+        x = position.x
+        y = position.y
     return PlacedBox(name=node.name, x=x, y=y, width=box.width, height=box.height)
 
 
-def _layout_edges(connections: Iterable[Connection], top_level: dict[str, BaseNode]) -> list[LayoutEdge]:
-    """Wires between top-level nodes, with a wire touching a group's child drawn to the group instead."""
+def _layout_edges(
+    connections: Iterable[Connection], arranged: dict[str, BaseNode], scope: BaseNodeGroup | None = None
+) -> list[LayoutEdge]:
+    """Wires between the nodes being arranged, with a wire touching a nested group's child drawn to that group.
+
+    `arranged` are the top-level nodes, or with a `scope` the direct members of that group.
+    """
     edges: list[LayoutEdge] = []
     for connection in connections:
-        source = _top_level_owner(connection.source_node, top_level)
-        target = _top_level_owner(connection.target_node, top_level)
+        source = _owner_in_scope(connection.source_node, arranged, scope)
+        target = _owner_in_scope(connection.target_node, arranged, scope)
         if source is None or target is None or source is target:
             continue
         source_port = 0
@@ -289,14 +297,63 @@ def _layout_edges(connections: Iterable[Connection], top_level: dict[str, BaseNo
     return edges
 
 
-def _top_level_owner(node: BaseNode, top_level: dict[str, BaseNode]) -> BaseNode | None:
-    """The node itself, or the outermost group holding it, when that is one of the nodes being arranged."""
+def _owner_in_scope(node: BaseNode, arranged: dict[str, BaseNode], scope: BaseNodeGroup | None) -> BaseNode | None:
+    """The node itself, or the group holding it directly inside `scope` (top level when None), when it is being arranged."""
     current = node
-    while current.parent_group is not None:
+    while current.parent_group is not scope:
+        if current.parent_group is None:
+            return None
         current = current.parent_group
-    if top_level.get(current.name) is not current:
+    if arranged.get(current.name) is not current:
         return None
     return current
+
+
+@dataclass(frozen=True)
+class _LayoutSelection:
+    """Which nodes an AutoLayoutFlowRequest moves: top-level nodes, and requested members of each group."""
+
+    names_to_move: list[str]
+    skipped_names: list[str]
+    groups: dict[str, BaseNodeGroup]
+    names_in_group: dict[str, list[str]]
+
+
+def _select_layout_nodes(
+    node_names: list[str] | None,
+    flow_nodes: dict[str, BaseNode],
+    candidates: list[BaseNode],
+    top_level: dict[str, BaseNode],
+) -> _LayoutSelection:
+    """Split the requested nodes into top-level ones and, per group, the group members to arrange inside it.
+
+    A whole-flow layout (`node_names` None) leaves every group's members where they are; only nodes
+    asked for by name are arranged inside their group.
+    """
+    if node_names is None:
+        return _LayoutSelection(
+            names_to_move=sorted(top_level),
+            skipped_names=sorted(node.name for node in candidates if node.parent_group is not None),
+            groups={},
+            names_in_group={},
+        )
+    requested = set(node_names)
+    skipped_names: list[str] = []
+    groups: dict[str, BaseNodeGroup] = {}
+    names_in_group: dict[str, list[str]] = {}
+    for name in sorted(requested - top_level.keys()):
+        group = flow_nodes[name].parent_group
+        if not isinstance(group, BaseNodeGroup):
+            skipped_names.append(name)
+            continue
+        groups[group.name] = group
+        names_in_group.setdefault(group.name, []).append(name)
+    return _LayoutSelection(
+        names_to_move=sorted(requested & top_level.keys()),
+        skipped_names=skipped_names,
+        groups=groups,
+        names_in_group=names_in_group,
+    )
 
 
 def _parameter_index(node: BaseNode, parameter: Parameter) -> int:
@@ -2290,15 +2347,17 @@ class FlowManager(EngineScoped):
         return ListFlowsInCurrentContextResultSuccess(flow_names=ret_list, result_details=details)
 
     @handles(AutoLayoutFlowRequest)
-    async def on_auto_layout_flow_request(  # noqa: C901, PLR0912
+    async def on_auto_layout_flow_request(
         self, request: AutoLayoutFlowRequest, workflow: WorkflowRuntime
     ) -> ResultPayload:
         """Arrange nodes in a flow so data reads left to right; the layout math is in `flow_layout`.
 
-        Every top-level node is a box with its measured or estimated size. The requested nodes
-        (all of them when `node_names` is None) are laid out; the rest stay put and the laid-out
-        block is kept clear of them. Children of a group are never moved: their positions are
-        relative to the group, and subflow children run inside their group's own subflow.
+        Every top-level node is a box with its size; a group's box is its drawn size, so its members
+        move with it. The requested nodes (all of them when `node_names` is None) are laid out; the
+        rest stay put and the laid-out block is kept clear of them. A whole-flow layout leaves group
+        members alone. Group members asked for by name are arranged inside their group, in positions
+        relative to it, and the group grows to hold them. Members of a subflow group live in the
+        group's subflow, so name that flow to arrange them.
         """
         flow_name = request.flow_name
         if not flow_name:
@@ -2336,25 +2395,34 @@ class FlowManager(EngineScoped):
 
         candidates = self.exclude_subflow_group_children(list(flow.nodes.values()))
         top_level = {node.name: node for node in candidates if node.parent_group is None}
-        if request.node_names is None:
-            names_to_move = sorted(top_level)
-            skipped_names = sorted(node.name for node in candidates if node.parent_group is not None)
-        else:
-            requested = set(request.node_names)
-            names_to_move = sorted(requested & top_level.keys())
-            skipped_names = sorted(requested - top_level.keys())
+        selection = _select_layout_nodes(request.node_names, flow.nodes, candidates, top_level)
 
-        moving = set(names_to_move)
-        boxes = [_layout_box(top_level[name]) for name in names_to_move]
-        fixed = [_fixed_layout_box(node) for name, node in sorted(top_level.items()) if name not in moving]
-        edges = _layout_edges(workflow.flows.connections.connections.values(), top_level)
         spacing = LayoutSpacing(
             origin_x=request.origin_x,
             origin_y=request.origin_y,
             layer_spacing=request.layer_spacing,
             row_spacing=request.row_spacing,
         )
+        connections = list(workflow.flows.connections.connections.values())
+
+        # Inside groups first, deepest first, so every group has its final size before the boxes that
+        # hold it are arranged.
+        groups = sorted(selection.groups.values(), key=lambda group: (-group_depth(group), group.name))
+        positioned: list[NodePosition] = []
+        column_count = 0
+        for group in groups:
+            inside = await self._lay_out_in_group(
+                workflow, group, selection.names_in_group[group.name], connections, spacing
+            )
+            positioned.extend(inside.positioned)
+            column_count = max(column_count, inside.column_count)
+
+        moving = set(selection.names_to_move)
+        boxes = [_layout_box(top_level[name]) for name in selection.names_to_move]
+        fixed = [_fixed_layout_box(node) for name, node in sorted(top_level.items()) if name not in moving]
+        edges = _layout_edges(connections, top_level)
         layout = layout_nodes(boxes, edges, spacing, fixed)
+        column_count = max(column_count, layout.layer_count)
 
         if layout.unordered:
             logger.warning(
@@ -2363,35 +2431,75 @@ class FlowManager(EngineScoped):
                 len(layout.unordered),
             )
 
-        positioned: list[NodePosition] = []
-        for placed in layout.placed:
-            # Dispatch the position update through workflow.ahandle_request so the
-            # per-node SetNodeMetadataResultSuccess event is broadcast to subscribers.
-            # The editor listens on that event to move nodes on the canvas live; mutating
-            # node.metadata directly here would update the engine state but leave the UI
-            # stale until a reload.
-            set_metadata_result = await workflow.ahandle_request(
-                SetNodeMetadataRequest(node_name=placed.name, metadata={"position": {"x": placed.x, "y": placed.y}})
-            )
-            if not isinstance(set_metadata_result, SetNodeMetadataResultSuccess):
-                logger.warning(
-                    "Auto-layout failed to update position for node '%s' in flow '%s': %s",
-                    placed.name,
-                    flow_name,
-                    set_metadata_result.result_details,
-                )
-                continue
-            positioned.append(NodePosition(node_name=placed.name, x=placed.x, y=placed.y))
+        positioned.extend(await self._write_layout_positions(workflow, flow_name, layout.placed))
 
-        details = f"Laid out {len(positioned)} node(s) in flow '{flow_name}' across {layout.layer_count} column(s)."
-        if skipped_names:
-            quoted = ", ".join(f"'{name}'" for name in skipped_names)
+        details = f"Laid out {len(positioned)} node(s) in flow '{flow_name}' across {column_count} column(s)."
+        if selection.skipped_names:
+            quoted = ", ".join(f"'{name}'" for name in selection.skipped_names)
             details += f" Left {quoted} where they are because they are inside a group."
         return AutoLayoutFlowResultSuccess(
             flow_name=flow_name,
             positioned_nodes=positioned,
             result_details=details,
         )
+
+    async def _lay_out_in_group(
+        self,
+        workflow: WorkflowRuntime,
+        group: BaseNodeGroup,
+        names: list[str],
+        connections: list[Connection],
+        spacing: LayoutSpacing,
+    ) -> _GroupLayout:
+        """Arrange `names`, members of `group`, inside it in positions relative to the group, then fit the group.
+
+        Other members that have a position stay put and the arranged block keeps clear of them. When no
+        other member has one, the group is fitted to the arranged nodes; otherwise it only grows.
+        """
+        moving = set(names)
+        members = dict(group.nodes)
+        boxes = [_layout_box(members[name]) for name in names]
+        fixed = [
+            _fixed_layout_box(member)
+            for name, member in sorted(members.items())
+            if name not in moving and node_position(member) is not None
+        ]
+        origin = group_content_origin()
+        inside_spacing = LayoutSpacing(
+            origin_x=origin.x,
+            origin_y=origin.y,
+            layer_spacing=spacing.layer_spacing,
+            row_spacing=spacing.row_spacing,
+        )
+        layout = layout_nodes(boxes, _layout_edges(connections, members, group), inside_spacing, fixed)
+        positioned = await self._write_layout_positions(workflow, group.name, layout.placed)
+        self.engine.node_manager.fit_group(workflow, group, refit=not fixed)
+        return _GroupLayout(positioned=positioned, column_count=layout.layer_count)
+
+    async def _write_layout_positions(
+        self, workflow: WorkflowRuntime, scope_name: str, placed: list[PlacedBox]
+    ) -> list[NodePosition]:
+        """Store each laid-out node's position and report the ones that took."""
+        positioned: list[NodePosition] = []
+        for box in placed:
+            # Dispatch the position update through workflow.ahandle_request so the
+            # per-node SetNodeMetadataResultSuccess event is broadcast to subscribers.
+            # The editor listens on that event to move nodes on the canvas live; mutating
+            # node.metadata directly here would update the engine state but leave the UI
+            # stale until a reload.
+            set_metadata_result = await workflow.ahandle_request(
+                SetNodeMetadataRequest(node_name=box.name, metadata={"position": {"x": box.x, "y": box.y}})
+            )
+            if not isinstance(set_metadata_result, SetNodeMetadataResultSuccess):
+                logger.warning(
+                    "Auto-layout failed to update position for node '%s' in '%s': %s",
+                    box.name,
+                    scope_name,
+                    set_metadata_result.result_details,
+                )
+                continue
+            positioned.append(NodePosition(node_name=box.name, x=box.x, y=box.y))
+        return positioned
 
     async def start_flow(
         self,
