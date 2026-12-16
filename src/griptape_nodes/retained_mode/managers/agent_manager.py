@@ -53,6 +53,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
+from pydantic_ai.toolsets import WrapperToolset
 from pydantic_ai.usage import UsageLimits
 
 from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig, register_image_tools
@@ -226,8 +227,10 @@ from griptape_nodes.utils.engine_dirs import engine_data_dir
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
+    from pydantic_ai import RunContext
     from pydantic_ai.messages import ModelMessage, UserContent
     from pydantic_ai.toolsets import AbstractToolset
+    from pydantic_ai.toolsets.abstract import ToolsetTool
 
     from griptape_nodes.drivers.thread_storage.base_thread_storage_driver import BaseThreadStorageDriver
     from griptape_nodes.node_library.library_registry import NodeMetadata
@@ -728,6 +731,30 @@ def _without_batch_tool(toolset: AbstractToolset[Any]) -> AbstractToolset[Any]:
     ``{}``, so every request in the batch fails, while the same requests work as separate calls.
     """
     return toolset.filtered(lambda _ctx, tool_def: tool_def.name != GTN_BATCH_TOOL_NAME)
+
+
+_IMAGE_RESULT_NOTE = (
+    "The tool returned an image or a file. A voice call cannot show those to the model, so it was left out."
+)
+
+
+@dataclass
+class _TextOnlyResults(WrapperToolset[Any]):
+    """Give a voice model each tool result as text.
+
+    ElevenLabs cannot take an image in a tool result and ends the whole call when one arrives, as
+    a screenshot from a Blender server does.
+    """
+
+    async def call_tool(
+        self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
+    ) -> Any:
+        result = await super().call_tool(name, tool_args, ctx, tool)
+        if isinstance(result, BinaryContent):
+            return _IMAGE_RESULT_NOTE
+        if isinstance(result, list):
+            return [_IMAGE_RESULT_NOTE if isinstance(item, BinaryContent) else item for item in result]
+        return result
 
 
 @dataclass
@@ -1888,7 +1915,14 @@ class AgentManager(EngineScoped):
         return VoiceAgentSetup(
             thread_id=thread_id,
             agent=agent,
-            toolsets=[_without_batch_tool(self._engine_mcp_toolset(workflow)), *mcp.lease.toolsets, *library_toolsets],
+            toolsets=[
+                _TextOnlyResults(toolset)
+                for toolset in (
+                    _without_batch_tool(self._engine_mcp_toolset(workflow)),
+                    *mcp.lease.toolsets,
+                    *library_toolsets,
+                )
+            ],
             deps=ToolApprovalDeps(granted=granted),
             thread_storage=self._thread_storage,
             release=release,

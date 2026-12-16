@@ -5,6 +5,8 @@ from __future__ import annotations
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai.messages import (
+    BinaryContent,
+    BinaryImage,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -18,8 +20,10 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.toolsets import FunctionToolset
 
 from griptape_nodes.retained_mode.managers.agent_manager import (
+    _IMAGE_RESULT_NOTE,
     _VOICE_INSTRUCTIONS,
     _rehydrate_history,
+    _TextOnlyResults,
     _with_accepted_tool_call_ids,
     _without_batch_tool,
 )
@@ -130,3 +134,35 @@ class TestVoiceToolset:
 
     def test_the_voice_instructions_say_to_call_the_tool_in_the_turn_that_announces_it(self) -> None:
         assert "make the tool call in that same turn" in _VOICE_INSTRUCTIONS
+
+
+class TestVoiceToolResults:
+    @pytest.mark.asyncio
+    async def test_an_image_in_a_tool_result_reaches_the_voice_model_as_text(self) -> None:
+        toolset = FunctionToolset()
+
+        @toolset.tool_plain
+        def screenshot() -> BinaryContent:
+            return BinaryImage(data=b"\x89PNG", media_type="image/png")
+
+        @toolset.tool_plain
+        def screenshot_and_text() -> list[str | BinaryContent]:
+            return ["viewport", BinaryImage(data=b"\x89PNG", media_type="image/png")]
+
+        @toolset.tool_plain
+        def words() -> str:
+            return "just words"
+
+        agent = Agent(TestModel(), toolsets=[_TextOnlyResults(toolset)])
+
+        result = await agent.run("go")
+
+        returned = {
+            part.tool_name: part.content
+            for message in result.all_messages()
+            for part in message.parts
+            if isinstance(part, ToolReturnPart)
+        }
+        assert returned["screenshot"] == _IMAGE_RESULT_NOTE
+        assert returned["screenshot_and_text"] == ["viewport", _IMAGE_RESULT_NOTE]
+        assert returned["words"] == "just words"
