@@ -14,6 +14,7 @@ from griptape_nodes.retained_mode.events.connection_events import (
     CreateConnectionResultSuccess,
 )
 from griptape_nodes.retained_mode.events.flow_events import (
+    CanvasLayoutBox,
     CanvasLayoutProblemKind,
     CreateFlowRequest,
     CreateFlowResultSuccess,
@@ -28,7 +29,11 @@ from griptape_nodes.retained_mode.events.node_events import (
     CreateNodeResultSuccess,
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
-from griptape_nodes.retained_mode.managers.flow.canvas_layout import CanvasWire, read_canvas_scene
+from griptape_nodes.retained_mode.managers.flow.canvas_layout import (
+    CanvasWire,
+    find_layout_problems,
+    read_canvas_scene,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -190,3 +195,76 @@ class TestGetCanvasLayout:
         scene = read_canvas_scene(flow, workflow.flows.connections)
 
         assert scene.wires == [CanvasWire(source="a", target="b")]
+
+
+def _box(  # noqa: PLR0913 - one keyword per box property
+    name: str,
+    x: float,
+    y: float,
+    *,
+    width: float = 300,
+    height: float = 200,
+    group: str | None = None,
+    is_group: bool = False,
+    is_note: bool = False,
+) -> CanvasLayoutBox:
+    return CanvasLayoutBox(
+        name=name,
+        type="T",
+        x=x,
+        y=y,
+        width=width,
+        height=height,
+        group=group,
+        is_group=is_group,
+        is_note=is_note,
+        size_estimated=False,
+    )
+
+
+def _overlaps(boxes: list[CanvasLayoutBox]) -> list[str]:
+    return [
+        problem.description
+        for problem in find_layout_problems(boxes)
+        if problem.kind == CanvasLayoutProblemKind.OVERLAP
+    ]
+
+
+class TestFindLayoutProblems:
+    """Groups and notes are boxes like any other: covering a neighbour is a problem, holding a member is not."""
+
+    def test_two_groups_overlapping_are_reported(self) -> None:
+        boxes = [
+            _box("Inputs", 0, 0, width=800, height=600, is_group=True),
+            _box("Outputs", 600, 100, width=800, height=600, is_group=True),
+        ]
+
+        assert _overlaps(boxes) == ["group 'Inputs' and group 'Outputs' overlap at the top level."]
+
+    def test_group_overlapping_a_top_level_node_is_reported(self) -> None:
+        boxes = [_box("Inputs", 0, 0, width=800, height=600, is_group=True), _box("Save", 700, 500)]
+
+        assert _overlaps(boxes) == ["group 'Inputs' and 'Save' overlap at the top level."]
+
+    def test_note_overlapping_a_node_is_reported(self) -> None:
+        boxes = [_box("Gen", 0, 0), _box("Note_1", 100, 100, is_note=True)]
+
+        assert _overlaps(boxes) == ["'Gen' and note 'Note_1' overlap at the top level."]
+
+    def test_top_level_note_drawn_over_a_grouped_node_is_reported_against_the_group(self) -> None:
+        boxes = [
+            _box("Inputs", 0, 0, width=800, height=600, is_group=True),
+            _box("Gen", 50, 94, group="Inputs"),
+            _box("Note_1", 60, 100, is_note=True),
+        ]
+
+        assert _overlaps(boxes) == ["group 'Inputs' and note 'Note_1' overlap at the top level."]
+
+    def test_a_group_holding_its_members_is_not_a_problem(self) -> None:
+        boxes = [
+            _box("Inputs", 0, 0, width=800, height=600, is_group=True),
+            _box("Gen", 50, 94, group="Inputs"),
+            _box("Note_1", 400, 94, is_note=True, group="Inputs"),
+        ]
+
+        assert find_layout_problems(boxes) == []

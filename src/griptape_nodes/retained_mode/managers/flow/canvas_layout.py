@@ -194,8 +194,17 @@ def _overlap_problem(first: CanvasLayoutBox, second: CanvasLayoutBox, group_name
         kind=CanvasLayoutProblemKind.OVERLAP,
         node_names=[first.name, second.name],
         group=group_name,
-        description=f"'{first.name}' and '{second.name}' overlap {where}.",
+        description=f"{_describe_box(first)} and {_describe_box(second)} overlap {where}.",
     )
+
+
+def _describe_box(box: CanvasLayoutBox) -> str:
+    """The box's name, saying when it is a group or a note, so the reader knows what to move."""
+    if box.is_group:
+        return f"group '{box.name}'"
+    if box.is_note:
+        return f"note '{box.name}'"
+    return f"'{box.name}'"
 
 
 def _outside_group_problem(member: CanvasLayoutBox, group: CanvasLayoutBox) -> CanvasLayoutProblem | None:

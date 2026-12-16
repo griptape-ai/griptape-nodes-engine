@@ -364,18 +364,23 @@ against stale state.
     with just your new nodes. They land next to the nodes that feed them, and the
     user's nodes stay where they are. Omit `node_names`, which re-arranges every
     node, only for a new workflow or when the user asks for it.
-- **Let the engine place grouped nodes.** A grouped node's `metadata.position` is
-    relative to its group's top-left corner, not to the canvas. To group nodes,
-    create the group with `CreateNodeRequest(node_type="Group", node_names_to_add=[...])`
-    and no size, or call `AddNodesToNodeGroupRequest`. The engine sizes the group
-    around its nodes. Don't create empty groups to fill later, and don't set a
-    group's size or a grouped node's position yourself. A note on the canvas is a
-    `Note` node. Add it to the group it describes.
-- **Re-arrange after grouping.** When the user asked you to organize the workflow,
-    call `AutoLayoutFlowRequest` after grouping. It places each group as one block.
+- **Create each group with its nodes.** Use `CreateNodeRequest(node_type="Group",   node_names_to_add=[...])` with no size and no position. To add nodes to an
+    existing group, use `AddNodesToNodeGroupRequest`. The engine sizes the group
+    around its nodes. Don't create empty groups to fill later, and don't set the
+    size or position of a group or of the nodes in it. A grouped node's
+    `metadata.position` is relative to its group's top-left corner.
+- **Arrange the groups you made.** After grouping existing nodes, call
+    `AutoLayoutFlowRequest` with `node_names` set to the groups you created, so
+    each group moves as one box. Omit `node_names` only when the user asked to
+    re-arrange the whole workflow.
+- **Notes are `Note` nodes.** Put a note in the group it describes with
+    `node_names_to_add` or `AddNodesToNodeGroupRequest`, or leave it at the top
+    level with no position and let the layout place it. Don't place a note over
+    other nodes.
 - **Check the layout after you organize.** Call `GetCanvasLayoutRequest` and fix
-    what it reports: nodes overlapping at the same level, and grouped nodes that
-    reach past their group's box. Its boxes are in canvas coordinates.
+    what it reports, then check again. It reports boxes that overlap at the same
+    level (nodes, notes, and group boxes) and grouped nodes that reach past
+    their group's box. Its boxes are in canvas coordinates.
 - **`StartFlowRequest` returns when the run ends.** Read outputs straight after it;
     no polling needed.
 - **Omit `flow_name` on `StartFlowRequest`** when you just finished building a
