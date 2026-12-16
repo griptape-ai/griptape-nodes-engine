@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
 
-from griptape.artifacts import BaseArtifact, ListArtifact, UrlArtifact
+from griptape.artifacts import BaseArtifact
 
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.exe_types.node_types import BaseNode
@@ -19,13 +20,13 @@ from griptape_nodes.serialization.values import (
     JsonValue,
     Unencodable,
     ValueEncodeError,
+    codec_state,
     dump_json,
     try_encode,
+    untag,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
@@ -132,56 +133,60 @@ def parameter_values_for_metadata(node_name: str, node: BaseNode | None) -> Para
     return ParameterValueCollection(values=values, omitted=omitted)
 
 
-def _metadata_form(value: Any, containers_entered: set[int]) -> JsonValue:
+def _metadata_form(value: Any, values_entered: set[int]) -> JsonValue:
     """The short form of a parameter value for a saved file's metadata.
 
-    - A media file (any URL artifact) becomes its path.
     - An artifact holding bytes becomes its `artifact_summary_line`, such as
       "ImageArtifact 'render.png' (300 KB)", and bytes on their own become "bytes (300 KB)".
-    - A list, tuple, dict or ListArtifact keeps its shape, each item in its short form. A dict key
-      that is not text becomes its text; when two keys have the same text, the later one is kept.
+    - Any other artifact becomes the short form of its value: a URL artifact its path, a text
+      artifact its text, a list artifact a list.
+    - A list, tuple or dict keeps its shape, each item in its short form. A dict key that is not
+      text becomes its text; when two keys have the same text, the later one is kept.
+    - Any other object becomes the short form of the state its codec saves, such as a dataclass's
+      fields, so an artifact inside it is shortened too.
     - A value with no plain-data form becomes its type's name.
-    - Anything else is encoded as it is everywhere else, including any bytes held inside another
-      kind of object, such as a dataclass.
 
-    `containers_entered` holds the ids of the containers being walked, so one that holds itself
-    ends at its type's name.
+    `values_entered` holds the ids of the values being walked, so one that holds itself ends at its
+    type's name.
     """
-    if isinstance(value, UrlArtifact):
-        return str(value.value)
     if isinstance(value, BaseArtifact) and isinstance(value.value, bytes):
         return artifact_summary_line(value)
     if isinstance(value, (bytes, bytearray)):
         return f"{type(value).__name__} ({_size_text(len(value))})"
-    items = _container_items(value)
-    if items is not None:
-        return _container_form(value, items, containers_entered)
+    if _is_plain_scalar(value):
+        return value
+    if id(value) in values_entered:
+        return type(value).__name__
+    values_entered.add(id(value))
+    form = _parts_form(value, values_entered)
+    values_entered.discard(id(value))
+    return form
+
+
+def _parts_form(value: Any, values_entered: set[int]) -> JsonValue:
+    """The short form of a value that is not plain data, built from the short forms of its parts."""
+    if isinstance(value, BaseArtifact):
+        return _metadata_form(value.value, values_entered)
+    # Before the container checks, so a list or dict subclass with a codec saves only what its codec does.
+    state = codec_state(value)
+    if not isinstance(state, Unencodable):
+        return _metadata_form(state, values_entered)
+    if isinstance(value, dict):
+        return {str(key): _metadata_form(item, values_entered) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_metadata_form(item, values_entered) for item in value]
+    # Anything else: a subclass of a plain type, a set, or a value with no plain-data form at all.
     encoded = try_encode(value)
     if isinstance(encoded, Unencodable):
         return type(value).__name__
-    return encoded
+    return untag(encoded)
 
 
-def _container_items(value: Any) -> Sequence[Any] | dict[Any, Any] | None:
-    """The items of a container whose short form keeps its shape, or None for any other value."""
-    if isinstance(value, ListArtifact):
-        return value.value
-    if isinstance(value, (list, tuple, dict)):
-        return value
-    return None
-
-
-def _container_form(container: Any, items: Sequence[Any] | dict[Any, Any], containers_entered: set[int]) -> JsonValue:
-    """A container's `items` in their short forms, in the container's shape."""
-    if id(container) in containers_entered:
-        return type(container).__name__
-    containers_entered.add(id(container))
-    if isinstance(items, dict):
-        form: JsonValue = {str(key): _metadata_form(item, containers_entered) for key, item in items.items()}
-    else:
-        form = [_metadata_form(item, containers_entered) for item in items]
-    containers_entered.discard(id(container))
-    return form
+def _is_plain_scalar(value: Any) -> TypeGuard[bool | int | float | str | None]:
+    """Whether `value` is None, or exactly a bool, int, text or finite float."""
+    if value is None or type(value) in (bool, int, str):
+        return True
+    return type(value) is float and math.isfinite(value)
 
 
 def artifact_summary_line(artifact: BaseArtifact) -> str:

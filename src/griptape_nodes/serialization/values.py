@@ -123,6 +123,24 @@ def try_encode(value: Any) -> JsonValue | Unencodable:
         return Unencodable(str(error))
 
 
+def codec_state(value: Any) -> Any | Unencodable:
+    """Return the state ``value``'s codec gives it, with its parts not yet encoded.
+
+    It is what ``encode_value`` encodes under the value's ``$type``: a dataclass's fields, a pydantic
+    model's dump, a griptape object's ``to_dict()``, or a registered codec's ``to_state()``.
+
+    Returns:
+        The state, or an ``Unencodable`` when ``value``'s class has no codec or its codec fails.
+    """
+    codec = _codec_for(type(value))
+    if codec is None:
+        return Unencodable(f"A '{type(value).__qualname__}' value has no codec.")
+    try:
+        return _codec_state(codec, value)
+    except ValueEncodeError as error:
+        return Unencodable(str(error))
+
+
 def encodable_default(default_value: Any, node_name: str | None, parameter_name: str | None) -> Any:
     """Return ``default_value``, or None with a logged warning if it has no plain-data form."""
     encoded = try_encode(default_value)

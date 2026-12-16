@@ -1,22 +1,28 @@
 """Unit tests for workflow_metadata.py provenance collection functions."""
 
+import dataclasses
 import logging
 from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple, Self
 from unittest.mock import Mock, patch
 
 import pytest
 from griptape.artifacts import (
     AudioArtifact,
     BlobArtifact,
+    BooleanArtifact,
+    ErrorArtifact,
+    GenericArtifact,
     ImageArtifact,
     ImageUrlArtifact,
+    JsonArtifact,
     ListArtifact,
     TextArtifact,
     VideoUrlArtifact,
 )
+from pydantic import BaseModel, ConfigDict
 
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
@@ -26,7 +32,7 @@ from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
     collect_workflow_metadata,
     parameter_values_for_metadata,
 )
-from griptape_nodes.serialization.values import UndecodedValue, encode_value
+from griptape_nodes.serialization.values import UndecodedValue, register_value_codec
 
 KB = 1024
 MB = 1024 * 1024
@@ -34,6 +40,45 @@ MB = 1024 * 1024
 
 class SceneDescription:
     """Stands in for an object a node library defines, which has no plain-data form."""
+
+
+@dataclasses.dataclass
+class Shot:
+    """A library-defined dataclass holding an artifact."""
+
+    image: ImageArtifact
+    label: str
+
+
+class Take(BaseModel):
+    """A pydantic model whose dump fails on the artifact it holds."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    image: ImageArtifact
+
+
+@register_value_codec
+class Credentials(dict):
+    """A dict subclass whose codec leaves its token out."""
+
+    def to_state(self) -> dict[str, Any]:
+        return {"user": self["user"]}
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> Self:
+        return cls(state)
+
+
+class Span(NamedTuple):
+    start: int
+    end: int
+
+
+class Label(str):
+    """A subclass of text with no codec of its own."""
+
+    __slots__ = ()
 
 
 def _metadata_value_of(value: Any) -> Any:
@@ -237,6 +282,29 @@ class TestMetadataFormOfValues:
     def test_url_artifact_is_its_path(self, artifact_type: type) -> None:
         assert _metadata_value_of(artifact_type("{outputs}/render.png")) == "{outputs}/render.png"
 
+    @pytest.mark.parametrize(
+        ("artifact", "value"),
+        [
+            (TextArtifact("a red fox", name="prompt.txt"), "a red fox"),
+            (JsonArtifact({"seed": 7}), {"seed": 7}),
+            (BooleanArtifact(value=True), True),
+            (ErrorArtifact("boom"), "boom"),
+        ],
+    )
+    def test_artifact_without_bytes_is_its_value(self, artifact: Any, value: Any) -> None:
+        assert _metadata_value_of(artifact) == value
+
+    def test_generic_artifact_is_the_short_form_of_what_it_wraps(self) -> None:
+        image = ImageArtifact(b"x" * 300 * KB, format="png", width=1, height=1, name="render.png")
+
+        assert _metadata_value_of(GenericArtifact(image)) == "ImageArtifact 'render.png' (300 KB)"
+
+    def test_generic_artifact_holding_itself_ends_at_its_type_name(self) -> None:
+        wrapper: GenericArtifact[Any] = GenericArtifact(None)
+        wrapper.value = wrapper
+
+        assert _metadata_value_of(wrapper) == "GenericArtifact"
+
     def test_value_with_no_plain_data_form_is_its_type_name(self) -> None:
         assert _metadata_value_of(SceneDescription()) == "SceneDescription"
 
@@ -286,10 +354,34 @@ class TestMetadataFormOfValues:
 
         assert _metadata_value_of(UndecodedValue(data, reason="not loaded here")) == data
 
-    def test_other_values_are_encoded_as_everywhere_else(self) -> None:
-        value = Path("render.png")
+    def test_object_with_a_codec_is_the_state_it_saves(self) -> None:
+        assert _metadata_value_of(Path("render.png")) == "render.png"
 
-        assert _metadata_value_of(value) == encode_value(value)
+    def test_object_with_a_codec_has_the_artifacts_in_its_state_shortened(self) -> None:
+        image = ImageArtifact(b"x" * 300 * KB, format="png", width=1, height=1, name="render.png")
+
+        assert _metadata_value_of(Shot(image=image, label="hero")) == {
+            "image": "ImageArtifact 'render.png' (300 KB)",
+            "label": "hero",
+        }
+
+    def test_object_whose_codec_fails_is_its_type_name(self) -> None:
+        assert _metadata_value_of(Take(image=ImageArtifact(b"x", format="png", width=1, height=1))) == "Take"
+
+    def test_dict_subclass_with_a_codec_is_the_state_its_codec_saves(self) -> None:
+        assert _metadata_value_of(Credentials(user="ana", token="s3cr3t")) == {"user": "ana"}  # noqa: S106 test value
+
+    def test_named_tuple_is_its_fields(self) -> None:
+        assert _metadata_value_of(Span(start=1, end=4)) == {"start": 1, "end": 4}
+
+    def test_set_is_a_list_of_its_items(self) -> None:
+        assert _metadata_value_of({3}) == [3]
+
+    def test_infinite_float_is_its_text(self) -> None:
+        assert _metadata_value_of(float("inf")) == "inf"
+
+    def test_subclass_of_text_is_its_text(self) -> None:
+        assert _metadata_value_of(Label("hero")) == "hero"
 
 
 def _make_workflow(

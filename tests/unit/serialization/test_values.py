@@ -30,6 +30,7 @@ from griptape_nodes.serialization.values import (
     UndecodedValue,
     Unencodable,
     ValueEncodeError,
+    codec_state,
     decode_value,
     encode_for_display,
     encode_value,
@@ -384,6 +385,42 @@ class TestEncodeFailures:
 
         with pytest.raises(ValueEncodeError, match="boom"):
             encode_value(Broken())
+
+
+class TestCodecState:
+    def test_dataclass_state_is_its_fields_unencoded(self) -> None:
+        image = ImageUrlArtifact("{outputs}/a.png")
+
+        state = codec_state(Crate(weight=2, contents=[image]))
+
+        assert not isinstance(state, Unencodable)
+        assert state == {"weight": 2, "contents": [image]}
+        assert state["contents"][0] is image
+
+    def test_registered_codec_state_is_its_to_state(self) -> None:
+        assert codec_state(Kelvin(3.0)) == {"celsius": 3.0}
+
+    def test_object_with_no_codec_is_unencodable(self) -> None:
+        assert isinstance(codec_state(Opaque()), Unencodable)
+
+    def test_plain_value_has_no_codec(self) -> None:
+        assert isinstance(codec_state([1]), Unencodable)
+
+    def test_codec_error_is_unencodable(self) -> None:
+        @register_value_codec
+        class Broken:
+            def to_state(self) -> dict:
+                msg = "boom"
+                raise RuntimeError(msg)
+
+            @classmethod
+            def from_state(cls, state: dict) -> Self:  # noqa: ARG003
+                return cls()
+
+        state = codec_state(Broken())
+
+        assert isinstance(state, Unencodable)
+        assert "boom" in state.reason
 
 
 class TestUndecodedValues:
