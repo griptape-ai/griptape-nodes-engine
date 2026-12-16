@@ -15,7 +15,13 @@ from griptape_nodes.retained_mode.events.flow_events import (
     SerializeFlowToCommandsResultSuccess,
 )
 from griptape_nodes.serialization.commands import encode_commands
-from griptape_nodes.serialization.values import JsonValue, Unencodable, ValueEncodeError, dump_json, try_encode
+from griptape_nodes.serialization.values import (
+    JsonValue,
+    Unencodable,
+    ValueEncodeError,
+    dump_json,
+    try_encode,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -129,10 +135,12 @@ def _metadata_form(value: Any, containers_entered: set[int]) -> JsonValue:
 
     - A media file (any URL artifact) becomes its path.
     - An artifact holding bytes becomes one line naming its type, its name and its size, such as
-      "ImageArtifact 'render.png' (300 KB)", so the metadata never carries a copy of the file.
-    - A list, tuple, dict with text keys, or ListArtifact keeps its shape, each item in its short form.
+      "ImageArtifact 'render.png' (300 KB)", and bytes on their own become "bytes (300 KB)".
+    - A list, tuple, dict or ListArtifact keeps its shape, each item in its short form. A dict key
+      that is not text becomes its text.
     - A value with no plain-data form becomes its type's name.
-    - Anything else is encoded as it is everywhere else.
+    - Anything else is encoded as it is everywhere else, including any bytes held inside another
+      kind of object, such as a dataclass.
 
     `containers_entered` holds the ids of the containers being walked, so one that holds itself
     ends at its type's name.
@@ -141,36 +149,37 @@ def _metadata_form(value: Any, containers_entered: set[int]) -> JsonValue:
         return str(value.value)
     if isinstance(value, BaseArtifact) and isinstance(value.value, bytes):
         return _bytes_artifact_line(value)
+    if isinstance(value, bytes):
+        return f"bytes ({_size_text(len(value))})"
     items = _container_items(value)
     if items is not None:
-        if id(value) in containers_entered:
-            return type(value).__name__
-        containers_entered.add(id(value))
-        if isinstance(items, dict):
-            form: JsonValue = {key: _metadata_form(item, containers_entered) for key, item in items.items()}
-        else:
-            form = [_metadata_form(item, containers_entered) for item in items]
-        containers_entered.discard(id(value))
-        return form
+        return _container_form(value, items, containers_entered)
     encoded = try_encode(value)
     if isinstance(encoded, Unencodable):
         return type(value).__name__
     return encoded
 
 
-def _container_items(value: Any) -> Sequence[Any] | dict[str, Any] | None:
-    """The items of a container whose short form keeps its shape, or None for any other value.
-
-    Only exact lists, tuples and text-keyed dicts count: a subclass, such as an undecoded value kept
-    as a dict, carries a meaning of its own that its encoding keeps.
-    """
+def _container_items(value: Any) -> Sequence[Any] | dict[Any, Any] | None:
+    """The items of a container whose short form keeps its shape, or None for any other value."""
     if isinstance(value, ListArtifact):
         return value.value
-    if type(value) in (list, tuple):
-        return value
-    if type(value) is dict and all(isinstance(key, str) for key in value):
+    if isinstance(value, (list, tuple, dict)):
         return value
     return None
+
+
+def _container_form(container: Any, items: Sequence[Any] | dict[Any, Any], containers_entered: set[int]) -> JsonValue:
+    """A container's `items` in their short forms, in the container's shape."""
+    if id(container) in containers_entered:
+        return type(container).__name__
+    containers_entered.add(id(container))
+    if isinstance(items, dict):
+        form: JsonValue = {str(key): _metadata_form(item, containers_entered) for key, item in items.items()}
+    else:
+        form = [_metadata_form(item, containers_entered) for item in items]
+    containers_entered.discard(id(container))
+    return form
 
 
 def _bytes_artifact_line(artifact: BaseArtifact) -> str:

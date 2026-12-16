@@ -1,6 +1,7 @@
 """Unit tests for workflow_metadata.py provenance collection functions."""
 
 import logging
+from collections import OrderedDict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
     collect_workflow_metadata,
     parameter_values_for_metadata,
 )
-from griptape_nodes.serialization.values import encode_value
+from griptape_nodes.serialization.values import UndecodedValue, encode_value
 
 KB = 1024
 MB = 1024 * 1024
@@ -244,8 +245,26 @@ class TestMetadataFormOfValues:
 
         assert _metadata_value_of([shots, shots]) == [["SceneDescription"], ["SceneDescription"]]
 
+    def test_bytes_on_their_own_are_their_size(self) -> None:
+        assert _metadata_value_of(b"x" * 3 * KB) == "bytes (3 KB)"
+
+    def test_dict_with_keys_that_are_not_text_keeps_its_shape_with_text_keys(self) -> None:
+        image = ImageArtifact(b"x" * 2 * KB, format="png", width=1, height=1, name="a.png")
+
+        assert _metadata_value_of({1: image}) == {"1": "ImageArtifact 'a.png' (2 KB)"}
+
+    def test_subclass_of_a_container_keeps_its_shape(self) -> None:
+        value = OrderedDict(scene=SceneDescription())
+
+        assert _metadata_value_of(value) == {"scene": "SceneDescription"}
+
+    def test_undecoded_value_keeps_the_encoding_it_arrived_as(self) -> None:
+        data = {"$type": "some_library.nodes:Scene", "shots": 3}
+
+        assert _metadata_value_of(UndecodedValue(data, reason="not loaded here")) == data
+
     def test_other_values_are_encoded_as_everywhere_else(self) -> None:
-        value = {1: Path("render.png")}
+        value = Path("render.png")
 
         assert _metadata_value_of(value) == encode_value(value)
 
