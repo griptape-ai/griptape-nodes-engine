@@ -11,6 +11,9 @@ A worker on another computer writes the workspace through its own path to it, so
 its macro form when it is inside a project directory, and that engine resolves the macro to its own
 path. A file saved outside every project directory on another computer reaches no file on the
 engine's computer, so the hook gets it as a `PathOnAnotherMachine`.
+
+That engine handles the steps outside the node's run, so it can't tell which node was running when
+a save names none. The worker can, and names it, flagged as inferred.
 """
 
 from __future__ import annotations
@@ -24,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
+from griptape_nodes.common.node_executor import current_executing_node_name
 from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.retained_mode.events.project_events import (
     AttemptMapAbsolutePathToProjectRequest,
@@ -44,6 +48,7 @@ from griptape_nodes.retained_mode.events.worker_events import (
     RollbackForwardedCaptureResultFailure,
     RollbackForwardedCaptureResultSuccess,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProducingNodeIdentitySource
 from griptape_nodes.retained_mode.managers.artifact_capture import (
     ArtifactWriteFacts,
     PathOnAnotherMachine,
@@ -95,6 +100,7 @@ class ForwardingArtifactCaptureHook:
         artifact_path: Path | PathOnAnotherMachine,
         workflow: WorkflowRuntime | None,
     ) -> ProvenanceCapturePlan | None:
+        provenance = _naming_the_running_node(provenance, workflow)
         artifact = await self._forwarded_path(_written_here(artifact_path), workflow)
         result = await self._ask_parent(PlanForwardedCaptureRequest(provenance=provenance, artifact=artifact), workflow)
         if not isinstance(result, PlanForwardedCaptureResultSuccess):
@@ -110,6 +116,7 @@ class ForwardingArtifactCaptureHook:
         *,
         node_values: Mapping[str, Any] | None = None,  # noqa: ARG002 (the worker's own node is the current one)
     ) -> ProvenanceCaptureResult:
+        provenance = _naming_the_running_node(provenance, workflow)
         request = CaptureForwardedSaveRequest(
             record_id=plan.record_id,
             provenance=provenance,
@@ -403,6 +410,28 @@ class ForwardedCaptures:
         issued.settled = True
         if self._issued.get(issued.plan.record_id) is issued:
             del self._issued[issued.plan.record_id]
+
+
+def _naming_the_running_node(provenance: ProvenanceContent, workflow: WorkflowRuntime | None) -> ProvenanceContent:
+    """`provenance`, naming the node this worker is running when the save names none.
+
+    The node is flagged `INFERRED_RESOLVING_NODE`, as a capture hook flags a node it infers. A save made
+    outside any node's run, or by a node not in `workflow`, still names none.
+    """
+    if provenance.producing_node is not None or workflow is None:
+        return provenance
+    node_name = current_executing_node_name.get()
+    if node_name is None:
+        return provenance
+    node = workflow.objects.get_as_type(node_name, BaseNode)
+    if node is None:
+        return provenance
+    running = ProducingNodeIdentity(
+        name=node_name,
+        node_type=type(node).__name__,
+        identity_source=ProducingNodeIdentitySource.INFERRED_RESOLVING_NODE,
+    )
+    return provenance.model_copy(update={"producing_node": running})
 
 
 def _remote_worker_engine(worker: WorkerOrigin, forwarded: ForwardedWriteFacts) -> EngineIdentity | None:
