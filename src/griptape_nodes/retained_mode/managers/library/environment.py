@@ -28,7 +28,10 @@ from griptape_nodes.retained_mode.managers.fitness_problems.libraries import (
     IncompatibleRequirementsProblem,
 )
 from griptape_nodes.retained_mode.managers.os_manager import OSManager
-from griptape_nodes.retained_mode.managers.settings import LIBRARY_ENVIRONMENTS_DIRECTORY_KEY
+from griptape_nodes.retained_mode.managers.settings import (
+    LIBRARY_ENVIRONMENTS_DIRECTORY_KEY,
+    ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR,
+)
 from griptape_nodes.utils.async_utils import subprocess_run
 from griptape_nodes.utils.engine_dirs import engine_data_dir
 from griptape_nodes.utils.uv_utils import find_uv_bin, is_venv_functional, venv_python_path
@@ -465,7 +468,18 @@ class LibraryEnvironment(EngineScoped):
         logger.debug("Added library '%s' edit-time venv to sys.path: %s", library_name, site_packages)
 
     def _read_environments_root(self) -> Path | None:
-        """Resolve `library.environments_directory` to an absolute path, or None when it is unset or blank."""
+        """Resolve `library.environments_directory` to an absolute path, or None when it is unset or blank.
+
+        A worker takes its orchestrator's value, passed in ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR,
+        even when that value is empty: the config file may have changed since the orchestrator read it.
+        """
+        orchestrator_value = os.environ.get(ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR)
+        if orchestrator_value is not None:
+            orchestrator_text = orchestrator_value.strip()
+            if not orchestrator_text:
+                return None
+            return Path(orchestrator_text)
+
         config_manager = self.engine.config_manager
         configured = config_manager.get_config_value(
             LIBRARY_ENVIRONMENTS_DIRECTORY_KEY, default=None, should_load_env_var_if_detected=False

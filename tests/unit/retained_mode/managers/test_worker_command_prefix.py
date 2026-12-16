@@ -19,6 +19,7 @@ import pytest
 from griptape_nodes.retained_mode.managers.external_environment import LIBRARY_WORKER_REQUESTS_ENV_VAR
 from griptape_nodes.retained_mode.managers.settings import (
     LIBRARY_PROVISIONED_BY_KEY,
+    ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR,
     WORKER_COMMAND_PREFIX_KEY,
 )
 from griptape_nodes.retained_mode.managers.worker_manager import WorkerManager
@@ -57,6 +58,7 @@ _ENGINE_SET_VARIABLES = {
     CHANNEL_TOKEN_ENV,
     "GRIPTAPE_NODES_LICENSE",
     "GT_CLOUD_API_KEY",
+    ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR,
 }
 
 

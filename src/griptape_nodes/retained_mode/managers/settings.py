@@ -37,8 +37,12 @@ DEFAULT_LIBRARIES_DIRECTORY = "libraries"
 LIBRARY_DEPENDENCY_INSTALL_BEHAVIOR_KEY = "library.dependency_install_behavior"
 LIBRARY_PROVISIONED_BY_KEY = "library.provisioned_by"
 LIBRARY_ENVIRONMENTS_DIRECTORY_KEY = "library.environments_directory"
-# Handed to every local worker so it uses the orchestrator's snapshot of the setting, not its own read.
-LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR = "GTN_CONFIG_LIBRARY__ENVIRONMENTS_DIRECTORY"
+# Not a setting: the orchestrator sets this on every local worker it starts, holding its resolved
+# library.environments_directory, or empty when that is unset. A worker that finds it present uses it
+# instead of reading the setting. GTN_CONFIG_LIBRARY__ENVIRONMENTS_DIRECTORY cannot do this job,
+# because an empty GTN_CONFIG_ value does not override a value in the config file, so a worker would
+# pick up a folder added to the config after the orchestrator started.
+ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR = "GTN_ORCHESTRATOR_LIBRARY_ENVIRONMENTS_DIRECTORY"
 LIBRARY_SANDBOX_ENABLED_KEY = "library.sandbox_enabled"
 LIBRARY_MINIMUM_RELEASE_AGE_KEY = "library.minimum_release_age"
 LIBRARY_LAZY_NODE_LOADING_KEY = "library.lazy_node_loading"

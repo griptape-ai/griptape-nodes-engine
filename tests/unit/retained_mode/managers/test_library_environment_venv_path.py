@@ -25,8 +25,8 @@ from griptape_nodes.retained_mode.managers.library.environment import (
     LibraryEnvironment,
 )
 from griptape_nodes.retained_mode.managers.settings import (
-    LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR,
     LIBRARY_ENVIRONMENTS_DIRECTORY_KEY,
+    ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR,
 )
 from griptape_nodes.retained_mode.managers.worker_manager import WorkerManager
 from griptape_nodes.utils.uv_utils import venv_python_path
@@ -375,20 +375,20 @@ class TestWorkerEnvironment:
     @pytest.mark.asyncio
     async def test_worker_gets_the_orchestrators_snapshot(self, tmp_path: Path) -> None:
         root = tmp_path / "envs"
-        manager = _worker_manager(root, {LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR: "/stale/from/launch"})
+        manager = _worker_manager(root, {ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR: "/stale/from/launch"})
 
         worker_environ = await manager._base_worker_environ("lib", "lib")
 
-        assert worker_environ[LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR] == str(root)
+        assert worker_environ[ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR] == str(root)
 
     @pytest.mark.asyncio
-    async def test_worker_gets_no_variable_when_the_snapshot_is_unset(self) -> None:
-        """Set after the orchestrator started, the variable would make the worker disagree with it."""
-        manager = _worker_manager(None, {LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR: "/stale/from/launch"})
+    async def test_worker_gets_an_empty_value_when_the_snapshot_is_unset(self) -> None:
+        """Present but empty, so the worker does not read a folder added to the config file later."""
+        manager = _worker_manager(None, {ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR: "/stale/from/launch"})
 
         worker_environ = await manager._base_worker_environ("lib", "lib")
 
-        assert LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR not in worker_environ
+        assert worker_environ[ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR] == ""
 
     @pytest.mark.asyncio
     async def test_general_purpose_worker_gets_the_snapshot_too(self, tmp_path: Path) -> None:
@@ -397,32 +397,54 @@ class TestWorkerEnvironment:
 
         worker_environ = await manager._base_worker_environ(None, None)
 
-        assert worker_environ[LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR] == str(root)
+        assert worker_environ[ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR] == str(root)
+
+
+class TestWorkerReadsTheOrchestratorsValue:
+    def test_orchestrator_value_wins_over_the_config(
+        self, environment: LibraryEnvironment, config: _Config, tmp_path: Path
+    ) -> None:
+        from_orchestrator = (tmp_path / "from-orchestrator").resolve()
+        config.values[LIBRARY_ENVIRONMENTS_DIRECTORY_KEY] = str(tmp_path / "from-config")
+
+        with patch.dict(os.environ, {ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR: str(from_orchestrator)}):
+            assert environment.environments_root() == from_orchestrator
+        assert LIBRARY_ENVIRONMENTS_DIRECTORY_KEY not in config.reads
+
+    @pytest.mark.parametrize("value", ["", "   "])
+    def test_empty_orchestrator_value_wins_over_the_config(
+        self, environment: LibraryEnvironment, config: _Config, tmp_path: Path, value: str
+    ) -> None:
+        config.values[LIBRARY_ENVIRONMENTS_DIRECTORY_KEY] = str(tmp_path / "from-config")
+
+        with patch.dict(os.environ, {ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR: value}):
+            assert environment.environments_root() is None
+        assert LIBRARY_ENVIRONMENTS_DIRECTORY_KEY not in config.reads
 
 
 @pytest.mark.skipif(
     platform.system() == "Windows", reason="xdg_base_dirs cannot find XDG_CONFIG_HOME on Windows on GitHub Actions"
 )
-class TestEnvironmentVariableBeatsConfigFile:
-    def test_worker_variable_overrides_the_config_file(self, isolate_user_config: Path, tmp_path: Path) -> None:
-        """A worker reads the config file too, so the variable it is handed must win over it."""
-        from_file = tmp_path / "from-file"
-        from_orchestrator = tmp_path / "from-orchestrator"
+class TestWorkerAndConfigFile:
+    def test_empty_orchestrator_value_hides_a_folder_added_to_the_config_file(
+        self, isolate_user_config: Path, tmp_path: Path
+    ) -> None:
+        """The orchestrator started with the setting unset; a folder added to the file since must not reach a worker."""
         isolate_user_config.write_text(
-            json.dumps({"library": {"environments_directory": str(from_file)}}), encoding="utf-8"
+            json.dumps({"library": {"environments_directory": str(tmp_path / "added-later")}}), encoding="utf-8"
         )
 
-        with patch.dict(os.environ, {LIBRARY_ENVIRONMENTS_DIRECTORY_ENV_VAR: str(from_orchestrator)}):
+        with patch.dict(os.environ, {ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR: ""}):
             config_manager = ConfigManager()
             config_manager.load_configs()
             engine = MagicMock()
             engine.config_manager = config_manager
-            environment = LibraryEnvironment(engine)
 
-            assert config_manager.get_config_value(LIBRARY_ENVIRONMENTS_DIRECTORY_KEY) == str(from_orchestrator)
-            assert environment.environments_root() == from_orchestrator.resolve()
+            assert LibraryEnvironment(engine).environments_root() is None
 
-    def test_config_file_applies_without_the_variable(self, isolate_user_config: Path, tmp_path: Path) -> None:
+    def test_config_file_applies_without_the_orchestrator_value(
+        self, isolate_user_config: Path, tmp_path: Path
+    ) -> None:
         from_file = tmp_path / "from-file"
         isolate_user_config.write_text(
             json.dumps({"library": {"environments_directory": str(from_file)}}), encoding="utf-8"
@@ -430,5 +452,7 @@ class TestEnvironmentVariableBeatsConfigFile:
 
         config_manager = ConfigManager()
         config_manager.load_configs()
+        engine = MagicMock()
+        engine.config_manager = config_manager
 
-        assert config_manager.get_config_value(LIBRARY_ENVIRONMENTS_DIRECTORY_KEY) == str(from_file)
+        assert LibraryEnvironment(engine).environments_root() == from_file.resolve()
