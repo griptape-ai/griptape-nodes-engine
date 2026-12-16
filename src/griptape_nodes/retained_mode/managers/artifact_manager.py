@@ -107,6 +107,7 @@ from griptape_nodes.retained_mode.managers.artifact_providers.artifact_schema_mo
     ProviderSchema,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider_selection import (
+    PILLOW_BACKEND,
     get_image_artifact_provider_class,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.utils import (
@@ -469,7 +470,9 @@ class ArtifactManager(EngineScoped):
         # Register default providers (order matters: Image, Video, Audio)
         # Generator settings are now registered automatically via _register_provider_settings()
         failures = []
-        image_provider_class = get_image_artifact_provider_class()
+        image_provider_class = get_image_artifact_provider_class(
+            self.engine.config_manager.get_config_value("image_processing_backend", default=PILLOW_BACKEND)
+        )
         for provider_class in [image_provider_class, VideoArtifactProvider, AudioArtifactProvider]:
             request = RegisterArtifactProviderRequest(provider_class=provider_class)
             result = self.on_handle_register_artifact_provider_request(request)

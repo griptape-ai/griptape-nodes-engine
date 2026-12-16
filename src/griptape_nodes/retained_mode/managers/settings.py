@@ -934,6 +934,20 @@ class Settings(BaseModel):
         default_factory=dict,
         description="Control how previews are generated for images and other media files",
     )
+    image_processing_backend: Literal["pillow", "openimageio"] = Field(
+        category=ARTIFACTS,
+        default="pillow",
+        description="Library the engine uses to generate image thumbnails and previews. 'pillow' is the default. 'openimageio' preserves higher bit depths and reads more formats; when OpenImageIO is not installed, the engine logs a warning and uses Pillow. Takes effect when the engine restarts.",
+    )
+
+    @field_validator("image_processing_backend", mode="before")
+    @classmethod
+    def validate_image_processing_backend(cls, v: Any) -> Any:
+        """Accept the backend name in any case, e.g. 'OpenImageIO'."""
+        if isinstance(v, str):
+            return v.lower()
+        return v
+
     project_file: str | None = Field(
         category=PROJECTS,
         default=None,

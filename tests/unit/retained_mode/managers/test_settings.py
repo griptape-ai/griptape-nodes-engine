@@ -261,3 +261,23 @@ def test_preservation_setting_loads_environment(value: str, *, expected: bool) -
         {"preserve_source_metadata_in_thumbnails": value}, context={FROM_ENV_CONTEXT: True}
     )
     assert settings.preserve_source_metadata_in_thumbnails is expected
+
+
+def test_image_processing_backend_defaults_to_pillow() -> None:
+    """Installing OpenImageIO does not switch the backend without opting in."""
+    assert Settings().image_processing_backend == "pillow"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("pillow", "pillow"), ("openimageio", "openimageio"), ("OpenImageIO", "openimageio")]
+)
+def test_image_processing_backend_accepts_any_case(value: str, expected: str) -> None:
+    """The backend name matches regardless of case."""
+    settings = Settings.model_validate({"image_processing_backend": value})
+    assert settings.image_processing_backend == expected
+
+
+def test_image_processing_backend_rejects_unknown_backend() -> None:
+    """An unknown backend name is a validation error."""
+    with pytest.raises(ValidationError):
+        Settings.model_validate({"image_processing_backend": "imagemagick"})

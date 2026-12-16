@@ -116,9 +116,10 @@ Static file server configuration for serving media assets
 
 Settings for artifact providers and preview generation
 
-| Setting     | Type   | Default | Environment variable          | Description                                                         |
-| ----------- | ------ | ------- | ----------------------------- | ------------------------------------------------------------------- |
-| `artifacts` | object | `{}`    | `GTN_CONFIG_ARTIFACTS__<KEY>` | Control how previews are generated for images and other media files |
+| Setting                    | Type                           | Default    | Environment variable                  | Description                                                                                                                                                                                                                                                                        |
+| -------------------------- | ------------------------------ | ---------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `artifacts`                | object                         | `{}`       | `GTN_CONFIG_ARTIFACTS__<KEY>`         | Control how previews are generated for images and other media files                                                                                                                                                                                                                |
+| `image_processing_backend` | one of `pillow`, `openimageio` | `"pillow"` | `GTN_CONFIG_IMAGE_PROCESSING_BACKEND` | Library the engine uses to generate image thumbnails and previews. 'pillow' is the default. 'openimageio' preserves higher bit depths and reads more formats; when OpenImageIO is not installed, the engine logs a warning and uses Pillow. Takes effect when the engine restarts. |
 
 ## Agent
 
