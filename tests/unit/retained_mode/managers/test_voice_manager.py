@@ -261,7 +261,7 @@ class TestLocalServer:
         model = build_realtime_model(RealtimeProviderID.LOCAL, "", base_url=typed)
 
         assert isinstance(model, OpenAIRealtimeModel)
-        assert model._realtime_url() == "ws://127.0.0.1:8765/v1/realtime?model=gpt-realtime"
+        assert model._realtime_url() == "ws://127.0.0.1:8765/v1/realtime?model=local"
 
     def test_asks_the_server_for_the_chosen_model(self) -> None:
         model = build_realtime_model(

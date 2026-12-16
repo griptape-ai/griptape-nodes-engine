@@ -29,7 +29,7 @@ class RealtimeProviderID(StrEnum):
 DEFAULT_REALTIME_MODELS = {
     RealtimeProviderID.OPENAI: "gpt-realtime",
     RealtimeProviderID.ELEVENLABS: "eleven_realtime_v1_mini",
-    RealtimeProviderID.LOCAL: "gpt-realtime",
+    RealtimeProviderID.LOCAL: "local",
 }
 
 # The OpenAI client will not start without a key, and most local servers check none.
