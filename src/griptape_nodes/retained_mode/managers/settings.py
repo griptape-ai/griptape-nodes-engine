@@ -2,7 +2,7 @@ import json
 import logging
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, ValidationInfo, field_validator
 from pydantic import Field as PydanticField
@@ -117,6 +117,12 @@ def _warn_once(report_key: tuple[str, str], message: str, *, level: int = loggin
 REFRESH_PREVIEWS_MAX_FILES_KEY = "refresh_previews_max_files"
 DEFAULT_REFRESH_PREVIEWS_MAX_FILES = 1000
 
+IMAGE_PROCESSING_BACKEND_KEY = "image_processing_backend"
+ImageProcessingBackend = Literal["pillow", "openimageio"]
+IMAGE_PROCESSING_BACKENDS: tuple[ImageProcessingBackend, ...] = get_args(ImageProcessingBackend)
+PILLOW_BACKEND: ImageProcessingBackend = "pillow"
+OPENIMAGEIO_BACKEND: ImageProcessingBackend = "openimageio"
+
 
 def coerce_refresh_previews_max_files(value: Any) -> int:
     """The refresh_previews_max_files value to use: a whole number of at least 1, else the default.
@@ -134,6 +140,25 @@ def coerce_refresh_previews_max_files(value: Any) -> int:
         f"Watching up to {DEFAULT_REFRESH_PREVIEWS_MAX_FILES} files for preview refreshes.",
     )
     return DEFAULT_REFRESH_PREVIEWS_MAX_FILES
+
+
+def coerce_image_processing_backend(value: Any) -> ImageProcessingBackend:
+    """The image_processing_backend to use: a backend name in any case, else Pillow.
+
+    Used by the Settings validator and by ArtifactManager, which reads the merged config, where raw
+    values are kept. Warns once per bad value instead of failing, so a typo or a backend removed
+    later can't reset the rest of the config.
+    """
+    backend = value.lower() if isinstance(value, str) else value
+    if backend in IMAGE_PROCESSING_BACKENDS:
+        return backend
+
+    _warn_once(
+        (IMAGE_PROCESSING_BACKEND_KEY, repr(value)),
+        f"Ignoring {IMAGE_PROCESSING_BACKEND_KEY} = {value!r}: expected one of "
+        f"{', '.join(IMAGE_PROCESSING_BACKENDS)}. Using {PILLOW_BACKEND}.",
+    )
+    return PILLOW_BACKEND
 
 
 def coerce_max_workflow_recursion_depth(value: Any) -> int:
@@ -935,6 +960,31 @@ class Settings(BaseModel):
         default_factory=dict,
         description="Control how previews are generated for images and other media files",
     )
+    image_processing_backend: ImageProcessingBackend = Field(
+        category=ARTIFACTS,
+        default=PILLOW_BACKEND,
+        description="Library the engine uses to generate image thumbnails and previews. 'pillow' is the default. 'openimageio' preserves higher bit depths and reads more formats; when OpenImageIO is not installed, or the value is not one of these, the engine logs a warning and uses Pillow. Takes effect when the engine restarts.",
+    )
+
+    @field_validator("image_processing_backend", mode="before")
+    @classmethod
+    def validate_image_processing_backend(cls, v: Any, info: ValidationInfo) -> ImageProcessingBackend:
+        """Accept the backend name in any case, e.g. 'OpenImageIO', and fall back to Pillow for anything else.
+
+        A `GTN_CONFIG_IMAGE_PROCESSING_BACKEND` variable is validated under `FROM_ENV_CONTEXT` and
+        raises on an unknown name, so the env loader reports the variable as invalid instead of
+        letting it override the config file.
+        """
+        from_env = bool(info.context and info.context.get(FROM_ENV_CONTEXT))
+        if not from_env:
+            return coerce_image_processing_backend(v)
+
+        backend = v.lower() if isinstance(v, str) else v
+        if backend not in IMAGE_PROCESSING_BACKENDS:
+            msg = f"{IMAGE_PROCESSING_BACKEND_KEY} must be one of {', '.join(IMAGE_PROCESSING_BACKENDS)}, got {v!r}"
+            raise ValueError(msg)
+        return backend
+
     project_file: str | None = Field(
         category=PROJECTS,
         default=None,

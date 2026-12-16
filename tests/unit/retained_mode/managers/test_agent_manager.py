@@ -2297,6 +2297,21 @@ class TestBuildRunnerCredential:
 
         assert "GT_CLOUD_API_KEY" in str(excinfo.value)
 
+    def test_configured_secret_that_is_not_set_raises(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        provider = ProviderConfig(
+            name="my-custom",
+            type="custom",
+            model="m",
+            base_url="http://localhost:8000/v1",
+            api_key_secret_name="MY_CUSTOM_KEY",  # noqa: S106
+        )
+        monkeypatch.setattr(providers_manager.engine, "_secrets_manager", _FakeSecrets(resolved=None))
+
+        with pytest.raises(ValueError, match="secret 'MY_CUSTOM_KEY' is not set"):
+            providers_manager._build_runner(provider)
+
 
 class TestExplainAgentRunError:
     """A 403 on a license-authenticated Cloud request is an entitlement denial."""
