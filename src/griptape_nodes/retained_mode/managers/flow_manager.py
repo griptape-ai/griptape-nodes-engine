@@ -327,17 +327,13 @@ def _select_layout_nodes(
 ) -> _LayoutSelection:
     """Split the requested nodes into top-level ones and, per group, the group members to arrange inside it.
 
-    A whole-flow layout (`node_names` None) leaves every group's members where they are; only nodes
-    asked for by name are arranged inside their group.
+    A whole-flow layout (`node_names` None) also arranges every group's members inside their group,
+    since the user asked for everything to be re-arranged.
     """
     if node_names is None:
-        return _LayoutSelection(
-            names_to_move=sorted(top_level),
-            skipped_names=sorted(node.name for node in candidates if node.parent_group is not None),
-            groups={},
-            names_in_group={},
-        )
-    requested = set(node_names)
+        requested = {node.name for node in candidates}
+    else:
+        requested = set(node_names)
     skipped_names: list[str] = []
     groups: dict[str, BaseNodeGroup] = {}
     names_in_group: dict[str, list[str]] = {}
@@ -2354,9 +2350,9 @@ class FlowManager(EngineScoped):
 
         Every top-level node is a box with its size; a group's box is its drawn size, so its members
         move with it. The requested nodes (all of them when `node_names` is None) are laid out; the
-        rest stay put and the laid-out block is kept clear of them. A whole-flow layout leaves group
-        members alone. Group members asked for by name are arranged inside their group, in positions
-        relative to it, and the group grows to hold them. Members of a subflow group live in the
+        rest stay put and the laid-out block is kept clear of them. Group members in the request (every
+        member, for a whole-flow layout) are arranged inside their group, in positions relative to it,
+        and the group is fitted to them. Members of a subflow group live in the
         group's subflow, so name that flow to arrange them.
         """
         flow_name = request.flow_name
