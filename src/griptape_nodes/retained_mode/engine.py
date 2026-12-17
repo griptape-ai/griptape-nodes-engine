@@ -44,6 +44,10 @@ from griptape_nodes.retained_mode.events.app_events import (
     SessionHeartbeatRequest,
     SessionHeartbeatResultFailure,
     SessionHeartbeatResultSuccess,
+    ShowUITargetEvent,
+    ShowUITargetRequest,
+    ShowUITargetResultFailure,
+    ShowUITargetResultSuccess,
     WorkflowClosedEvent,
     WorkflowDetailsChangedEvent,
     WorkflowOpenedEvent,
@@ -1178,6 +1182,16 @@ class Engine:
             is_initializing=self._lifecycle.is_initializing(),
             result_details="Session ID retrieved successfully.",
         )
+
+    @handles(ShowUITargetRequest)
+    def handle_show_ui_target_request(self, request: ShowUITargetRequest) -> ResultPayload:
+        """Hand the target to the connected editors. The id is not checked, since each editor knows its own."""
+        target = request.target.strip()
+        if not target:
+            details = "Attempted to show a part of the editor. Failed because no target was given."
+            return ShowUITargetResultFailure(result_details=details)
+        self._event_manager.put_event(AppEvent(payload=ShowUITargetEvent(target=target, args=request.args)))
+        return ShowUITargetResultSuccess(result_details="Asked the editors to show it.")
 
     @handles(SessionHeartbeatRequest)
     def handle_session_heartbeat_request(self, request: SessionHeartbeatRequest) -> ResultPayload:  # noqa: ARG002

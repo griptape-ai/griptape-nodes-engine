@@ -806,3 +806,70 @@ class GetEngineNameResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
     """
 
     error_message: str
+
+
+@dataclass
+@PayloadRegistry.register
+class ShowUITargetRequest(RequestPayload):
+    """Open a part of the editor and point at it, so you can show the user where something is.
+
+    Use when: Telling the user where a menu item, setting, panel, node or parameter is. Also say where it is
+    in words, since no editor may be connected to see it.
+    Sends ShowUITargetEvent to the connected editors. It succeeds when none is connected and does not check
+    `target`, so an id nobody knows is a silent no-op. Nothing comes back about what the editor did.
+
+    Args:
+        target: Dotted id of the part to show. Ids start with `editor.` for the editor and `admin.` for the
+            admin dashboard. The ones you can rely on:
+            `editor.menu.<menu>` opens a menu: file, manage, settings or help.
+            `editor.menu.<menu>.<item>` points at a menu item, named by its label in lowercase with hyphens,
+            as in `editor.menu.file.save-as`.
+            `editor.panel.<tab>` opens a tab of the right sidebar: chat, code, logs, properties or docs.
+            `editor.sidebar.<popover>` opens a popover beside the left rail: favorites, nodes or libraries.
+            With the arg `node` (a library node type, or the name it is shown with) it points at that row.
+            `editor.settings.<page>` opens the Settings modal on a page: agent, editor, theme, shortcuts,
+            engine, filesystem, libraries, library-settings, mcp-servers, secrets or beta.
+            `editor.settings.<page>.<setting>` points at one setting, as in
+            `editor.settings.editor.auto-save-enabled`.
+            `editor.canvas.node` selects and frames a node on the canvas. Needs the arg `node`, the name of
+            the node in the open workflow.
+            `editor.canvas.node.parameter` points at one parameter of that node. Needs the args `node` and
+            `parameter`.
+            `admin.<section>` opens a section of the admin dashboard: license-keys, roles, permission-editor,
+            manage-credits, usage-audit, pricing, organizations or api-reference.
+        args: Extra values some ids take, as strings, such as `{"node": "Text One"}`
+
+    Results: ShowUITargetResultSuccess (editors were asked) | ShowUITargetResultFailure (no target given)
+    """
+
+    target: str
+    args: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+@PayloadRegistry.register
+class ShowUITargetResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """Editors were asked to show the target. Whether one did is not reported."""
+
+
+@dataclass
+@PayloadRegistry.register
+class ShowUITargetResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """No target was given."""
+
+
+@dataclass
+@PayloadRegistry.register
+class ShowUITargetEvent(AppPayload):
+    """Ask the connected editors to open a part of the interface and point at it.
+
+    The engine does not check `target`. An editor that does not know it does nothing, and each editor
+    answers only the ids it owns, so the web editor and a host's own windows can share one event.
+
+    Args:
+        target: Dotted id of the part to show, such as `editor.menu.file.save-as`
+        args: Extra values some ids take, such as the `node` of `editor.node`
+    """
+
+    target: str
+    args: dict[str, str] = field(default_factory=dict)
