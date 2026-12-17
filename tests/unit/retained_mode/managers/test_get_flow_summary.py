@@ -42,6 +42,7 @@ from griptape_nodes.retained_mode.managers.flow.summary import (
     MAX_VALUE_TEXT_LENGTH,
     summarize_value,
 )
+from griptape_nodes.retained_mode.managers.flow_layout import NODE_CANVAS_MIN_WIDTH
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -239,7 +240,7 @@ class TestGetFlowSummary:
                 values={},
                 multi_inputs=["items"],
                 position={"x": 0, "y": 10},
-                size={"width": 400, "height": 530.0},
+                size={"width": NODE_CANVAS_MIN_WIDTH, "height": 530.0},
                 size_estimated=True,
             ),
             FlowSummaryNode(
@@ -250,7 +251,7 @@ class TestGetFlowSummary:
                 values={},
                 multi_inputs=["items"],
                 position={"x": 400, "y": 10},
-                size={"width": 400, "height": 530.0},
+                size={"width": NODE_CANVAS_MIN_WIDTH, "height": 530.0},
                 size_estimated=True,
             ),
         ]
