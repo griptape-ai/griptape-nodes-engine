@@ -28,6 +28,7 @@ import re
 import secrets
 import textwrap
 import threading
+import time
 from dataclasses import asdict, dataclass, field, replace
 from http import HTTPStatus
 from pathlib import Path
@@ -1944,6 +1945,9 @@ class AgentManager(EngineScoped):
 
         A failure comes back as text for the voice agent to tell the user, as it does for a typed message.
         """
+        logger.info("ask_agent on thread %s: handing %d characters to the chat agent", chat.thread_id, len(request))
+        logger.debug("ask_agent on thread %s: request %r", chat.thread_id, request)
+        started = time.monotonic()
         # A new request starts a fresh run, which an earlier cancel must not stop.
         chat.active.cancel_event.clear()
         # A turn left paused before the call cannot be resumed from here. The request replaces it, as a typed
@@ -1960,6 +1964,12 @@ class AgentManager(EngineScoped):
                     return _VOICE_REQUEST_CANCELLED
                 waiting = pending_tool_calls(self._thread_storage.load_history(chat.thread_id))
                 if not waiting:
+                    logger.info(
+                        "ask_agent on thread %s: answered in %.1fs with %d characters",
+                        chat.thread_id,
+                        time.monotonic() - started,
+                        len(result.output),
+                    )
                     return result.output or _VOICE_REQUEST_DONE
                 try:
                     answers = await setup.resolve_deferred(DeferredToolRequests(approvals=waiting))
