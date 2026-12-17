@@ -588,8 +588,8 @@ class TestArrangeNewNodes:
 
         assert not [r for r in sent if isinstance(r, AutoLayoutFlowRequest)]
         assert self._metadata(engine, workflow, ["Feeder", "Sink", "Below"]) == before
-        # Straight up out of the way of the node below, clearance kept, still between its feeder and sink.
-        assert flow.nodes["Middle"].metadata["position"] == {"x": 650.0, "y": -260.0}
+        # Straight up, just clear of the node below with the replacement clearance kept.
+        assert flow.nodes["Middle"].metadata["position"] == {"x": 650.0, "y": -224.0}
         assert layout.layout_problems_note() is None
 
     @pytest.mark.asyncio
@@ -855,8 +855,8 @@ class TestArrangeNewNodes:
 
         assert not [r for r in sent if isinstance(r, AutoLayoutFlowRequest)]
         assert self._metadata(engine, workflow, fixed) == before
-        # Up into the gap below its feeder, just clear of the node below: 126 px, not across the canvas.
-        assert flow.nodes["Visual"].metadata["position"] == {"x": 1013.0, "y": 3451.0}
+        # Up into the gap below its feeder, 24 px clear of the node below: 150 px, not across the canvas.
+        assert flow.nodes["Visual"].metadata["position"] == {"x": 1013.0, "y": 3427.0}
         assert layout.layout_problems_note() is None
 
     @pytest.mark.asyncio

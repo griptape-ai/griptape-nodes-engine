@@ -26,12 +26,8 @@ from griptape_nodes.retained_mode.events.flow_events import AutoLayoutFlowReques
 from griptape_nodes.retained_mode.events.node_events import SetNodeMetadataRequest
 from griptape_nodes.retained_mode.managers.flow.canvas_layout import find_layout_problems, read_canvas_scene
 from griptape_nodes.retained_mode.managers.flow_layout import (
-    PLACEMENT_CLEARANCE,
     CanvasPoint,
-    FlowDirection,
-    LayoutEdge,
     PlacedBox,
-    local_direction,
     nearest_clear_spot,
 )
 from griptape_nodes.retained_mode.managers.group_geometry import (
@@ -58,6 +54,10 @@ logger = logging.getLogger("griptape_nodes")
 
 # Nodes named in the sentence about layout problems; the rest are counted.
 MAX_NAMED_NODES = 5
+# Space kept free around a replacement that doesn't fit in the old node's spot. Smaller than the
+# PLACEMENT_CLEARANCE new nodes get: the replacement goes back into its own spot, and the neighbours
+# were already that close to the node it replaces.
+REPLACEMENT_CLEARANCE = 24.0
 
 
 class Endpoint(NamedTuple):
@@ -267,51 +267,34 @@ def old_spot_is_clear(replacement: Replacement, after: FlowSnapshot, created: Se
 def spot_near_old_spot(replacement: Replacement, after: FlowSnapshot, created: Sequence[NodeState]) -> PlacedBox | None:
     """The clear canvas box nearest the removed node's position, for a replacement that doesn't fit there.
 
-    Searched the way new nodes are placed among fixed ones (`flow_layout.nearest_clear_spot`), with the
-    other nodes at the same level as obstacles; the other nodes created this time don't count. Spots after
-    the replacement's feeders and before the nodes it feeds come first, reading the way the nodes around it
-    read. A spot that keeps PLACEMENT_CLEARANCE from every neighbour wins when it is within the room the
-    node grew by; otherwise the nearer of it and the nearest spot that only avoids covering a neighbour, as
-    the old spot itself had to. None when the removed node had no position or no spot was found.
+    Searched with `flow_layout.nearest_clear_spot`, with the other nodes at the same level as obstacles; the
+    other nodes created this time don't count. A spot that keeps REPLACEMENT_CLEARANCE from every neighbour
+    wins when it is within one node height of the old spot. Otherwise the nearer of it and the nearest spot
+    that only avoids covering a neighbour. The forward and backward rule for new nodes doesn't apply: the
+    old spot already says where the node belongs. None when the removed node had no position or no spot
+    was found.
     """
     target = old_spot_box(replacement)
     if target is None:
         return None
     group = replacement.created.parent_group
     created_ids = {id(state.node) for state in created}
-    feeder_ids = {id(endpoint.node) for endpoint in replacement.created.incoming}
-    consumer_ids = {id(endpoint.node) for endpoint in replacement.created.outgoing}
-    neighbours: list[PlacedBox] = []
-    feeders: list[PlacedBox] = []
-    consumers: list[PlacedBox] = []
-    for state in after.nodes:
-        if state.parent_group is not group or id(state.node) in created_ids:
-            continue
-        box = _state_box(state)
-        neighbours.append(box)
-        if id(state.node) in feeder_ids:
-            feeders.append(box)
-        if id(state.node) in consumer_ids:
-            consumers.append(box)
-
-    edges = [
-        LayoutEdge(source=state.node.name, target=endpoint.node.name)
-        for state in after.nodes
-        for endpoint in state.outgoing
+    neighbours = [
+        _state_box(state) for state in after.nodes if state.parent_group is group and id(state.node) not in created_ids
     ]
-    growth = _growth(replacement)
-    if local_direction([target.name], neighbours, edges) is FlowDirection.TOP_TO_BOTTOM:
-        turned = _nearest_spot(
-            _transposed(target),
-            [_transposed(box) for box in neighbours],
-            [_transposed(box) for box in feeders],
-            [_transposed(box) for box in consumers],
-            growth,
-        )
-        if turned is None:
-            return None
-        return _transposed(turned)
-    return _nearest_spot(target, neighbours, feeders, consumers, growth)
+    roomy = nearest_clear_spot(
+        target, [box.inflated(REPLACEMENT_CLEARANCE, REPLACEMENT_CLEARANCE) for box in neighbours]
+    )
+    if roomy is not None and _distance(roomy, target) <= target.height:
+        return roomy
+    tight = nearest_clear_spot(target, neighbours)
+    if roomy is None:
+        return tight
+    if tight is None:
+        return roomy
+    if _distance(tight, target) < _distance(roomy, target):
+        return tight
+    return roomy
 
 
 def describe_layout_problems(node_names: Sequence[str]) -> str:
@@ -396,51 +379,8 @@ def _wired_outside(state: NodeState, turn_ids: set[int]) -> bool:
     return any(id(endpoint.node) not in turn_ids for endpoint in (*state.incoming, *state.outgoing))
 
 
-def _nearest_spot(
-    target: PlacedBox,
-    neighbours: Sequence[PlacedBox],
-    feeders: Sequence[PlacedBox],
-    consumers: Sequence[PlacedBox],
-    growth: float,
-) -> PlacedBox | None:
-    """See `spot_near_old_spot`; reads left to right."""
-    # Behind the feeders or past the consumers, wires would run backwards.
-    earliest_left = max((box.right for box in feeders), default=-math.inf)
-    latest_right = min((box.x for box in consumers), default=math.inf)
-    roomy = nearest_clear_spot(
-        target,
-        [box.inflated(PLACEMENT_CLEARANCE, PLACEMENT_CLEARANCE) for box in neighbours],
-        earliest_left=earliest_left,
-        latest_right=latest_right,
-    )
-    if roomy is not None and _distance(roomy, target) <= max(growth, PLACEMENT_CLEARANCE):
-        return roomy
-    # A hand-made layout often leaves less than the clearance around a node. The replacement stands in for
-    # one the user put there, so staying in its column beats keeping the clearance.
-    tight = nearest_clear_spot(target, neighbours, earliest_left=earliest_left, latest_right=latest_right)
-    if roomy is None:
-        return tight
-    if tight is None:
-        return roomy
-    if _distance(tight, target) < _distance(roomy, target):
-        return tight
-    return roomy
-
-
-def _growth(replacement: Replacement) -> float:
-    """How much bigger the created node is than the one it replaces, in its larger direction; 0 when smaller."""
-    width_growth = replacement.created.size.width - replacement.removed.size.width
-    height_growth = replacement.created.size.height - replacement.removed.size.height
-    return max(width_growth, height_growth, 0.0)
-
-
 def _distance(spot: PlacedBox, target: PlacedBox) -> float:
     return math.hypot(spot.x - target.x, spot.y - target.y)
-
-
-def _transposed(box: PlacedBox) -> PlacedBox:
-    """`box` with its axes swapped, so a top-to-bottom search can run as a left-to-right one."""
-    return PlacedBox(name=box.name, x=box.y, y=box.x, width=box.height, height=box.width)
 
 
 def _state_box(state: NodeState) -> PlacedBox:
