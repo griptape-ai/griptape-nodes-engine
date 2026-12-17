@@ -147,6 +147,15 @@ class TestVoiceInstructions:
     def test_give_the_voice_agent_the_same_placement_rule_as_the_chat_agent(self) -> None:
         assert _NODE_PLACEMENT_INSTRUCTIONS in _VOICE_INSTRUCTIONS
 
+    def test_say_to_describe_a_node_type_before_using_its_parameters_instead_of_guessing_names(self) -> None:
+        assert (
+            "Before you set or connect a parameter, call GriptapeNodes_DescribeNodeTypeRequest" in _VOICE_INSTRUCTIONS
+        )
+        assert "use only the parameter names it returns" in _VOICE_INSTRUCTIONS
+
+    def test_describing_a_node_type_is_one_of_the_quick_tools(self) -> None:
+        assert "DescribeNodeTypeRequest" in _VOICE_DIRECT_REQUESTS
+
     def test_say_there_is_no_batch_tool(self) -> None:
         assert "no batch tool" in _VOICE_INSTRUCTIONS
 
