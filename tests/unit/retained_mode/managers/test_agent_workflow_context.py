@@ -30,6 +30,7 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _MAX_NODE_DESCRIPTION_LENGTH,
     _NO_FLOW_INSTRUCTION,
     _NO_WORKFLOW_INSTRUCTION,
+    _NODE_PLACEMENT_INSTRUCTIONS,
     _NODE_TYPES_NOT_LISTED_INSTRUCTION,
     _TOOL_APPROVAL_INSTRUCTIONS,
     _VOICE_INSTRUCTIONS,
@@ -91,6 +92,14 @@ class TestAgentInstructions:
 
         assert "Do not" not in instructions
         assert "NEVER" not in instructions
+
+    def test_base_instructions_tell_the_agent_to_give_each_new_node_a_position_beside_its_source(self) -> None:
+        instructions = _build_agent_instructions(include_image_tool=False)
+
+        assert _NODE_PLACEMENT_INSTRUCTIONS in instructions
+        assert "Set metadata.position on its GriptapeNodes_CreateNodeRequest" in instructions
+        assert "x is that node's x plus its width plus 200" in instructions
+        assert "always send both width and height" in instructions
 
     def test_run_instructions_put_the_node_types_first_and_the_flow_last(self) -> None:
         composed = _compose_run_instructions(_WorkflowContext(node_types="NODE TYPES", flow="FLOW"), "RULES")
@@ -230,6 +239,7 @@ class TestRenderFlow:
                 values={"prompt": "a fox"},
                 multi_inputs=["images"],
                 position={"x": 10.0, "y": 20.5},
+                size={"width": 600, "height": 420},
             ),
             FlowSummaryNode(
                 name="save", type="Save", library="L", group=None, values={}, multi_inputs=[], position=None
@@ -241,7 +251,7 @@ class TestRenderFlow:
 
         assert lines[1:] == [
             "Nodes:",
-            "  - gen (Generate from 'L') in group 'loop' at (10.0, 20.5) values {\"prompt\": \"a fox\"} list inputs images",
+            "  - gen (Generate from 'L') in group 'loop' at (10.0, 20.5) size 600x420 values {\"prompt\": \"a fox\"} list inputs images",
             "  - save (Save from 'L')",
             "Connections:",
             "  - gen.image -> save.image",

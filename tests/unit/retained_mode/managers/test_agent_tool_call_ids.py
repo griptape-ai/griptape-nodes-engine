@@ -26,6 +26,7 @@ from pydantic_ai.toolsets import FunctionToolset
 from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills
 from griptape_nodes.retained_mode.managers.agent_manager import (
     _MAX_IDENTICAL_VOICE_CALLS,
+    _NODE_PLACEMENT_INSTRUCTIONS,
     _REPEATED_CALL_NOTE,
     _VOICE_CALL_ENDED,
     _VOICE_DIRECT_REQUESTS,
@@ -143,6 +144,9 @@ class TestVoiceInstructions:
     def test_say_to_speak_a_sentence_before_every_call_so_the_user_hears_something_while_it_works(self) -> None:
         assert "Before every tool call, say one short sentence out loud" in _VOICE_INSTRUCTIONS
 
+    def test_give_the_voice_agent_the_same_placement_rule_as_the_chat_agent(self) -> None:
+        assert _NODE_PLACEMENT_INSTRUCTIONS in _VOICE_INSTRUCTIONS
+
     def test_say_there_is_no_batch_tool(self) -> None:
         assert "no batch tool" in _VOICE_INSTRUCTIONS
 
@@ -163,6 +167,10 @@ class TestDirectVoiceTools:
         assert model.last_model_request_parameters is not None
         offered = {tool.name for tool in model.last_model_request_parameters.function_tools}
         assert offered == {"GriptapeNodes_CreateNodeRequest", "GriptapeNodes_SetParameterValueRequest"}
+
+    def test_the_quick_tools_can_read_and_set_a_nodes_position_and_size(self) -> None:
+        assert "GetNodeMetadataRequest" in _VOICE_DIRECT_REQUESTS
+        assert "SetNodeMetadataRequest" in _VOICE_DIRECT_REQUESTS
 
     def test_the_batch_tool_is_not_among_the_quick_tools(self) -> None:
         assert "EventRequestBatch" not in _VOICE_DIRECT_REQUESTS

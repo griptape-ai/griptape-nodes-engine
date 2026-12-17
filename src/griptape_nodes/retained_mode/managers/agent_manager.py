@@ -257,6 +257,20 @@ config_manager = ConfigManager()
 secrets_manager = SecretsManager(config_manager)
 
 
+# Shared by the chat agent's rules and the voice agent's instructions, so a node made by either lands in place.
+_NODE_PLACEMENT_INSTRUCTIONS = (
+    "Place every node you create. Set metadata.position on its GriptapeNodes_CreateNodeRequest to an object with "
+    "x and y, the node's top-left corner. A node left without a position lands at 0, 0 on top of the others. "
+    "Each node in the current flow lists its position and size. Put a node in the column to the right of the node "
+    "that feeds it: x is that node's x plus its width plus 200, and y is that node's y. A node with no listed size "
+    "is 600 wide and about 400 tall. Nodes that feed the same node share a column, each below the last: y is the "
+    "previous node's y plus its height plus 100. A node that nothing feeds goes in the leftmost column, below the "
+    "nodes already there, or at 0, 0 in an empty flow. Nodes you create in the same call are not in the current "
+    "flow, so work out their positions from your plan. To move or resize a node later, call "
+    "GriptapeNodes_SetNodeMetadataRequest with metadata position (x and y) or size (width and height), and always "
+    "send both width and height. The editor draws an expanded node at least 600 wide."
+)
+
 _AGENT_INSTRUCTIONS_BASE = (
     "You are a coding assistant embedded in Griptape Nodes. You operate by calling tools.\n\n"
     "Tools available to you:\n"
@@ -291,7 +305,8 @@ _AGENT_INSTRUCTIONS_BASE = (
     "inputs, such as an Agent's prompt or additional_context, receive an image only as text.\n"
     "  6. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
     "  7. Make independent tool calls in parallel when they cannot go in one batch.\n"
-    "  8. When the task is done, reply with a short summary of what you did, including the names of any "
+    "  8. {placement_rule}\n"
+    "  9. When the task is done, reply with a short summary of what you did, including the names of any "
     "nodes you created or changed.\n"
 )
 
@@ -333,7 +348,7 @@ _TOOL_APPROVAL_INSTRUCTIONS = (
 
 def _build_agent_instructions(*, include_image_tool: bool) -> str:
     image_tool_line = _IMAGE_TOOL_INSTRUCTION if include_image_tool else ""
-    return _AGENT_INSTRUCTIONS_BASE.format(image_tool_line=image_tool_line)
+    return _AGENT_INSTRUCTIONS_BASE.format(image_tool_line=image_tool_line, placement_rule=_NODE_PLACEMENT_INSTRUCTIONS)
 
 
 def _compose_server_rules(configs: Sequence[Mapping[str, Any]]) -> str:
@@ -430,6 +445,8 @@ def _render_flow_node(node: FlowSummaryNode) -> str:
         parts.append(f"in group '{node.group}'")
     if node.position is not None:
         parts.append(f"at ({node.position['x']}, {node.position['y']})")
+    if node.size is not None:
+        parts.append(f"size {node.size['width']}x{node.size['height']}")
     if node.values:
         parts.append(f"values {json.dumps(node.values, default=str)}")
     if node.multi_inputs:
@@ -687,20 +704,23 @@ class _PausedRunConfig(NamedTuple):
     library_mcp_servers: list[str]
 
 
-_VOICE_INSTRUCTIONS = (
+_VOICE_WORK_INSTRUCTIONS = (
     "You are the voice of the Griptape Nodes assistant, speaking with the user out loud. Reply the way a person "
     "talks. Keep answers short, use plain sentences, and do not use markdown, bullet lists, code blocks or URLs. "
     "Say node and parameter names naturally.\n\n"
     "You work on the user's workflow in two ways. For a quick single step, call the tool yourself: look at the "
-    "flow, create or delete a node, connect or disconnect two nodes, read or set a parameter, run the flow, or "
-    "frame or select nodes. Use the exact node type and library names from the node list. For anything bigger, "
+    "flow, create or delete a node, connect or disconnect two nodes, read or set a parameter, run the flow, move or "
+    "resize a node, or frame or select nodes. Use the exact node type and library names from the node list. For anything bigger, "
     "call ask_agent, which hands a request to the assistant that has every tool, the user's skills and MCP "
     "servers, and can plan several steps. Use it when a request matches a skill, needs a tool you do not have, "
     "takes more than a few steps, asks how something works or what a library offers, or when a tool failed "
     "twice. Write the request as full sentences with every detail the user gave, since the assistant does not "
     "hear the call. Add any rule or preference the user gave earlier that applies, in this call or in the "
     "conversation before it, such as how to name nodes or which size to use. The assistant reads only the last "
-    "few messages of the conversation, so a rule you leave out is lost.\n\n"
+    "few messages of the conversation, so a rule you leave out is lost."
+)
+
+_VOICE_CALL_INSTRUCTIONS = (
     "Before every tool call, say one short sentence out loud about what you are about to check or do, such as "
     '"Let me check what nodes are available" or "On it, adding that now", and make the call in that same turn. '
     "The user hears nothing while a tool runs, so that sentence is the only sign you heard them. Never end a "
@@ -715,6 +735,8 @@ _VOICE_INSTRUCTIONS = (
     "describe it, or to type the question in the chat once the call ends."
 )
 
+_VOICE_INSTRUCTIONS = f"{_VOICE_WORK_INSTRUCTIONS}\n\n{_NODE_PLACEMENT_INSTRUCTIONS}\n\n{_VOICE_CALL_INSTRUCTIONS}"
+
 # The engine tools a voice model calls itself: the quick, common steps. Everything else goes through ask_agent.
 _VOICE_DIRECT_REQUESTS = (
     "EnsureWorkflowAndFlowRequest",
@@ -727,6 +749,8 @@ _VOICE_DIRECT_REQUESTS = (
     "SetParameterValueRequest",
     "GetParameterValueRequest",
     "StartFlowRequest",
+    "GetNodeMetadataRequest",
+    "SetNodeMetadataRequest",
     "FrameNodesRequest",
     "SetSelectionRequest",
 )

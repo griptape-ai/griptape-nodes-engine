@@ -31,6 +31,7 @@ from griptape_nodes.retained_mode.events.node_events import (
     AddNodesToNodeGroupResultSuccess,
     CreateNodeRequest,
     CreateNodeResultSuccess,
+    SetNodeMetadataRequest,
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.events.parameter_events import (
@@ -251,6 +252,21 @@ class TestGetFlowSummary:
             ),
         ]
         assert summary.connections == []
+
+    def test_reports_a_size_only_once_the_node_has_one(self, engine: Engine) -> None:
+        engine.handle_request(
+            SetNodeMetadataRequest(node_name="source", metadata={"size": {"width": 640, "height": 480}})
+        )
+
+        summary = _summary(engine)
+
+        assert _node(summary, "source").size == {"width": 640, "height": 480}
+        assert _node(summary, "target").size is None
+
+    def test_leaves_out_a_size_that_lacks_a_width_or_height(self, engine: Engine) -> None:
+        engine.handle_request(SetNodeMetadataRequest(node_name="source", metadata={"size": {"height": 480}}))
+
+        assert _node(_summary(engine), "source").size is None
 
     def test_lists_only_values_that_differ_from_the_default(self, engine: Engine) -> None:
         _set(engine, "source", "prompt", "a red fox")
