@@ -550,6 +550,14 @@ class LibraryCatalog(EngineScoped):
         probe = self._probe_parameters(resolved)
         if isinstance(probe, _ParameterProbeFailure):
             return probe
+        names = {param.name for param in probe}
+        for param in probe:
+            if param.deprecation is None or param.deprecation.replacement is None:
+                continue
+            if param.deprecation.replacement not in names:
+                return _ParameterProbeFailure(
+                    describe_warning=f"Parameter '{param.name}' names '{param.deprecation.replacement}' as its replacement, but the node has no parameter with that name."
+                )
         return [ParameterDescription.from_parameter(param) for param in probe]
 
     def _resolve_node_type(

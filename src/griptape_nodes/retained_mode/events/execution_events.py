@@ -597,6 +597,32 @@ class ParameterValueUpdateEvent(ExecutionPayload):
 
 @dataclass
 @PayloadRegistry.register
+class SelectionChangedEvent(ExecutionPayload):
+    """A script or another client set the workflow's selection. `selection` is in selection order.
+
+    Sent only for `SetSelectionRequest`. Deleting or renaming a node, or undoing an edit, can change the
+    selection without it, so treat the selection as advisory (see `GetSelectionRequest`).
+    """
+
+    selection: list[str]
+
+
+class FrameMode(StrEnum):
+    FIT = "fit"
+    CENTER = "center"
+
+
+@dataclass
+@PayloadRegistry.register
+class FrameNodesEvent(ExecutionPayload):
+    """Ask the editor to bring nodes into view: `fit` zooms to show them all, `center` pans to them at the current zoom."""
+
+    node_names: list[str]
+    mode: FrameMode = FrameMode.FIT
+
+
+@dataclass
+@PayloadRegistry.register
 class NodeUnresolvedEvent(ExecutionPayload):
     node_name: str
 

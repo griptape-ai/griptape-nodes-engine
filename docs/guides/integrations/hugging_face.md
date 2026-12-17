@@ -209,10 +209,13 @@ If you manage Griptape Nodes for a team, you may want to decide which models are
 
 ### Where to set the variables
 
-Set them in either of these places, then restart Griptape Nodes:
+Set them in any of these places, then restart Griptape Nodes:
 
 - The environment that launches Griptape Nodes, such as your shell profile, a service definition, or a container. Values set here take priority.
-- The `.env` file in your Griptape Nodes configuration directory (commonly `~/.config/griptape_nodes/.env`). See [Configuration](../configuration.md).
+- **Settings** > **API Keys & Secrets** in the editor. Add the variable name, such as `HF_HUB_CACHE`, with its value.
+- The `.env` file in your Griptape Nodes configuration directory (commonly `~/.config/griptape_nodes/.env`). **API Keys & Secrets** saves to this file. See [Configuration](../configuration.md).
+
+Hugging Face variables take effect only after a restart, unlike API keys, which apply as soon as you save them. Quit Griptape Nodes completely, including from the system tray, and open it again. Until you do, downloads can land in the new cache while **Model Management** still lists the old one.
 
 The engine, its worker processes and its model download processes all use the same values.
 

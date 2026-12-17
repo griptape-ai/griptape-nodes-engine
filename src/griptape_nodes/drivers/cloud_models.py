@@ -31,6 +31,7 @@ class ProviderID(StrEnum):
     GRIPTAPE_CLOUD = "griptape_cloud"
     OLLAMA = "ollama"
     LMSTUDIO = "lmstudio"
+    ANTHROPIC = "anthropic"
     CUSTOM = "custom"
 
 
@@ -523,20 +524,47 @@ def model_settings_for(model_name: str) -> dict[str, Any] | None:
 IMAGE_MODEL_CHOICES_ARGS = [
     # OpenAI
     {
-        "name": "gpt-image-1.5",
+        "name": "gpt-image-2",
         "icon": "logos/openai.svg",
-        "key": "gtc_gpt_image_1_5",
+        "key": "gtc_gpt_image_2",
         "provider": "openai",
-        "display_name": "GPT Image 1.5",
+        "display_name": "GPT Image 2",
         "family": "GPT Image",
         "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
     },
     {
-        "name": "gpt-image-1-mini",
+        "name": "gpt-image-2.5-sunburst",
         "icon": "logos/openai.svg",
-        "key": "gtc_gpt_image_1_mini",
+        "key": "gtc_gpt_image_2_5_sunburst",
         "provider": "openai",
-        "display_name": "GPT Image 1 Mini",
+        "display_name": "GPT Image 2.5 Sunburst",
+        "family": "GPT Image",
+        "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
+    },
+    {
+        "name": "gpt-image-2.5-flare",
+        "icon": "logos/openai.svg",
+        "key": "gtc_gpt_image_2_5_flare",
+        "provider": "openai",
+        "display_name": "GPT Image 2.5 Flare",
+        "family": "GPT Image",
+        "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
+    },
+    {
+        "name": "gpt-image-2.6-sunburst",
+        "icon": "logos/openai.svg",
+        "key": "gtc_gpt_image_2_6_sunburst",
+        "provider": "openai",
+        "display_name": "GPT Image 2.6 Sunburst",
+        "family": "GPT Image",
+        "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
+    },
+    {
+        "name": "gpt-image-2.6-flare",
+        "icon": "logos/openai.svg",
+        "key": "gtc_gpt_image_2_6_flare",
+        "provider": "openai",
+        "display_name": "GPT Image 2.6 Flare",
         "family": "GPT Image",
         "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
     },
@@ -580,8 +608,10 @@ DEPRECATED_MODELS = {
 # Maps deprecated image model IDs that may appear in saved workflows to their
 # live replacement. Mirrors DEPRECATED_MODELS but for the image catalog.
 IMAGE_DEPRECATED_MODELS = {
-    "dall-e-3": "gpt-image-1-mini",
-    "gpt-image-1": "gpt-image-1-mini",
+    "dall-e-3": "gpt-image-2",
+    "gpt-image-1": "gpt-image-2",
+    "gpt-image-1.5": "gpt-image-2",
+    "gpt-image-1-mini": "gpt-image-2",
 }
 
 
@@ -640,6 +670,7 @@ O_SERIES_MODELS: set[str] = set()
 
 OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434/v1"
 LM_STUDIO_DEFAULT_BASE_URL = "http://localhost:1234/v1"
+ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
 
 # Source of truth for the sidebar's provider catalog. These ids are the
 # sidebar's connection types (how the chat UI talks to a provider), which is a
@@ -672,6 +703,15 @@ PROVIDER_CATALOG = ModelCatalogSidebarProperty(
             key_support=KeySupport.NO_KEY_REQUIRED,
             notes="Models are dynamically discovered from the local LM Studio installation.",
             default_base_url=LM_STUDIO_DEFAULT_BASE_URL,
+            has_model_list=False,
+            default_model="",
+        ),
+        ProviderID.ANTHROPIC: SidebarModelProvider(
+            display_name="Anthropic",
+            terms_url="https://www.anthropic.com/legal/commercial-terms",
+            key_support=KeySupport.REQUIRES_CUSTOMER_KEY,
+            notes="Calls the Anthropic API directly with your own Anthropic API key.",
+            default_base_url=ANTHROPIC_DEFAULT_BASE_URL,
             has_model_list=False,
             default_model="",
         ),

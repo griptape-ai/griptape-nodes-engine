@@ -344,7 +344,8 @@ against stale state.
     than one library.
 - **Discover before wiring.** Always call `DescribeNodeType` for each node type you
     intend to use before guessing parameter names. The cost is 3-5 calls up front but
-    saves many round trips fighting typos and assumed-wrong names.
+    saves many round trips fighting typos and assumed-wrong names. Don't wire or set a
+    parameter whose `deprecation` is set; use the parameter its `replacement` names instead.
 - **Batch with `EventRequestBatch` once the shape is known.** Anything past the
     discovery phase usually has fixed shape (N creates + M sets + K connects + a
     layout). Wrap them in one `EventRequestBatch` call and pre-name every node you
@@ -502,6 +503,8 @@ and `CancelAllRunsRequest` cancels everything. A run request's result carries it
 | Run from a specific node                                                            | `StartFlowFromNodeRequest`                                                                                                                                |
 | Resolve a single node without firing the control flow                               | `ResolveNodeRequest`                                                                                                                                      |
 | Rename a node or flow                                                               | `RenameObjectRequest(allow_next_closest_name_available=True)`                                                                                             |
+| Select nodes for the user, or read what they have selected                          | `SetSelectionRequest(names=[...], mode="replace")` / `GetSelectionRequest()`                                                                              |
+| Bring nodes into view in the editor                                                 | `FrameNodesRequest(node_names=[...], mode="fit")`, or `mode="center"` to pan without zooming. Omit `node_names` for the selection                         |
 | Lock or unlock a node                                                               | `SetLockNodeStateRequest`                                                                                                                                 |
 | Reset a node's parameters to defaults                                               | `ResetNodeToDefaultsRequest`                                                                                                                              |
 | See what's in a flow (nodes, set values, connections) in one call                   | `GetFlowSummaryRequest`                                                                                                                                   |

@@ -1,19 +1,20 @@
 """Tests for AgentManager request handlers.
 
 All tests bypass `AgentManager.__init__` via `AgentManager.__new__` and
-manually set the minimal state each handler reads.  Config I/O
-(`_persist_providers`) is patched at the instance level so tests never hit
-the real config system.
+manually set the minimal state each handler reads. Provider-related tests
+swap the engine's config manager for `_FakeConfigManager`, a dict-backed
+double, so provider reads/writes never hit the real config system.
 """
 
 import asyncio
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 from unittest.mock import MagicMock
 
 import httpx2
@@ -33,6 +34,7 @@ from griptape_nodes.agents.pydantic_ai.runner import (
     ToolCall,
     ToolResult,
 )
+from griptape_nodes.common.project_templates import ProjectTemplate
 from griptape_nodes.drivers.cloud_models import (
     DEFAULT_CHAT_MODEL,
     DEPRECATED_MODELS,
@@ -92,16 +94,23 @@ from griptape_nodes.retained_mode.events.budget_events import (
     GetAttributionContextResultFailure,
     GetAttributionContextResultSuccess,
 )
+from griptape_nodes.retained_mode.events.config_events import ConfigValueSource
 from griptape_nodes.retained_mode.events.mcp_events import (
     GetEnabledMCPServersRequest,
     GetEnabledMCPServersResultFailure,
     GetEnabledMCPServersResultSuccess,
+    GetEngineAccessRequest,
+    GetEngineAccessResultSuccess,
     LibraryMCPServer,
     ListLibraryMCPServersRequest,
     ListLibraryMCPServersResultSuccess,
     MCPServerConfig,
 )
-from griptape_nodes.retained_mode.managers import agent_manager as agent_manager_module
+from griptape_nodes.retained_mode.events.project_events import (
+    LoadProjectTemplateRequest,
+    LoadProjectTemplateResultSuccess,
+    SetCurrentProjectRequest,
+)
 from griptape_nodes.retained_mode.managers.agent_manager import (
     _PROTECTED_PROVIDER_NAME,
     _SKILLS_README,
@@ -109,6 +118,7 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _VALID_PROVIDER_TYPES,
     AgentManager,
     ComposedPrompt,
+    EngineAccessTokenMissingError,
     _ActiveRun,
     _build_agent_instructions,
     _cloud_http_status_of,
@@ -125,8 +135,9 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointDenial,
     CheckpointFailure,
 )
+from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
-from griptape_nodes.servers.mcp import LibraryMCPTools
+from griptape_nodes.servers.mcp import GTN_ENGINE_ACCESS_TOKEN_SECRET, LibraryMCPTools
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, BudgetExceededError, refusal_from_body
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
 from tests.unit.utils.test_budget_refusal import a_refusal_body
@@ -147,54 +158,142 @@ def agent_manager(engine: Engine) -> AgentManager:
     return manager
 
 
+class _FakeConfigManager:
+    """A dict-backed config-manager double: no disk I/O, `agent.*` keys only.
+
+    `sources` maps a key to the `ConfigValueSource` `value_source`/`shadowed_by` report for it;
+    a key with none defaults to "default", as `ConfigManager` reports for a key no layer sets.
+    `user_values` models the raw user layer read by `config_source="user_config"`; it defaults to
+    a copy of `values` so a test that doesn't care about layering sees one consistent config.
+    """
+
+    def __init__(
+        self,
+        values: dict[str, Any] | None = None,
+        *,
+        user_values: dict[str, Any] | None = None,
+        sources: dict[str, ConfigValueSource] | None = None,
+        workspace_path: Path | None = None,
+    ) -> None:
+        self.values: dict[str, Any] = dict(values or {})
+        self.user_values: dict[str, Any] = dict(self.values if user_values is None else user_values)
+        self.sources: dict[str, ConfigValueSource] = dict(sources or {})
+        self.workspace_path: Path = workspace_path or Path("/workspace")
+
+    def get_config_value(
+        self,
+        key: str,
+        *,
+        default: Any = None,
+        config_source: str = "merged_config",
+        **_kwargs: object,
+    ) -> Any:
+        layer = self.user_values if config_source == "user_config" else self.values
+        return layer.get(key, default)
+
+    def set_config_value(self, key: str, value: Any, **_kwargs: object) -> bool:
+        self.values[key] = value
+        self.user_values[key] = value
+        self.sources[key] = ConfigValueSource(layer="user")
+        return True
+
+    def value_source(self, key: str) -> ConfigValueSource:
+        return self.sources.get(key, ConfigValueSource(layer="default"))
+
+    def shadowed_by(self, key: str) -> ConfigValueSource | None:
+        source = self.value_source(key)
+        if source.layer in ("default", "user"):
+            return None
+        return source
+
+
+def _install_fake_config(monkeypatch: pytest.MonkeyPatch, engine: Engine, fake_config: _FakeConfigManager) -> None:
+    monkeypatch.setattr(engine, "_config_manager", fake_config)
+    monkeypatch.setattr(engine, "_secrets_manager", _FakeSecrets())
+
+
+def _fake_config(manager_or_engine: AgentManager | Engine) -> _FakeConfigManager:
+    """The fake config installed by `_install_fake_config`, typed as itself."""
+    engine = manager_or_engine if isinstance(manager_or_engine, Engine) else manager_or_engine.engine
+    config = engine.config_manager
+    assert isinstance(config, _FakeConfigManager)
+    return config
+
+
+def _active_provider(manager: AgentManager) -> str:
+    """The manager's current active provider name, derived live like the handlers derive it."""
+    providers = manager._providers()
+    return manager._active_provider_name(providers)
+
+
+def _set_active_provider(manager: AgentManager, name: str) -> None:
+    """Simulate a prior save of `agent.active_provider`, bypassing the write-path checks."""
+    _fake_config(manager).values["agent.active_provider"] = name
+
+
 @pytest.fixture
 def providers_manager(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> AgentManager:
-    """Build an AgentManager with a known two-provider list, no config I/O."""
+    """Build an AgentManager with a known two-provider config: Griptape Cloud and `my-ollama`."""
+    fake_config = _FakeConfigManager(
+        values={
+            "agent.griptape_cloud_model": "gpt-4o",
+            "agent.providers": [
+                {"name": "my-ollama", "type": "ollama", "model": "llama3.2", "base_url": "http://localhost:11434/v1"}
+            ],
+            "agent.active_provider": "griptape_cloud",
+        }
+    )
+    _install_fake_config(monkeypatch, engine, fake_config)
+
     manager = AgentManager.__new__(AgentManager)
     manager._engine = engine  # type: ignore[assignment]
-    manager._providers = [
-        ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="gpt-4o"),
-        ProviderConfig(name="my-ollama", type="ollama", model="llama3.2", base_url="http://localhost:11434/v1"),
-    ]
-    manager._active_provider_name = "griptape_cloud"
+    manager._invalid_provider_entries_logged = set()
     manager._runner_cache = {}
-    manager._image_model_name = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-1-mini"
-    monkeypatch.setattr(manager, "_persist_providers", lambda: None)
+    manager._image_model_name = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-2"
+    monkeypatch.setattr(engine, "_secrets_manager", _FakeSecrets())
     return manager
 
 
 class TestPersistGriptapeCloudModel:
-    """`_persist_providers` stores the Griptape Cloud model a user picks, even the current default."""
+    """A prompt-driver model change stores the Griptape Cloud model, even the current default."""
 
-    @pytest.fixture
-    def stored(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-        values: dict[str, Any] = {}
-        monkeypatch.setattr(agent_manager_module.config_manager, "get_config_value", values.get)
-        monkeypatch.setattr(agent_manager_module.config_manager, "set_config_value", values.__setitem__)
-        return values
-
-    def _manager(self, model: str) -> AgentManager:
+    def _manager(self, model: str, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> AgentManager:
+        fake_config = _FakeConfigManager(values={"agent.griptape_cloud_model": model})
+        _install_fake_config(monkeypatch, engine, fake_config)
         manager = AgentManager.__new__(AgentManager)
-        manager._providers = [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model=model)]
-        manager._active_provider_name = "griptape_cloud"
+        manager._engine = engine  # type: ignore[assignment]
+        manager._invalid_provider_entries_logged = set()
+        manager._runner_cache = {}
         return manager
 
-    def test_a_user_on_the_default_stores_nothing(self, stored: dict[str, Any]) -> None:
-        self._manager(DEFAULT_CHAT_MODEL)._persist_providers()
+    def test_a_user_on_the_default_stores_nothing(self, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+        manager = self._manager(DEFAULT_CHAT_MODEL, engine, monkeypatch)
 
-        assert "agent.griptape_cloud_model" not in stored
+        manager._apply_cloud_model_prompt_driver(
+            manager._get_provider(None), PromptDriverConfig(model=DEFAULT_CHAT_MODEL)
+        )
 
-    def test_picking_the_default_after_another_model_is_stored(self, stored: dict[str, Any]) -> None:
-        stored["agent.griptape_cloud_model"] = "claude-sonnet-5"
+        assert "agent.griptape_cloud_model" not in _fake_config(engine).sources
 
-        self._manager(DEFAULT_CHAT_MODEL)._persist_providers()
+    def test_picking_the_default_after_another_model_is_stored(
+        self, engine: Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manager = self._manager("claude-sonnet-5", engine, monkeypatch)
 
-        assert stored["agent.griptape_cloud_model"] == DEFAULT_CHAT_MODEL
+        manager._apply_cloud_model_prompt_driver(
+            manager._get_provider(None), PromptDriverConfig(model=DEFAULT_CHAT_MODEL)
+        )
 
-    def test_picking_another_model_is_stored(self, stored: dict[str, Any]) -> None:
-        self._manager("claude-sonnet-5")._persist_providers()
+        assert _fake_config(engine).values["agent.griptape_cloud_model"] == DEFAULT_CHAT_MODEL
 
-        assert stored["agent.griptape_cloud_model"] == "claude-sonnet-5"
+    def test_picking_another_model_is_stored(self, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+        manager = self._manager(DEFAULT_CHAT_MODEL, engine, monkeypatch)
+
+        manager._apply_cloud_model_prompt_driver(
+            manager._get_provider(None), PromptDriverConfig(model="claude-sonnet-5")
+        )
+
+        assert _fake_config(engine).values["agent.griptape_cloud_model"] == "claude-sonnet-5"
 
 
 class TestEnsureSkillsDirectory:
@@ -316,12 +415,37 @@ _ACME = LibraryMCPTools(
 )
 
 
+class _FakeSecrets:
+    """Stands in for the engine's `SecretsManager`: `resolved` is what `get_secret` finds.
+
+    `global_env` and `workspace_env` are the contents of the global and workspace .env files.
+    """
+
+    workspace_env_path = Path("workspace/.env")
+
+    def __init__(
+        self,
+        resolved: str | None = None,
+        global_env: dict[str, str] | None = None,
+        workspace_env: dict[str, str] | None = None,
+    ) -> None:
+        self.resolved = resolved
+        self._files = {ENV_VAR_PATH: global_env or {}, self.workspace_env_path: workspace_env or {}}
+
+    def get_secret(self, secret_name: str, *, should_error_on_not_found: bool) -> str | None:  # noqa: ARG002
+        return self.resolved
+
+    def read_env_file(self, path: Path) -> dict[str, str]:
+        return self._files[path]
+
+
 class TestLibraryMCPServers:
     @staticmethod
     def _manager(monkeypatch: pytest.MonkeyPatch) -> AgentManager:
         manager = AgentManager.__new__(AgentManager)
         manager._mcp_server_port = 9001
         monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.list_library_mcp_tools", lambda: [_ACME])
+        manager._engine = SimpleNamespace(secrets_manager=_FakeSecrets(resolved="engine-token"))  # type: ignore[assignment]
         return manager
 
     def test_lists_each_library_at_the_bound_port(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -339,22 +463,25 @@ class TestLibraryMCPServers:
 
     def test_builds_a_toolset_per_library_with_its_read_only_tools(self, monkeypatch: pytest.MonkeyPatch) -> None:
         manager = self._manager(monkeypatch)
-        built: list[tuple[str, str, frozenset[str], str | None]] = []
+        built: list[tuple[str, str, frozenset[str], str, str | None]] = []
         monkeypatch.setattr(
             f"{_AGENT_MANAGER_MODULE}.streamable_http_library",
-            lambda name, url, read_only, *, workflow_id: built.append((name, url, read_only, workflow_id)) or name,
+            lambda name, url, read_only, *, token, workflow_id: (
+                built.append((name, url, read_only, token, workflow_id)) or name
+            ),
         )
         workflow = MagicMock(spec=WorkflowRuntime, workflow_id="wf-1")
 
         toolsets = manager._library_toolsets(["acme_render_tools", "acme_render_tools"], workflow)
 
         assert toolsets == ["acme_render_tools"]
-        # The library's tools act on the run's workflow, like the engine's own.
+        # The library's tools act on the run's workflow and authenticate, like the engine's own.
         assert built == [
             (
                 "acme_render_tools",
                 "http://localhost:9001/mcp/libraries/acme_render_tools/",
                 frozenset({"_ListRendersRequest"}),
+                "engine-token",
                 "wf-1",
             )
         ]
@@ -369,6 +496,14 @@ class TestLibraryMCPServers:
 
         assert toolsets == []
         assert "missing" in caplog.text
+
+    def test_with_no_token_set_but_required_the_run_fails_up_front(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The token can go missing even while required: someone clears the secret and the requirement stays on."""
+        manager = self._manager(monkeypatch)
+        manager._engine = SimpleNamespace(secrets_manager=_FakeSecrets(resolved=None))  # type: ignore[assignment]
+
+        with pytest.raises(EngineAccessTokenMissingError, match="Restart the engine"):
+            manager._library_toolsets(["acme_render_tools"], None)
 
 
 class TestOnHandleListAgentModelsRequest:
@@ -441,8 +576,8 @@ class TestOnHandleListAgentModelsRequest:
         assert denied_image_model_key is not None
 
         def deny_image(checkpoint: AuthorizationCheckpoint) -> CheckpointDenial | None:
-            # The checkpoint's `id` is the catalog key (e.g. `gtc_gpt_image_1_5`), not the wire
-            # name the sidebar sent (`gpt-image-1.5`).
+            # The checkpoint's `id` is the catalog key (e.g. `gtc_gpt_image_2`), not the wire
+            # name the sidebar sent (`gpt-image-2`).
             if checkpoint.attributes.get("id") == denied_image_model_key.model_id:
                 return CheckpointDenial(failures=(CheckpointFailure(detail="Image generation is off."),))
             return None
@@ -844,7 +979,7 @@ class TestListAgentProviders:
         result = providers_manager.on_handle_list_agent_providers_request(ListAgentProvidersRequest())
 
         assert isinstance(result, ListAgentProvidersResultSuccess)
-        assert len(result.providers) == len(providers_manager._providers)
+        assert len(result.providers) == len(providers_manager._providers())
 
     def test_returns_active_provider_name(self, providers_manager: AgentManager) -> None:
         result = providers_manager.on_handle_list_agent_providers_request(ListAgentProvidersRequest())
@@ -853,7 +988,7 @@ class TestListAgentProviders:
         assert result.active_provider == "griptape_cloud"
 
     def test_active_provider_reflects_current_state(self, providers_manager: AgentManager) -> None:
-        providers_manager._active_provider_name = "my-ollama"
+        _set_active_provider(providers_manager, "my-ollama")
 
         result = providers_manager.on_handle_list_agent_providers_request(ListAgentProvidersRequest())
 
@@ -861,14 +996,14 @@ class TestListAgentProviders:
         assert result.active_provider == "my-ollama"
 
     def test_returned_list_is_a_copy(self, providers_manager: AgentManager) -> None:
-        initial_count = len(providers_manager._providers)
+        initial_count = len(providers_manager._providers())
         result = providers_manager.on_handle_list_agent_providers_request(ListAgentProvidersRequest())
         assert isinstance(result, ListAgentProvidersResultSuccess)
 
         # Mutating the returned list must not affect internal state.
         result.providers.append(ProviderConfig(name="injected", type="ollama", model="phi3"))
 
-        assert len(providers_manager._providers) == initial_count
+        assert len(providers_manager._providers()) == initial_count
 
 
 # ---------------------------------------------------------------------------
@@ -886,10 +1021,11 @@ class TestCreateAgentProvider:
 
         assert isinstance(result, CreateAgentProviderResultSuccess)
         assert result.name == "home-ollama"
-        assert any(p.name == "home-ollama" for p in providers_manager._providers)
+        assert any(p.name == "home-ollama" for p in providers_manager._providers())
 
     def test_create_clears_runner_cache(self, providers_manager: AgentManager) -> None:
-        providers_manager._runner_cache[_RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "")] = object()  # type: ignore[assignment]
+        key = _RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "", "", "", "")
+        providers_manager._runner_cache[key] = object()  # type: ignore[assignment]
 
         providers_manager.on_handle_create_agent_provider_request(
             CreateAgentProviderRequest(provider=CreateProviderPayload(name="new", type="ollama"))
@@ -912,13 +1048,13 @@ class TestCreateAgentProvider:
         assert isinstance(result, CreateAgentProviderResultFailure)
 
     def test_create_fails_when_name_already_exists(self, providers_manager: AgentManager) -> None:
-        initial_count = len(providers_manager._providers)
+        initial_count = len(providers_manager._providers())
         result = providers_manager.on_handle_create_agent_provider_request(
             CreateAgentProviderRequest(provider=CreateProviderPayload(name="my-ollama", type="ollama"))
         )
 
         assert isinstance(result, CreateAgentProviderResultFailure)
-        assert len(providers_manager._providers) == initial_count
+        assert len(providers_manager._providers()) == initial_count
 
     def test_create_fails_when_type_is_unknown(self, providers_manager: AgentManager) -> None:
         result = providers_manager.on_handle_create_agent_provider_request(
@@ -936,7 +1072,7 @@ class TestCreateAgentProvider:
         )
 
         assert isinstance(result, CreateAgentProviderResultSuccess)
-        created = next(p for p in providers_manager._providers if p.name == "home-ollama")
+        created = next(p for p in providers_manager._providers() if p.name == "home-ollama")
         assert created.enabled is False
         assert created.icon == "server"
 
@@ -945,7 +1081,7 @@ class TestCreateAgentProvider:
             CreateAgentProviderRequest(provider=CreateProviderPayload(name="home-ollama", type="ollama"))
         )
 
-        created = next(p for p in providers_manager._providers if p.name == "home-ollama")
+        created = next(p for p in providers_manager._providers() if p.name == "home-ollama")
         assert created.enabled is True
         assert created.icon is None
 
@@ -978,7 +1114,7 @@ class TestCreateAgentProvider:
 
         assert isinstance(result, CreateAgentProviderResultFailure)
         assert "Local models are off." in str(result.result_details)
-        assert not any(p.name == "home-ollama" for p in providers_manager._providers)
+        assert not any(p.name == "home-ollama" for p in providers_manager._providers())
 
     def test_create_fails_when_model_is_denied(self, providers_manager: AgentManager, engine: Engine) -> None:
         def deny_sonnet(checkpoint: AuthorizationCheckpoint) -> CheckpointDenial | None:
@@ -1007,7 +1143,7 @@ class TestCreateAgentProvider:
 
         assert isinstance(result, CreateAgentProviderResultFailure)
         assert "not a Griptape Cloud catalog model" in str(result.result_details)
-        assert not any(p.name == "new-cloud" for p in providers_manager._providers)
+        assert not any(p.name == "new-cloud" for p in providers_manager._providers())
 
     def test_local_only_policy_refuses_creating_a_custom_endpoint_provider(
         self, providers_manager: AgentManager, engine: Engine
@@ -1043,7 +1179,7 @@ class TestUpdateAgentProvider:
         )
 
         assert isinstance(result, UpdateAgentProviderResultSuccess)
-        updated = next(p for p in providers_manager._providers if p.name == "my-ollama")
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
         assert updated.model == "phi3"
         assert updated.base_url == "http://localhost:11434/v1"  # untouched
 
@@ -1053,12 +1189,13 @@ class TestUpdateAgentProvider:
             UpdateAgentProviderRequest(name="my-ollama", provider=UpdateProviderPayload(model="phi3"))
         )
 
-        names = [p.name for p in providers_manager._providers]
+        names = [p.name for p in providers_manager._providers()]
         assert "my-ollama" in names
         assert "renamed" not in names
 
     def test_update_clears_runner_cache(self, providers_manager: AgentManager) -> None:
-        providers_manager._runner_cache[_RunnerCacheKey("ollama", "llama3.2", "img", "http://x", "")] = object()  # type: ignore[assignment]
+        key = _RunnerCacheKey("ollama", "llama3.2", "img", "http://x", "", "", "", "")
+        providers_manager._runner_cache[key] = object()  # type: ignore[assignment]
 
         providers_manager.on_handle_update_agent_provider_request(
             UpdateAgentProviderRequest(name="my-ollama", provider=UpdateProviderPayload(model="gemma2"))
@@ -1088,7 +1225,7 @@ class TestUpdateAgentProvider:
         )
 
         assert isinstance(result, UpdateAgentProviderResultSuccess)
-        updated = next(p for p in providers_manager._providers if p.name == "my-ollama")
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
         assert updated.enabled is False
         assert updated.model == "llama3.2"  # untouched
 
@@ -1096,30 +1233,34 @@ class TestUpdateAgentProvider:
             UpdateAgentProviderRequest(name="my-ollama", provider=UpdateProviderPayload(enabled=True))
         )
 
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
         assert updated.enabled is True
 
     def test_update_preserves_enabled_when_omitted(self, providers_manager: AgentManager) -> None:
-        provider = next(p for p in providers_manager._providers if p.name == "my-ollama")
-        provider.enabled = False
+        providers_manager.on_handle_update_agent_provider_request(
+            UpdateAgentProviderRequest(name="my-ollama", provider=UpdateProviderPayload(enabled=False))
+        )
 
         providers_manager.on_handle_update_agent_provider_request(
             UpdateAgentProviderRequest(name="my-ollama", provider=UpdateProviderPayload(model="phi3"))
         )
 
-        assert provider.enabled is False
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
+        assert updated.enabled is False
 
     def test_update_sets_and_clears_icon(self, providers_manager: AgentManager) -> None:
         providers_manager.on_handle_update_agent_provider_request(
             UpdateAgentProviderRequest(name="my-ollama", provider=UpdateProviderPayload(icon="server"))
         )
 
-        updated = next(p for p in providers_manager._providers if p.name == "my-ollama")
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
         assert updated.icon == "server"
 
         providers_manager.on_handle_update_agent_provider_request(
             UpdateAgentProviderRequest(name="my-ollama", provider=UpdateProviderPayload(icon=""))
         )
 
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
         assert updated.icon is None
 
     def test_update_fails_when_disabling_protected_provider(self, providers_manager: AgentManager) -> None:
@@ -1129,7 +1270,7 @@ class TestUpdateAgentProvider:
 
         assert isinstance(result, UpdateAgentProviderResultFailure)
         assert "protected" in str(result.result_details)
-        protected = next(p for p in providers_manager._providers if p.name == "griptape_cloud")
+        protected = next(p for p in providers_manager._providers() if p.name == "griptape_cloud")
         assert protected.enabled is True
 
     def test_update_valid_type_change_succeeds(self, providers_manager: AgentManager) -> None:
@@ -1138,7 +1279,7 @@ class TestUpdateAgentProvider:
         )
 
         assert isinstance(result, UpdateAgentProviderResultSuccess)
-        updated = next(p for p in providers_manager._providers if p.name == "my-ollama")
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
         assert updated.type == "lmstudio"
 
     def test_update_fails_when_new_model_is_denied(self, providers_manager: AgentManager, engine: Engine) -> None:
@@ -1155,7 +1296,7 @@ class TestUpdateAgentProvider:
 
         assert isinstance(result, UpdateAgentProviderResultFailure)
         assert "phi3 is blocked." in str(result.result_details)
-        updated = next(p for p in providers_manager._providers if p.name == "my-ollama")
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
         assert updated.model == "llama3.2"  # unchanged
 
     def test_update_fails_when_new_type_makes_the_existing_model_denied(
@@ -1176,7 +1317,7 @@ class TestUpdateAgentProvider:
 
         assert isinstance(result, UpdateAgentProviderResultFailure)
         assert "LM Studio is off." in str(result.result_details)
-        updated = next(p for p in providers_manager._providers if p.name == "my-ollama")
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
         assert updated.type == "ollama"  # unchanged
 
     def test_update_fails_for_an_unrecognized_griptape_cloud_model(self, providers_manager: AgentManager) -> None:
@@ -1204,7 +1345,7 @@ class TestUpdateAgentProvider:
         )
 
         assert isinstance(result, UpdateAgentProviderResultSuccess)
-        updated = next(p for p in providers_manager._providers if p.name == "my-ollama")
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
         assert updated.icon == "server"
 
 
@@ -1219,24 +1360,25 @@ class TestDeleteAgentProvider:
 
         assert isinstance(result, DeleteAgentProviderResultSuccess)
         assert result.name == "my-ollama"
-        assert not any(p.name == "my-ollama" for p in providers_manager._providers)
+        assert not any(p.name == "my-ollama" for p in providers_manager._providers())
 
     def test_delete_clears_runner_cache(self, providers_manager: AgentManager) -> None:
-        providers_manager._runner_cache[_RunnerCacheKey("ollama", "llama3.2", "img", "http://x", "")] = object()  # type: ignore[assignment]
+        key = _RunnerCacheKey("ollama", "llama3.2", "img", "http://x", "", "", "", "")
+        providers_manager._runner_cache[key] = object()  # type: ignore[assignment]
 
         providers_manager.on_handle_delete_agent_provider_request(DeleteAgentProviderRequest(name="my-ollama"))
 
         assert providers_manager._runner_cache == {}
 
     def test_delete_fails_for_protected_provider(self, providers_manager: AgentManager) -> None:
-        initial_count = len(providers_manager._providers)
+        initial_count = len(providers_manager._providers())
         result = providers_manager.on_handle_delete_agent_provider_request(
             DeleteAgentProviderRequest(name="griptape_cloud")
         )
 
         assert isinstance(result, DeleteAgentProviderResultFailure)
         assert "protected" in str(result.result_details)
-        assert len(providers_manager._providers) == initial_count
+        assert len(providers_manager._providers()) == initial_count
 
     def test_delete_fails_when_provider_not_found(self, providers_manager: AgentManager) -> None:
         result = providers_manager.on_handle_delete_agent_provider_request(
@@ -1246,9 +1388,14 @@ class TestDeleteAgentProvider:
         assert isinstance(result, DeleteAgentProviderResultFailure)
         assert "nonexistent" in str(result.result_details)
 
-    def test_delete_fails_when_last_provider(self, providers_manager: AgentManager) -> None:
-        # Remove the griptape_cloud provider so only one remains.
-        providers_manager._providers = [ProviderConfig(name="solo", type="ollama", model="phi3")]
+    def test_delete_fails_when_last_provider(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Griptape Cloud is always present and protected from deletion, so this guards a state
+        # the live derivation can't otherwise produce; simulate it directly.
+        monkeypatch.setattr(
+            providers_manager, "_providers", lambda: [ProviderConfig(name="solo", type="ollama", model="phi3")]
+        )
 
         result = providers_manager.on_handle_delete_agent_provider_request(DeleteAgentProviderRequest(name="solo"))
 
@@ -1256,19 +1403,20 @@ class TestDeleteAgentProvider:
         assert "last" in str(result.result_details)
 
     def test_delete_active_provider_auto_switches_to_first(self, providers_manager: AgentManager) -> None:
-        providers_manager._active_provider_name = "my-ollama"
+        _set_active_provider(providers_manager, "my-ollama")
 
         providers_manager.on_handle_delete_agent_provider_request(DeleteAgentProviderRequest(name="my-ollama"))
 
-        # After deletion, _providers[0] is griptape_cloud.
-        assert providers_manager._active_provider_name == "griptape_cloud"
+        # The saved `agent.active_provider` still says "my-ollama"; deleting it is enough to make
+        # the live derivation fall back to Griptape Cloud without a separate write.
+        assert _active_provider(providers_manager) == "griptape_cloud"
 
     def test_delete_non_active_provider_does_not_change_active(self, providers_manager: AgentManager) -> None:
-        providers_manager._active_provider_name = "griptape_cloud"
+        _set_active_provider(providers_manager, "griptape_cloud")
 
         providers_manager.on_handle_delete_agent_provider_request(DeleteAgentProviderRequest(name="my-ollama"))
 
-        assert providers_manager._active_provider_name == "griptape_cloud"
+        assert _active_provider(providers_manager) == "griptape_cloud"
 
 
 # ---------------------------------------------------------------------------
@@ -1285,7 +1433,7 @@ class TestGetAgentConfig:
         assert result.model_name == "gpt-4o"
 
     def test_returns_non_cloud_provider_fields(self, providers_manager: AgentManager) -> None:
-        providers_manager._active_provider_name = "my-ollama"
+        _set_active_provider(providers_manager, "my-ollama")
 
         result = providers_manager.on_handle_get_agent_config_request(GetAgentConfigRequest())
 
@@ -1295,12 +1443,12 @@ class TestGetAgentConfig:
         assert result.base_url == "http://localhost:11434/v1"
 
     def test_returns_current_image_model(self, providers_manager: AgentManager) -> None:
-        providers_manager._image_model_name = "gpt-image-1.5"
+        providers_manager._image_model_name = "gpt-image-2.6-flare"
 
         result = providers_manager.on_handle_get_agent_config_request(GetAgentConfigRequest())
 
         assert isinstance(result, GetAgentConfigResultSuccess)
-        assert result.image_model_name == "gpt-image-1.5"
+        assert result.image_model_name == "gpt-image-2.6-flare"
 
     def test_missing_base_url_returns_empty_string(self, providers_manager: AgentManager) -> None:
         # griptape_cloud provider has no base_url key.
@@ -1416,6 +1564,80 @@ class TestListProviderModels:
         # possible via the recorder, but we verify success indicates the key
         # was accepted (mocked endpoint ignores it).
         assert isinstance(result, ListProviderModelsResultSuccess)
+
+    @pytest.mark.asyncio
+    async def test_anthropic_lists_active_models_with_the_key_and_api_version(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sent: list[httpx2.Request] = []
+        payload = {
+            "data": [
+                {
+                    "id": "claude-sonnet-5-5",
+                    "type": "model",
+                    "display_name": "Sonnet",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+                {
+                    "id": "claude-haiku-5-5",
+                    "type": "model",
+                    "display_name": "Haiku",
+                    "created_at": "2026-01-01T00:00:00Z",
+                },
+            ],
+            "has_more": False,
+            "first_id": "claude-sonnet-5-5",
+            "last_id": "claude-haiku-5-5",
+        }
+
+        async def fake_send(self: httpx2.AsyncClient, request: httpx2.Request, **kwargs: object) -> httpx2.Response:  # noqa: ARG001
+            sent.append(request)
+            return httpx2.Response(200, json=payload, request=request)
+
+        monkeypatch.setattr(httpx2.AsyncClient, "send", fake_send)
+
+        result = await providers_manager.on_handle_list_provider_models_request(
+            ListProviderModelsRequest(
+                provider="anthropic", base_url="https://api.anthropic.com/", api_key="sk-ant-test"
+            )
+        )
+
+        assert isinstance(result, ListProviderModelsResultSuccess)
+        assert result.models == ["claude-haiku-5-5", "claude-sonnet-5-5"]
+        (request,) = sent
+        assert request.url.path == "/v1/models"
+        assert request.url.params.get_list("lifecycle[]") == ["active"]
+        # The SDK owns the auth header's form; what discovery needs is that the key and an API version go out.
+        assert any("sk-ant-test" in value for value in request.headers.values())
+        assert "anthropic-version" in request.headers
+
+    @pytest.mark.asyncio
+    async def test_anthropic_without_a_key_fails_without_reading_the_environment(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-ant-from-env")
+
+        result = await providers_manager.on_handle_list_provider_models_request(
+            ListProviderModelsRequest(provider="anthropic", base_url="https://api.anthropic.com")
+        )
+
+        assert isinstance(result, ListProviderModelsResultFailure)
+        assert "API key is required" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_failure_message_names_the_normalized_url(
+        self, providers_manager: AgentManager, patch_get: _GetRecorder
+    ) -> None:
+        patch_get.responses["https://example.invalid/v1/models"] = httpx2.Response(400)
+
+        result = await providers_manager.on_handle_list_provider_models_request(
+            ListProviderModelsRequest(provider="custom", base_url="https://example.invalid/v1/", api_key="key")
+        )
+
+        assert isinstance(result, ListProviderModelsResultFailure)
+        details = str(result.result_details)
+        assert "'https://example.invalid/v1'" in details
+        assert "//models" not in details
 
     @pytest.mark.asyncio
     async def test_provider_rule_filters_out_a_denied_discovered_model(
@@ -1539,22 +1761,23 @@ class TestConfigureAgentActiveProvider:
         result = providers_manager.on_handle_configure_agent_request(ConfigureAgentRequest(active_provider="my-ollama"))
 
         assert isinstance(result, ConfigureAgentResultSuccess)
-        assert providers_manager._active_provider_name == "my-ollama"
+        assert _active_provider(providers_manager) == "my-ollama"
 
     def test_set_nonexistent_active_provider_fails(self, providers_manager: AgentManager) -> None:
         result = providers_manager.on_handle_configure_agent_request(ConfigureAgentRequest(active_provider="ghost"))
 
         assert isinstance(result, ConfigureAgentResultFailure)
-        assert providers_manager._active_provider_name == "griptape_cloud"
+        assert _active_provider(providers_manager) == "griptape_cloud"
 
     def test_empty_active_provider_is_ignored(self, providers_manager: AgentManager) -> None:
         result = providers_manager.on_handle_configure_agent_request(ConfigureAgentRequest(active_provider=""))
 
         assert isinstance(result, ConfigureAgentResultSuccess)
-        assert providers_manager._active_provider_name == "griptape_cloud"
+        assert _active_provider(providers_manager) == "griptape_cloud"
 
     def test_switching_active_provider_clears_runner_cache(self, providers_manager: AgentManager) -> None:
-        providers_manager._runner_cache[_RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "")] = object()  # type: ignore[assignment]
+        key = _RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "", "", "", "")
+        providers_manager._runner_cache[key] = object()  # type: ignore[assignment]
 
         providers_manager.on_handle_configure_agent_request(ConfigureAgentRequest(active_provider="my-ollama"))
 
@@ -1562,7 +1785,7 @@ class TestConfigureAgentActiveProvider:
 
     def test_switching_to_same_active_provider_does_not_clear_cache(self, providers_manager: AgentManager) -> None:
         sentinel = object()
-        key = _RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "")
+        key = _RunnerCacheKey("griptape_cloud", "gpt-4o", "img", "", "", "", "", "")
         providers_manager._runner_cache[key] = sentinel  # type: ignore[assignment]
 
         # Switching to the already-active provider should not count as a change.
@@ -1576,7 +1799,7 @@ class TestConfigureAgentActiveProvider:
         )
 
         assert isinstance(result, ConfigureAgentResultSuccess)
-        gc = next(p for p in providers_manager._providers if p.name == "griptape_cloud")
+        gc = next(p for p in providers_manager._providers() if p.name == "griptape_cloud")
         assert gc.model == "gpt-5"
 
     def test_configure_fails_when_new_model_is_denied(self, providers_manager: AgentManager, engine: Engine) -> None:
@@ -1593,7 +1816,7 @@ class TestConfigureAgentActiveProvider:
 
         assert isinstance(result, ConfigureAgentResultFailure)
         assert "Sonnet is not in your plan." in str(result.result_details)
-        gc = next(p for p in providers_manager._providers if p.name == "griptape_cloud")
+        gc = next(p for p in providers_manager._providers() if p.name == "griptape_cloud")
         assert gc.model == "gpt-4o"  # unchanged
 
     def test_configure_fails_when_switching_to_a_denied_active_provider(
@@ -1612,7 +1835,7 @@ class TestConfigureAgentActiveProvider:
 
         assert isinstance(result, ConfigureAgentResultFailure)
         assert "Local models are off." in str(result.result_details)
-        assert providers_manager._active_provider_name == "griptape_cloud"  # unchanged
+        assert _active_provider(providers_manager) == "griptape_cloud"  # unchanged
 
     def test_configure_fails_for_an_unrecognized_griptape_cloud_model(self, providers_manager: AgentManager) -> None:
         result = providers_manager.on_handle_configure_agent_request(
@@ -1635,11 +1858,11 @@ class TestConfigureAgentActiveProvider:
         engine.event_manager.add_authorization_hook(deny_gpt4o)
 
         result = providers_manager.on_handle_configure_agent_request(
-            ConfigureAgentRequest(image_generation_driver={"model": "gpt-image-1-mini"})
+            ConfigureAgentRequest(image_generation_driver={"model": "gpt-image-2.6-flare"})
         )
 
         assert isinstance(result, ConfigureAgentResultSuccess)
-        assert providers_manager._image_model_name == "gpt-image-1-mini"
+        assert providers_manager._image_model_name == "gpt-image-2.6-flare"
 
     def test_configure_fails_when_new_image_model_is_denied(
         self, providers_manager: AgentManager, engine: Engine
@@ -1647,7 +1870,7 @@ class TestConfigureAgentActiveProvider:
         """Configure refuses a denied image model up front, rather than only failing on first use."""
 
         def deny_image(checkpoint: AuthorizationCheckpoint) -> CheckpointDenial | None:
-            if checkpoint.attributes.get("id") == "gtc_gpt_image_1_mini":
+            if checkpoint.attributes.get("id") == "gtc_gpt_image_2_6_flare":
                 return CheckpointDenial(failures=(CheckpointFailure(detail="Image generation is off."),))
             return None
 
@@ -1655,7 +1878,7 @@ class TestConfigureAgentActiveProvider:
         original_image_model = providers_manager._image_model_name
 
         result = providers_manager.on_handle_configure_agent_request(
-            ConfigureAgentRequest(image_generation_driver={"model": "gpt-image-1-mini"})
+            ConfigureAgentRequest(image_generation_driver={"model": "gpt-image-2.6-flare"})
         )
 
         assert isinstance(result, ConfigureAgentResultFailure)
@@ -1691,8 +1914,8 @@ class TestConfigureAgentActiveProvider:
         assert isinstance(result, ConfigureAgentResultFailure)
         assert "Anthropic models are off." in str(result.result_details)
         # Neither write happened: the request is refused as a whole.
-        assert providers_manager._active_provider_name == "griptape_cloud"
-        gc = next(p for p in providers_manager._providers if p.name == "griptape_cloud")
+        assert _active_provider(providers_manager) == "griptape_cloud"
+        gc = next(p for p in providers_manager._providers() if p.name == "griptape_cloud")
         assert gc.model == "gpt-4o"
 
     def test_configure_combined_request_also_checks_the_switched_to_providers_own_model(
@@ -1713,7 +1936,308 @@ class TestConfigureAgentActiveProvider:
 
         assert isinstance(result, ConfigureAgentResultFailure)
         assert "Local models are off." in str(result.result_details)
-        assert providers_manager._active_provider_name == "griptape_cloud"
+        assert _active_provider(providers_manager) == "griptape_cloud"
+
+
+# ---------------------------------------------------------------------------
+# Live derivation: project/workspace layering, shadowed writes, invalid/legacy entries
+# ---------------------------------------------------------------------------
+
+
+def _bare_manager(engine: Engine) -> AgentManager:
+    manager = AgentManager.__new__(AgentManager)
+    manager._engine = engine  # type: ignore[assignment]
+    manager._invalid_provider_entries_logged = set()
+    return manager
+
+
+class TestProjectLayerProviders:
+    def test_project_layer_providers_are_visible(self, monkeypatch: pytest.MonkeyPatch, engine: Engine) -> None:
+        """A provider list a project/workspace layer supplies shows up without caching it."""
+        fake_config = _FakeConfigManager(
+            values={"agent.providers": [{"name": "proj-ollama", "type": "ollama", "model": "llama3"}]},
+            user_values={},
+            sources={"agent.providers": ConfigValueSource(layer="project", path="/proj/config.json")},
+        )
+        _install_fake_config(monkeypatch, engine, fake_config)
+        manager = _bare_manager(engine)
+
+        providers = manager._providers()
+
+        assert {p.name for p in providers} == {"griptape_cloud", "proj-ollama"}
+
+    def test_list_request_reports_the_providers_source(self, monkeypatch: pytest.MonkeyPatch, engine: Engine) -> None:
+        fake_config = _FakeConfigManager(
+            values={"agent.providers": [{"name": "proj-ollama", "type": "ollama", "model": "llama3"}]},
+            user_values={},
+            sources={"agent.providers": ConfigValueSource(layer="workspace", path="/ws/config.json")},
+        )
+        _install_fake_config(monkeypatch, engine, fake_config)
+        manager = _bare_manager(engine)
+
+        result = manager.on_handle_list_agent_providers_request(ListAgentProvidersRequest())
+
+        assert isinstance(result, ListAgentProvidersResultSuccess)
+        assert result.providers_source == ConfigValueSource(layer="workspace", path="/ws/config.json")
+
+
+class TestWritesRefusedWhenShadowed:
+    def test_create_is_refused_when_providers_are_project_owned(self, providers_manager: AgentManager) -> None:
+        _fake_config(providers_manager).sources["agent.providers"] = ConfigValueSource(
+            layer="project", path="/proj/config.json"
+        )
+
+        result = providers_manager.on_handle_create_agent_provider_request(
+            CreateAgentProviderRequest(provider=CreateProviderPayload(name="new", type="ollama"))
+        )
+
+        assert isinstance(result, CreateAgentProviderResultFailure)
+        assert "/proj/config.json" in str(result.result_details)
+        assert not any(p.name == "new" for p in providers_manager._providers())
+
+    def test_update_is_refused_when_providers_are_project_owned(self, providers_manager: AgentManager) -> None:
+        _fake_config(providers_manager).sources["agent.providers"] = ConfigValueSource(layer="project")
+
+        result = providers_manager.on_handle_update_agent_provider_request(
+            UpdateAgentProviderRequest(name="my-ollama", provider=UpdateProviderPayload(model="phi3"))
+        )
+
+        assert isinstance(result, UpdateAgentProviderResultFailure)
+        assert "the provider list comes from" in str(result.result_details)
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
+        assert updated.model == "llama3.2"  # unchanged
+
+    def test_delete_is_refused_when_providers_are_workspace_owned(self, providers_manager: AgentManager) -> None:
+        _fake_config(providers_manager).sources["agent.providers"] = ConfigValueSource(layer="workspace")
+
+        result = providers_manager.on_handle_delete_agent_provider_request(DeleteAgentProviderRequest(name="my-ollama"))
+
+        assert isinstance(result, DeleteAgentProviderResultFailure)
+        assert "the provider list comes from" in str(result.result_details)
+        assert any(p.name == "my-ollama" for p in providers_manager._providers())
+
+    def test_cloud_model_edit_is_refused_when_its_own_key_is_shadowed(self, providers_manager: AgentManager) -> None:
+        _fake_config(providers_manager).sources["agent.griptape_cloud_model"] = ConfigValueSource(
+            layer="project", path="/proj/config.json"
+        )
+
+        result = providers_manager.on_handle_update_agent_provider_request(
+            UpdateAgentProviderRequest(name="griptape_cloud", provider=UpdateProviderPayload(model="claude-sonnet-5"))
+        )
+
+        assert isinstance(result, UpdateAgentProviderResultFailure)
+        assert "/proj/config.json" in str(result.result_details)
+
+    def test_active_provider_is_not_written_when_providers_are_project_owned(
+        self, providers_manager: AgentManager
+    ) -> None:
+        _fake_config(providers_manager).sources["agent.providers"] = ConfigValueSource(
+            layer="project", path="/proj/config.json"
+        )
+
+        result = providers_manager.on_handle_configure_agent_request(ConfigureAgentRequest(active_provider="my-ollama"))
+
+        assert isinstance(result, ConfigureAgentResultSuccess)
+        assert "not saved" in str(result.result_details)
+        assert "agent.active_provider" not in _fake_config(providers_manager).sources
+
+    def test_active_provider_is_written_when_user_owned(self, providers_manager: AgentManager) -> None:
+        result = providers_manager.on_handle_configure_agent_request(ConfigureAgentRequest(active_provider="my-ollama"))
+
+        assert isinstance(result, ConfigureAgentResultSuccess)
+        assert _fake_config(providers_manager).values["agent.active_provider"] == "my-ollama"
+
+
+class TestUnknownProviderFails:
+    def test_get_provider_raises_naming_the_provider(self, providers_manager: AgentManager) -> None:
+        with pytest.raises(ValueError, match="ghost"):
+            providers_manager._get_provider("ghost")
+
+    @pytest.mark.asyncio
+    async def test_run_request_naming_an_unknown_provider_fails(self, providers_manager: AgentManager) -> None:
+        providers_manager._active_runs = {}
+        providers_manager._mcp_toolsets = MCPToolsetCache()
+        providers_manager._mcp_server_port = 1234
+        providers_manager._thread_storage = SimpleNamespace(  # type: ignore[assignment]
+            load_history=lambda _t: [],
+            get_thread_metadata=lambda _t: SimpleNamespace(tool_grants=[]),
+            update_thread_metadata=lambda _t, **_kw: {},
+            thread_exists=lambda _t: True,
+            is_archived=lambda _t: False,
+        )
+
+        result = await providers_manager.on_handle_run_agent_request(
+            RunAgentRequest(input="hi", url_artifacts=[], thread_id="t1", provider_name="ghost")
+        )
+
+        assert isinstance(result, RunAgentResultFailure)
+        assert "ghost" in str(result.result_details)
+
+    def test_configure_naming_an_unknown_provider_fails(self, providers_manager: AgentManager) -> None:
+        result = providers_manager.on_handle_configure_agent_request(ConfigureAgentRequest(active_provider="ghost"))
+
+        assert isinstance(result, ConfigureAgentResultFailure)
+        assert "ghost" in str(result.result_details)
+
+
+class TestInvalidAndLegacyProviderEntries:
+    _INVALID_ENTRY: ClassVar[dict[str, str]] = {"type": "ollama", "model": "x"}  # missing required `name`
+
+    def test_invalid_entry_is_skipped_and_logged_once(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        fake_config = _FakeConfigManager(values={"agent.providers": [self._INVALID_ENTRY]})
+        _install_fake_config(monkeypatch, engine, fake_config)
+        manager = _bare_manager(engine)
+
+        with caplog.at_level(logging.ERROR, logger="griptape_nodes"):
+            first = manager._providers()
+            second = manager._providers()
+
+        assert [p.name for p in first] == ["griptape_cloud"]
+        assert [p.name for p in second] == ["griptape_cloud"]
+        assert len(caplog.records) == 1
+
+    def test_update_preserves_an_invalid_sibling_entry(self, providers_manager: AgentManager) -> None:
+        config_manager = _fake_config(providers_manager)
+        raw = [self._INVALID_ENTRY, *config_manager.values["agent.providers"]]
+        config_manager.values["agent.providers"] = raw
+        config_manager.user_values["agent.providers"] = list(raw)
+
+        providers_manager.on_handle_update_agent_provider_request(
+            UpdateAgentProviderRequest(name="my-ollama", provider=UpdateProviderPayload(model="phi3"))
+        )
+
+        stored = config_manager.user_values["agent.providers"]
+        assert self._INVALID_ENTRY in stored
+        updated = next(p for p in providers_manager._providers() if p.name == "my-ollama")
+        assert updated.model == "phi3"
+
+    def test_create_seeds_from_a_legacy_provider_when_the_user_layer_has_none(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine
+    ) -> None:
+        fake_config = _FakeConfigManager(
+            values={"agent.provider": {"id": "anthropic", "model": "claude-x"}},
+        )
+        _install_fake_config(monkeypatch, engine, fake_config)
+        manager = _bare_manager(engine)
+        manager._runner_cache = {}
+
+        result = manager.on_handle_create_agent_provider_request(
+            CreateAgentProviderRequest(provider=CreateProviderPayload(name="new", type="ollama"))
+        )
+
+        assert isinstance(result, CreateAgentProviderResultSuccess)
+        stored_names = {entry["name"] for entry in fake_config.user_values["agent.providers"]}
+        assert stored_names == {"anthropic", "new"}
+
+    def test_a_legacy_provider_from_a_project_layer_is_ignored(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine
+    ) -> None:
+        """Nothing guards `agent.provider` against shadowed writes, so only the user's own counts."""
+        fake_config = _FakeConfigManager(
+            values={"agent.provider": {"id": "anthropic", "model": "claude-x"}},
+            user_values={},
+        )
+        _install_fake_config(monkeypatch, engine, fake_config)
+        manager = _bare_manager(engine)
+
+        assert [p.name for p in manager._providers()] == ["griptape_cloud"]
+
+
+class TestProjectOwnedProvidersOnARealEngine:
+    """A project's `griptape_nodes_config.json` owns `agent.providers` through the real `ConfigManager`."""
+
+    def test_project_list_refuses_edits_and_switching_back_restores_the_users(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        config_manager = engine.config_manager
+        original_workspace = config_manager.workspace_path
+        original_providers = config_manager.get_config_value("agent.providers", config_source="user_config")
+        user_entry = {"name": "my-ollama", "type": "ollama", "model": "llama3.2"}
+        project_entry = {"name": "studio-proxy", "type": "custom", "model": "proxy-model"}
+        project_dir = tmp_path / "studio"
+        project_dir.mkdir()
+        project_config = project_dir / "griptape_nodes_config.json"
+        project_config.write_text(json.dumps({"agent": {"providers": [project_entry]}}))
+        project_yml = project_dir / "griptape-nodes-project.yml"
+        project_yml.write_text(
+            f'project_template_schema_version: "{ProjectTemplate.LATEST_SCHEMA_VERSION}"\nname: Studio\n'
+        )
+        config_manager.set_config_value("agent.providers", [user_entry])
+
+        try:
+            load_result = engine.handle_request(LoadProjectTemplateRequest(project_path=project_yml))
+            assert isinstance(load_result, LoadProjectTemplateResultSuccess)
+            engine.handle_request(SetCurrentProjectRequest(project_id=load_result.project_id))
+
+            listed = engine.handle_request(ListAgentProvidersRequest())
+            assert isinstance(listed, ListAgentProvidersResultSuccess)
+            assert [p.name for p in listed.providers] == ["griptape_cloud", "studio-proxy"]
+            assert listed.providers_source.layer == "project"
+
+            refusals = [
+                engine.handle_request(
+                    CreateAgentProviderRequest(provider=CreateProviderPayload(name="new", type="ollama"))
+                ),
+                engine.handle_request(
+                    UpdateAgentProviderRequest(name="studio-proxy", provider=UpdateProviderPayload(model="other"))
+                ),
+                engine.handle_request(DeleteAgentProviderRequest(name="studio-proxy")),
+            ]
+            assert isinstance(refusals[0], CreateAgentProviderResultFailure)
+            assert isinstance(refusals[1], UpdateAgentProviderResultFailure)
+            assert isinstance(refusals[2], DeleteAgentProviderResultFailure)
+            assert all(str(project_config) in str(r.result_details) for r in refusals)
+            assert config_manager.get_config_value("agent.providers", config_source="user_config") == [user_entry]
+
+            engine.handle_request(SetCurrentProjectRequest(project_id=None))
+
+            listed = engine.handle_request(ListAgentProvidersRequest())
+            assert isinstance(listed, ListAgentProvidersResultSuccess)
+            assert [p.name for p in listed.providers] == ["griptape_cloud", "my-ollama"]
+        finally:
+            engine.handle_request(SetCurrentProjectRequest(project_id=None))
+            config_manager.set_config_value("agent.providers", original_providers)
+            config_manager.workspace_path = original_workspace
+
+
+class TestRunnerCacheKeyLiveState:
+    def test_workspace_and_system_prompt_changes_produce_distinct_cache_keys(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(_AGENT_MANAGER_MODULE + ".resolve_cloud_credential", lambda *_a, **_k: "the-key")
+        monkeypatch.setattr(_AGENT_MANAGER_MODULE + ".PydanticAgentRunner", lambda **_kwargs: object())
+        monkeypatch.setattr(providers_manager, "_ensure_skills_directory", lambda _root: None)
+        providers_manager._mcp_server_port = 1234
+        providers_manager._thread_storage = object()  # type: ignore[assignment]
+        providers_manager.static_files_manager = None  # type: ignore[assignment]
+
+        providers_manager._build_runner(providers_manager._cloud_provider())
+        _fake_config(providers_manager).values["agent.system_prompt"] = "be terse"
+        providers_manager._build_runner(providers_manager._cloud_provider())
+
+        keys = list(providers_manager._runner_cache)
+        assert len(keys) == 2  # noqa: PLR2004
+        assert {key.system_prompt for key in keys} == {"", "be terse"}
+
+    def test_workspace_root_is_part_of_the_cache_key(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(_AGENT_MANAGER_MODULE + ".resolve_cloud_credential", lambda *_a, **_k: "the-key")
+        monkeypatch.setattr(_AGENT_MANAGER_MODULE + ".PydanticAgentRunner", lambda **_kwargs: object())
+        monkeypatch.setattr(providers_manager, "_ensure_skills_directory", lambda _root: None)
+        providers_manager._mcp_server_port = 1234
+        providers_manager._thread_storage = object()  # type: ignore[assignment]
+        providers_manager.static_files_manager = None  # type: ignore[assignment]
+
+        providers_manager._build_runner(providers_manager._cloud_provider())
+        providers_manager.engine.config_manager.workspace_path = Path("/another/workspace")
+        providers_manager._build_runner(providers_manager._cloud_provider())
+
+        keys = list(providers_manager._runner_cache)
+        assert len(keys) == 2  # noqa: PLR2004
+        assert keys[0].workspace_root != keys[1].workspace_root
 
 
 class TestEngineMcpToolset:
@@ -1728,19 +2252,46 @@ class TestEngineMcpToolset:
         assert isinstance(transport, StreamableHttpTransport)
         return transport
 
-    def test_names_the_run_workflow_in_the_header(self, providers_manager: AgentManager) -> None:
+    def test_names_the_run_workflow_in_the_header(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
         providers_manager._mcp_server_port = 1234
+        monkeypatch.setattr(providers_manager._engine, "_secrets_manager", _FakeSecrets(resolved="engine-token"))
         workflow = WorkflowRuntime("tab-workflow", MagicMock())
 
         transport = self._transport(providers_manager._engine_mcp_toolset(workflow))
 
         assert transport.url == "http://localhost:1234/mcp/"
-        assert transport.headers == {GTN_WORKFLOW_ID_HEADER: "tab-workflow"}
+        assert transport.headers == {
+            "Authorization": "Bearer engine-token",
+            GTN_WORKFLOW_ID_HEADER: "tab-workflow",
+        }
 
-    def test_a_run_from_no_workflow_sends_no_header(self, providers_manager: AgentManager) -> None:
+    def test_a_run_from_no_workflow_sends_only_the_token(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        providers_manager._mcp_server_port = 1234
+        monkeypatch.setattr(providers_manager._engine, "_secrets_manager", _FakeSecrets(resolved="engine-token"))
+
+        headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
+        assert headers == {"Authorization": "Bearer engine-token"}
+
+    def test_with_no_token_required_and_none_set_the_run_sends_none(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Under `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` an engine can have no token, and then none is needed."""
+        monkeypatch.setenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "false")
         providers_manager._mcp_server_port = 1234
 
-        assert self._transport(providers_manager._engine_mcp_toolset(None)).headers == {}
+        headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
+        assert headers == {}
+
+    def test_with_no_token_set_but_required_the_run_fails_up_front(self, providers_manager: AgentManager) -> None:
+        """The token can go missing even while required: someone clears the secret and the requirement stays on."""
+        providers_manager._mcp_server_port = 1234
+
+        with pytest.raises(EngineAccessTokenMissingError, match="Restart the engine"):
+            providers_manager._engine_mcp_toolset(None)
 
 
 class TestBuildRunnerCredential:
@@ -1759,12 +2310,11 @@ class TestBuildRunnerCredential:
         )
         monkeypatch.setattr(providers_manager, "_ensure_skills_directory", lambda _root: None)
         providers_manager._mcp_server_port = 1234
-        # The runner is stubbed out, so these only need to exist, not be real.
-        providers_manager._system_prompt_extra = ""
+        # The runner is stubbed out, so this only needs to exist, not be real.
         providers_manager._thread_storage = object()  # type: ignore[assignment]
         providers_manager.static_files_manager = None  # type: ignore[assignment]
 
-        providers_manager._build_runner(provider_name="griptape_cloud")
+        providers_manager._build_runner(providers_manager._cloud_provider())
 
         assert captured["api_key"] == "the-license"
 
@@ -1774,9 +2324,24 @@ class TestBuildRunnerCredential:
         monkeypatch.setattr(_AGENT_MANAGER_MODULE + ".resolve_cloud_credential", lambda *_a, **_k: None)
 
         with pytest.raises(ValueError, match="Sign in with your Griptape license") as excinfo:
-            providers_manager._build_runner(provider_name="griptape_cloud")
+            providers_manager._build_runner(providers_manager._cloud_provider())
 
         assert "GT_CLOUD_API_KEY" in str(excinfo.value)
+
+    def test_configured_secret_that_is_not_set_raises(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        provider = ProviderConfig(
+            name="my-custom",
+            type="custom",
+            model="m",
+            base_url="http://localhost:8000/v1",
+            api_key_secret_name="MY_CUSTOM_KEY",  # noqa: S106
+        )
+        monkeypatch.setattr(providers_manager.engine, "_secrets_manager", _FakeSecrets(resolved=None))
+
+        with pytest.raises(ValueError, match="secret 'MY_CUSTOM_KEY' is not set"):
+            providers_manager._build_runner(provider)
 
 
 class TestExplainAgentRunError:
@@ -1951,10 +2516,13 @@ class TestAttributionHeaders:
     """A Griptape Cloud chat turn carries the budget attribution header; others don't."""
 
     @staticmethod
-    def _manager(provider_type: str, answer: object) -> tuple[AgentManager, list[object]]:
+    def _manager(
+        provider_type: str, answer: object, monkeypatch: pytest.MonkeyPatch
+    ) -> tuple[AgentManager, list[object]]:
         manager = AgentManager.__new__(AgentManager)
-        manager._active_provider_name = "p"
-        manager._providers = [ProviderConfig(name="p", type=provider_type, model="m")]
+        providers = [ProviderConfig(name="p", type=provider_type, model="m")]
+        monkeypatch.setattr(manager, "_providers", lambda: providers)
+        monkeypatch.setattr(manager, "_active_provider_name", lambda _providers: "p")
         asked: list[object] = []
 
         async def ahandle_request(request: object) -> object:
@@ -1965,23 +2533,23 @@ class TestAttributionHeaders:
         return manager, asked
 
     @pytest.mark.asyncio
-    async def test_cloud_run_sends_the_header(self) -> None:
+    async def test_cloud_run_sends_the_header(self, monkeypatch: pytest.MonkeyPatch) -> None:
         answer = GetAttributionContextResultSuccess(header_value="abc", project_chain=["p1"], result_details="ok")
-        manager, _asked = self._manager("griptape_cloud", answer)
+        manager, _asked = self._manager("griptape_cloud", answer, monkeypatch)
 
-        assert await manager._attribution_headers(None) == {"X-Griptape-Attribution": "abc"}
-
-    @pytest.mark.asyncio
-    async def test_failed_lookup_sends_nothing(self) -> None:
-        manager, _asked = self._manager("griptape_cloud", await _no_attribution(None))
-
-        assert await manager._attribution_headers(None) == {}
+        assert await manager._attribution_headers(manager._get_provider(None)) == {"X-Griptape-Attribution": "abc"}
 
     @pytest.mark.asyncio
-    async def test_other_providers_are_not_asked(self) -> None:
-        manager, asked = self._manager("openai", None)
+    async def test_failed_lookup_sends_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        manager, _asked = self._manager("griptape_cloud", await _no_attribution(None), monkeypatch)
 
-        assert await manager._attribution_headers(None) == {}
+        assert await manager._attribution_headers(manager._get_provider(None)) == {}
+
+    @pytest.mark.asyncio
+    async def test_other_providers_are_not_asked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        manager, asked = self._manager("openai", None, monkeypatch)
+
+        assert await manager._attribution_headers(manager._get_provider(None)) == {}
         assert asked == []
 
 
@@ -2004,8 +2572,12 @@ class TestRunAgentInvokeGate:
         manager._active_runs = {}
         manager._mcp_toolsets = MCPToolsetCache()
         manager._mcp_server_port = 1234
-        manager._active_provider_name = "griptape_cloud"
-        manager._providers = [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="gpt-4o")]
+        monkeypatch.setattr(
+            manager,
+            "_providers",
+            lambda: [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="gpt-4o")],
+        )
+        monkeypatch.setattr(manager, "_active_provider_name", lambda _providers: "griptape_cloud")
         # Non-empty history keeps `is_first_run` False, so the title update is skipped.
         manager._thread_storage = SimpleNamespace(  # type: ignore[assignment]
             load_history=lambda _t: [object()],
@@ -2026,6 +2598,7 @@ class TestRunAgentInvokeGate:
             library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
             only_open_workflow_or_none=lambda: None,
             access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: denial_message),
+            secrets_manager=_FakeSecrets(resolved="engine-token"),
         )
         return manager, build_runner_mock
 
@@ -2066,7 +2639,11 @@ class TestRunAgentInvokeGate:
             monkeypatch, denial_message="'not-a-real-model' is not a Griptape Cloud catalog model."
         )
         # As if `agent.providers` was edited in the config file directly, bypassing every offer check.
-        manager._providers = [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="not-a-real-model")]
+        monkeypatch.setattr(
+            manager,
+            "_providers",
+            lambda: [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="not-a-real-model")],
+        )
 
         result = await manager.on_handle_run_agent_request(_run_request())
 
@@ -2081,8 +2658,10 @@ class TestRunAgentInvokeGate:
             monkeypatch, denial_message="model 'llama3.2' is not permitted: Local models are off."
         )
         # As if `agent.providers` was edited in the config file directly, bypassing every offer check.
-        manager._providers = [ProviderConfig(name="my-ollama", type="ollama", model="llama3.2")]
-        manager._active_provider_name = "my-ollama"
+        monkeypatch.setattr(
+            manager, "_providers", lambda: [ProviderConfig(name="my-ollama", type="ollama", model="llama3.2")]
+        )
+        monkeypatch.setattr(manager, "_active_provider_name", lambda _providers: "my-ollama")
 
         result = await manager.on_handle_run_agent_request(_run_request())
 
@@ -2117,8 +2696,12 @@ class TestRunAgentResultPayloadContract:
 
         monkeypatch.setattr(manager, "_validate_thread_for_run", lambda _thread_id: "t1")
         monkeypatch.setattr(manager, "_build_runner", lambda *_a, **_k: SimpleNamespace(run=fake_run))
-        manager._active_provider_name = "griptape_cloud"
-        manager._providers = []
+        monkeypatch.setattr(
+            manager,
+            "_providers",
+            lambda: [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="gpt-4o")],
+        )
+        monkeypatch.setattr(manager, "_active_provider_name", lambda _providers: "griptape_cloud")
         # A non-empty history keeps `is_first_run` False, so the title update is skipped.
         manager._thread_storage = SimpleNamespace(  # type: ignore[assignment]
             load_history=lambda _t: [object()],
@@ -2143,6 +2726,7 @@ class TestRunAgentResultPayloadContract:
             only_open_workflow_or_none=lambda: None,
             # These tests are about the payload shape, not policy: always allow.
             access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
+            secrets_manager=_FakeSecrets(resolved="engine-token"),
         )
         return manager
 
@@ -2197,8 +2781,14 @@ class TestRunAgentResultPayloadContract:
         recorded: list[RunRecord] = []
         result = AgentRunResult(thread_id="t1", output="done", message_count=2)
         manager = self._manager(monkeypatch, result)
-        manager._providers = [ProviderConfig(name="my-ollama", type="ollama", model="llama3")]
-        manager._active_provider_name = "my-ollama"
+        monkeypatch.setattr(
+            manager,
+            "_providers",
+            lambda: [
+                ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="gpt-4o"),
+                ProviderConfig(name="my-ollama", type="ollama", model="llama3"),
+            ],
+        )
         manager._thread_storage.append_run_record = lambda thread_id, record: recorded.append(record)  # noqa: ARG005
 
         req = RunAgentRequest(
@@ -2223,8 +2813,14 @@ class TestRunAgentResultPayloadContract:
         recorded: list[RunRecord] = []
         result = AgentRunResult(thread_id="t1", output="done", message_count=2)
         manager = self._manager(monkeypatch, result)
-        manager._providers = [ProviderConfig(name="my-ollama", type="ollama", model="llama3")]
-        manager._active_provider_name = "my-ollama"
+        monkeypatch.setattr(
+            manager,
+            "_providers",
+            lambda: [
+                ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="gpt-4o"),
+                ProviderConfig(name="my-ollama", type="ollama", model="llama3"),
+            ],
+        )
         manager._thread_storage.append_run_record = lambda thread_id, record: recorded.append(record)  # noqa: ARG005
 
         req = RunAgentRequest(
@@ -2273,3 +2869,78 @@ class TestGetThreadMetadataHandler:
         result = manager.on_handle_get_thread_metadata_request(GetThreadMetadataRequest(thread_id="t1"))
         assert isinstance(result, GetThreadMetadataResultSuccess)
         assert result.thread is thread
+
+
+class TestMCPEndpoint:
+    def test_the_endpoint_starts_once_for_its_host(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        endpoint_class = MagicMock()
+        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.MCPEndpoint", endpoint_class)
+        manager = AgentManager.__new__(AgentManager)
+        manager._mcp_endpoint = None
+        manager._mcp_endpoint_lock = threading.Lock()
+
+        first = manager.mcp_endpoint()
+        second = manager.mcp_endpoint()
+
+        assert first is second is endpoint_class.return_value
+        endpoint_class.assert_called_once_with()
+
+
+class TestEngineAccess:
+    @staticmethod
+    def _manager(secrets: _FakeSecrets) -> AgentManager:
+        manager = AgentManager.__new__(AgentManager)
+        manager._mcp_server_port = 9001
+        manager._engine = SimpleNamespace(secrets_manager=secrets)  # type: ignore[assignment]
+        return manager
+
+    def test_with_no_token_set_reports_none(self) -> None:
+        manager = self._manager(_FakeSecrets())
+
+        result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
+
+        assert isinstance(result, GetEngineAccessResultSuccess)
+        assert result.url == "http://localhost:9001/mcp/"
+        assert result.token is None
+        assert result.token_source is None
+        assert result.token_secret_name == GTN_ENGINE_ACCESS_TOKEN_SECRET
+        assert manager._configured_mcp_server_token() is None
+
+    def test_a_token_saved_as_a_secret_is_reported_from_secrets(self) -> None:
+        secrets = _FakeSecrets(resolved="saved", global_env={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
+        manager = self._manager(secrets)
+
+        result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
+
+        assert isinstance(result, GetEngineAccessResultSuccess)
+        assert result.token == "saved"  # noqa: S105
+        assert result.token_source == "secrets"  # noqa: S105
+        assert manager._configured_mcp_server_token() == "saved"
+
+    def test_a_saved_token_shadowed_by_the_workspace_file_is_still_reported_from_secrets(self) -> None:
+        secrets = _FakeSecrets(
+            resolved="generated",
+            global_env={GTN_ENGINE_ACCESS_TOKEN_SECRET: "generated"},
+            workspace_env={GTN_ENGINE_ACCESS_TOKEN_SECRET: "by-hand"},
+        )
+        manager = self._manager(secrets)
+
+        result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
+
+        assert isinstance(result, GetEngineAccessResultSuccess)
+        assert result.token_source == "secrets"  # noqa: S105
+
+    def test_whitespace_around_a_saved_token_is_not_part_of_it(self) -> None:
+        manager = self._manager(_FakeSecrets(resolved=" saved\n"))
+
+        assert manager._configured_mcp_server_token() == "saved"
+
+    def test_a_token_that_differs_from_the_env_files_is_reported_from_the_environment(self) -> None:
+        secrets = _FakeSecrets(resolved="from-env", global_env={GTN_ENGINE_ACCESS_TOKEN_SECRET: "saved"})
+        manager = self._manager(secrets)
+
+        result = manager.on_handle_get_engine_access_request(GetEngineAccessRequest())
+
+        assert isinstance(result, GetEngineAccessResultSuccess)
+        assert result.token == "from-env"  # noqa: S105
+        assert result.token_source == "environment"  # noqa: S105

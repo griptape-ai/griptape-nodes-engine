@@ -304,6 +304,7 @@ plugins:
           - guides/libraries.md: Installing and managing node libraries
           - guides/managed_environment.md: Running the engine inside an environment a studio's own tools prepare (library paths, provisioned by, worker command prefix)
           - guides/run_nodes_on_another_computer.md: Running a library's nodes on another computer's engine (distributed_execution.libraries, advertise_url, requirements, troubleshooting)
+          - guides/remote_engine_through_cloud.md: Step-by-step setup for running a library's nodes on a headless remote engine through Griptape Cloud (install, credentials, models on both computers, library_engines, verifying)
         Project system:
           - guides/projects/index.md: Project system overview
           - guides/projects/gui_guide.md: Managing projects from the GUI
@@ -323,6 +324,7 @@ plugins:
           - guides/assets.md: Where generated files go, previews and downloads, and uploads
           - guides/templates.md: Workflow templates — creating workflows from library and personal templates, and saving your own
           - guides/workflow_versions.md: Save As New Version and versioned workflow files
+          - guides/provenance.md: Artifact provenance records - what a record holds, finding the record for a file, capture levels, and limits
           - guides/publishing.md: Publishing a workflow — lifecycle, dependency bundling, and static-file workarounds
         MCP integration:
           - guides/mcp/index.md: MCP integration overview
@@ -491,6 +493,7 @@ nav:
           - Libraries: guides/libraries.md
           - Managed Environment: guides/managed_environment.md
           - Running Nodes on Another Computer: guides/run_nodes_on_another_computer.md
+          - Running a Library on a Remote Engine Through Griptape Cloud: guides/remote_engine_through_cloud.md
       - Projects:
           - Overview: guides/projects/index.md
           - Managing Projects in the GUI: guides/projects/gui_guide.md
@@ -510,6 +513,7 @@ nav:
           - Assets & Outputs: guides/assets.md
           - Templates: guides/templates.md
           - Workflow Versions: guides/workflow_versions.md
+          - Artifact Provenance: guides/provenance.md
           - Publishing: guides/publishing.md
       - MCP:
           - Overview: guides/mcp/index.md

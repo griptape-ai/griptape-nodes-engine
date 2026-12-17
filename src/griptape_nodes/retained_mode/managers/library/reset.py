@@ -100,7 +100,7 @@ class LibraryReset(EngineScoped):
             )
 
         # The worker has the execution environment on its import path.
-        await library_manager.workers.stop_worker_for_library(library_name)
+        await library_manager.workers.stop_worker_for_library(library_name, action="reset")
 
         removed_paths: list[str] = []
         locked_paths: list[Path] = []

@@ -4,6 +4,8 @@ You can keep working in the editor on your own computer while a library's nodes 
 
 This page calls your computer the **workstation** and the other one the **remote computer**. Each one runs its own Griptape Nodes engine.
 
+For a step-by-step setup through Griptape Cloud, see [Running a Library on a Remote Engine Through Griptape Cloud](remote_engine_through_cloud.md). This page explains how it works and what each setting does.
+
 ## How it works
 
 Some libraries run their nodes in a separate process called a **worker**. Normally your engine starts that worker on your workstation. When you send a library to a remote computer, your engine asks the remote engine to start the worker there instead. The remote engine runs the worker and passes everything it does back to your engine, so your workflow runs the same way it always does. Only the two engines connect to each other; the worker connects to nothing but the remote engine.
@@ -19,9 +21,11 @@ Check each of these. If one doesn't hold, running the library's nodes fails with
 - **A shared workspace.** Both computers open the same workspace folder, for example on a shared network drive. Files never travel between the engines; each one reads and writes the shared folder.
 - **The same engine registry.** Both engines use the same `GT_CLOUD_BASE_URL`.
 - **Credentials on the remote computer.** The remote engine runs on its own Griptape Nodes license or Griptape Cloud API key, in `GRIPTAPE_NODES_LICENSE` or `GT_CLOUD_API_KEY`, as any engine does. Your nodes that run there never use its license. See [Your nodes run on your license](#your-nodes-run-on-your-license).
-- **A way to connect.** Either your workstation can reach the remote computer over your network, or both engines connect to Griptape Cloud. See step 2.
+- **A way to connect.** Either your workstation can reach the remote computer over your network, or both engines connect to Griptape Cloud. See [Make the remote engine reachable](#make-the-remote-engine-reachable).
+- **The remote engine runs with `gtn`.** Griptape Nodes Desktop sets its engine's transport settings itself, overriding config files, so a remote engine started by Desktop ignores the settings below.
+- **Models on both computers.** Your workstation checks a node's Hugging Face model against its own cache before sending the node, and the remote engine loads it from its own cache. Download each model on both, or point both at one shared `HF_HOME`.
 
-## Step 1: Find the remote engine's ID
+## Find the remote engine's ID
 
 On the remote computer, run:
 
@@ -33,7 +37,7 @@ Copy the value after `Engine ID:`.
 
 The ID stays the same when the engine restarts. It changes only if the engine's data directory is deleted, or if `GTN_ENGINE_ID` is set to a different ID.
 
-## Step 2: Make the remote engine reachable
+## Make the remote engine reachable
 
 Your workstation picks the connection from how the remote engine is set up:
 
@@ -74,17 +78,17 @@ Use this when your workstation can't reach the remote computer directly, for exa
 
 - Leave `advertise_url` unset on the remote computer.
 - Make sure the `websocket_api` transport is on for both engines. See [Transports](transports.md).
-- Connect both engines to Griptape Cloud with the same kind of credential: both with a Griptape Nodes license, or both with the same Griptape Cloud API key, such as your organization's. An engine connected with a license can't find an engine connected with an API key, or the other way around.
+- Connect both engines to Griptape Cloud with credentials from the same organization: both with a Griptape Nodes license, or both with a Griptape Cloud API key. The two API keys don't have to be the same key. When you sign in to Desktop, its key belongs to the organization selected there. An engine connected with a license can't find an engine connected with an API key, or the other way around.
 
-## Step 3: Send a library to the remote computer
+## Send a library to the remote computer
 
-On your **workstation**, add the library to `distributed_execution.library_engines` in your `griptape_nodes_config.json`, paired with the remote engine's ID from step 1:
+On your **workstation**, add the library to `distributed_execution.library_engines` in your `griptape_nodes_config.json`, paired with the remote engine's ID:
 
 ```json
 {
   "distributed_execution": {
     "library_engines": {
-      "Griptape Nodes Diffusers Library": "3f2c8e1a-5b7d-4c9e-a0f1-2b3c4d5e6f70"
+      "Griptape Modular Diffusion Nodes Library": "3f2c8e1a-5b7d-4c9e-a0f1-2b3c4d5e6f70"
     }
   }
 }
@@ -94,13 +98,13 @@ On your **workstation**, add the library to `distributed_execution.library_engin
 - Set this in the config file, not in an environment variable. Environment variable names are lowercased, which would change the library's name.
 - You can list several libraries, each with its own engine ID. Libraries you don't list run on your workstation as usual.
 
-## Step 4: Load the library and run your workflow
+## Load the library and run your workflow
 
 When your engine loads the library, it asks the remote computer to start the library's worker. That can take a while if the library has large dependencies to load. If you run one of its nodes before the worker is ready, the node waits for it, up to `worker.library_load_timeout_s`.
 
 Then run your workflow as you normally would. The library's nodes run on the remote computer, and their results come back to your editor.
 
-A change to `distributed_execution.library_engines` takes effect the next time that library's worker starts, for example after you reload the library.
+A change to `distributed_execution.library_engines` takes effect the next time that library's worker starts: after **Refresh Libraries** in the editor, or an engine restart.
 
 ## Sharing one remote computer between people
 
@@ -149,24 +153,26 @@ A node that runs on the remote computer works for your workstation, so it runs o
 - **Only use a remote computer you trust.** Your nodes running there act for your workstation: they can read your secrets and your workspace files, and work as your engine does. So you're trusting the remote computer, anyone who can connect to its Griptape Nodes port, and anyone whose nodes run on it, such as other people sharing it. Keep it on a network only your team reaches.
 - **Two computers can each run a library for the other.** Your workstation can send a library to the remote computer while the remote computer sends another library to your workstation, whichever of the two connected first.
 - **If the remote computer moves to a new address**, restart Griptape Nodes on your workstation so it looks the remote engine up again.
-- **You can share one config file between computers.** A library listed with an engine's own ID runs on that engine. So computers that share a workspace can share its `griptape_nodes_config.json`: the remote computer runs its libraries itself, and your workstation sends them there.
+- **You can share `library_engines` through a project.** A library listed with an engine's own ID runs on that engine. So computers that open the same project can share the `griptape_nodes_config.json` next to its `griptape-nodes-project.yml`: the remote computer runs its libraries itself, and your workstation sends them there. Both engines read that file only while the project is open. Keep transport settings out of it, though. A project config overrides each computer's own, so one `host` or `advertise_url` would apply to both.
 
 ## Troubleshooting
 
 Each message below is how the error starts, or a part of it you'll find in the node's error.
 
-| What the error says                                                                 | What to do                                                                                                                                                                                                                                                   |
-| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Failed because the engine registry has no engine with that ID                       | Check the engine ID in `distributed_execution.library_engines` against `gtn self info` on the remote computer, and that both engines use the same `GT_CLOUD_BASE_URL`. Through Griptape Cloud, also check that both engines use the same kind of credential. |
-| Engine ... is not running: it stopped reporting to the engine registry              | Start Griptape Nodes on the remote computer.                                                                                                                                                                                                                 |
-| Both engines must run the same engine version                                       | Update Griptape Nodes so both computers run the same version.                                                                                                                                                                                                |
-| the library is not installed on it                                                  | Install the library on the remote computer.                                                                                                                                                                                                                  |
-| Both engines must have the same version                                             | Install the same version of the library on both computers.                                                                                                                                                                                                   |
-| the library is not loaded on it                                                     | Open the remote engine's Libraries list, and enable or fix the library.                                                                                                                                                                                      |
-| cannot be reached from this engine: it publishes no address for a direct connection | Set `advertise_url` on the remote computer, or connect both engines to Griptape Cloud. The end of the message says which side isn't connected to Griptape Cloud.                                                                                             |
-| advertise_url must look like ws://host:port, with no path                           | Fix the remote computer's `advertise_url`.                                                                                                                                                                                                                   |
-| Failed to connect                                                                   | Check that `advertise_url` names an address your workstation can reach, and that the remote computer's firewall allows the port.                                                                                                                             |
-| did not answer within ... seconds                                                   | Check that the remote engine is running and reachable. If the message adds that both engines must connect as the same identity, connect both with a Griptape Nodes license, or both with the same Griptape Cloud API key.                                    |
-| stopped while starting up                                                           | The remote engine's log has the details, often a dependency that failed to install.                                                                                                                                                                          |
-| the most its distributed_execution.max_workers setting allows                       | Raise `distributed_execution.max_workers` on the remote computer, or wait until fewer people use it.                                                                                                                                                         |
-| is not holding itself for engine ...'s run now                                      | Your run ended, or was cancelled, before the node started on the remote computer. Run the workflow again.                                                                                                                                                    |
+| What the error says                                                                 | What to do                                                                                                                                                                                                                                                                               |
+| ----------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Failed because the engine registry has no engine with that ID                       | Check the engine ID in `distributed_execution.library_engines` against `gtn self info` on the remote computer, and that both engines use the same `GT_CLOUD_BASE_URL`. Through Griptape Cloud, also check that both engines use the same kind of credential, from the same organization. |
+| Engine ... is not running: it stopped reporting to the engine registry              | Start Griptape Nodes on the remote computer.                                                                                                                                                                                                                                             |
+| Both engines must run the same engine version                                       | Update Griptape Nodes so both computers run the same version.                                                                                                                                                                                                                            |
+| the library is not installed on it                                                  | Install the library on the remote computer.                                                                                                                                                                                                                                              |
+| Both engines must have the same version                                             | Install the same version of the library on both computers.                                                                                                                                                                                                                               |
+| the library is not loaded on it                                                     | Open the remote engine's Libraries list, and enable or fix the library.                                                                                                                                                                                                                  |
+| cannot be reached from this engine: it publishes no address for a direct connection | Set `advertise_url` on the remote computer, or connect both engines to Griptape Cloud. The end of the message says which side isn't connected to Griptape Cloud.                                                                                                                         |
+| advertise_url must look like ws://host:port, with no path                           | Fix the remote computer's `advertise_url`.                                                                                                                                                                                                                                               |
+| Failed to connect                                                                   | Check that `advertise_url` names an address your workstation can reach, and that the remote computer's firewall allows the port.                                                                                                                                                         |
+| did not answer within ... seconds                                                   | Check that the remote engine is running and reachable. If the message adds that both engines must connect as the same identity, connect both with a Griptape Nodes license, or both with a Griptape Cloud API key, from the same organization.                                           |
+| stopped while starting up                                                           | The remote engine's log has the details, often a dependency that failed to install.                                                                                                                                                                                                      |
+| the most its distributed_execution.max_workers setting allows                       | Raise `distributed_execution.max_workers` on the remote computer, or wait until fewer people use it.                                                                                                                                                                                     |
+| is not holding itself for engine ...'s run now                                      | Your run ended, or was cancelled, before the node started on the remote computer. Run the workflow again.                                                                                                                                                                                |
+| no project registered on this machine has that id                                   | Your workstation's current project isn't registered with the remote engine. Add it, or a folder that contains it, to `projects_to_register` in the config file `gtn config list` shows on the remote computer, using a path the remote computer can read.                                |
+| Model '...' not found in available models!, or not in the local HF cache            | The model isn't in your workstation's Hugging Face cache. Download it on your workstation as well as the remote computer, or point both at one shared `HF_HOME`.                                                                                                                         |

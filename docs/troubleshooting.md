@@ -78,6 +78,48 @@ Another Griptape Nodes engine is already running and holding the port this engin
 1. Stop the other engine. Quit any other Griptape Nodes windows and check for stray engine processes using the steps in the [media section above](#images-or-videos-arent-showing-in-the-editor).
 1. If you intentionally want to run more than one engine on the same machine, see [Running multiple engines on one machine](#running-multiple-engines-on-one-machine).
 
+## "The requested address is not valid in its context" / the engine won't start
+
+**Symptoms**
+
+On Windows, the engine exits during startup with:
+
+```
+IPCManager: Driver 'websocket_direct' failed to start:
+Failed to bind to 192.168.1.20:18125: The requested address is not valid in its context. (os error 10049)
+```
+
+**Cause**
+
+`websocket_direct` is set to listen on an IP address that this computer doesn't have, often a LAN address that changed or belongs to another network adapter.
+
+**Fix**
+
+1. Set `transports.websocket_direct.host` to an address the computer has now, or to `0.0.0.0` to listen on all of them. See [Transports](guides/transports.md#settings).
+1. Under Griptape Nodes Desktop, the address comes from its **Direct Engine WebSocket URL** setting, not your config file. Change it in [App Settings](guides/desktop/app_settings.md).
+
+## "cannot import name 'config' from 'griptape_nodes.cli.commands'" / `gtn` won't start
+
+**Symptoms**
+
+Running `gtn` fails right away with:
+
+```
+ImportError: cannot import name 'config' from 'griptape_nodes.cli.commands' (unknown location)
+```
+
+**Cause**
+
+The `uv tool` install of Griptape Nodes has packages from two different versions, usually after an upgrade that didn't finish.
+
+**Fix**
+
+Reinstall it from scratch:
+
+```bash
+uv tool install --force --reinstall griptape-nodes
+```
+
 ## Running multiple engines on one machine
 
 **Symptoms**
@@ -89,7 +131,7 @@ With two or more engines running on the same machine, you see lots of weird, see
 Two separate problems stack here:
 
 - **Shared identity.** When `GTN_ENGINE_ID` isn't set, every engine launched on the machine resolves to the same default engine identity. Engines sharing an identity listen for the same requests and share the same session state, so they both try to answer requests meant for one of them. This is what produces the flood of strange errors.
-- **Port conflicts.** The first engine takes the default ports (such as `8124` for the static file server); later engines fall back to other ports, which breaks anything still pointing at the defaults.
+- **Port conflicts.** The first engine takes the default ports (such as `8124` for the static file server); later engines fall back to other ports, which breaks anything still pointing at the defaults. The MCP server doesn't fall back: a second engine on the default `GTN_MCP_SERVER_PORT` fails to start with "Address In Use" instead, so give it its own `GTN_MCP_SERVER_PORT`.
 
 **Fix**
 

@@ -62,6 +62,7 @@ from griptape_nodes.retained_mode.events.execution_events import (
     GetFlowStateRequest,
     GetIsFlowRunningRequest,
     GetIsFlowRunningResultSuccess,
+    SelectionChangedEvent,
     StartFlowRequest,
     StartFlowResultSuccess,
 )
@@ -84,7 +85,16 @@ from griptape_nodes.retained_mode.events.node_events import (
     GetNodeResolutionStateRequest,
     ListParametersOnNodeRequest,
 )
-from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest, RenameObjectRequest
+from griptape_nodes.retained_mode.events.object_events import (
+    ClearAllObjectStateRequest,
+    GetSelectionRequest,
+    GetSelectionResultSuccess,
+    RenameObjectRequest,
+    SelectionMode,
+    SetSelectionRequest,
+    SetSelectionResultFailure,
+    SetSelectionResultSuccess,
+)
 from griptape_nodes.retained_mode.events.os_events import (
     ResolveMacroPathRequest,
     ResolveMacroPathResultSuccess,
@@ -1510,3 +1520,85 @@ class TestOtherSharedState:
         assert heartbeat.succeeded(), heartbeat.result_details
         assert isinstance(stale_read, WorkflowNotOpenResultFailure)
         assert engine.open_workflows.all_open() == [a]
+
+
+class TestSelectionIsPerWorkflow:
+    def test_selection_modes_globs_and_per_workflow_state(
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        a, b = two_open
+        for name in ("n1", "n2", "m1"):
+            _make_node(engine, a, "_ValueNode", name)
+        _make_node(engine, b, "_ValueNode", "n1")
+
+        result = _send(engine, SetSelectionRequest(names=["n2", "n1"]), a)
+        assert isinstance(result, SetSelectionResultSuccess)
+        assert result.selection == ["n2", "n1"]
+
+        result = _send(engine, SetSelectionRequest(names=["m*"], mode=SelectionMode.ADD), a)
+        assert isinstance(result, SetSelectionResultSuccess)
+        assert result.selection == ["n2", "n1", "m1"]
+
+        result = _send(engine, SetSelectionRequest(names=["n1"], mode=SelectionMode.TOGGLE), a)
+        assert isinstance(result, SetSelectionResultSuccess)
+        assert result.selection == ["n2", "m1"]
+
+        result = _send(engine, SetSelectionRequest(type_name="_ValueNode"), a)
+        assert isinstance(result, SetSelectionResultSuccess)
+        assert result.selection == ["n1", "n2", "m1"]
+
+        # Rename and delete keep the selection in step.
+        _send(engine, RenameObjectRequest(object_name="n1", requested_name="renamed"), a)
+        _send(engine, DeleteNodeRequest(node_name="m1"), a)
+        result = _send(engine, GetSelectionRequest(), a)
+        assert isinstance(result, GetSelectionResultSuccess)
+        assert result.selection == ["renamed", "n2"]
+
+        # The other workflow is untouched.
+        result = _send(engine, GetSelectionRequest(), b)
+        assert isinstance(result, GetSelectionResultSuccess)
+        assert result.selection == []
+
+        result = _send(engine, SetSelectionRequest(names=["missing"]), a)
+        assert isinstance(result, SetSelectionResultFailure)
+
+        result = _send(engine, SetSelectionRequest(mode=SelectionMode.CLEAR), a)
+        assert isinstance(result, SetSelectionResultSuccess)
+        assert result.selection == []
+
+    def test_an_exact_name_is_not_read_as_a_glob_and_matching_is_case_sensitive(
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        a, _ = two_open
+        for name in ("Image [2]", "Image 2", "node1"):
+            _make_node(engine, a, "_ValueNode", name)
+
+        result = _send(engine, SetSelectionRequest(names=["Image [2]"]), a)
+        assert isinstance(result, SetSelectionResultSuccess)
+        assert result.selection == ["Image [2]"]
+
+        result = _send(engine, SetSelectionRequest(names=["Node1"]), a)
+        assert isinstance(result, SetSelectionResultFailure)
+
+        result = _send(engine, SetSelectionRequest(names=["Image *"]), a)
+        assert isinstance(result, SetSelectionResultSuccess)
+        assert result.selection == ["Image [2]", "Image 2"]
+
+    def test_selection_changes_notify_clients_unless_they_ask_not_to(
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        a, _ = two_open
+        _make_node(engine, a, "_ValueNode", "n1")
+        queue: asyncio.Queue = asyncio.Queue()
+        engine.event_manager.initialize_queue(queue)
+
+        def selection_events() -> list[SelectionChangedEvent]:
+            payloads = [getattr(getattr(e, "wrapped_event", None), "payload", None) for e in _drain(queue)]
+            return [p for p in payloads if isinstance(p, SelectionChangedEvent)]
+
+        _send(engine, SetSelectionRequest(names=["n1"]), a)
+        events = selection_events()
+        assert [e.selection for e in events] == [["n1"]]
+
+        _send(engine, SetSelectionRequest(mode=SelectionMode.CLEAR, notify_clients=False), a)
+        assert selection_events() == []
