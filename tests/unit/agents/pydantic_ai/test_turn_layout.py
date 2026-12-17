@@ -4,15 +4,20 @@ from __future__ import annotations
 
 import copy
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
 
 from griptape_nodes.agents.pydantic_ai.turn_layout import (
     Endpoint,
     FlowSnapshot,
+    NodeState,
+    Replacement,
     TurnLayout,
     created_nodes,
+    match_replacements,
+    old_spot_box,
+    old_spot_is_clear,
     removed_nodes,
     take_snapshot,
 )
@@ -29,6 +34,7 @@ from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
     CreateFlowResultSuccess,
 )
+from griptape_nodes.retained_mode.events.node_events import DeleteNodeRequest, DeleteNodeResultSuccess
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.managers.flow_layout import (
     GROUP_HEADER_HEIGHT,
@@ -137,6 +143,149 @@ class TestTakeSnapshot:
         snapshot = take_snapshot(_pure_flow(inside), connections)  # type: ignore[arg-type]
 
         assert snapshot.nodes[0].incoming == frozenset()
+
+
+class _OtherNode(DataNode):
+    """A different node type with differently named ports, to stand in for a replacement of another kind."""
+
+    def __init__(self, name: str, metadata: dict | None = None) -> None:
+        super().__init__(name, metadata)
+        self.add_parameter(
+            Parameter(name="first", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.INPUT})
+        )
+        self.add_parameter(
+            Parameter(name="out", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.OUTPUT})
+        )
+        self.add_parameter(
+            Parameter(name="extra", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.INPUT})
+        )
+
+    def process(self) -> None: ...
+
+
+def _sized(node_type: type[DataNode], name: str, x: float, y: float, height: float = 200) -> DataNode:
+    return node_type(name, metadata={"position": {"x": x, "y": y}, "size": {"width": 400, "height": height}})
+
+
+def _swap(flow_nodes: list[DataNode], wires: list[tuple[DataNode, DataNode]]) -> FlowSnapshot:
+    connections = Connections()
+    for source, target in wires:
+        _wire(connections, source, target)
+    return take_snapshot(_pure_flow(*flow_nodes), connections)  # type: ignore[arg-type]
+
+
+class TestMatchReplacements:
+    """A created node that took over a deleted node's wires is its replacement, paired by wires, not order."""
+
+    def test_same_name_recreate_replaces_the_original(self) -> None:
+        feeder = _sized(_WiredNode, "Feeder", 0, 0)
+        original = _sized(_WiredNode, "Swapped", 650, 0)
+        sink = _sized(_WiredNode, "Sink", 1300, 0)
+        before = _swap([feeder, original, sink], [(feeder, original), (original, sink)])
+        recreated = _WiredNode("Swapped")
+        after = _swap([feeder, recreated, sink], [(feeder, recreated), (recreated, sink)])
+
+        pairs = match_replacements(removed_nodes(before, after), created_nodes(before, after), after)
+
+        assert [(pair.removed.node, pair.created.node) for pair in pairs] == [(original, recreated)]
+
+    def test_node_of_another_type_replaces_the_one_it_took_wires_from(self) -> None:
+        feeder = _sized(_WiredNode, "Feeder", 0, 0)
+        old = _sized(_WiredNode, "Old", 650, 0)
+        sink = _sized(_WiredNode, "Sink", 1300, 0)
+        before = _swap([feeder, old, sink], [(feeder, old), (old, sink)])
+        new = _OtherNode("New")
+        after = _swap([feeder, new, sink], [(feeder, new), (new, sink)])
+
+        pairs = match_replacements(removed_nodes(before, after), created_nodes(before, after), after)
+
+        assert [(pair.removed.node, pair.created.node) for pair in pairs] == [(old, new)]
+
+    def test_two_swaps_pair_by_wires_not_by_order(self) -> None:
+        feeder_a = _sized(_WiredNode, "Feeder_A", 0, 0)
+        feeder_b = _sized(_WiredNode, "Feeder_B", 0, 400)
+        old_a = _sized(_WiredNode, "Old_A", 650, 0)
+        old_b = _sized(_WiredNode, "Old_B", 650, 400)
+        before = _swap([feeder_a, feeder_b, old_a, old_b], [(feeder_a, old_a), (feeder_b, old_b)])
+        # Created in the opposite order to the deletes: the first new node takes B's wire.
+        takes_b = _OtherNode("Takes_B")
+        takes_a = _OtherNode("Takes_A")
+        after = _swap([feeder_a, feeder_b, takes_b, takes_a], [(feeder_b, takes_b), (feeder_a, takes_a)])
+
+        pairs = match_replacements(removed_nodes(before, after), created_nodes(before, after), after)
+
+        assert {(pair.removed.node.name, pair.created.node.name) for pair in pairs} == {
+            ("Old_A", "Takes_A"),
+            ("Old_B", "Takes_B"),
+        }
+
+    def test_more_shared_wires_win(self) -> None:
+        feeder = _sized(_WiredNode, "Feeder", 0, 0)
+        sink = _sized(_WiredNode, "Sink", 1300, 0)
+        old = _sized(_WiredNode, "Old", 650, 0)
+        before = _swap([feeder, old, sink], [(feeder, old), (old, sink)])
+        # Both read from the feeder; only one also feeds the sink, as the old node did.
+        partial = _OtherNode("A_Partial")
+        full = _OtherNode("Z_Full")
+        after = _swap([feeder, partial, full, sink], [(feeder, partial), (feeder, full), (full, sink)])
+
+        pairs = match_replacements(removed_nodes(before, after), created_nodes(before, after), after)
+
+        assert [(pair.removed.node, pair.created.node) for pair in pairs] == [(old, full)]
+
+    def test_new_node_without_shared_wires_replaces_nothing(self) -> None:
+        feeder = _sized(_WiredNode, "Feeder", 0, 0)
+        old = _sized(_WiredNode, "Old", 650, 0)
+        other = _sized(_WiredNode, "Other", 0, 400)
+        before = _swap([feeder, old, other], [(feeder, old)])
+        new = _OtherNode("New")
+        after = _swap([feeder, other, new], [(other, new)])
+
+        assert match_replacements(removed_nodes(before, after), created_nodes(before, after), after) == []
+
+    def test_node_in_another_group_replaces_nothing(self) -> None:
+        feeder = _sized(_WiredNode, "Feeder", 0, 0)
+        old = _sized(_WiredNode, "Old", 650, 0)
+        before = _swap([feeder, old], [(feeder, old)])
+        new = _OtherNode("New")
+        group = _LayoutGroup("Group")
+        group.add_nodes_to_group([new])
+        after = _swap([feeder, group], [(feeder, new)])  # type: ignore[list-item]
+
+        assert match_replacements(removed_nodes(before, after), created_nodes(before, after), after) == []
+
+
+class _Swapped(NamedTuple):
+    pair: Replacement
+    after: FlowSnapshot
+    created: list[NodeState]
+
+
+class TestOldSpotIsClear:
+    """A replacement keeps the old spot only when it covers no neighbour there."""
+
+    @staticmethod
+    def _replacement(new_height: float) -> _Swapped:
+        feeder = _sized(_WiredNode, "Feeder", 0, 0)
+        old = _sized(_WiredNode, "Old", 650, 0)
+        below = _sized(_WiredNode, "Below", 650, 300)
+        before = _swap([feeder, old, below], [(feeder, old)])
+        new = _OtherNode("New", metadata={"size": {"width": 400, "height": new_height}})
+        after = _swap([feeder, new, below], [(feeder, new)])
+        created = created_nodes(before, after)
+        [pair] = match_replacements(removed_nodes(before, after), created, after)
+        return _Swapped(pair=pair, after=after, created=created)
+
+    def test_same_size_fits(self) -> None:
+        swapped = self._replacement(200)
+
+        assert old_spot_box(swapped.pair) == PlacedBox(name="New", x=650, y=0, width=400, height=200)
+        assert old_spot_is_clear(swapped.pair, swapped.after, swapped.created)
+
+    def test_taller_replacement_that_covers_the_node_below_does_not_fit(self) -> None:
+        swapped = self._replacement(500)
+
+        assert not old_spot_is_clear(swapped.pair, swapped.after, swapped.created)
 
 
 class TestArrangeNewNodes:
@@ -332,6 +481,101 @@ class TestArrangeNewNodes:
         assert GROUP_PADDING_X + 400 < new_position["x"] < group_position["x"]
         # The group grew to hold it.
         assert group.metadata["size"]["width"] == new_position["x"] + 400 + GROUP_PADDING_X
+
+    def _chain_with_middle(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+        """Feeder -> Middle -> Sink in a row, with Below under Middle, all hand-placed."""
+        self._create_flow(engine)
+        for name in ("Feeder", "Middle", "Sink", "Below"):
+            self._add_node(engine, workflow, name)
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        flow.nodes["Feeder"].metadata["position"] = {"x": 0.0, "y": 0.0}
+        flow.nodes["Middle"].metadata["position"] = {"x": 650.0, "y": 0.0}
+        flow.nodes["Sink"].metadata["position"] = {"x": 1300.0, "y": 0.0}
+        flow.nodes["Below"].metadata["position"] = {"x": 650.0, "y": 300.0}
+        self._connect(engine, "Feeder", "Middle")
+        self._connect(engine, "Middle", "Sink")
+
+    def _replace_middle(self, engine: Engine, workflow: WorkflowRuntime, new_name: str) -> None:
+        result = engine.handle_request(DeleteNodeRequest(node_name="Middle"))
+        assert isinstance(result, DeleteNodeResultSuccess), result.result_details
+        self._add_node(engine, workflow, new_name)
+        self._connect(engine, "Feeder", new_name)
+        self._connect(engine, new_name, "Sink")
+
+    @pytest.mark.asyncio
+    async def test_replacement_takes_the_deleted_nodes_spot(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._chain_with_middle(engine, workflow)
+        layout = _begin(engine, workflow)
+        self._replace_middle(engine, workflow, "Replacement")
+        sent = self._record_requests(monkeypatch, workflow)
+
+        await layout.arrange_new_nodes()
+
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        assert flow.nodes["Replacement"].metadata["position"] == {"x": 650.0, "y": 0.0}
+        assert not [r for r in sent if isinstance(r, AutoLayoutFlowRequest)]
+
+    @pytest.mark.asyncio
+    async def test_node_recreated_under_the_same_name_keeps_the_spot(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._chain_with_middle(engine, workflow)
+        layout = _begin(engine, workflow)
+        self._replace_middle(engine, workflow, "Middle")
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        # Where a fresh node starts, not where the old one was.
+        flow.nodes["Middle"].metadata["position"] = {"x": 0.0, "y": 0.0}
+
+        await layout.arrange_new_nodes()
+
+        assert flow.nodes["Middle"].metadata["position"] == {"x": 650.0, "y": 0.0}
+
+    @pytest.mark.asyncio
+    async def test_taller_replacement_that_would_cover_a_neighbour_is_placed_normally(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._chain_with_middle(engine, workflow)
+        layout = _begin(engine, workflow)
+        self._replace_middle(engine, workflow, "Middle")
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        flow.nodes["Middle"].metadata["size"] = {"width": 400, "height": 500}
+        before = self._metadata(engine, workflow, ["Feeder", "Sink", "Below"])
+        sent = self._record_requests(monkeypatch, workflow)
+
+        await layout.arrange_new_nodes()
+
+        layouts = [(r.flow_name, r.node_names) for r in sent if isinstance(r, AutoLayoutFlowRequest)]
+        assert layouts == [(_AGENT_FLOW, ["Middle"])]
+        assert self._metadata(engine, workflow, ["Feeder", "Sink", "Below"]) == before
+
+    @pytest.mark.asyncio
+    async def test_replacement_in_a_group_keeps_its_spot_in_the_group(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        for name in ("Feeder", "Old"):
+            self._add_node(engine, workflow, name)
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        flow.nodes["Feeder"].metadata["position"] = {"x": 0.0, "y": 0.0}
+        flow.nodes["Old"].metadata["position"] = {"x": 900.0, "y": 300.0}
+        self._connect(engine, "Feeder", "Old")
+        group = self._add_group(engine, workflow, "Group", ["Old"])
+        group.metadata["position"] = {"x": 800.0, "y": 200.0}
+        old_relative = dict(flow.nodes["Old"].metadata["position"])
+        layout = _begin(engine, workflow)
+
+        result = engine.handle_request(DeleteNodeRequest(node_name="Old"))
+        assert isinstance(result, DeleteNodeResultSuccess), result.result_details
+        self._add_node(engine, workflow, "New")
+        group.add_nodes_to_group([flow.nodes["New"]])
+        self._connect(engine, "Feeder", "New")
+
+        await layout.arrange_new_nodes()
+
+        assert flow.nodes["New"].metadata["position"] == old_relative
+        assert group.metadata["position"] == {"x": 800.0, "y": 200.0}
 
     @pytest.mark.asyncio
     async def test_nothing_new_sends_no_layout(

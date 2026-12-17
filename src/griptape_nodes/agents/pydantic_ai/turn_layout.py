@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from griptape_nodes.exe_types.node_groups import BaseNodeGroup
 from griptape_nodes.retained_mode.events.flow_events import AutoLayoutFlowRequest
+from griptape_nodes.retained_mode.events.node_events import SetNodeMetadataRequest
+from griptape_nodes.retained_mode.managers.flow_layout import PlacedBox
 from griptape_nodes.retained_mode.managers.group_geometry import (
     group_depth,
     node_absolute_position,
@@ -86,6 +88,27 @@ class FlowSnapshot:
         return any(state.node is node for state in self.nodes)
 
 
+@dataclass(frozen=True)
+class Replacement:
+    """A node created to take the place of one that was deleted, wired where the deleted one was."""
+
+    created: NodeState
+    removed: NodeState
+
+
+class _Peer(NamedTuple):
+    """The far end of one wire, and whether the node feeds it (True) or is fed by it (False)."""
+
+    feeds: bool
+    endpoint: Endpoint
+
+
+@dataclass(frozen=True)
+class _Candidate:
+    replacement: Replacement
+    shared: int
+
+
 def take_snapshot(flow: ControlFlow, connections: Connections) -> FlowSnapshot:
     """The nodes of `flow` and, at any depth, the members of its groups, with the wires among them."""
     nodes = nodes_with_group_members(flow.nodes)
@@ -125,6 +148,96 @@ def removed_nodes(before: FlowSnapshot, after: FlowSnapshot) -> list[NodeState]:
     return [state for state in before.nodes if not after.contains(state.node)]
 
 
+def match_replacements(
+    removed: Sequence[NodeState], created: Sequence[NodeState], after: FlowSnapshot
+) -> list[Replacement]:
+    """Pair each removed node with the created node that took over its wires, if one did.
+
+    A created node replaces a removed one when both sit in the same group, or both at the top level, and the
+    created node is wired to at least one of the same parameters of nodes still in `after`. Pairs are made by
+    how many wires they share, most first, so the order nodes were deleted and created in doesn't matter.
+    Groups are never paired.
+    """
+    candidates: list[_Candidate] = []
+    for old in removed:
+        if isinstance(old.node, BaseNodeGroup):
+            continue
+        old_peers = _peers(old, after)
+        if not old_peers:
+            continue
+        for new in created:
+            if isinstance(new.node, BaseNodeGroup) or new.parent_group is not old.parent_group:
+                continue
+            shared = len(old_peers & _peers(new, after))
+            if shared == 0:
+                continue
+            candidates.append(_Candidate(shared=shared, replacement=Replacement(created=new, removed=old)))
+
+    candidates.sort(key=lambda c: (-c.shared, c.replacement.removed.node.name, c.replacement.created.node.name))
+    paired: list[Replacement] = []
+    used: set[int] = set()
+    for candidate in candidates:
+        replacement = candidate.replacement
+        if id(replacement.removed.node) in used or id(replacement.created.node) in used:
+            continue
+        used.add(id(replacement.removed.node))
+        used.add(id(replacement.created.node))
+        paired.append(replacement)
+    return paired
+
+
+def old_spot_box(replacement: Replacement) -> PlacedBox | None:
+    """The canvas box the created node takes at the removed node's position; None when that node had no position.
+
+    The position is kept relative to the group, so a group that moved since takes the spot with it.
+    """
+    position = replacement.removed.position
+    if position is None:
+        return None
+    origin_x = 0.0
+    origin_y = 0.0
+    group = replacement.created.parent_group
+    if group is not None:
+        group_origin = node_absolute_position(group)
+        origin_x = group_origin.x
+        origin_y = group_origin.y
+    size = replacement.created.size
+    return PlacedBox(
+        name=replacement.created.node.name,
+        x=origin_x + position.x,
+        y=origin_y + position.y,
+        width=size.width,
+        height=size.height,
+    )
+
+
+def old_spot_is_clear(replacement: Replacement, after: FlowSnapshot, created: Sequence[NodeState]) -> bool:
+    """Whether the created node fits at the removed node's position without covering a node already there.
+
+    Only nodes at the same level count: the ones in the same group, or at the top level. The other nodes
+    created this time don't count; they are arranged around it afterwards.
+    """
+    box = old_spot_box(replacement)
+    if box is None:
+        return False
+    group = replacement.created.parent_group
+    for state in after.nodes:
+        if state.parent_group is not group:
+            continue
+        if any(state.node is new.node for new in created):
+            continue
+        neighbour = PlacedBox(
+            name=state.node.name,
+            x=state.absolute.x,
+            y=state.absolute.y,
+            width=state.size.width,
+            height=state.size.height,
+        )
+        if box.overlaps(neighbour):
+            return False
+    return True
+
+
 def nodes_with_group_members(nodes: Mapping[str, BaseNode]) -> list[BaseNode]:
     """`nodes` plus, at any depth, the members of the groups among them, each once.
 
@@ -151,13 +264,27 @@ def _parent_group(node: BaseNode) -> BaseNodeGroup | None:
     return None
 
 
+def _peers(state: NodeState, after: FlowSnapshot) -> set[_Peer]:
+    """The far ends of `state`'s wires that are still in `after`, each marked with the wire's direction."""
+    peers = {_Peer(feeds=False, endpoint=endpoint) for endpoint in state.incoming}
+    peers.update(_Peer(feeds=True, endpoint=endpoint) for endpoint in state.outgoing)
+    return {peer for peer in peers if after.contains(peer.endpoint.node)}
+
+
 class TurnLayout:
-    """One chat turn's view of a flow: what it held when the turn started, and arranging what the turn added."""
+    """One chat turn's view of a flow, and arranging the nodes the turn adds.
+
+    Each pass arranges what is new since the previous pass, then remembers the flow as it left it. A node
+    that replaces one deleted this turn takes the deleted node's spot when it fits there.
+    """
 
     def __init__(self, engine: Engine, workflow: WorkflowRuntime, start: FlowSnapshot) -> None:
         self._engine = engine
         self._workflow = workflow
         self._start = start
+        self._last = start
+        # Nodes deleted this turn that no node has replaced yet, by id; holding the state keeps the id unique.
+        self._removed: dict[int, NodeState] = {}
 
     @property
     def start(self) -> FlowSnapshot:
@@ -165,21 +292,46 @@ class TurnLayout:
         return self._start
 
     async def arrange_new_nodes(self) -> None:
-        """Arrange the nodes added since the turn started, leaving every other node where it is.
+        """Arrange the nodes added since the previous pass, leaving every other node where it is.
 
-        Does nothing when the flow is gone or no node is new. New nodes inside a group are arranged inside it
-        and the group grows to hold them. Every member of a new group is arranged, and the group is fitted to
-        them. New top-level nodes, new groups included, are arranged around the nodes already there.
-        A layout failure is only logged: the run's result stays what the agent did.
+        Does nothing when the flow is gone or no node is new. A new node that took over the wires of a node
+        deleted this turn goes where that node was, unless it would cover a neighbour there. Other new nodes
+        inside a group are arranged inside it and the group grows to hold them. Every member of a new group
+        is arranged, and the group is fitted to them. New top-level nodes, new groups included, are arranged
+        around the nodes already there.
+        A layout failure is only logged, and the next pass tries those nodes again: the run's result stays
+        what the agent did.
         """
         flow = self._flow()
         if flow is None:
             return
         after = take_snapshot(flow, self._workflow.flows.connections)
-        new_nodes = created_nodes(self._start, after)
+        removed = dict(self._removed)
+        for state in removed_nodes(self._last, after):
+            removed[id(state.node)] = state
+        new_nodes = created_nodes(self._last, after)
         if not new_nodes:
+            self._removed = removed
+            self._last = after
             return
-        await self._lay_out(flow.name, [state.node for state in new_nodes])
+
+        in_old_spot: list[BaseNode] = []
+        succeeded = True
+        for replacement in match_replacements(list(removed.values()), new_nodes, after):
+            if not old_spot_is_clear(replacement, after, new_nodes):
+                continue
+            if not await self._move_to_old_spot(replacement):
+                succeeded = False
+                continue
+            in_old_spot.append(replacement.created.node)
+            del removed[id(replacement.removed.node)]
+        rest = [state.node for state in new_nodes if all(state.node is not node for node in in_old_spot)]
+        if not await self._lay_out(flow.name, rest):
+            succeeded = False
+        if not succeeded:
+            return
+        self._removed = removed
+        self._last = take_snapshot(flow, self._workflow.flows.connections)
 
     def _flow(self) -> ControlFlow | None:
         """The flow the turn works in: the one it started in, else the current one; None when there is none."""
@@ -194,8 +346,32 @@ class TurnLayout:
             logger.info("Did not arrange the chat's new nodes because flow '%s' no longer exists.", flow_name)
             return None
 
-    async def _lay_out(self, flow_name: str, new_nodes: Iterable[BaseNode]) -> None:
-        """Arrange `new_nodes`: inside their groups first, deepest group first, then at the top level."""
+    async def _move_to_old_spot(self, replacement: Replacement) -> bool:
+        """Put the created node at the removed node's position; a group holding it grows to fit. False on failure."""
+        position = replacement.removed.position
+        if position is None:
+            return False
+        node = replacement.created.node
+        result = await self._workflow.ahandle_request(
+            SetNodeMetadataRequest(node_name=node.name, metadata={"position": {"x": position.x, "y": position.y}})
+        )
+        if result.failed():
+            logger.warning(
+                "Attempted to put Node '%s' where the Node it replaced was. Failed because: %s",
+                node.name,
+                result.result_details,
+            )
+            return False
+        group = replacement.created.parent_group
+        if group is not None:
+            self._engine.node_manager.fit_group(self._workflow, group)
+        return True
+
+    async def _lay_out(self, flow_name: str, new_nodes: Iterable[BaseNode]) -> bool:
+        """Arrange `new_nodes`: inside their groups first, deepest group first, then at the top level.
+
+        Returns False when a layout request failed.
+        """
         # Each group gets its final size before the boxes holding it are arranged. A group made this turn
         # gets every member arranged, existing nodes the agent grouped included: they still sit where the
         # old flow had them, spread across columns that belonged to other nodes.
@@ -212,17 +388,20 @@ class TurnLayout:
             if isinstance(node, BaseNodeGroup) and node.nodes:
                 groups[node.name] = node
                 names_by_group.setdefault(node.name, set()).update(node.nodes)
+        succeeded = True
         for group in sorted(groups.values(), key=lambda group: (-group_depth(group), group.name)):
             names = sorted(names_by_group[group.name])
             member_flow_name = self._workflow.nodes.name_to_parent_flow_name.get(names[0], flow_name)
-            await self._request_layout(member_flow_name, names)
+            if not await self._request_layout(member_flow_name, names):
+                succeeded = False
 
         # A new group is one box, and its members move with it because their positions are relative to it.
-        if top_level_names:
-            await self._request_layout(flow_name, sorted(top_level_names))
+        if top_level_names and not await self._request_layout(flow_name, sorted(top_level_names)):
+            succeeded = False
+        return succeeded
 
-    async def _request_layout(self, flow_name: str, node_names: Sequence[str]) -> None:
-        """Ask for `node_names` in `flow_name` to be arranged; a failure is only logged."""
+    async def _request_layout(self, flow_name: str, node_names: Sequence[str]) -> bool:
+        """Ask for `node_names` in `flow_name` to be arranged; a failure is logged and returns False."""
         result = await self._workflow.ahandle_request(
             AutoLayoutFlowRequest(flow_name=flow_name, node_names=list(node_names))
         )
@@ -232,6 +411,8 @@ class TurnLayout:
                 flow_name,
                 result.result_details,
             )
+            return False
+        return True
 
     @classmethod
     def begin(cls, engine: Engine, workflow: WorkflowRuntime | None) -> TurnLayout | None:
