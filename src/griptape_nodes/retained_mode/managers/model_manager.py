@@ -23,7 +23,7 @@ from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.files.file import File, FileWriteError
 from griptape_nodes.node_library.library_registry import get_declared_models
 from griptape_nodes.retained_mode.engine import EngineScoped
-from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
+from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete, CurrentProjectChanged
 from griptape_nodes.retained_mode.events.base_events import ResultDetails
 from griptape_nodes.retained_mode.events.model_events import (
     DeclareModelInvocationRequest,
@@ -457,11 +457,24 @@ class ModelManager(EngineScoped):
         self._download_tasks = {}
         self._download_processes = {}
         self._pausing_downloads: set[str] = set()
+        # Set True once on_app_initialization_complete has done its synchronous work, so a
+        # CurrentProjectChanged that fires before init (Desktop activates before init) no-ops and
+        # leaves the post-switch list for init to read instead.
+        self._init_done = False
+        # Parsed ids from the last list (init or switch) this manager acted on, so a switch only
+        # schedules what is newly listed since then.
+        self._last_acted_model_ids: set[str] = set()
+        # Outer download tasks keyed by parsed model id, filled at schedule time and cleared when
+        # the task ends. Checked by both handlers so neither re-schedules a model the other just
+        # scheduled, and holds a strong reference so a task scheduled without being awaited is not
+        # garbage-collected before it finishes.
+        self._scheduled_ids: dict[str, asyncio.Task] = {}
 
         if event_manager is not None:
             event_manager.register_request_handlers(self)
 
             event_manager.add_listener_to_app_event(AppInitializationComplete, self.on_app_initialization_complete)
+            event_manager.add_listener_to_app_event(CurrentProjectChanged, self._on_current_project_changed)
 
     def download_model(
         self,
@@ -1242,28 +1255,30 @@ class ModelManager(EngineScoped):
             logger.debug("Worker process; the orchestrator owns startup model downloads")
             return
 
-        # Get models to download from configuration
+        # Get models to download from configuration. Recorded as last-acted, and init marked
+        # done, in this same synchronous step, before the first await below: a CurrentProjectChanged
+        # that fires concurrently with init must either see init not done yet (and no-op) or see
+        # the list init is about to act on (and skip it), never a window where neither is true.
         config_manager = self.engine.config_manager
-        models_to_download = config_manager.get_config_value(MODELS_TO_DOWNLOAD_KEY, default=[])
+        models_to_download = [
+            model_id for model_id in config_manager.get_config_value(MODELS_TO_DOWNLOAD_KEY, default=[]) if model_id
+        ]
+        self._last_acted_model_ids = {self._parse_model_id(model_id) for model_id in models_to_download}
+        self._init_done = True
 
         # Find unfinished downloads to resume
         unfinished_models = await asyncio.to_thread(self._find_unfinished_downloads)
 
         # A configured model the user paused waits for them to resume it
-        paused_models = await asyncio.to_thread(self._find_paused_downloads)
-        models_to_download = [
-            model_id for model_id in models_to_download if self._parse_model_id(model_id) not in paused_models
-        ]
+        models_to_download = await self._filter_paused(models_to_download)
 
-        # Combine new downloads and unfinished ones, avoiding duplicates
-        all_models = list(
-            dict.fromkeys(
-                [
-                    *[model_id for model_id in models_to_download if model_id],  # Filter empty strings
-                    *unfinished_models,
-                ]
-            )
-        )
+        # Combine new downloads and unfinished ones, avoiding duplicates, and skip anything a
+        # switch handler already scheduled while this await chain was running.
+        all_models = [
+            model_id
+            for model_id in dict.fromkeys([*models_to_download, *unfinished_models])
+            if self._parse_model_id(model_id) not in self._scheduled_ids
+        ]
 
         if not all_models:
             logger.debug("No models to download or resume")
@@ -1277,20 +1292,7 @@ class ModelManager(EngineScoped):
         )
 
         # Create download tasks for concurrent execution
-        download_tasks = []
-        for model_id in all_models:
-            task = asyncio.create_task(
-                self.on_handle_download_model_request(
-                    DownloadModelRequest(
-                        model_id=model_id,
-                        local_dir=None,
-                        revision="main",
-                        allow_patterns=None,
-                        ignore_patterns=None,
-                    )
-                )
-            )
-            download_tasks.append(task)
+        download_tasks = [self._schedule_download(model_id, self._parse_model_id(model_id)) for model_id in all_models]
 
         # Wait for all downloads to complete
         results = await asyncio.gather(*download_tasks, return_exceptions=True)
@@ -1300,6 +1302,65 @@ class ModelManager(EngineScoped):
         failed = len(results) - successful
 
         logger.info("Completed automatic model downloads: %d successful, %d failed", successful, failed)
+
+    async def _on_current_project_changed(self, _payload: CurrentProjectChanged) -> None:
+        """Download any model newly listed in `models_to_download` by the project just switched to.
+
+        No-op until init has recorded its own last-acted list, which never happens on a worker (see
+        `on_app_initialization_complete`): before that, a plain `gtn` may fire this before init runs,
+        and init will read the post-switch list itself once it does.
+
+        Schedules tasks and returns without awaiting them: this listener is awaited before
+        `SetCurrentProjectRequest` returns, so awaiting a multi-GB download here would block the
+        switch. Only a model newly listed since the last list this manager acted on is scheduled;
+        an unfinished download from a previous session is the init handler's concern alone, never
+        re-added here.
+        """
+        if not self._init_done:
+            return
+
+        config_manager = self.engine.config_manager
+        models_to_download = [
+            model_id for model_id in config_manager.get_config_value(MODELS_TO_DOWNLOAD_KEY, default=[]) if model_id
+        ]
+        previously_acted_ids = self._last_acted_model_ids
+        self._last_acted_model_ids = {self._parse_model_id(model_id) for model_id in models_to_download}
+
+        newly_listed = [
+            model_id for model_id in models_to_download if self._parse_model_id(model_id) not in previously_acted_ids
+        ]
+        if not newly_listed:
+            return
+
+        newly_listed = await self._filter_paused(newly_listed)
+        to_schedule = [
+            model_id for model_id in newly_listed if self._parse_model_id(model_id) not in self._scheduled_ids
+        ]
+
+        for model_id in to_schedule:
+            self._schedule_download(model_id, self._parse_model_id(model_id))
+
+    async def _filter_paused(self, model_ids: list[str]) -> list[str]:
+        """Drop any model id whose download the user paused; they wait for the user to resume it."""
+        paused_models = await asyncio.to_thread(self._find_paused_downloads)
+        return [model_id for model_id in model_ids if self._parse_model_id(model_id) not in paused_models]
+
+    def _schedule_download(self, model_id: str, parsed_id: str) -> asyncio.Task:
+        """Create a download task without awaiting it, tracked in `_scheduled_ids` until it ends."""
+        task = asyncio.create_task(
+            self.on_handle_download_model_request(
+                DownloadModelRequest(
+                    model_id=model_id,
+                    local_dir=None,
+                    revision="main",
+                    allow_patterns=None,
+                    ignore_patterns=None,
+                )
+            )
+        )
+        self._scheduled_ids[parsed_id] = task
+        task.add_done_callback(lambda _task, parsed_id=parsed_id: self._scheduled_ids.pop(parsed_id, None))
+        return task
 
     def _get_status_file_path(self, model_id: str) -> Path:
         """Get the path to the status file for a model.

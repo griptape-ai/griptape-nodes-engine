@@ -191,6 +191,51 @@ Separate folders the way your system separates `PATH` entries:
 export GTN_APPEND_PYTHONPATH="/opt/pipeline/python:/opt/tools/python"
 ```
 
+## Libraries in read-only folders
+
+You can share libraries from a folder artists can't write to, such as a network drive. This
+applies when `library.provisioned_by` is `engine`, the default. With `environment`, the engine
+builds no Python environments at all.
+
+For each library registered by path, the engine builds two Python environments: `.venv` for
+editing and `.venv-exec` for running nodes. Libraries registered by path are the ones listed in
+`GTN_LIBRARY_PATHS` or `libraries_to_register`, or added with **Add Library**. By default both
+environments go next to the library's `griptape_nodes_library.json`.
+
+### Choose where environments go
+
+Set `library.environments_directory` to a folder the engine can write to:
+
+```bash
+export GTN_CONFIG_LIBRARY__ENVIRONMENTS_DIRECTORY=/local/gtn_environments
+```
+
+Each library gets its own folder in there, named after the library plus a short code from its
+location. A relative path is read relative to the workspace. Restart the engine for a change to
+take effect.
+
+Environments the engine already built next to a library stay there. Resetting the library doesn't
+remove them, so delete them yourself once you no longer need them.
+Libraries installed by package name aren't affected. They live in the engine data directory, which
+`GTN_ENGINE_DATA_DIR` moves.
+
+### Without the setting
+
+On macOS and Linux, the engine notices when a library's folder is read-only. It builds the
+environments in `library_environments/<library>-<code>/` inside the engine data directory instead,
+and logs where they went. On Windows this doesn't happen, so set `library.environments_directory`.
+
+### Environments built ahead of time
+
+If someone already built a working `.venv` next to a read-only library, the engine uses it as it
+is, as long as it already has every package the library needs. The engine checks this without
+writing to the folder or going online. If a package is missing, the library fails to load, and
+the error asks you to set `library.environments_directory`.
+
+If your environment already holds every package your libraries need, set
+`library.provisioned_by` to `environment` instead, as described in
+[`library.provisioned_by`](#libraryprovisioned_by).
+
 ## Example launcher
 
 A launcher only needs to set the variables and start the engine inside the prepared environment:

@@ -587,7 +587,7 @@ def _manager_that_prepares_a_voice_agent(skills: Any = None) -> AgentManager:
 
     manager = AgentManager.__new__(AgentManager)
     manager._active_runs = {}
-    manager._system_prompt_extra = ""
+    manager._system_prompt = lambda: ""  # type: ignore[method-assign]
     manager._thread_storage = _Storage()  # type: ignore[assignment]
     manager._validate_thread_for_run = lambda thread_id: thread_id  # type: ignore[method-assign]
     manager._workflow_context = workflow_context  # type: ignore[method-assign]

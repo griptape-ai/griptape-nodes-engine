@@ -36,6 +36,13 @@ LIBRARIES_DIRECTORY_KEY = "libraries_directory"
 DEFAULT_LIBRARIES_DIRECTORY = "libraries"
 LIBRARY_DEPENDENCY_INSTALL_BEHAVIOR_KEY = "library.dependency_install_behavior"
 LIBRARY_PROVISIONED_BY_KEY = "library.provisioned_by"
+LIBRARY_ENVIRONMENTS_DIRECTORY_KEY = "library.environments_directory"
+# Not a setting: the orchestrator sets this on every local worker it starts, holding its resolved
+# library.environments_directory, or empty when that is unset. A worker that finds it present uses it
+# instead of reading the setting. GTN_CONFIG_LIBRARY__ENVIRONMENTS_DIRECTORY cannot do this job,
+# because an empty GTN_CONFIG_ value does not override a value in the config file, so a worker would
+# pick up a folder added to the config after the orchestrator started.
+ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR = "GTN_ORCHESTRATOR_LIBRARY_ENVIRONMENTS_DIRECTORY"
 LIBRARY_SANDBOX_ENABLED_KEY = "library.sandbox_enabled"
 LIBRARY_MINIMUM_RELEASE_AGE_KEY = "library.minimum_release_age"
 LIBRARY_LAZY_NODE_LOADING_KEY = "library.lazy_node_loading"
@@ -602,6 +609,20 @@ class LibrarySettings(BaseModel):
             "downloads or builds."
         ),
     )
+    environments_directory: str | None = Field(
+        default=None,
+        description=(
+            "Folder for the Python environments of libraries registered by path (libraries_to_register, "
+            "GTN_LIBRARY_PATHS, Add Library). Each library gets its own subfolder, named after the library "
+            "plus a short code from its location, holding its .venv and .venv-exec. Unset (the default) "
+            "keeps them beside the library's griptape_nodes_library.json, or in the library_environments "
+            "folder of the engine data directory when that folder is read-only (macOS and Linux only). "
+            "Libraries installed by package name are not affected. Relative paths are interpreted relative "
+            "to the workspace directory. Takes effect when the engine restarts. Environments already built "
+            "in the old location are left there, and resetting a library does not remove them; delete them "
+            "yourself once you no longer need them."
+        ),
+    )
     sandbox_enabled: bool | None = Field(
         default=None,
         description=(
@@ -764,7 +785,8 @@ class Settings(BaseModel):
     ffmpeg_directory: str = Field(
         category=FILE_SYSTEM,
         default="",
-        description="Absolute path to the directory holding the ffmpeg/ffprobe binaries the engine downloads on first use. Unlike the other directory settings, this is never interpreted relative to the workspace: the ffmpeg cache belongs to the machine, not to a workspace, so it is shared across every workspace and project. A relative value is ignored with a warning. Empty (the default) means the `ffmpeg` folder in the engine data directory: `<XDG_DATA_HOME>/griptape_nodes`, or the path in `GTN_ENGINE_DATA_DIR` when that is set. Which ffmpeg runs: binaries you supplied here win, then ffmpeg and ffprobe on your `PATH`, and only then a download into this directory. Leaving it empty never overrides `PATH`. To supply your own binaries, set this and put ffmpeg, ffprobe, and an empty `installed.crumb` file in its `bin/<platform>/` folder; static-ffmpeg treats that marker as proof of a completed install.",
+        description="Absolute path to the directory holding the ffmpeg/ffprobe binaries the engine downloads on first use. Unlike the other directory settings, this is never interpreted relative to the workspace: the ffmpeg cache belongs to the machine, not to a workspace, so it is shared across every workspace and project. Not yet supported in a project or workspace config file; set it in your user config or as an environment variable. A relative value is ignored with a warning. Empty (the default) means the `ffmpeg` folder in the engine data directory: `<XDG_DATA_HOME>/griptape_nodes`, or the path in `GTN_ENGINE_DATA_DIR` when that is set. Which ffmpeg runs: binaries you supplied here win, then ffmpeg and ffprobe on your `PATH`, and only then a download into this directory. Leaving it empty never overrides `PATH`. To supply your own binaries, set this and put ffmpeg, ffprobe, and an empty `installed.crumb` file in its `bin/<platform>/` folder; static-ffmpeg treats that marker as proof of a completed install.",
+        json_schema_extra={"process_scoped": True},
     )
     app_events: AppEvents = Field(
         category=APPLICATION_EVENTS,

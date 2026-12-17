@@ -34,6 +34,7 @@ from griptape_nodes.node_library.workflow_registry import WorkflowMetadataError,
 from griptape_nodes.retained_mode.beta_features import library_config_slug
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.base_events import AppPayload, ExecutionPayload
+from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.managers.fitness_problems.libraries import (
     AfterLibraryCallbackProblem,
     AppEventListenerRegistrationProblem,
@@ -819,6 +820,13 @@ class LibraryModuleLoading(EngineScoped):
                     f"Attempted to expose '{request_name}' as an MCP tool from library '{library_name}'. "
                     f"Failed because the library does not handle that request. Return it from "
                     f"get_request_handlers() too."
+                )
+                raise ValueError(msg)
+            if PayloadRegistry.get_type(tool.request_type.__name__) is not tool.request_type:
+                msg = (
+                    f"Attempted to expose '{request_name}' as an MCP tool from library '{library_name}'. "
+                    f"Failed because '{request_name}' is not a registered request type, so the engine's "
+                    f"request gates can't read it. Register it with @PayloadRegistry.register."
                 )
                 raise ValueError(msg)
             try:

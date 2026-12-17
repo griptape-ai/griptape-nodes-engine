@@ -12,6 +12,63 @@ the engine's request API from working without edits. Migration steps live in
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.120.0] - 2026-12-17
+
+### Changed
+
+- **Breaking:** The engine's MCP server now listens on `GTN_MCP_SERVER_HOST` and
+  `GTN_MCP_SERVER_PORT` exactly. A port already in use stops the engine at startup instead of
+  moving the server to another port, and `GTN_MCP_SERVER_PORT=0` and `GTN_MCP_SERVER_LOG_LEVEL` are
+  gone. To run more than one engine on a computer, give each its own `GTN_MCP_SERVER_PORT`, such as
+  `8135`. See [Connect External MCP Clients](docs/guides/mcp/external_clients.md#overrides).
+- **Breaking:** A library's MCP tool must now use a request type registered with
+  `@PayloadRegistry.register`, because the engine checks every tool call against the license
+  policy. A library whose tool's request type isn't registered fails to load its MCP tools, with an
+  `MCPToolRegistrationProblem` naming the type.
+- A chat run, resume, or `ConfigureAgentRequest` that names a chat provider not in the current
+  `agent.providers` list now fails, naming the provider, instead of silently running on Griptape
+  Cloud with that provider's model name.
+- `ffmpeg_directory` set in a project or workspace config file is now ignored, with a warning; set
+  it in your user config or as an environment variable instead. ffmpeg binaries belong to the
+  machine running the engine, not to a single project or workspace.
+
+### Fixed
+
+- A chat provider entry in `agent.providers` with no `model` no longer stops the engine from
+  starting.
+- Chat providers (`agent.providers`) and the active provider now show up when a project or
+  workspace config supplies them, instead of only what was present at engine startup.
+- Setting `agent.system_prompt` in Settings now applies to the chat agent's next run, instead of
+  only the value present when the engine started.
+- A custom OpenAI-compatible agent provider now works with no API key, for servers that don't
+  check auth. A provider that names an API key secret that isn't set now fails with an error naming
+  that secret.
+  [#6624](https://github.com/griptape-ai/griptape-nodes-engine/issues/6624)
+- Models listed in a project's `models_to_download` now download when that project becomes
+  current, including at startup. Before, only the list in effect when the engine started was
+  downloaded, so a project's own list could be skipped.
+- A project template's `environment` entries that set `GTN_CONFIG_*` values now take effect as
+  soon as the project activates, instead of waiting for the next unrelated config write. One
+  effect: re-selecting a project whose template sets `libraries_directory` or
+  `workspace_directory` through the environment no longer spuriously reloads libraries and
+  closes open workflows on every re-select.
+- The parameter values recorded with a saved file (the sidecar JSON and an image's embedded
+  metadata) now give an image, audio or other in-memory file as one line with its name and size,
+  such as `ImageArtifact 'render.png' (300 KB)`, including inside a list, a set or an object a node
+  library defines. Other artifacts are recorded as their value, so a media file appears as its path
+  and a text artifact as its text. An object that a saved workflow can't save appears as its type's
+  name, not its memory address.
+  [#6612](https://github.com/griptape-ai/griptape-nodes-engine/issues/6612)
+
+### Security
+
+- The engine's MCP server now refuses browser requests from pages other than the Griptape Nodes
+  editors and the origins in `transport_allowed_origins`, so a web page can no longer reach it
+  under any host name.
+- Requests made by the MCP server's tools, for external MCP clients and the editor's chat agent,
+  now pass the license wire policy, as the same requests sent from the editor do. A license policy
+  that blocks a request type used to miss it when an MCP tool sent it.
+
 ## [0.119.0] - 2026-12-16
 
 ### Changed
@@ -1979,7 +2036,8 @@ the engine's request API from working without edits. Migration steps live in
   than a copy of it, and a value that refers to itself no longer fails the node with a
   `RecursionError`. Inline `{VAR}` substitution returns a value it did not rewrite unchanged.
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.119.0...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.120.0...HEAD
+[0.120.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.119.0...v0.120.0
 [0.119.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.118.0...v0.119.0
 [0.118.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.117.0...v0.118.0
 [0.117.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.116.0...v0.117.0
