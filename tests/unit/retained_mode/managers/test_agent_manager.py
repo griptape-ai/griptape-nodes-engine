@@ -2667,6 +2667,36 @@ class TestLayOutNewNodes:
         assert not group_box.overlaps(PlacedBox(name="Placed", x=0.0, y=0.0, width=400.0, height=200.0))
 
     @pytest.mark.asyncio
+    async def test_existing_nodes_put_in_a_new_group_are_packed_inside_it(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "First")
+        self._add_node(engine, workflow, "Second")
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        # Spread out by the old whole-flow layout, with other nodes' columns between them.
+        flow.nodes["First"].metadata["position"] = {"x": 0.0, "y": 0.0}
+        flow.nodes["Second"].metadata["position"] = {"x": 5000.0, "y": 900.0}
+        self._connect(engine, "First", "Second")
+        snapshot = _snapshot_flow(workflow)
+
+        group = self._add_group(engine, workflow, "Group", ["First", "Second"])
+        sent = self._record_requests(monkeypatch, workflow)
+
+        await agent_manager._lay_out_new_nodes(workflow, snapshot)
+
+        layouts = [(r.flow_name, r.node_names) for r in sent if isinstance(r, AutoLayoutFlowRequest)]
+        assert layouts == [(_AGENT_FLOW, ["First", "Second"]), (_AGENT_FLOW, ["Group"])]
+        first = flow.nodes["First"].metadata["position"]
+        second = flow.nodes["Second"].metadata["position"]
+        assert first == {"x": GROUP_PADDING_X, "y": GROUP_PADDING_Y + GROUP_HEADER_HEIGHT}
+        # One gap to the right of what feeds it, on the same row; not 5000 px away.
+        assert second["y"] == first["y"]
+        assert second["x"] == first["x"] + 400 + 250  # AutoLayoutFlowRequest.layer_spacing default
+        # The group was fitted to the packed members, not grown around their old spread.
+        assert group.metadata["size"]["width"] == second["x"] + 400 + GROUP_PADDING_X
+
+    @pytest.mark.asyncio
     async def test_new_node_in_an_existing_group_is_arranged_inside_it(
         self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
     ) -> None:

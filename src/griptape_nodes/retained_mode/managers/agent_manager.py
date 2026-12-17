@@ -1271,8 +1271,9 @@ class AgentManager(EngineScoped):
         """Arrange the nodes added to `workflow`'s flow since `before`, leaving every other node where it is.
 
         Does nothing without a workflow or a snapshot, when the flow is gone, or when no node is new.
-        New nodes inside a group are arranged inside it and the group grows to hold them; new top-level
-        nodes, new groups included, are arranged around the nodes already there.
+        New nodes inside a group are arranged inside it and the group grows to hold them. Every member of a
+        new group is arranged, and the group is fitted to them. New top-level nodes, new groups included,
+        are arranged around the nodes already there.
         A layout failure is only logged: the run's result stays what the agent did.
         """
         if workflow is None or before is None:
@@ -1293,16 +1294,21 @@ class AgentManager(EngineScoped):
             if name not in before.node_names and isinstance(node, BaseNode)
         }
         # New nodes inside a group are arranged inside it first, deepest group first, so each group has
-        # its final size before the boxes holding it are arranged.
-        names_by_group: dict[str, list[str]] = {}
+        # its final size before the boxes holding it are arranged. A group made this turn gets every
+        # member arranged, existing nodes the agent grouped included: they still sit where the old flow
+        # had them, spread across columns that belonged to other nodes.
+        names_by_group: dict[str, set[str]] = {}
         groups: dict[str, BaseNodeGroup] = {}
-        for name, node in sorted(new_nodes.items()):
+        for name, node in new_nodes.items():
             group = node.parent_group
             if isinstance(group, BaseNodeGroup):
                 groups[group.name] = group
-                names_by_group.setdefault(group.name, []).append(name)
+                names_by_group.setdefault(group.name, set()).add(name)
+            if isinstance(node, BaseNodeGroup) and node.nodes:
+                groups[name] = node
+                names_by_group.setdefault(name, set()).update(node.nodes)
         for group in sorted(groups.values(), key=lambda group: (-group_depth(group), group.name)):
-            names = names_by_group[group.name]
+            names = sorted(names_by_group[group.name])
             member_flow_name = workflow.nodes.name_to_parent_flow_name.get(names[0], flow_name)
             await self._request_layout(workflow, member_flow_name, names)
 
