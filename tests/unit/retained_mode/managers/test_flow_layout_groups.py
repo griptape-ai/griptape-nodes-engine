@@ -21,12 +21,15 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     GROUP_WALL_TOP,
     NO_WALL,
     NO_WALLS,
+    PLACEMENT_CLEARANCE,
     BoxSize,
     CanvasPoint,
     GroupContent,
+    GroupGrowth,
     GroupInsets,
     GroupWall,
     GroupWalls,
+    GrowthFit,
     LayoutBoundary,
     LayoutEdge,
     LayoutSpacing,
@@ -40,6 +43,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     group_wall_area_height,
     group_wall_width,
     grow_group_box,
+    keep_clear_of_neighbors,
     keep_inside_content,
     layout_nodes,
     place_beside_feeders,
@@ -214,6 +218,171 @@ class TestKeepInsideContent:
         moved = keep_inside_content(placed, fixed, self.ORIGIN, 150.0)
 
         assert [(box.x, box.y) for box in moved] == [(50.0, 294.0 + 150.0)]
+
+
+def _box(name: str, x: float, y: float, width: float, height: float) -> PlacedBox:
+    return PlacedBox(name=name, x=x, y=y, width=width, height=height)
+
+
+class TestGroupGrowth:
+    """A group's growth for a new member keeps clear of the boxes beside the group (#6503, S6, D28)."""
+
+    GROUP = _box("G", 0.0, 0.0, 1000.0, 800.0)
+    NODE = 400.0
+    # Below the group and reaching under its right half, like the user's Cat Meme group in S6.
+    BELOW = _box("Below", 600.0, 900.0, 1000.0, 600.0)
+
+    def _growth(self, *neighbors: PlacedBox) -> GroupGrowth:
+        return GroupGrowth(box=self.GROUP, insets=DEFAULT_GROUP_INSETS, neighbors=list(neighbors))
+
+    def test_without_neighbors_every_spot_is_clear(self) -> None:
+        growth = self._growth()
+
+        assert growth.fit(_box("N", 5000.0, 5000.0, self.NODE, self.NODE)) is GrowthFit.CLEAR
+        assert growth.fit(_box("N", -500.0, -500.0, self.NODE, self.NODE)) is GrowthFit.CLEAR
+
+    def test_a_spot_inside_the_box_is_clear(self) -> None:
+        assert self._growth(self.BELOW).fit(_box("N", 100.0, 100.0, self.NODE, self.NODE)) is GrowthFit.CLEAR
+
+    def test_growing_down_into_a_neighbor_is_blocked(self) -> None:
+        # The bottom strip spans the group's whole width, so a spot at the left edge still reaches Below.
+        spot = _box("N", 50.0, 700.0, self.NODE, self.NODE)
+
+        assert self._growth(self.BELOW).fit(spot) is GrowthFit.BLOCKED
+
+    def test_growing_right_past_a_neighbor_is_clear(self) -> None:
+        spot = _box("N", 900.0, 100.0, self.NODE, self.NODE)
+
+        assert self._growth(self.BELOW).fit(spot) is GrowthFit.CLEAR
+
+    def test_growing_right_into_a_neighbor_is_blocked(self) -> None:
+        beside = _box("Beside", 1300.0, 0.0, 400.0, 400.0)
+        spot = _box("N", 900.0, 100.0, self.NODE, self.NODE)
+
+        assert self._growth(beside).fit(spot) is GrowthFit.BLOCKED
+
+    def test_growth_within_the_clearance_of_a_neighbor_is_blocked(self) -> None:
+        # The grown box ends 1 px short of the neighbor, inside PLACEMENT_CLEARANCE.
+        spot = _box("N", 50.0, 100.0, self.NODE, 800.0)
+        grown_bottom = 100.0 + 800.0 + GROUP_PADDING_Y
+        near = _box("Near", 0.0, grown_bottom + PLACEMENT_CLEARANCE - 1.0, 100.0, 100.0)
+
+        assert self._growth(near).fit(spot) is GrowthFit.BLOCKED
+
+    def test_growing_both_ways_is_worse_than_one(self) -> None:
+        far = _box("Far", 5000.0, 5000.0, 10.0, 10.0)
+
+        assert self._growth(far).fit(_box("N", 900.0, 700.0, self.NODE, self.NODE)) is GrowthFit.TWO_SIDES
+
+    def test_a_spot_above_or_left_of_the_content_is_blocked(self) -> None:
+        far = _box("Far", 5000.0, 5000.0, 10.0, 10.0)
+
+        assert self._growth(far).fit(_box("N", 0.0, 100.0, 10.0, 10.0)) is GrowthFit.BLOCKED
+        assert self._growth(far).fit(_box("N", 100.0, 0.0, 10.0, 10.0)) is GrowthFit.BLOCKED
+
+    def test_turning_twice_gives_back_the_growth(self) -> None:
+        growth = GroupGrowth(
+            box=self.GROUP,
+            insets=GroupInsets(left=1.0, top=2.0, right=3.0, bottom=4.0),
+            neighbors=[self.BELOW],
+        )
+
+        assert growth.turned().turned() == growth
+
+
+class TestKeepClearOfNeighbors:
+    GROUP = TestGroupGrowth.GROUP
+    BELOW = TestGroupGrowth.BELOW
+    # Members leaving no room in the box for a 400 x 200 node, like S6's Ad Campaign group.
+    MEMBERS = (
+        _box("A", 50.0, 94.0, 400.0, 200.0),
+        _box("B", 550.0, 94.0, 400.0, 200.0),
+        _box("C", 300.0, 400.0, 400.0, 200.0),
+    )
+
+    def test_a_stacked_member_that_would_grow_the_group_into_a_neighbor_goes_right_instead(self) -> None:
+        growth = GroupGrowth(box=self.GROUP, insets=DEFAULT_GROUP_INSETS, neighbors=[self.BELOW])
+        stacked = stack_below(self.MEMBERS, [NodeBox(name="N", width=400.0, height=200.0)], CanvasPoint(x=0, y=0))[0]
+        assert growth.fit(stacked) is GrowthFit.BLOCKED
+
+        placed = keep_clear_of_neighbors(stacked, self.MEMBERS, growth)
+
+        assert growth.fit(placed) is GrowthFit.CLEAR
+        grown = grow_group_box(self.GROUP, [*self.MEMBERS, placed])
+        assert grown.height == self.GROUP.height
+        assert not grown.overlaps(self.BELOW)
+        padded = placed.inflated(GROUP_MEMBER_GAP, GROUP_MEMBER_GAP)
+        assert not any(padded.overlaps(member) for member in self.MEMBERS)
+
+    def test_a_clear_spot_is_kept(self) -> None:
+        growth = GroupGrowth(box=self.GROUP, insets=DEFAULT_GROUP_INSETS, neighbors=[self.BELOW])
+        spot = _box("N", 1100.0, 94.0, 400.0, 200.0)
+
+        assert keep_clear_of_neighbors(spot, self.MEMBERS, growth) == spot
+
+    def test_when_nothing_does_better_the_spot_is_kept(self) -> None:
+        # Neighbors hem the group in on the right and below, so every spot outside it is blocked.
+        right = _box("Right", 1000.0 + PLACEMENT_CLEARANCE, -5000.0, 100.0, 10000.0)
+        growth = GroupGrowth(box=self.GROUP, insets=DEFAULT_GROUP_INSETS, neighbors=[self.BELOW, right])
+        stacked = _box("N", 50.0, 650.0, 400.0, 200.0)
+
+        assert keep_clear_of_neighbors(stacked, self.MEMBERS, growth) == stacked
+
+    def test_without_growth_the_spot_is_kept(self) -> None:
+        stacked = _box("N", 50.0, 650.0, 400.0, 200.0)
+
+        assert keep_clear_of_neighbors(stacked, self.MEMBERS, None) == stacked
+
+
+class TestLayoutInGroupKeepsClearOfNeighbors:
+    """S6's geometry, relative to the Ad Campaign group's top-left (#6503)."""
+
+    GROUP = _box("Ad Campaign", 0.0, 0.0, 1650.0, 2130.0)
+    MEMBERS = (
+        _box("Slogan Writer", 59.0, 141.0, 600.0, 708.0),
+        _box("Ad Copy Writer", 981.0, 107.0, 600.0, 708.0),
+        _box("Campaign Text", 443.0, 1085.0, 600.0, 500.0),
+        _box("Campaign Output", 430.0, 1831.0, 600.0, 236.0),
+    )
+    # The flow inside reads top to bottom.
+    EDGES = (
+        LayoutEdge(source="Slogan Writer", target="Campaign Text"),
+        LayoutEdge(source="Ad Copy Writer", target="Campaign Text"),
+        LayoutEdge(source="Campaign Text", target="Campaign Output"),
+    )
+    NEIGHBORS = (
+        _box("Ad Strategist", 837.0, -782.0, 600.0, 708.0),
+        _box("Visual Prompt Writer", 1849.0, 170.0, 600.0, 708.0),
+        _box("Ad Visual", 1873.0, 1107.0, 600.0, 652.0),
+        _box("Ad Visual Output", 2580.0, 1132.0, 600.0, 348.0),
+        _box("Ad Visual Describer", 1837.0, 1969.0, 600.0, 624.0),
+        _box("Inputs", 840.0, -2580.0, 760.0, 1580.0),
+        _box("Cat Meme", 1310.0, 2710.0, 1610.0, 2620.0),
+    )
+    NEW = NodeBox(name="Hashtag Writer", width=600.0, height=708.0)
+    SPACING = LayoutSpacing(origin_x=50.0, origin_y=94.0, layer_spacing=250.0, row_spacing=150.0)
+
+    def test_the_new_member_grows_the_group_right_beside_its_members_not_down_into_cat_meme(self) -> None:
+        growth = GroupGrowth(box=self.GROUP, insets=DEFAULT_GROUP_INSETS, neighbors=list(self.NEIGHBORS))
+
+        layout = layout_nodes([self.NEW], self.EDGES, self.SPACING, self.MEMBERS, growth=growth)
+
+        placed = layout.placed[0]
+        grown = grow_group_box(self.GROUP, [*self.MEMBERS, placed])
+        assert grown.height == self.GROUP.height
+        assert grown.width > self.GROUP.width
+        assert not any(grown.overlaps(neighbor) for neighbor in self.NEIGHBORS)
+        padded = placed.inflated(PLACEMENT_CLEARANCE, PLACEMENT_CLEARANCE)
+        assert not any(padded.overlaps(member) for member in self.MEMBERS)
+
+    def test_without_neighbors_it_goes_below_as_before(self) -> None:
+        growth = GroupGrowth(box=self.GROUP, insets=DEFAULT_GROUP_INSETS, neighbors=[])
+
+        with_growth = layout_nodes([self.NEW], self.EDGES, self.SPACING, self.MEMBERS, growth=growth)
+        without = layout_nodes([self.NEW], self.EDGES, self.SPACING, self.MEMBERS)
+
+        assert with_growth.placed == without.placed
+        assert without.placed[0].y > max(member.bottom for member in self.MEMBERS)
 
 
 class TestCoordinates:

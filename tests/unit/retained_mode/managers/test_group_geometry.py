@@ -39,6 +39,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     GROUP_WALL_INSET,
     NODE_CANVAS_MIN_WIDTH,
     BoxSize,
+    PlacedBox,
     group_wall_area_height,
     group_wall_width,
 )
@@ -485,6 +486,49 @@ class TestPlaceBesideFeeder:
         scene.connect("Outside", "New")
 
         assert scene.position("New") == stacked
+
+
+class TestGrowthKeepsClearOfNeighbors:
+    """A group never grows into the user's boxes beside it when another spot avoids them (#6503, S6, D28)."""
+
+    def test_node_created_in_a_full_group_grows_it_right_instead_of_down_into_the_group_below(
+        self, scene: _Scene
+    ) -> None:
+        # S6: the members leave no room inside the group, a group the user drew sits below and to the right,
+        # and the new node's feeder is outside the group, so nothing moves it beside a member.
+        width = 1000.0
+        height = 800.0
+        scene.node("A", INSIDE["x"], INSIDE["y"])
+        scene.node("B", 550.0, INSIDE["y"])
+        scene.node("C", 300.0, 400.0)
+        scene.group(
+            "G",
+            {"position": {"x": 0.0, "y": 0.0}, "size": {"width": width, "height": height}},
+            node_names_to_add=["A", "B", "C"],
+        )
+        scene.group("Below", {"position": {"x": 600.0, "y": 900.0}, "size": {"width": 1000.0, "height": 600.0}})
+        scene.node("Outside", 300.0, -400.0)
+        members_before = {name: dict(scene.position(name)) for name in ("A", "B", "C")}
+
+        scene.node("New", parent_group_name="G")
+        scene.connect("Outside", "New")
+
+        assert scene.position("G") == {"x": 0.0, "y": 0.0}
+        assert scene.size("G")["height"] == height
+        assert scene.size("G")["width"] > width
+        assert scene.position("Below") == {"x": 600.0, "y": 900.0}
+        assert scene.size("Below") == {"width": 1000.0, "height": 600.0}
+        assert {name: scene.position(name) for name in ("A", "B", "C")} == members_before
+        group_box = PlacedBox(name="G", x=0.0, y=0.0, width=scene.size("G")["width"], height=height)
+        below_box = PlacedBox(name="Below", x=600.0, y=900.0, width=1000.0, height=600.0)
+        assert not group_box.overlaps(below_box)
+        new = scene.position("New")
+        new_box = PlacedBox(name="New", x=new["x"], y=new["y"], width=NODE_WIDTH, height=NODE_HEIGHT)
+        for name in ("A", "B", "C"):
+            other = scene.position(name)
+            assert not new_box.overlaps(
+                PlacedBox(name=name, x=other["x"], y=other["y"], width=NODE_WIDTH, height=NODE_HEIGHT)
+            )
 
 
 class TestRemoveNodesFromGroup:

@@ -37,7 +37,7 @@ import itertools
 import math
 import statistics
 from dataclasses import dataclass, replace
-from enum import Enum
+from enum import Enum, IntEnum
 from typing import TYPE_CHECKING, TypeGuard
 
 if TYPE_CHECKING:
@@ -260,12 +260,14 @@ class LayoutResult:
     unordered: list[str]
 
 
-def layout_nodes(
+def layout_nodes(  # noqa: PLR0913
     boxes: Sequence[NodeBox],
     edges: Iterable[LayoutEdge],
     spacing: LayoutSpacing,
     fixed: Sequence[PlacedBox] = (),
     boundary: LayoutBoundary | None = None,
+    *,
+    growth: GroupGrowth | None = None,
 ) -> LayoutResult:
     """Lay out `boxes`, keeping clear of the `fixed` boxes.
 
@@ -273,7 +275,8 @@ def layout_nodes(
     fixed boxes the origin is ignored: each group of boxes wired to each other is laid out on its
     own and placed by `anchor_block`. `edges` may include wires between the boxes and fixed nodes,
     which anchor the groups, and wires between fixed nodes, which set each group's direction. A `boundary`
-    names the boxes wired to the enclosing group's own ports, for a layout inside a group.
+    names the boxes wired to the enclosing group's own ports, for a layout inside a group, and a
+    `growth` the boxes beside that group its growth should keep clear of (see `anchor_block`).
     """
     if not boxes:
         return LayoutResult(placed=[], layer_count=0, unordered=[])
@@ -307,7 +310,11 @@ def layout_nodes(
         group_layout = _lay_out_group(
             group_boxes, group_edges, all_edges, fixed, spacing, direction=direction, boundary=boundary
         )
-        placed.extend(anchor_block(group_layout.placed, fixed, all_edges, spacing, direction=direction, avoid=placed))
+        placed.extend(
+            anchor_block(
+                group_layout.placed, fixed, all_edges, spacing, direction=direction, avoid=placed, growth=growth
+            )
+        )
         unordered.extend(group_layout.unordered)
         layer_count = max(layer_count, group_layout.layer_count)
 
@@ -539,6 +546,7 @@ def anchor_block(  # noqa: PLR0913
     *,
     direction: FlowDirection = FlowDirection.LEFT_TO_RIGHT,
     avoid: Sequence[PlacedBox] = (),
+    growth: GroupGrowth | None = None,
 ) -> list[PlacedBox]:
     """Move a laid-out group next to the fixed nodes it is wired to, without covering any of them.
 
@@ -553,7 +561,8 @@ def anchor_block(  # noqa: PLR0913
     Top to bottom swaps the axes, and uses the row gap where left to right uses the column gap.
     If the group's bounding box comes within PLACEMENT_CLEARANCE of a fixed box or a box in `avoid`
     there, it goes to the nearest clear spot in any direction, preferring spots that keep it after
-    its feeders and before the nodes it feeds (see `nearest_clear_spot`). Fixed
+    its feeders and before the nodes it feeds (see `nearest_clear_spot`). Inside a group, a `growth`
+    makes spots whose growth would run into the group's neighbors a last resort the same way. Fixed
     boxes never move; only the group's boxes are returned.
     """
     if not block:
@@ -568,9 +577,10 @@ def anchor_block(  # noqa: PLR0913
             edges,
             _turned_spacing(spacing),
             [_turned(box) for box in avoid],
+            growth=_turned_growth(growth),
         )
         return [_turned(box) for box in turned]
-    return _anchor_left_to_right(block, fixed, edges, spacing, avoid)
+    return _anchor_left_to_right(block, fixed, edges, spacing, avoid, growth=growth)
 
 
 def nearest_clear_spot(
@@ -579,6 +589,7 @@ def nearest_clear_spot(
     *,
     earliest_left: float = -math.inf,
     latest_right: float = math.inf,
+    growth: GroupGrowth | None = None,
 ) -> PlacedBox | None:
     """The spot closest to `target` where a box its size overlaps none of `obstacles`.
 
@@ -586,19 +597,30 @@ def nearest_clear_spot(
     those are the only positions tried: the PLACEMENT_SEARCH_COORDINATES nearest on each axis, in
     order of straight-line distance. Spots that start left of `earliest_left` or end right of
     `latest_right` would make wires run backwards, so they are only used when no other tried spot
-    is clear. Returns None when none of them is clear.
+    is clear. With a `growth`, the target is a member of that group: spots whose growth fits the
+    group's neighbors better (see `GrowthFit`) come first, and spots that grow the group right up to
+    a neighbor are tried too. Returns None when none of them is clear.
     """
     xs = {target.x}
     ys = {target.y}
     for obstacle in obstacles:
         xs.update((obstacle.right, obstacle.x - target.width))
         ys.update((obstacle.bottom, obstacle.y - target.height))
+    if growth is not None:
+        xs.update(growth.edge_xs(target.width))
+        ys.update(growth.edge_ys(target.height))
     nearest_xs = sorted(xs, key=lambda x: (abs(x - target.x), x))[:PLACEMENT_SEARCH_COORDINATES]
     nearest_ys = sorted(ys, key=lambda y: (abs(y - target.y), y))[:PLACEMENT_SEARCH_COORDINATES]
+
+    def growth_fit(x: float, y: float) -> GrowthFit:
+        if growth is None:
+            return GrowthFit.CLEAR
+        return growth.fit(replace(target, x=x, y=y))
 
     candidates = sorted(
         itertools.product(nearest_xs, nearest_ys),
         key=lambda spot: (
+            growth_fit(spot[0], spot[1]),
             spot[0] < earliest_left or spot[0] + target.width > latest_right,
             math.hypot(spot[0] - target.x, spot[1] - target.y),
             spot[0],
@@ -775,6 +797,106 @@ def group_content(box: PlacedBox, insets: GroupInsets = DEFAULT_GROUP_INSETS) ->
     )
 
 
+class GrowthFit(IntEnum):
+    """How well a spot for a group's new member suits the boxes beside the group. Lower is better."""
+
+    # The group doesn't grow, or grows on one side without coming near anything beside it.
+    CLEAR = 0
+    # The group grows both right and down, without coming near anything beside it.
+    TWO_SIDES = 1
+    # The group's growth comes within PLACEMENT_CLEARANCE of a box beside it, or the spot is above or left
+    # of the content area, where the member would be moved anyway.
+    BLOCKED = 2
+
+
+@dataclass(frozen=True)
+class GroupGrowth:
+    """A group the engine places a member in, and the boxes beside it that its growth must keep clear of.
+
+    The engine never moves the user's boxes, and a group only grows right and down (see `grow_group_box`),
+    so a member placed past the group's right or bottom edge sweeps a strip beside the group. A spot whose
+    strip would reach one of `neighbors` (the nodes, groups and notes at the group's own level) is
+    `GrowthFit.BLOCKED`. `box`, `neighbors` and the spots are all in the members' frame.
+    """
+
+    box: PlacedBox
+    insets: GroupInsets
+    neighbors: Sequence[PlacedBox]
+
+    def fit(self, spot: PlacedBox) -> GrowthFit:
+        """How well `spot`, a member's box or a block of members' footprint, suits the group's neighbors.
+
+        With no neighbors every spot is `GrowthFit.CLEAR`, so placement is the same as without them.
+        """
+        if not self.neighbors:
+            return GrowthFit.CLEAR
+        if spot.x < self.box.x + self.insets.left or spot.y < self.box.y + self.insets.top:
+            return GrowthFit.BLOCKED
+        grown = grow_group_box(self.box, [spot], self.insets)
+        strips: list[PlacedBox] = []
+        if grown.right > self.box.right:
+            strips.append(
+                PlacedBox(name="", x=self.box.right, y=grown.y, width=grown.right - self.box.right, height=grown.height)
+            )
+        if grown.bottom > self.box.bottom:
+            strips.append(
+                PlacedBox(
+                    name="", x=grown.x, y=self.box.bottom, width=grown.width, height=grown.bottom - self.box.bottom
+                )
+            )
+        for strip in strips:
+            padded = strip.inflated(PLACEMENT_CLEARANCE, PLACEMENT_CLEARANCE)
+            if any(padded.overlaps(neighbor) for neighbor in self.neighbors):
+                return GrowthFit.BLOCKED
+        if len(strips) > 1:
+            return GrowthFit.TWO_SIDES
+        return GrowthFit.CLEAR
+
+    def turned(self) -> GroupGrowth:
+        """This growth mirrored across the diagonal, for a layout turned on its side (see `_turned`)."""
+        return GroupGrowth(
+            box=_turned(self.box),
+            insets=GroupInsets(
+                left=self.insets.top, top=self.insets.left, right=self.insets.bottom, bottom=self.insets.right
+            ),
+            neighbors=[_turned(neighbor) for neighbor in self.neighbors],
+        )
+
+    def edge_xs(self, width: float) -> list[float]:
+        """Left edges for a spot `width` wide that grow the group right up to the clearance before a neighbor."""
+        return [neighbor.x - PLACEMENT_CLEARANCE - self.insets.right - width for neighbor in self.neighbors]
+
+    def edge_ys(self, height: float) -> list[float]:
+        """Top edges for a spot `height` tall that grow the group down up to the clearance above a neighbor."""
+        return [neighbor.y - PLACEMENT_CLEARANCE - self.insets.bottom - height for neighbor in self.neighbors]
+
+
+def keep_clear_of_neighbors(
+    box: PlacedBox,
+    members: Sequence[PlacedBox],
+    growth: GroupGrowth | None,
+    *,
+    earliest_left: float = -math.inf,
+) -> PlacedBox:
+    """`box`, or the nearest spot where the group's growth keeps clearer of its neighbors (see `GroupGrowth`).
+
+    `box` is where the engine would put a member in a group without looking beside it. When the group's
+    growth for it is `GrowthFit.CLEAR`, or no spot that keeps `GROUP_MEMBER_GAP` clear of `members` does
+    better, `box` is returned unchanged. Spots that start left of `earliest_left` are used only when no
+    other spot does as well.
+    """
+    if growth is None:
+        return box
+    fit = growth.fit(box)
+    if fit is GrowthFit.CLEAR:
+        return box
+    obstacles = [member.inflated(GROUP_MEMBER_GAP, GROUP_MEMBER_GAP) for member in members]
+    spot = nearest_clear_spot(box, obstacles, earliest_left=earliest_left, growth=growth)
+    if spot is None or growth.fit(spot) >= fit:
+        return box
+    return spot
+
+
 def stack_below(
     placed: Sequence[PlacedBox],
     unplaced: Sequence[NodeBox],
@@ -938,12 +1060,14 @@ def _lay_out_group(  # noqa: PLR0913
     return LayoutResult(placed=placed, layer_count=len(columns), unordered=assignment.unordered)
 
 
-def _anchor_left_to_right(
+def _anchor_left_to_right(  # noqa: PLR0913
     block: Sequence[PlacedBox],
     fixed: Sequence[PlacedBox],
     edges: Iterable[LayoutEdge],
     spacing: LayoutSpacing,
     avoid: Sequence[PlacedBox],
+    *,
+    growth: GroupGrowth | None,
 ) -> list[PlacedBox]:
     block_names = {box.name for box in block}
     fixed_by_name = {box.name: box for box in fixed}
@@ -961,7 +1085,7 @@ def _anchor_left_to_right(
     # Behind the feeders or past the consumers, wires would run backwards.
     earliest_left = max((box.right for box in feeders), default=-math.inf)
     latest_right = min((box.x for box in consumers), default=math.inf)
-    spot = nearest_clear_spot(target, obstacles, earliest_left=earliest_left, latest_right=latest_right)
+    spot = nearest_clear_spot(target, obstacles, earliest_left=earliest_left, latest_right=latest_right, growth=growth)
     if spot is None:
         spot = _slide_down_until_clear(target, obstacles)
 
@@ -1026,6 +1150,12 @@ def _footprint(block: Sequence[PlacedBox]) -> PlacedBox:
 def _turned(box: PlacedBox) -> PlacedBox:
     """`box` mirrored across the diagonal, so x and y swap. Turning twice gives back `box`."""
     return PlacedBox(name=box.name, x=box.y, y=box.x, width=box.height, height=box.width)
+
+
+def _turned_growth(growth: GroupGrowth | None) -> GroupGrowth | None:
+    if growth is None:
+        return None
+    return growth.turned()
 
 
 def _turned_spacing(spacing: LayoutSpacing) -> LayoutSpacing:

@@ -5,7 +5,7 @@ import contextlib
 import logging
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from queue import Queue
@@ -146,6 +146,9 @@ from griptape_nodes.retained_mode.managers.flow.packaging import FlowPackaging
 from griptape_nodes.retained_mode.managers.flow.serialization import FlowSerialization
 from griptape_nodes.retained_mode.managers.flow.summary import FlowSummarizer
 from griptape_nodes.retained_mode.managers.flow_layout import (
+    CanvasPoint,
+    GroupGrowth,
+    GroupInsets,
     LayoutBoundary,
     LayoutEdge,
     LayoutSpacing,
@@ -154,10 +157,12 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     group_content_origin,
     keep_inside_content,
     layout_nodes,
+    to_relative,
 )
 from griptape_nodes.retained_mode.managers.group_geometry import (
     group_depth,
     group_insets,
+    node_absolute_position,
     node_canvas_size,
     node_position,
 )
@@ -2502,7 +2507,8 @@ class FlowManager(EngineScoped):
         """Arrange `names`, members of `group`, inside it in positions relative to the group, then fit the group.
 
         Other members that have a position stay put and the arranged block keeps clear of them. When no
-        other member has one, the group is fitted to the arranged nodes; otherwise it only grows.
+        other member has one, the group is fitted to the arranged nodes; otherwise it only grows, and the
+        block goes where that growth keeps clear of the boxes beside the group when it can.
         """
         moving = set(names)
         members = dict(group.nodes)
@@ -2512,7 +2518,8 @@ class FlowManager(EngineScoped):
             for name, member in sorted(members.items())
             if name not in moving and node_position(member) is not None
         ]
-        origin = group_content_origin(group_insets(group))
+        insets = group_insets(group)
+        origin = group_content_origin(insets)
         inside_spacing = LayoutSpacing(
             origin_x=origin.x,
             origin_y=origin.y,
@@ -2520,7 +2527,12 @@ class FlowManager(EngineScoped):
             row_spacing=spacing.row_spacing,
         )
         boundary = _group_boundary(connections, members, group)
-        layout = layout_nodes(boxes, _layout_edges(connections, members, group), inside_spacing, fixed, boundary)
+        growth = None
+        if fixed:
+            growth = self._group_growth_in_member_frame(workflow, group, insets)
+        layout = layout_nodes(
+            boxes, _layout_edges(connections, members, group), inside_spacing, fixed, boundary, growth=growth
+        )
         placed = layout.placed
         if fixed:
             # The group only grows right and down around members it already has, so nothing may go above
@@ -2529,6 +2541,19 @@ class FlowManager(EngineScoped):
         positioned = await self._write_layout_positions(workflow, group.name, placed)
         self.engine.node_manager.fit_group(workflow, group, refit=not fixed)
         return _GroupLayout(positioned=positioned, column_count=layout.layer_count)
+
+    def _group_growth_in_member_frame(
+        self, workflow: WorkflowRuntime, group: BaseNodeGroup, insets: GroupInsets
+    ) -> GroupGrowth:
+        """`group`'s box and the boxes beside it, relative to the group's top-left like its members' positions."""
+        group_origin = node_absolute_position(group)
+        size = node_canvas_size(group)
+        box = PlacedBox(name=group.name, x=0.0, y=0.0, width=size.width, height=size.height)
+        neighbors: list[PlacedBox] = []
+        for neighbor in self.engine.node_manager.group_neighbor_boxes(workflow, group):
+            relative = to_relative(CanvasPoint(x=neighbor.x, y=neighbor.y), group_origin)
+            neighbors.append(replace(neighbor, x=relative.x, y=relative.y))
+        return GroupGrowth(box=box, insets=insets, neighbors=neighbors)
 
     async def _write_layout_positions(
         self, workflow: WorkflowRuntime, scope_name: str, placed: list[PlacedBox]

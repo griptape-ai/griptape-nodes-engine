@@ -993,6 +993,45 @@ class TestAutoLayoutFlowRequest:
         assert group.metadata["position"] == {"x": 0.0, "y": 0.0}
 
     @pytest.mark.asyncio
+    async def test_new_member_grows_its_group_right_instead_of_down_into_the_group_below(
+        self, engine: Engine, layout_workflow: WorkflowRuntime
+    ) -> None:
+        # S6 (#6503): the members read top to bottom and leave no room inside, and a group the user drew
+        # sits below and to the right. Below the members, the group would grow down into it.
+        members = {"A": (50.0, 94.0), "B": (550.0, 94.0), "C": (300.0, 400.0)}
+        height = 800
+        nodes = [self._add_layout_node(engine, layout_workflow, name) for name in (*members, "New")]
+        self._connect(engine, "A", "C")
+        self._connect(engine, "B", "C", target_parameter="second")
+        group = _LayoutPlainGroup(
+            "Group", metadata={"position": {"x": 0.0, "y": 0.0}, "size": {"width": 1000, "height": height}}
+        )
+        self._add_node(engine, layout_workflow, group)
+        group.add_nodes_to_group(nodes)
+        for name, (x, y) in members.items():
+            group.nodes[name].metadata["position"] = {"x": x, "y": y}
+        below = _LayoutPlainGroup(
+            "Below", metadata={"position": {"x": 600.0, "y": 900.0}, "size": {"width": 1000, "height": 600}}
+        )
+        self._add_node(engine, layout_workflow, below)
+
+        result = await self._lay_out(
+            engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW, node_names=["New"])
+        )
+
+        assert isinstance(result, AutoLayoutFlowResultSuccess)
+        assert {name: tuple(group.nodes[name].metadata["position"].values()) for name in members} == members
+        assert below.metadata["position"] == {"x": 600.0, "y": 900.0}
+        assert group.metadata["position"] == {"x": 0.0, "y": 0.0}
+        assert group.metadata["size"]["height"] == height
+        group_box = PlacedBox(name="Group", x=0.0, y=0.0, width=group.metadata["size"]["width"], height=height)
+        assert not group_box.overlaps(PlacedBox(name="Below", x=600.0, y=900.0, width=1000.0, height=600.0))
+        new = group.nodes["New"].metadata["position"]
+        new_box = PlacedBox(name="New", x=new["x"], y=new["y"], width=400.0, height=200.0)
+        for name, (x, y) in members.items():
+            assert not new_box.overlaps(PlacedBox(name=name, x=x, y=y, width=400.0, height=200.0))
+
+    @pytest.mark.asyncio
     async def test_empty_flow_is_handled_gracefully(self, engine: Engine, layout_workflow: WorkflowRuntime) -> None:
         result = await self._lay_out(engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW))
 

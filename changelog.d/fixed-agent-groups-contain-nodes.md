@@ -5,6 +5,7 @@
   that already has nodes grows only to the right and down, so its top-left corner stays where you
   put it. A node added to a group without a position goes beside the node in the group that feeds
   it, or below the other nodes when none does, and moves beside its feeder when it is wired up
-  later. In subflow and loop groups, nodes go beside the group's own parameter rows, so wires from
+  later. When that would make the group grow into a node, group or note next to it, the node goes
+  where the group can grow without touching anything, if there is such a spot. In subflow and loop groups, nodes go beside the group's own parameter rows, so wires from
   those rows run straight across to the nodes instead of covering them.
   [#6503](https://github.com/griptape-ai/griptape-nodes-engine/issues/6503)

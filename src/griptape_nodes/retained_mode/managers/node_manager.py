@@ -291,6 +291,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     NO_GROUP_LIMITS,
     CanvasPoint,
     GroupContent,
+    GroupGrowth,
     GroupInsets,
     NodeBox,
     PlacedBox,
@@ -299,6 +300,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     group_content_origin,
     group_size_from_metadata,
     grow_group_box,
+    keep_clear_of_neighbors,
     place_beside_feeders,
     stack_below,
     to_absolute,
@@ -413,6 +415,8 @@ class _MemberPlacementInputs:
         insets: The space the group leaves around its members.
         content: Where placed members may go; no limits when the group is fitted from scratch.
         reposition: Members to place again as if they had no position.
+        growth: The boxes beside the group that its growth should keep clear of; None when the group is
+            fitted from scratch.
     """
 
     group_origin: CanvasPoint
@@ -420,6 +424,7 @@ class _MemberPlacementInputs:
     insets: GroupInsets
     content: GroupContent
     reposition: frozenset[str]
+    growth: GroupGrowth | None = None
 
 
 @dataclass(frozen=True)
@@ -1515,6 +1520,25 @@ class NodeManager(EngineScoped):
             grow_from=stacked.box_before,
         )
 
+    def group_neighbor_boxes(self, workflow: WorkflowRuntime, group: BaseNodeGroup) -> list[PlacedBox]:
+        """The canvas boxes of the nodes, groups and notes at `group`'s own level, which its growth must keep clear of.
+
+        Those are the other nodes in the same flow with the same enclosing group, or none. Nodes with no
+        stored position are left out: the editor has not put them anywhere yet.
+        """
+        flow_names = workflow.nodes.name_to_parent_flow_name
+        flow_name = flow_names.get(group.name)
+        boxes: list[PlacedBox] = []
+        for node in self._all_nodes(workflow):
+            if node is group or node.parent_group is not group.parent_group:
+                continue
+            if flow_names.get(node.name) != flow_name or node_position(node) is None:
+                continue
+            position = node_absolute_position(node)
+            size = node_canvas_size(node)
+            boxes.append(PlacedBox(name=node.name, x=position.x, y=position.y, width=size.width, height=size.height))
+        return boxes
+
     def _fit_group(  # noqa: PLR0913
         self,
         workflow: WorkflowRuntime,
@@ -1544,14 +1568,21 @@ class NodeManager(EngineScoped):
             if grow_from is not None:
                 base_box = grow_from
         content = NO_GROUP_LIMITS
+        growth = None
         if base_box is not None:
             content = group_content(base_box, insets)
+            growth = GroupGrowth(box=base_box, insets=insets, neighbors=self.group_neighbor_boxes(workflow, group))
 
         placement = self._member_canvas_boxes(
             workflow,
             group,
             _MemberPlacementInputs(
-                group_origin=group_origin, joined_at=joined_at, insets=insets, content=content, reposition=reposition
+                group_origin=group_origin,
+                joined_at=joined_at,
+                insets=insets,
+                content=content,
+                reposition=reposition,
+                growth=growth,
             ),
         )
         member_boxes = placement.boxes
@@ -1620,7 +1651,8 @@ class NodeManager(EngineScoped):
 
         A member that just joined keeps its canvas position, moved right and down into the content area
         when it is above or left of it; one that would then overlap a member is placed like a member with
-        no position. Those go beside the member feeding them, or below the others when none does.
+        no position. Those go beside the member feeding them, or below the others when none does, unless
+        the group's growth for that spot would run into a box beside the group and another spot avoids it.
         """
         placed: list[PlacedBox] = []
         clamped: list[PlacedBox] = []
@@ -1658,9 +1690,12 @@ class NodeManager(EngineScoped):
             feeder_names = self._feeder_names(workflow, box.name)
             feeders = [other for other in placed if other.name in feeder_names]
             if feeders:
-                placed.append(place_beside_feeders(box, feeders, placed, inputs.content))
+                beside = place_beside_feeders(box, feeders, placed, inputs.content)
+                earliest_left = max(feeder.right for feeder in feeders)
+                placed.append(keep_clear_of_neighbors(beside, placed, inputs.growth, earliest_left=earliest_left))
                 continue
-            placed.extend(stack_below(placed, [box], default_origin, inputs.content))
+            below = stack_below(placed, [box], default_origin, inputs.content)[0]
+            placed.append(keep_clear_of_neighbors(below, placed, inputs.growth))
             stacked.append(box.name)
         return _MemberPlacement(boxes=placed, stacked=stacked)
 
