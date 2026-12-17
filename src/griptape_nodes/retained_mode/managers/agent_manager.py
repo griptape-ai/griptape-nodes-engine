@@ -746,7 +746,7 @@ class AgentManager(EngineScoped):
         # entry warns once rather than on every chat turn's live provider derivation.
         self._invalid_provider_entries_logged: set[tuple[str, str]] = set()
 
-        self._image_model_name: str = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-1-mini"
+        self._image_model_name: str = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-2"
 
         self._threads_dir: Path = engine_data_dir() / "threads"
         self._thread_storage: LocalThreadStorageDriver = LocalThreadStorageDriver(

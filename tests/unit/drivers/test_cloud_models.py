@@ -1,6 +1,7 @@
 import pytest
 from pydantic_ai.settings import ModelSettings
 
+from griptape_nodes.agents.pydantic_ai.image_tools import DEFAULT_IMAGE_MODEL
 from griptape_nodes.drivers.cloud_models import (
     _PRESET_KEY_KINDS,
     CUSTOM_ENDPOINT_PROVIDER_ID,
@@ -44,6 +45,13 @@ class TestImageDeprecatedModels:
     @pytest.mark.parametrize("deprecated", sorted(IMAGE_DEPRECATED_MODELS))
     def test_deprecated_image_model_is_not_also_live(self, deprecated: str) -> None:
         assert deprecated not in IMAGE_MODEL_CHOICES
+
+    @pytest.mark.parametrize("retired", ["gpt-image-1", "gpt-image-1.5", "gpt-image-1-mini"])
+    def test_retired_image_model_is_deprecated(self, retired: str) -> None:
+        assert retired in IMAGE_DEPRECATED_MODELS
+
+    def test_image_tool_default_is_a_live_image_model(self) -> None:
+        assert DEFAULT_IMAGE_MODEL in IMAGE_MODEL_CHOICES
 
 
 class TestModelChoices:

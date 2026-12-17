@@ -249,7 +249,7 @@ def providers_manager(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> AgentM
     manager._engine = engine  # type: ignore[assignment]
     manager._invalid_provider_entries_logged = set()
     manager._runner_cache = {}
-    manager._image_model_name = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-1-mini"
+    manager._image_model_name = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-2"
     monkeypatch.setattr(engine, "_secrets_manager", _FakeSecrets())
     return manager
 
@@ -576,8 +576,8 @@ class TestOnHandleListAgentModelsRequest:
         assert denied_image_model_key is not None
 
         def deny_image(checkpoint: AuthorizationCheckpoint) -> CheckpointDenial | None:
-            # The checkpoint's `id` is the catalog key (e.g. `gtc_gpt_image_1_5`), not the wire
-            # name the sidebar sent (`gpt-image-1.5`).
+            # The checkpoint's `id` is the catalog key (e.g. `gtc_gpt_image_2`), not the wire
+            # name the sidebar sent (`gpt-image-2`).
             if checkpoint.attributes.get("id") == denied_image_model_key.model_id:
                 return CheckpointDenial(failures=(CheckpointFailure(detail="Image generation is off."),))
             return None
@@ -1443,12 +1443,12 @@ class TestGetAgentConfig:
         assert result.base_url == "http://localhost:11434/v1"
 
     def test_returns_current_image_model(self, providers_manager: AgentManager) -> None:
-        providers_manager._image_model_name = "gpt-image-1.5"
+        providers_manager._image_model_name = "gpt-image-2.6-flare"
 
         result = providers_manager.on_handle_get_agent_config_request(GetAgentConfigRequest())
 
         assert isinstance(result, GetAgentConfigResultSuccess)
-        assert result.image_model_name == "gpt-image-1.5"
+        assert result.image_model_name == "gpt-image-2.6-flare"
 
     def test_missing_base_url_returns_empty_string(self, providers_manager: AgentManager) -> None:
         # griptape_cloud provider has no base_url key.
@@ -1858,11 +1858,11 @@ class TestConfigureAgentActiveProvider:
         engine.event_manager.add_authorization_hook(deny_gpt4o)
 
         result = providers_manager.on_handle_configure_agent_request(
-            ConfigureAgentRequest(image_generation_driver={"model": "gpt-image-1-mini"})
+            ConfigureAgentRequest(image_generation_driver={"model": "gpt-image-2.6-flare"})
         )
 
         assert isinstance(result, ConfigureAgentResultSuccess)
-        assert providers_manager._image_model_name == "gpt-image-1-mini"
+        assert providers_manager._image_model_name == "gpt-image-2.6-flare"
 
     def test_configure_fails_when_new_image_model_is_denied(
         self, providers_manager: AgentManager, engine: Engine
@@ -1870,7 +1870,7 @@ class TestConfigureAgentActiveProvider:
         """Configure refuses a denied image model up front, rather than only failing on first use."""
 
         def deny_image(checkpoint: AuthorizationCheckpoint) -> CheckpointDenial | None:
-            if checkpoint.attributes.get("id") == "gtc_gpt_image_1_mini":
+            if checkpoint.attributes.get("id") == "gtc_gpt_image_2_6_flare":
                 return CheckpointDenial(failures=(CheckpointFailure(detail="Image generation is off."),))
             return None
 
@@ -1878,7 +1878,7 @@ class TestConfigureAgentActiveProvider:
         original_image_model = providers_manager._image_model_name
 
         result = providers_manager.on_handle_configure_agent_request(
-            ConfigureAgentRequest(image_generation_driver={"model": "gpt-image-1-mini"})
+            ConfigureAgentRequest(image_generation_driver={"model": "gpt-image-2.6-flare"})
         )
 
         assert isinstance(result, ConfigureAgentResultFailure)
