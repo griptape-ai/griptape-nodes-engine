@@ -14,15 +14,19 @@ The transport is **Streamable HTTP**. The trailing slash is recommended; the ser
 
 ## Token
 
-Griptape Nodes only accepts connections from apps you've set up, so no other program on your
-computer can control it. Every request must carry a token, sent as an `Authorization` header:
+Griptape Nodes only accepts connections from apps you've set up. Every request must carry a token,
+sent as an `Authorization` header:
 
 ```
 Authorization: Bearer <token>
 ```
 
+The same token admits a connection to the engine's other direct transports, `websocket_direct`
+and `http_direct`, not only MCP — see [Credentials](../transports.md#credentials).
+
 The easiest way to set one up is in the editor: open **Settings > MCP Servers**, and under
-**Connect Other Apps** click **Generate Token**. The same section shows the address and token, and
+**Connect Other Apps** copy the token the engine created (**Generate Token** appears only when
+there is none). The same section shows the address and token, and
 **Copy Config** buttons copy a ready-made configuration for Claude Code, Cursor, VS Code, or
 Claude Desktop. A new token works at once, without restarting the engine.
 
@@ -32,15 +36,25 @@ saved secret, and the editor can't change it. Any long random string works, for 
 output of `openssl rand -hex 32`. Keep it private: anything that has the token can drive the
 engine.
 
-An engine started with no token makes one and saves it as that secret, so there is always one to
-copy. The editor's own chat agent uses the same token. A request without the right token gets
-`401 Unauthorized`. A web page can't connect either: the server sends no CORS headers, so a
-browser won't let a page read its responses, and it refuses a browser request outright unless it
-comes from a Griptape Nodes editor or an origin listed in `transport_allowed_origins`.
+When Griptape Nodes Desktop runs this engine, Desktop sets the token itself: Connect Other Apps
+shows it read-only, and in Desktop's own window links to Desktop's
+[Settings > Engine Access Token](../desktop/app_settings.md#engine-access-token), where
+**Regenerate** restarts the engine — any workflow running on it stops, and any app still using the
+old token needs the new one before it can reconnect.
 
-For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` to turn the check
-off for requests from this computer whose `Host` is `localhost` or a loopback address. Any program on your machine can then drive the engine, so only do this when you trust
-everything that runs there.
+If no token is set, the engine creates one the first time it starts and saves it as the
+`GTN_ENGINE_ACCESS_TOKEN` secret, so Connect Other Apps always has one to show — unless
+`GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`, in which case none is created. The editor's own chat
+agent uses the same token. A request without the right token gets `401 Unauthorized`. A web page
+can't connect either: the server sends no CORS headers, so a browser won't let a page read its
+responses, and it refuses a browser request outright unless it comes from a Griptape Nodes editor
+or an origin listed in `transport_allowed_origins`.
+
+For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`. MCP and the
+other direct transports then accept a request without the token that reaches the engine through
+loopback, including through a local proxy or tunnel (for MCP, only one whose `Host` is `localhost`
+or a loopback address); one that arrives any other way still needs it. Any program on your machine can then drive the engine, so only do this when
+you trust everything that runs there.
 
 ## Library tools
 
@@ -68,12 +82,12 @@ http://localhost:8125/mcp/?libraries=acme_render_tools,paint_composite_tools
 
 The server is controlled by environment variables:
 
-| Variable                          | Default       | Description                                                                   |
-| --------------------------------- | ------------- | ----------------------------------------------------------------------------- |
-| `GTN_MCP_SERVER_HOST`             | `localhost`   | IPv4 interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN. |
-| `GTN_MCP_SERVER_PORT`             | `8125`        | TCP port. Each engine on the computer needs its own.                          |
-| `GTN_ENGINE_ACCESS_TOKEN`         | made at start | The token clients send. See [Token](#token).                                  |
-| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`        | Set to `false` to accept requests without the token.                          |
+| Variable                          | Default      | Description                                                                                                                       |
+| --------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `GTN_MCP_SERVER_HOST`             | `localhost`  | IPv4 interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN.                                                     |
+| `GTN_MCP_SERVER_PORT`             | `8125`       | TCP port. Each engine on the computer needs its own.                                                                              |
+| `GTN_ENGINE_ACCESS_TOKEN`         | created once | The token clients send to this server, `websocket_direct`, and `http_direct`. See [Token](#token).                                |
+| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`       | Set to `false` to accept requests without the token that arrive through loopback, on this server and the other direct transports. |
 
 The engine reads every variable except `GTN_ENGINE_ACCESS_TOKEN` and `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from; an entry in a `.env` file or on the Secrets page has no effect. Those two can also come from a `.env` file or the Secrets page. Restart the engine after changing `GTN_REQUIRE_ENGINE_ACCESS_TOKEN`.
 
