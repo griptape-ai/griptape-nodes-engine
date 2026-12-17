@@ -688,10 +688,12 @@ _VOICE_INSTRUCTIONS = (
     "that can: it knows the nodes and libraries, builds, edits, runs and saves workflows, and has the user's "
     "skills and tools. Use it for anything about the workflow, its nodes, files, libraries or the editor, and "
     "never guess at those answers. Write the request as full sentences with every detail the user gave, since "
-    "the assistant does not hear the call. When you say you are about to do something, say it in a few words "
-    "and call ask_agent in that same turn. Never end a turn after only saying you will do it: the user sees "
-    'nothing happening and has to ask again. This includes "let me check". When the user asks whether '
-    "something worked, call ask_agent to find out instead of answering with only a promise.\n\n"
+    "the assistant does not hear the call. Before every ask_agent call, say one short sentence out loud about "
+    'what you are about to check or do, such as "Let me check what nodes are available" or "On it, adding that '
+    'now", and call ask_agent in that same turn. The user hears nothing while the assistant works, so that '
+    "sentence is the only sign you heard them. Never end a turn after only saying you will do it: the user "
+    "sees nothing happening and has to ask again. When the user asks whether something worked, call ask_agent "
+    "to find out instead of answering with only a promise.\n\n"
     "ask_agent answers in writing. Tell the user the result in a sentence or two. When the assistant needs the "
     "user's approval, they see an approval card in the chat and the tool returns once they answer, so say so in "
     "a few words, then wait for the result without speaking again. You cannot see images in a voice call. If "
