@@ -47,6 +47,7 @@ from griptape_nodes.drivers.cloud_models import (
     provider_catalog_entries,
 )
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
+from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_groups import BaseNodeGroup
 from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.node_library.advanced_node_library import MCPTool
@@ -117,7 +118,12 @@ from griptape_nodes.retained_mode.events.mcp_events import (
     ListLibraryMCPServersResultSuccess,
     MCPServerConfig,
 )
-from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
+from griptape_nodes.retained_mode.events.node_events import DeleteNodeRequest, DeleteNodeResultSuccess
+from griptape_nodes.retained_mode.events.object_events import (
+    ClearAllObjectStateRequest,
+    RenameObjectRequest,
+    RenameObjectResultSuccess,
+)
 from griptape_nodes.retained_mode.managers import agent_manager as agent_manager_module
 from griptape_nodes.retained_mode.managers.agent_manager import (
     _PROTECTED_PROVIDER_NAME,
@@ -2678,7 +2684,7 @@ class TestLayOutNewNodes:
         self, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
     ) -> None:
         snapshot = _snapshot_flow(workflow)
-        assert snapshot == _FlowSnapshot(flow_name=None, node_names=frozenset())
+        assert snapshot == _FlowSnapshot(flow=None, nodes=())
 
         self._create_flow(engine)
         self._add_node(engine, workflow, "First")
@@ -2698,11 +2704,70 @@ class TestLayOutNewNodes:
         sent = self._record_requests(monkeypatch, workflow)
 
         await agent_manager._lay_out_new_nodes(
-            workflow, _FlowSnapshot(flow_name="deleted_flow", node_names=frozenset())
+            workflow, _FlowSnapshot(flow=ControlFlow("deleted_flow", engine), nodes=())
         )
 
         assert sent == []
         assert "position" not in self._metadata(engine, workflow, ["Placed_A"])["Placed_A"]
+
+    @staticmethod
+    def _rename(engine: Engine, old_name: str, new_name: str) -> None:
+        result = engine.handle_request(
+            RenameObjectRequest(object_name=old_name, requested_name=new_name, allow_next_closest_name_available=False)
+        )
+        assert isinstance(result, RenameObjectResultSuccess), result.result_details
+
+    @pytest.mark.asyncio
+    async def test_renamed_node_is_not_new(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "Prompt")
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        flow.nodes["Prompt"].metadata["position"] = {"x": -333.5, "y": 77.25}
+        snapshot = _snapshot_flow(workflow)
+
+        self._rename(engine, "Prompt", "Slogan")
+        sent = self._record_requests(monkeypatch, workflow)
+        await agent_manager._lay_out_new_nodes(workflow, snapshot)
+
+        assert sent == []
+        assert flow.nodes["Slogan"].metadata["position"] == {"x": -333.5, "y": 77.25}
+
+    @pytest.mark.asyncio
+    async def test_node_recreated_under_the_same_name_is_new(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "Prompt")
+        snapshot = _snapshot_flow(workflow)
+
+        result = engine.handle_request(DeleteNodeRequest(node_name="Prompt"))
+        assert isinstance(result, DeleteNodeResultSuccess), result.result_details
+        self._add_node(engine, workflow, "Prompt")
+        sent = self._record_requests(monkeypatch, workflow)
+        await agent_manager._lay_out_new_nodes(workflow, snapshot)
+
+        layouts = [request for request in sent if isinstance(request, AutoLayoutFlowRequest)]
+        assert [(request.flow_name, request.node_names) for request in layouts] == [(_AGENT_FLOW, ["Prompt"])]
+
+    @pytest.mark.asyncio
+    async def test_renamed_flow_still_arranges_its_new_nodes(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "Placed")
+        snapshot = _snapshot_flow(workflow)
+
+        self._add_node(engine, workflow, "New")
+        self._rename(engine, _AGENT_FLOW, "renamed_flow")
+        sent = self._record_requests(monkeypatch, workflow)
+        await agent_manager._lay_out_new_nodes(workflow, snapshot)
+
+        layouts = [request for request in sent if isinstance(request, AutoLayoutFlowRequest)]
+        assert [(request.flow_name, request.node_names) for request in layouts] == [("renamed_flow", ["New"])]
+        # A renamed flow keeps its old `name` attribute, so the fixture's cleanup can't delete it until it's renamed back.
+        self._rename(engine, "renamed_flow", _AGENT_FLOW)
 
     @pytest.mark.asyncio
     async def test_no_workflow_is_skipped(self, agent_manager: AgentManager) -> None:
@@ -2717,7 +2782,8 @@ class TestRunTurnLaysOutNewNodes:
 
     @pytest.mark.asyncio
     async def test_failed_run_still_lays_out_from_the_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        nodes: dict[str, object] = {"Placed": object()}
+        placed = object()
+        nodes: dict[str, object] = {"Placed": placed}
         flow = SimpleNamespace(name="f", nodes=nodes)
 
         async def flow_summary(_request: object) -> GetFlowSummaryResultFailure:
@@ -2771,4 +2837,4 @@ class TestRunTurnLaysOutNewNodes:
                 workflow=workflow,  # type: ignore[arg-type]
             )
 
-        assert laid_out == [(workflow, _FlowSnapshot(flow_name="f", node_names=frozenset({"Placed"})))]
+        assert laid_out == [(workflow, _FlowSnapshot(flow=flow, nodes=(placed,)))]  # type: ignore[arg-type]
