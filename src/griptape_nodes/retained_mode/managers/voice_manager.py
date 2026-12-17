@@ -549,6 +549,7 @@ class VoiceManager(EngineScoped):
             realtime = setup.agent.realtime(
                 model,
                 deps=setup.deps,
+                toolsets=setup.toolsets,
                 capabilities=[HandleDeferredToolCalls(handler=resolve_deferred)],
                 message_history=setup.message_history,
             )
@@ -696,6 +697,7 @@ class VoiceManager(EngineScoped):
         async for event in session:
             if isinstance(event, RealtimeInputSpeechStartEvent):
                 logger.info("Voice session %s: the user started speaking", live.session_id)
+                live.setup.repeated_calls.clear()
                 if live.gate.required_ms == 0:
                     await self._interrupt_reply(live, session)
                 else:

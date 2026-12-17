@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import ControlNode
 from griptape_nodes.node_library.library_registry import (
@@ -97,20 +98,48 @@ class TestAgentInstructions:
         assert composed == f"NODE TYPES\n\nRULES\n\n{_TOOL_APPROVAL_INSTRUCTIONS}\n\nFLOW"
 
 
+def _voice_instructions(
+    personalization: str = "", skills: WorkspaceSkills | None = None, run_instructions: str = ""
+) -> str:
+    return _build_voice_instructions(
+        personalization=personalization, skills=skills or WorkspaceSkills(), run_instructions=run_instructions
+    )
+
+
 class TestVoiceInstructions:
     def test_includes_the_users_personalization_after_how_to_talk(self) -> None:
-        instructions = _build_voice_instructions("Call me Boss.")
+        instructions = _voice_instructions("Call me Boss.")
 
         assert instructions.index(_VOICE_INSTRUCTIONS) < instructions.index("Call me Boss.")
 
     def test_leaves_personalization_out_when_there_is_none(self) -> None:
-        assert _build_voice_instructions("") == _VOICE_INSTRUCTIONS
+        assert _voice_instructions() == _VOICE_INSTRUCTIONS
 
-    def test_leaves_out_what_the_chat_agent_is_told(self) -> None:
-        instructions = _build_voice_instructions("")
+    def test_ends_with_the_node_types_and_flow_the_run_instructions_carry(self) -> None:
+        instructions = _voice_instructions("Call me Boss.", run_instructions="## Node types\nText")
 
-        assert "Node types" not in instructions
-        assert "load_skill" not in instructions
+        assert instructions.endswith("## Node types\nText")
+        assert instructions.index("Call me Boss.") < instructions.index("## Node types")
+
+    def test_lists_each_skill_with_its_description_and_sends_the_work_to_ask_agent(self) -> None:
+        skills = WorkspaceSkills(
+            names=["blender-rig", "color-grade"],
+            descriptions={"blender-rig": "Rigs a character.", "color-grade": "Grades a shot."},
+        )
+
+        instructions = _voice_instructions(skills=skills)
+
+        assert "- blender-rig: Rigs a character." in instructions
+        assert "- color-grade: Grades a shot." in instructions
+        assert "call ask_agent, name the skill in the request" in instructions
+
+    def test_says_nothing_of_skills_when_there_are_none(self) -> None:
+        assert "Skills the assistant has" not in _voice_instructions()
+
+    def test_does_not_give_the_voice_agent_a_way_to_load_a_skill_itself(self) -> None:
+        skills = WorkspaceSkills(names=["blender-rig"], descriptions={"blender-rig": "Rigs a character."})
+
+        assert "load_skill" not in _voice_instructions(skills=skills)
 
     def test_turns_the_saved_personalization_into_sentences(self) -> None:
         saved = (
@@ -118,7 +147,7 @@ class TestVoiceInstructions:
             '"instructions":"Persona: Grippy"}'
         )
 
-        instructions = _build_voice_instructions(saved)
+        instructions = _voice_instructions(saved)
 
         assert "Address the user as Jason." in instructions
         assert "The user's role: Artist." in instructions
@@ -128,7 +157,7 @@ class TestVoiceInstructions:
         assert '{"name"' not in instructions
 
     def test_says_nothing_of_a_default_tone_or_an_empty_field(self) -> None:
-        instructions = _build_voice_instructions('{"tone":"default","name":"  ","instructions":"Be brief."}')
+        instructions = _voice_instructions('{"tone":"default","name":"  ","instructions":"Be brief."}')
 
         assert "tone" not in instructions.split(_VOICE_INSTRUCTIONS)[1]
         assert "Address the user" not in instructions
@@ -136,7 +165,7 @@ class TestVoiceInstructions:
 
     @pytest.mark.parametrize("text", ["Call me Boss.", "{not json", "[1, 2]", "42"])
     def test_keeps_personalization_that_is_not_a_saved_object_as_it_is(self, text: str) -> None:
-        assert text in _build_voice_instructions(text)
+        assert text in _voice_instructions(text)
 
 
 class TestRenderNodeTypes:

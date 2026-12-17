@@ -29,6 +29,7 @@ import secrets
 import textwrap
 import threading
 import time
+from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from http import HTTPStatus
 from pathlib import Path
@@ -53,10 +54,12 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolApproved, ToolDenied
+from pydantic_ai.toolsets import WrapperToolset
 from pydantic_ai.usage import UsageLimits
 
 from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig, register_image_tools
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
+    GTN_SERVER_NAME,
     grant_keys_for_call,
     streamable_http_library,
     streamable_http_local,
@@ -75,6 +78,7 @@ from griptape_nodes.agents.pydantic_ai.runner import (
     ToolCall,
     ToolResult,
 )
+from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills, load_workspace_skills
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
     TOOL_DENIED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_USER_MESSAGE,
@@ -224,8 +228,10 @@ from griptape_nodes.utils.engine_dirs import engine_data_dir
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
+    from pydantic_ai import RunContext
     from pydantic_ai.messages import ModelMessage, UserContent
     from pydantic_ai.toolsets import AbstractToolset
+    from pydantic_ai.toolsets.abstract import ToolsetTool
 
     from griptape_nodes.drivers.thread_storage.base_thread_storage_driver import BaseThreadStorageDriver
     from griptape_nodes.node_library.library_registry import NodeMetadata
@@ -685,25 +691,46 @@ _VOICE_INSTRUCTIONS = (
     "You are the voice of the Griptape Nodes assistant, speaking with the user out loud. Reply the way a person "
     "talks. Keep answers short, use plain sentences, and do not use markdown, bullet lists, code blocks or URLs. "
     "Say node and parameter names naturally.\n\n"
-    "You cannot see or change the user's workflow yourself. The ask_agent tool hands a request to the assistant "
-    "that can: it knows the nodes and libraries, builds, edits, runs and saves workflows, and has the user's "
-    "skills and tools. Use it for anything about the workflow, its nodes, files, libraries or the editor, and "
-    "never guess at those answers. Write the request as full sentences with every detail the user gave, since "
-    "the assistant does not hear the call. Add any rule or preference the user gave earlier that applies, in "
-    "this call or in the conversation before it, such as how to name nodes or which size to use. The assistant "
-    "reads only the last few messages of the conversation, so a rule you leave out is lost. Before every ask_agent call, say one short sentence out loud about "
-    'what you are about to check or do, such as "Let me check what nodes are available" or "On it, adding that '
-    'now", and call ask_agent in that same turn. The user hears nothing while the assistant works, so that '
-    "sentence is the only sign you heard them. Never end a turn after only saying you will do it: the user "
-    "sees nothing happening and has to ask again. When the user asks whether something worked, call ask_agent "
-    "to find out instead of answering with only a promise.\n\n"
-    "ask_agent answers in writing. Tell the user the result in a sentence or two. When the assistant needs the "
-    "user's approval, they see an approval card in the chat and the tool returns once they answer, so say so in "
-    "a few words, then wait for the result without speaking again. You cannot see images in a voice call. If "
-    "the user asks about an image they attached earlier, say you cannot see it while you are talking and ask "
-    "them to describe it, or to type the question in the chat once the call ends."
+    "You work on the user's workflow in two ways. For a quick single step, call the tool yourself: look at the "
+    "flow, create or delete a node, connect or disconnect two nodes, read or set a parameter, run the flow, or "
+    "frame or select nodes. Use the exact node type and library names from the node list. For anything bigger, "
+    "call ask_agent, which hands a request to the assistant that has every tool, the user's skills and MCP "
+    "servers, and can plan several steps. Use it when a request matches a skill, needs a tool you do not have, "
+    "takes more than a few steps, asks how something works or what a library offers, or when a tool failed "
+    "twice. Write the request as full sentences with every detail the user gave, since the assistant does not "
+    "hear the call. Add any rule or preference the user gave earlier that applies, in this call or in the "
+    "conversation before it, such as how to name nodes or which size to use. The assistant reads only the last "
+    "few messages of the conversation, so a rule you leave out is lost.\n\n"
+    "Before every tool call, say one short sentence out loud about what you are about to check or do, such as "
+    '"Let me check what nodes are available" or "On it, adding that now", and make the call in that same turn. '
+    "The user hears nothing while a tool runs, so that sentence is the only sign you heard them. Never end a "
+    "turn after only saying you will do it: the user sees nothing happening and has to ask again. When the user "
+    "asks whether something worked, call a tool to find out instead of answering with only a promise. There is "
+    "no batch tool in a voice call, so make each call on its own, all in the same turn when they do not depend "
+    "on each other.\n\n"
+    "ask_agent answers in writing. Tell the user the result in a sentence or two. When a tool needs the user's "
+    "approval, they see an approval card in the chat and the call returns once they answer, so say so in a few "
+    "words, then wait for the result without speaking again. You cannot see images in a voice call. If the user "
+    "asks about an image they attached earlier, say you cannot see it while you are talking and ask them to "
+    "describe it, or to type the question in the chat once the call ends."
 )
 
+# The engine tools a voice model calls itself: the quick, common steps. Everything else goes through ask_agent.
+_VOICE_DIRECT_REQUESTS = (
+    "EnsureWorkflowAndFlowRequest",
+    "GetFlowSummaryRequest",
+    "DescribeNodeTypeRequest",
+    "CreateNodeRequest",
+    "DeleteNodeRequest",
+    "CreateConnectionRequest",
+    "DeleteConnectionRequest",
+    "SetParameterValueRequest",
+    "GetParameterValueRequest",
+    "StartFlowRequest",
+    "FrameNodesRequest",
+    "SetSelectionRequest",
+)
+_VOICE_DIRECT_TOOL_NAMES = frozenset(f"{GTN_SERVER_NAME}_{request}" for request in _VOICE_DIRECT_REQUESTS)
 
 # What the voice agent is told when ask_agent has nothing to report.
 _VOICE_REQUEST_CANCELLED = "The request was cancelled before it finished."
@@ -721,15 +748,27 @@ _VOICE_REQUEST_HISTORY_LIMIT = 10
 _ATTACHED_IMAGE_NOTE = "[The user attached an image here. You cannot see images during a voice call.]"
 
 
-def _build_voice_instructions(personalization: str) -> str:
-    """What a voice session's agent is told: how to talk, how to hand work to the chat agent, and who the user is.
+_VOICE_SKILLS_INSTRUCTIONS = (
+    "Skills the assistant has. When a request matches one, call ask_agent, name the skill in the request, and "
+    "leave the work to the assistant:\n{catalog}"
+)
+
+
+def _build_voice_instructions(*, personalization: str, skills: WorkspaceSkills, run_instructions: str) -> str:
+    """What a voice session's agent is told: how to talk and split the work, who the user is, and the flow.
 
     ``personalization`` is the user's own text from Agent Settings, which the text chat sends too.
+    ``run_instructions`` carries the node types and the flow as they are when the call starts.
     """
     parts = [_VOICE_INSTRUCTIONS]
     personalization_text = _personalization_as_text(personalization)
     if personalization_text:
         parts.append(personalization_text)
+    if skills.names:
+        catalog = "\n".join(f"- {name}: {skills.descriptions[name]}" for name in skills.names)
+        parts.append(_VOICE_SKILLS_INSTRUCTIONS.format(catalog=catalog))
+    if run_instructions:
+        parts.append(run_instructions)
     return "\n\n".join(parts)
 
 
@@ -767,6 +806,45 @@ def _personalization_as_text(personalization: str) -> str:
     return "\n\n".join(lines)
 
 
+def _direct_voice_tools(toolset: AbstractToolset[Any]) -> AbstractToolset[Any]:
+    """Keep only the engine tools a voice model calls itself.
+
+    The full set is 57 tools, which is more than a realtime model handles with its instructions. The batch
+    tool is among those left out: a realtime model fills its inner requests with ``{}``.
+    """
+    return toolset.filtered(lambda _ctx, tool_def: tool_def.name in _VOICE_DIRECT_TOOL_NAMES)
+
+
+# A voice model that repeats one call this many times since the user last spoke is stuck.
+_MAX_IDENTICAL_VOICE_CALLS = 3
+
+_REPEATED_CALL_NOTE = (
+    "You have already made this exact call several times since the user last spoke, with the same result. "
+    "Do not make it again. Tell the user what you found, or try something different."
+)
+
+
+@dataclass
+class _StopRepeatedCalls(WrapperToolset[Any]):
+    """Stops a voice model that keeps making one call, which would otherwise run again each time.
+
+    A tool the user approved for the conversation runs every time it is called. ``repeats`` counts the
+    calls made since the user last spoke; the voice session clears it each time the user starts talking.
+    """
+
+    repeats: Counter[str]
+
+    async def call_tool(
+        self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
+    ) -> Any:
+        call = f"{name} {json.dumps(tool_args, sort_keys=True, default=str)}"
+        if self.repeats[call] >= _MAX_IDENTICAL_VOICE_CALLS:
+            return _REPEATED_CALL_NOTE
+        result = await super().call_tool(name, tool_args, ctx, tool)
+        self.repeats[call] += 1
+        return result
+
+
 async def _deny_approvals(requests: DeferredToolRequests) -> DeferredToolResults:
     return _denied(requests.approvals, TOOL_DENIED_BY_USER_MESSAGE)
 
@@ -777,7 +855,7 @@ def _denied(calls: Sequence[ToolCallPart], message: str) -> DeferredToolResults:
 
 @dataclass
 class VoiceAgentSetup:
-    """What a voice session borrows from the chat agent: its thread, and a way to hand it requests.
+    """What a voice session borrows from the chat agent: its thread, a few of its tools, and a way to hand it requests.
 
     ``release`` must be called when the session ends, or the thread stays busy and no reply or voice
     session can start on it. ``resolve_deferred`` answers a tool call the chat agent needs approval for; the
@@ -786,10 +864,12 @@ class VoiceAgentSetup:
 
     thread_id: str
     agent: Agent[Any, str]
+    toolsets: list[AbstractToolset[Any]]
     deps: ToolApprovalDeps
     thread_storage: BaseThreadStorageDriver
     release: Callable[[], Awaitable[None]]
     message_history: list[ModelMessage] = field(default_factory=list)
+    repeated_calls: Counter[str] = field(default_factory=Counter)
     resolve_deferred: Callable[[DeferredToolRequests], Awaitable[DeferredToolResults]] = _deny_approvals
 
 
@@ -1898,12 +1978,13 @@ class AgentManager(EngineScoped):
         provider_name: str | None = None,
         model_name: str | None = None,
     ) -> VoiceAgentSetup | None:
-        """Claim ``thread_id`` and assemble a voice agent whose one job is to hand requests to the chat agent.
+        """Claim ``thread_id`` and assemble a voice agent that does quick steps itself and hands the rest on.
 
-        Returns ``None`` when the thread already has a reply or voice session running. The voice agent has a
-        single ``ask_agent`` tool. Each call runs as a chat turn on the thread, so it gets the engine's tools,
-        the MCP servers the user picked, the skills, the personalization and the approval rules of a typed
-        message. A tool that needs approval waits for the user's answer on an approval card in the chat.
+        Returns ``None`` when the thread already has a reply or voice session running. The voice agent calls a
+        few of the engine's tools directly. Its ``ask_agent`` tool runs a request as a chat turn on the thread,
+        so that request gets every engine tool, the MCP servers the user picked, the skills, the personalization
+        and the approval rules of a typed message. A tool that needs approval waits for the user's answer on an
+        approval card in the chat.
         """
         thread_id = self._validate_thread_for_run(thread_id)
         active = self._claim_thread(thread_id)
@@ -1911,9 +1992,12 @@ class AgentManager(EngineScoped):
             return None
         try:
             granted = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
-            agent: Agent[Any, str] = Agent(
-                instructions=_build_voice_instructions(self._system_prompt_extra), deps_type=ToolApprovalDeps
+            instructions = _build_voice_instructions(
+                personalization=self._system_prompt_extra,
+                skills=await self._voice_skills(),
+                run_instructions=_compose_run_instructions(await self._workflow_context(workflow), ""),
             )
+            agent: Agent[Any, str] = Agent(instructions=instructions, deps_type=ToolApprovalDeps)
             image_config = self._voice_image_config()
             if image_config is not None:
                 register_image_tools(agent, image_config, self.static_files_manager, self.engine.access_manager)
@@ -1921,13 +2005,18 @@ class AgentManager(EngineScoped):
             async def release() -> None:
                 self._release_thread(thread_id, active)
 
+            repeated_calls: Counter[str] = Counter()
             setup = VoiceAgentSetup(
                 thread_id=thread_id,
                 agent=agent,
+                toolsets=[
+                    _StopRepeatedCalls(_direct_voice_tools(self._engine_mcp_toolset(workflow)), repeats=repeated_calls)
+                ],
                 deps=ToolApprovalDeps(granted=granted),
                 thread_storage=self._thread_storage,
                 release=release,
                 message_history=_text_only_history(self._thread_storage.load_history(thread_id), _VOICE_HISTORY_LIMIT),
+                repeated_calls=repeated_calls,
             )
             chat = _VoiceChat(
                 thread_id=thread_id,
@@ -2029,6 +2118,13 @@ class AgentManager(EngineScoped):
             library_mcp_server_names=chat.library_mcp_server_names,
         )
         return result
+
+    async def _voice_skills(self) -> WorkspaceSkills:
+        """The workspace's skills, read for one voice session. Empty when there is no skills folder."""
+        skills_dir = Path(config_manager.workspace_path) / DEFAULT_SKILLS_DIRECTORY
+        if not skills_dir.is_dir():
+            return WorkspaceSkills()
+        return await load_workspace_skills(skills_dir)
 
     def _voice_image_config(self) -> ImageGenerationToolsetConfig | None:
         """The image tool's settings when a Griptape Cloud key is saved, otherwise ``None``.

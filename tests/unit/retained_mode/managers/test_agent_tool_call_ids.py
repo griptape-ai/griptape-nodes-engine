@@ -1,12 +1,14 @@
-"""Voice calls: ids a typed chat accepts, and the one tool a voice model uses to hand requests to the chat agent."""
+"""Voice calls: ids a typed chat accepts, the engine tools a voice model calls itself, and ask_agent."""
 
 from __future__ import annotations
 
 import asyncio
+from collections import Counter
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -17,20 +19,29 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.models.test import TestModel
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolApproved, ToolDenied
+from pydantic_ai.toolsets import FunctionToolset
 
+from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills
 from griptape_nodes.retained_mode.managers.agent_manager import (
+    _MAX_IDENTICAL_VOICE_CALLS,
+    _REPEATED_CALL_NOTE,
     _VOICE_CALL_ENDED,
+    _VOICE_DIRECT_REQUESTS,
     _VOICE_INSTRUCTIONS,
     _VOICE_REQUEST_CANCELLED,
     _VOICE_REQUEST_HISTORY_LIMIT,
     AgentManager,
     VoiceAgentSetup,
     _ActiveRun,
+    _direct_voice_tools,
     _recent_history,
     _rehydrate_history,
+    _StopRepeatedCalls,
     _VoiceChat,
     _with_accepted_tool_call_ids,
+    _WorkflowContext,
 )
 
 _LONG_ID = "call_" + "x" * 80
@@ -119,17 +130,88 @@ class TestAcceptedToolCallIds:
 
 
 class TestVoiceInstructions:
-    def test_tell_the_voice_agent_to_hand_workflow_requests_to_ask_agent(self) -> None:
+    def test_tell_the_voice_agent_to_hand_big_requests_to_ask_agent(self) -> None:
         assert "ask_agent" in _VOICE_INSTRUCTIONS
+        assert "matches a skill" in _VOICE_INSTRUCTIONS
 
-    def test_say_to_call_the_tool_in_the_turn_that_announces_it(self) -> None:
-        assert "call ask_agent in that same turn" in _VOICE_INSTRUCTIONS
+    def test_say_to_make_the_call_in_the_turn_that_announces_it(self) -> None:
+        assert "make the call in that same turn" in _VOICE_INSTRUCTIONS
 
     def test_say_to_pass_on_the_rules_the_user_gave_earlier_because_the_chat_agent_reads_few_messages(self) -> None:
         assert "Add any rule or preference the user gave earlier that applies" in _VOICE_INSTRUCTIONS
 
     def test_say_to_speak_a_sentence_before_every_call_so_the_user_hears_something_while_it_works(self) -> None:
-        assert "Before every ask_agent call, say one short sentence out loud" in _VOICE_INSTRUCTIONS
+        assert "Before every tool call, say one short sentence out loud" in _VOICE_INSTRUCTIONS
+
+    def test_say_there_is_no_batch_tool(self) -> None:
+        assert "no batch tool" in _VOICE_INSTRUCTIONS
+
+
+class TestDirectVoiceTools:
+    @pytest.mark.asyncio
+    async def test_a_voice_model_is_offered_only_the_quick_engine_tools(self) -> None:
+        toolset = FunctionToolset()
+        toolset.add_function(lambda: "ok", name="GriptapeNodes_EventRequestBatch")
+        toolset.add_function(lambda: "ok", name="GriptapeNodes_CreateNodeRequest")
+        toolset.add_function(lambda: "ok", name="GriptapeNodes_SetParameterValueRequest")
+        toolset.add_function(lambda: "ok", name="GriptapeNodes_SaveWorkflowRequest")
+        model = TestModel(call_tools=[])
+        agent = Agent(model, toolsets=[_direct_voice_tools(toolset)])
+
+        await agent.run("hi")
+
+        assert model.last_model_request_parameters is not None
+        offered = {tool.name for tool in model.last_model_request_parameters.function_tools}
+        assert offered == {"GriptapeNodes_CreateNodeRequest", "GriptapeNodes_SetParameterValueRequest"}
+
+    def test_the_batch_tool_is_not_among_the_quick_tools(self) -> None:
+        assert "EventRequestBatch" not in _VOICE_DIRECT_REQUESTS
+
+
+class TestStopRepeatedCalls:
+    @pytest.mark.asyncio
+    async def test_a_call_the_model_keeps_repeating_stops_running(self) -> None:
+        runs: list[str] = []
+        toolset = FunctionToolset()
+
+        @toolset.tool_plain
+        def look() -> str:
+            runs.append("ran")
+            return "same answer"
+
+        agent = Agent(TestModel(call_tools=["look"]), toolsets=[_StopRepeatedCalls(toolset, repeats=Counter())])
+        returned: list[str] = []
+        for _ in range(_MAX_IDENTICAL_VOICE_CALLS + 2):
+            result = await agent.run("go")
+            returned.extend(
+                str(part.content)
+                for message in result.new_messages()
+                for part in message.parts
+                if isinstance(part, ToolReturnPart)
+            )
+
+        assert len(runs) == _MAX_IDENTICAL_VOICE_CALLS
+        assert returned[-1] == _REPEATED_CALL_NOTE
+
+    @pytest.mark.asyncio
+    async def test_the_call_runs_again_once_the_count_is_cleared(self) -> None:
+        runs: list[str] = []
+        toolset = FunctionToolset()
+
+        @toolset.tool_plain
+        def look() -> str:
+            runs.append("ran")
+            return "same answer"
+
+        repeats: Counter[str] = Counter()
+        agent = Agent(TestModel(call_tools=["look"]), toolsets=[_StopRepeatedCalls(toolset, repeats=repeats)])
+        for _ in range(_MAX_IDENTICAL_VOICE_CALLS + 1):
+            await agent.run("go")
+        repeats.clear()
+
+        await agent.run("go")
+
+        assert len(runs) == _MAX_IDENTICAL_VOICE_CALLS + 1
 
 
 def _paused_on(call_id: str) -> list[ModelMessage]:
@@ -198,6 +280,7 @@ def _setup(resolve: Any = None) -> VoiceAgentSetup:
     setup = VoiceAgentSetup(
         thread_id="t1",
         agent=None,  # type: ignore[arg-type]
+        toolsets=[],
         deps=None,  # type: ignore[arg-type]
         thread_storage=None,  # type: ignore[arg-type]
         release=None,  # type: ignore[arg-type]
@@ -378,6 +461,25 @@ class TestAskingTheChatAgent:
         assert finished.is_set()
 
 
+def _manager_that_prepares_a_voice_agent(skills: Any = None) -> AgentManager:
+    async def workflow_context(_workflow: object) -> _WorkflowContext:
+        return _WorkflowContext(node_types="## Node types\n- TextInput", flow="")
+
+    async def voice_skills() -> Any:
+        return skills or WorkspaceSkills()
+
+    manager = AgentManager.__new__(AgentManager)
+    manager._active_runs = {}
+    manager._system_prompt_extra = ""
+    manager._thread_storage = _Storage()  # type: ignore[assignment]
+    manager._validate_thread_for_run = lambda thread_id: thread_id  # type: ignore[method-assign]
+    manager._workflow_context = workflow_context  # type: ignore[method-assign]
+    manager._voice_skills = voice_skills  # type: ignore[method-assign]
+    manager._engine_mcp_toolset = lambda _workflow: FunctionToolset()  # type: ignore[method-assign]
+    manager._voice_image_config = lambda: None  # type: ignore[method-assign]
+    return manager
+
+
 class TestAVoiceSetupThatFails:
     @pytest.mark.asyncio
     async def test_gives_back_the_thread_when_it_fails_after_taking_it(self) -> None:
@@ -385,11 +487,7 @@ class TestAVoiceSetupThatFails:
             msg = "no image settings"
             raise RuntimeError(msg)
 
-        manager = AgentManager.__new__(AgentManager)
-        manager._active_runs = {}
-        manager._system_prompt_extra = ""
-        manager._thread_storage = _Storage()  # type: ignore[assignment]
-        manager._validate_thread_for_run = lambda thread_id: thread_id  # type: ignore[method-assign]
+        manager = _manager_that_prepares_a_voice_agent()
         manager._voice_image_config = image_config  # type: ignore[method-assign]
 
         with pytest.raises(RuntimeError, match="no image settings"):
@@ -397,16 +495,38 @@ class TestAVoiceSetupThatFails:
 
         assert manager._active_runs == {}
 
+
+class TestPreparingAVoiceAgent:
     @pytest.mark.asyncio
-    async def test_the_voice_agent_has_only_the_ask_agent_tool(self) -> None:
-        manager = AgentManager.__new__(AgentManager)
-        manager._active_runs = {}
-        manager._system_prompt_extra = ""
-        manager._thread_storage = _Storage()  # type: ignore[assignment]
-        manager._validate_thread_for_run = lambda thread_id: thread_id  # type: ignore[method-assign]
-        manager._voice_image_config = lambda: None  # type: ignore[method-assign]
+    async def test_the_voice_agent_has_the_ask_agent_tool(self) -> None:
+        manager = _manager_that_prepares_a_voice_agent()
 
         setup = await manager.prepare_voice_agent("t1", None, mcp_server_names=[], library_mcp_server_names=[])
 
         assert setup is not None
         assert list(setup.agent._function_toolset.tools) == ["ask_agent"]
+
+    @pytest.mark.asyncio
+    async def test_the_voice_agent_shares_one_repeat_count_with_its_session(self) -> None:
+        manager = _manager_that_prepares_a_voice_agent()
+
+        setup = await manager.prepare_voice_agent("t1", None, mcp_server_names=[], library_mcp_server_names=[])
+
+        assert setup is not None
+        [toolset] = setup.toolsets
+        assert isinstance(toolset, _StopRepeatedCalls)
+        assert toolset.repeats is setup.repeated_calls
+
+    @pytest.mark.asyncio
+    async def test_the_voice_agent_is_told_about_the_skills_on_disk(self) -> None:
+        skills = WorkspaceSkills(names=["blender-rig"], descriptions={"blender-rig": "Rigs a character."})
+        manager = _manager_that_prepares_a_voice_agent(skills)
+
+        setup = await manager.prepare_voice_agent("t1", None, mcp_server_names=[], library_mcp_server_names=[])
+
+        assert setup is not None
+        run = await setup.agent.run("hi", model=TestModel(call_tools=[]))
+        first_request = run.all_messages()[0]
+        assert isinstance(first_request, ModelRequest)
+        assert "- blender-rig: Rigs a character." in str(first_request.instructions)
+        assert "## Node types" in str(first_request.instructions)
