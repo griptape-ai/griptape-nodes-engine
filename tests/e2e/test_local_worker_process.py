@@ -62,6 +62,7 @@ async def test_a_local_worker_runs_as_this_engines_child_and_asks_it_for_everyth
                 "workspace_directory": str(tmp_path / "workspace"),
                 "log_level": "WARNING",
                 "app_events": {"on_app_initialization_complete": {"libraries_to_register": [str(library_json)]}},
+                "worker": {"library_load_timeout_s": _BOOT_TIMEOUT_S},
             }
         )
     )
@@ -84,7 +85,6 @@ async def test_a_local_worker_runs_as_this_engines_child_and_asks_it_for_everyth
     worker_manager = engine.worker_manager
     # No static server runs in a test; waiting for one to be decided would only delay the spawn.
     monkeypatch.setattr(worker_manager, "_orchestrator_static_server_base_url", AsyncMock(return_value=None))
-    worker_manager.library_load_timeout_s = _BOOT_TIMEOUT_S
     worker_manager.expect_worker(_LIBRARY_NAME)
 
     try:

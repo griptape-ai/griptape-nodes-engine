@@ -33,6 +33,14 @@ Each provider (other than Griptape Cloud) has three controls:
 
 <!-- TODO(#5095): screenshot showing the toggle, edit, and delete controls on a provider row -->
 
+## Provider Lists Set by a Project or Workspace
+
+A project or workspace config file can supply its own `agent.providers` list (and
+`agent.active_provider` default), for example to standardize the providers a team shares. When one
+does, it owns the whole list: the **AI Providers** section shows those providers read-only, and
+**+ Add Provider**, edit, and delete are unavailable until the project or workspace stops setting
+`agent.providers`.
+
 ## Using a Provider in the Chat Sidebar
 
 Once a provider is enabled, its models appear in the **Model** dropdown in the Agent, grouped by provider name. Click any model to switch to it immediately.
