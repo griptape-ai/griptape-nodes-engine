@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -24,7 +25,15 @@ from griptape_nodes.exe_types.node_groups import BaseNodeGroup
 from griptape_nodes.retained_mode.events.flow_events import AutoLayoutFlowRequest
 from griptape_nodes.retained_mode.events.node_events import SetNodeMetadataRequest
 from griptape_nodes.retained_mode.managers.flow.canvas_layout import find_layout_problems, read_canvas_scene
-from griptape_nodes.retained_mode.managers.flow_layout import PlacedBox
+from griptape_nodes.retained_mode.managers.flow_layout import (
+    PLACEMENT_CLEARANCE,
+    CanvasPoint,
+    FlowDirection,
+    LayoutEdge,
+    PlacedBox,
+    local_direction,
+    nearest_clear_spot,
+)
 from griptape_nodes.retained_mode.managers.group_geometry import (
     group_depth,
     node_absolute_position,
@@ -33,7 +42,7 @@ from griptape_nodes.retained_mode.managers.group_geometry import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 
     from pydantic_ai import RunContext
     from pydantic_ai.toolsets import ToolsetTool
@@ -42,7 +51,7 @@ if TYPE_CHECKING:
     from griptape_nodes.exe_types.flow import ControlFlow
     from griptape_nodes.exe_types.node_types import BaseNode
     from griptape_nodes.retained_mode.engine import Engine
-    from griptape_nodes.retained_mode.managers.flow_layout import BoxSize, CanvasPoint
+    from griptape_nodes.retained_mode.managers.flow_layout import BoxSize
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 logger = logging.getLogger("griptape_nodes")
@@ -117,6 +126,20 @@ class _Peer(NamedTuple):
 class _Candidate:
     replacement: Replacement
     shared: int
+
+
+@dataclass(frozen=True)
+class _Placement:
+    """A node a pass placed, as that pass left it.
+
+    Attributes:
+        state: The node where the engine put it, with the wires it had then.
+        anchored: Whether it was wired to a node the turn didn't make. One that wasn't went where nothing
+            ties it to, so it is placed again once it is wired.
+    """
+
+    state: NodeState
+    anchored: bool
 
 
 def take_snapshot(flow: ControlFlow, connections: Connections) -> FlowSnapshot:
@@ -236,16 +259,59 @@ def old_spot_is_clear(replacement: Replacement, after: FlowSnapshot, created: Se
             continue
         if any(state.node is new.node for new in created):
             continue
-        neighbour = PlacedBox(
-            name=state.node.name,
-            x=state.absolute.x,
-            y=state.absolute.y,
-            width=state.size.width,
-            height=state.size.height,
-        )
-        if box.overlaps(neighbour):
+        if box.overlaps(_state_box(state)):
             return False
     return True
+
+
+def spot_near_old_spot(replacement: Replacement, after: FlowSnapshot, created: Sequence[NodeState]) -> PlacedBox | None:
+    """The clear canvas box nearest the removed node's position, for a replacement that doesn't fit there.
+
+    Searched the way new nodes are placed among fixed ones (`flow_layout.nearest_clear_spot`), with the
+    other nodes at the same level as obstacles; the other nodes created this time don't count. Spots after
+    the replacement's feeders and before the nodes it feeds come first, reading the way the nodes around it
+    read. A spot that keeps PLACEMENT_CLEARANCE from every neighbour wins when it is within the room the
+    node grew by; otherwise the nearer of it and the nearest spot that only avoids covering a neighbour, as
+    the old spot itself had to. None when the removed node had no position or no spot was found.
+    """
+    target = old_spot_box(replacement)
+    if target is None:
+        return None
+    group = replacement.created.parent_group
+    created_ids = {id(state.node) for state in created}
+    feeder_ids = {id(endpoint.node) for endpoint in replacement.created.incoming}
+    consumer_ids = {id(endpoint.node) for endpoint in replacement.created.outgoing}
+    neighbours: list[PlacedBox] = []
+    feeders: list[PlacedBox] = []
+    consumers: list[PlacedBox] = []
+    for state in after.nodes:
+        if state.parent_group is not group or id(state.node) in created_ids:
+            continue
+        box = _state_box(state)
+        neighbours.append(box)
+        if id(state.node) in feeder_ids:
+            feeders.append(box)
+        if id(state.node) in consumer_ids:
+            consumers.append(box)
+
+    edges = [
+        LayoutEdge(source=state.node.name, target=endpoint.node.name)
+        for state in after.nodes
+        for endpoint in state.outgoing
+    ]
+    growth = _growth(replacement)
+    if local_direction([target.name], neighbours, edges) is FlowDirection.TOP_TO_BOTTOM:
+        turned = _nearest_spot(
+            _transposed(target),
+            [_transposed(box) for box in neighbours],
+            [_transposed(box) for box in feeders],
+            [_transposed(box) for box in consumers],
+            growth,
+        )
+        if turned is None:
+            return None
+        return _transposed(turned)
+    return _nearest_spot(target, neighbours, feeders, consumers, growth)
 
 
 def describe_layout_problems(node_names: Sequence[str]) -> str:
@@ -293,11 +359,117 @@ def _peers(state: NodeState, after: FlowSnapshot) -> set[_Peer]:
     return {peer for peer in peers if after.contains(peer.endpoint.node)}
 
 
+def _replacement_position(
+    replacement: Replacement, after: FlowSnapshot, created: Sequence[NodeState]
+) -> CanvasPoint | None:
+    """Where to store the created node's position: the old spot when clear, else the nearest clear spot.
+
+    None when neither works, so the node is arranged like any other new node.
+    """
+    if old_spot_is_clear(replacement, after, created):
+        return replacement.removed.position
+    spot = spot_near_old_spot(replacement, after, created)
+    if spot is None:
+        return None
+    return _relative_to_group(spot, replacement.created.parent_group)
+
+
+def _wired_set(start: NodeState, by_id: Mapping[int, NodeState], members: set[int]) -> list[NodeState]:
+    """`start` and the nodes in `members` wired to it, directly or through each other."""
+    found: list[NodeState] = []
+    seen = {id(start.node)}
+    pending = [start]
+    while pending:
+        state = pending.pop()
+        found.append(state)
+        for endpoint in (*state.incoming, *state.outgoing):
+            node_id = id(endpoint.node)
+            if node_id in seen or node_id not in members:
+                continue
+            seen.add(node_id)
+            pending.append(by_id[node_id])
+    return found
+
+
+def _wired_outside(state: NodeState, turn_ids: set[int]) -> bool:
+    """Whether `state`'s node is wired to a node outside `turn_ids`, the nodes the turn made."""
+    return any(id(endpoint.node) not in turn_ids for endpoint in (*state.incoming, *state.outgoing))
+
+
+def _nearest_spot(
+    target: PlacedBox,
+    neighbours: Sequence[PlacedBox],
+    feeders: Sequence[PlacedBox],
+    consumers: Sequence[PlacedBox],
+    growth: float,
+) -> PlacedBox | None:
+    """See `spot_near_old_spot`; reads left to right."""
+    # Behind the feeders or past the consumers, wires would run backwards.
+    earliest_left = max((box.right for box in feeders), default=-math.inf)
+    latest_right = min((box.x for box in consumers), default=math.inf)
+    roomy = nearest_clear_spot(
+        target,
+        [box.inflated(PLACEMENT_CLEARANCE, PLACEMENT_CLEARANCE) for box in neighbours],
+        earliest_left=earliest_left,
+        latest_right=latest_right,
+    )
+    if roomy is not None and _distance(roomy, target) <= max(growth, PLACEMENT_CLEARANCE):
+        return roomy
+    # A hand-made layout often leaves less than the clearance around a node. The replacement stands in for
+    # one the user put there, so staying in its column beats keeping the clearance.
+    tight = nearest_clear_spot(target, neighbours, earliest_left=earliest_left, latest_right=latest_right)
+    if roomy is None:
+        return tight
+    if tight is None:
+        return roomy
+    if _distance(tight, target) < _distance(roomy, target):
+        return tight
+    return roomy
+
+
+def _growth(replacement: Replacement) -> float:
+    """How much bigger the created node is than the one it replaces, in its larger direction; 0 when smaller."""
+    width_growth = replacement.created.size.width - replacement.removed.size.width
+    height_growth = replacement.created.size.height - replacement.removed.size.height
+    return max(width_growth, height_growth, 0.0)
+
+
+def _distance(spot: PlacedBox, target: PlacedBox) -> float:
+    return math.hypot(spot.x - target.x, spot.y - target.y)
+
+
+def _transposed(box: PlacedBox) -> PlacedBox:
+    """`box` with its axes swapped, so a top-to-bottom search can run as a left-to-right one."""
+    return PlacedBox(name=box.name, x=box.y, y=box.x, width=box.height, height=box.width)
+
+
+def _state_box(state: NodeState) -> PlacedBox:
+    return PlacedBox(
+        name=state.node.name,
+        x=state.absolute.x,
+        y=state.absolute.y,
+        width=state.size.width,
+        height=state.size.height,
+    )
+
+
+def _relative_to_group(spot: PlacedBox, group: BaseNodeGroup | None) -> CanvasPoint:
+    """`spot`'s top-left as a stored position: relative to `group` when there is one, else on the canvas."""
+    if group is None:
+        return CanvasPoint(x=spot.x, y=spot.y)
+    origin = node_absolute_position(group)
+    return CanvasPoint(x=spot.x - origin.x, y=spot.y - origin.y)
+
+
 class TurnLayout:
     """One chat turn's view of a flow, and arranging the nodes the turn adds.
 
     Each pass arranges what is new since the previous pass, then remembers the flow as it left it. A node
-    that replaces one deleted this turn takes the deleted node's spot when it fits there.
+    that replaces one deleted this turn takes the deleted node's spot when it fits there, else the nearest
+    clear spot. A node placed before it had wires to the user's nodes is placed again once it has them. The
+    turn's last pass places again the new nodes that overlap something, since the editor may have measured
+    them after they were placed by an estimated size. A node someone moved after the engine placed it is
+    never placed again.
     """
 
     def __init__(self, engine: Engine, workflow: WorkflowRuntime, start: FlowSnapshot) -> None:
@@ -307,6 +479,10 @@ class TurnLayout:
         self._last = start
         # Nodes deleted this turn that no node has replaced yet, by id; holding the state keeps the id unique.
         self._removed: dict[int, NodeState] = {}
+        # The nodes this turn placed, by id, as the pass that placed each one left it.
+        self._placed: dict[int, _Placement] = {}
+        # The replacements this turn placed, by the created node's id, so placing one again aims at the old spot.
+        self._replaced: dict[int, Replacement] = {}
         # Tool calls can run in parallel; each pass must see the snapshot the previous one left.
         self._lock = asyncio.Lock()
 
@@ -318,21 +494,26 @@ class TurnLayout:
     async def arrange_new_nodes(self) -> None:
         """Arrange the nodes added since the previous pass, leaving every other node where it is.
 
-        Does nothing when the flow is gone or no node is new. A new node that took over the wires of a node
-        deleted this turn goes where that node was, unless it would cover a neighbour there. Other new nodes
-        inside a group are arranged inside it and the group grows to hold them. Every member of a new group
-        is arranged, and the group is fitted to them. New top-level nodes, new groups included, are arranged
-        around the nodes already there.
+        Does nothing when the flow is gone and nothing is new. A new node that took over the wires of a node
+        deleted this turn goes where that node was, or to the nearest clear spot when it would cover a
+        neighbour there. Other new nodes inside a group are arranged inside it and the group grows to hold
+        them. Every member of a new group is arranged, and the group is fitted to them. New top-level nodes,
+        new groups included, are arranged around the nodes already there. A node an earlier pass placed with
+        no wires to the user's nodes is arranged again, with the turn's new nodes wired to it, once it has
+        such wires, unless it was moved since.
         Never raises: a failure is logged, and the next pass tries those nodes again, so the run's result
         stays what the agent did.
         """
-        async with self._lock:
-            # Arranging is a courtesy on top of what the agent did. Whatever goes wrong in it must not fail the
-            # agent's tool call or its turn, so this one place catches everything and logs it.
-            try:
-                await self._arrange()
-            except Exception:
-                logger.exception("Attempted to arrange the nodes the chat added. Failed; they stay where they are.")
+        await self._never_raise(self._arrange, "Attempted to arrange the nodes the chat added.")
+
+    async def rearrange_new_nodes_with_problems(self) -> None:
+        """Arrange again the nodes this turn added that overlap another node or stick out of their group.
+
+        For the end of a turn. A node's size is estimated until the editor measures it, and a node placed by
+        its estimate can turn out to cover its neighbours. Only nodes still where the engine put them move.
+        Never raises, like `arrange_new_nodes`.
+        """
+        await self._never_raise(self._rearrange_problems, "Attempted to re-arrange the nodes the chat added.")
 
     def layout_problems_note(self) -> str | None:
         """One sentence for the end of the agent's reply when nodes added this turn overlap others or leave their group.
@@ -342,44 +523,135 @@ class TurnLayout:
         try:
             names = self._new_nodes_with_problems()
         except Exception:
-            # Same reason as in arrange_new_nodes: a failed check must not fail the turn.
+            # Same reason as in _never_raise: a failed check must not fail the turn.
             logger.exception("Attempted to check the layout of the nodes the chat added. Failed.")
             return None
         if not names:
             return None
         return describe_layout_problems(names)
 
+    async def _never_raise(self, step: Callable[[], Awaitable[None]], attempt: str) -> None:
+        async with self._lock:
+            # Arranging is a courtesy on top of what the agent did. Whatever goes wrong in it must not fail the
+            # agent's tool call or its turn, so this one place catches everything and logs it.
+            try:
+                await step()
+            except Exception:
+                logger.exception("%s Failed; the nodes stay where they are.", attempt)
+
     async def _arrange(self) -> None:
         flow = self._flow()
         if flow is None:
             return
-        after = take_snapshot(flow, self._workflow.flows.connections)
+        connections = self._workflow.flows.connections
+        after = take_snapshot(flow, connections)
         removed = dict(self._removed)
         for state in removed_nodes(self._last, after):
             removed[id(state.node)] = state
         new_nodes = created_nodes(self._last, after)
-        if not new_nodes:
+        to_place = [*new_nodes, *self._wired_since_placed(after, new_nodes)]
+        if not to_place:
             self._removed = removed
             self._last = after
             return
-
-        in_old_spot: list[BaseNode] = []
-        succeeded = True
-        for replacement in match_replacements(list(removed.values()), new_nodes, after):
-            if not old_spot_is_clear(replacement, after, new_nodes):
-                continue
-            if not await self._move_to_old_spot(replacement):
-                succeeded = False
-                continue
-            in_old_spot.append(replacement.created.node)
-            del removed[id(replacement.removed.node)]
-        rest = [state.node for state in new_nodes if all(state.node is not node for node in in_old_spot)]
-        if not await self._lay_out(flow.name, rest):
-            succeeded = False
-        if not succeeded:
+        if not await self._place(flow.name, after, to_place, removed):
             return
         self._removed = removed
-        self._last = take_snapshot(flow, self._workflow.flows.connections)
+        self._last = take_snapshot(flow, connections)
+        self._remember(to_place)
+
+    async def _rearrange_problems(self) -> None:
+        flow = self._flow()
+        if flow is None:
+            return
+        names = set(self._new_nodes_with_problems())
+        if not names:
+            return
+        connections = self._workflow.flows.connections
+        after = take_snapshot(flow, connections)
+        to_place = [state for state in after.nodes if state.node.name in names and self._where_placed(state)]
+        if not to_place:
+            return
+        removed = dict(self._removed)
+        for state in to_place:
+            replacement = self._replaced.get(id(state.node))
+            if replacement is not None:
+                removed[id(replacement.removed.node)] = replacement.removed
+        if not await self._place(flow.name, after, to_place, removed):
+            return
+        self._removed = {key: state for key, state in removed.items() if key in self._removed}
+        self._last = take_snapshot(flow, connections)
+        self._remember(to_place)
+
+    async def _place(
+        self, flow_name: str, after: FlowSnapshot, to_place: Sequence[NodeState], removed: dict[int, NodeState]
+    ) -> bool:
+        """Place `to_place`; each replacement near the node it replaces, the rest by layout. False on any failure.
+
+        A removed node whose replacement was placed is taken out of `removed`.
+        """
+        near_old_spot: list[BaseNode] = []
+        succeeded = True
+        for replacement in match_replacements(list(removed.values()), to_place, after):
+            position = _replacement_position(replacement, after, to_place)
+            if position is None:
+                continue
+            if not await self._move_to(replacement, position):
+                succeeded = False
+                continue
+            near_old_spot.append(replacement.created.node)
+            del removed[id(replacement.removed.node)]
+            self._replaced[id(replacement.created.node)] = replacement
+        rest = [state.node for state in to_place if all(state.node is not node for node in near_old_spot)]
+        if not await self._lay_out(flow_name, rest):
+            succeeded = False
+        return succeeded
+
+    def _wired_since_placed(self, after: FlowSnapshot, new_nodes: Sequence[NodeState]) -> list[NodeState]:
+        """Nodes placed earlier with no wires to the user's nodes whose wires changed since, to place again.
+
+        Each comes with the turn's new nodes wired to it, directly or through each other, as long as the set
+        is now wired to a node the turn didn't make. Nodes moved since a pass placed them stay out, and the
+        set isn't followed through them.
+        """
+        by_id = {id(state.node): state for state in after.nodes}
+        turn_ids = {id(state.node) for state in created_nodes(self._start, after)}
+        movable = {node_id for node_id in turn_ids if self._where_placed(by_id[node_id], unplaced=True)}
+        new_ids = {id(state.node) for state in new_nodes}
+
+        chosen: list[NodeState] = []
+        visited: set[int] = set()
+        for placement in self._placed.values():
+            state = by_id.get(id(placement.state.node))
+            if state is None or placement.anchored or id(state.node) in visited:
+                continue
+            if id(state.node) not in movable:
+                continue
+            if state.incoming == placement.state.incoming and state.outgoing == placement.state.outgoing:
+                continue
+            wired_set = _wired_set(state, by_id, movable)
+            visited.update(id(member.node) for member in wired_set)
+            if not any(_wired_outside(member, turn_ids) for member in wired_set):
+                continue
+            chosen.extend(member for member in wired_set if id(member.node) not in new_ids)
+        return chosen
+
+    def _where_placed(self, state: NodeState, *, unplaced: bool = False) -> bool:
+        """Whether `state`'s node is still where the pass that placed it put it; `unplaced` for never placed."""
+        placement = self._placed.get(id(state.node))
+        if placement is None:
+            return unplaced
+        return placement.state.position == state.position
+
+    def _remember(self, placed: Sequence[NodeState]) -> None:
+        """Record where the latest pass left the nodes it placed, and whether each is wired to the user's nodes."""
+        by_id = {id(state.node): state for state in self._last.nodes}
+        turn_ids = {id(state.node) for state in created_nodes(self._start, self._last)}
+        for earlier in placed:
+            state = by_id.get(id(earlier.node))
+            if state is None:
+                continue
+            self._placed[id(state.node)] = _Placement(state=state, anchored=_wired_outside(state, turn_ids))
 
     def _new_nodes_with_problems(self) -> list[str]:
         """Names of the nodes added this turn that the canvas layout check finds a problem with."""
@@ -407,18 +679,15 @@ class TurnLayout:
             logger.info("Did not arrange the chat's new nodes because flow '%s' no longer exists.", flow_name)
             return None
 
-    async def _move_to_old_spot(self, replacement: Replacement) -> bool:
-        """Put the created node at the removed node's position; a group holding it grows to fit. False on failure."""
-        position = replacement.removed.position
-        if position is None:
-            return False
+    async def _move_to(self, replacement: Replacement, position: CanvasPoint) -> bool:
+        """Put the created node at `position`; a group holding it grows to fit. False on failure."""
         node = replacement.created.node
         result = await self._workflow.ahandle_request(
             SetNodeMetadataRequest(node_name=node.name, metadata={"position": {"x": position.x, "y": position.y}})
         )
         if result.failed():
             logger.warning(
-                "Attempted to put Node '%s' where the Node it replaced was. Failed because: %s",
+                "Attempted to put Node '%s' at or near where the Node it replaced was. Failed because: %s",
                 node.name,
                 result.result_details,
             )

@@ -2524,16 +2524,19 @@ class TestEngineAccess:
 
 
 class _RecordingTurnLayout:
-    """Stands in for `TurnLayout`: records the flow's node names at the start and each arrange."""
+    """Stands in for `TurnLayout`: records the flow's node names at the start and each pass, in order."""
 
     def __init__(self, workflow: object, start: frozenset[str], note: str | None = None) -> None:
         self.workflow = workflow
         self.start = start
-        self.arranged = 0
+        self.passes: list[str] = []
         self.note = note
 
     async def arrange_new_nodes(self) -> None:
-        self.arranged += 1
+        self.passes.append("arrange")
+
+    async def rearrange_new_nodes_with_problems(self) -> None:
+        self.passes.append("rearrange")
 
     def layout_problems_note(self) -> str | None:
         return self.note
@@ -2631,8 +2634,9 @@ class TestRunTurnLaysOutNewNodes:
         with pytest.raises(RuntimeError, match="model went away"):
             await self._run(harness)
 
-        assert [(layout.workflow, layout.start, layout.arranged) for layout in harness.began] == [
-            (harness.workflow, frozenset({"Placed"}), 1)
+        # The turn-end pass arranges what's left, then arranges again the new nodes that overlap something.
+        assert [(layout.workflow, layout.start, layout.passes) for layout in harness.began] == [
+            (harness.workflow, frozenset({"Placed"}), ["arrange", "rearrange"])
         ]
 
     @pytest.mark.asyncio

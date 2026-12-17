@@ -8,7 +8,11 @@ You don't need to do anything to turn this on. The agent checks on its own after
 
 The engine arranges each node the agent adds right after the agent adds it. New nodes go next to the nodes they connect to. The nodes you placed stay where they are.
 
-When the agent replaces a node, the new one takes the old one's spot. If it's too big to fit there without covering a neighbour, it's placed like any other new node.
+When the agent replaces a node, the new one takes the old one's spot. If it's too big to fit there without covering a neighbour, it goes to the nearest free spot instead.
+
+Sometimes the agent adds nodes first and connects them in a later step. The engine places those nodes again once they're connected, so they end up next to the nodes they connect to. If you moved one of them in the meantime, it stays where you put it.
+
+The editor measures a node only after it draws it. Until then, the engine places it by an estimated size. When the agent finishes, the engine places again any node it added that now overlaps something.
 
 The agent re-arranges your whole workflow only when you ask for that, for example "re-arrange the workflow". If you ask it to "clean up" or "tidy", it asks first, or tidies only the nodes it added or the part you named. It never moves your nodes or groups to make room.
 

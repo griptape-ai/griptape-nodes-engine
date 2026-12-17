@@ -1277,9 +1277,12 @@ class AgentManager(EngineScoped):
                 )
         finally:
             # Nodes are arranged after each engine call. This catches the rest, such as nodes a library's
-            # tools made, and runs after a cancel, an error, or a pause for approval too.
+            # tools made, and runs after a cancel, an error, or a pause for approval too. The editor may
+            # have measured the new nodes since they were placed by an estimated size, so the ones that now
+            # overlap something are arranged again.
             if turn_layout is not None:
                 await turn_layout.arrange_new_nodes()
+                await turn_layout.rearrange_new_nodes_with_problems()
         return _with_layout_note(result, turn_layout, emit)
 
     def _invoke_denial(self, provider: ProviderConfig, model_name: str | None) -> str | None:

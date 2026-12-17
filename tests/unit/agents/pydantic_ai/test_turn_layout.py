@@ -573,7 +573,7 @@ class TestArrangeNewNodes:
         assert flow.nodes["Middle"].metadata["position"] == {"x": 650.0, "y": 0.0}
 
     @pytest.mark.asyncio
-    async def test_taller_replacement_that_would_cover_a_neighbour_is_placed_normally(
+    async def test_taller_replacement_that_would_cover_a_neighbour_goes_to_the_nearest_clear_spot(
         self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
     ) -> None:
         self._chain_with_middle(engine, workflow)
@@ -586,9 +586,11 @@ class TestArrangeNewNodes:
 
         await layout.arrange_new_nodes()
 
-        layouts = [(r.flow_name, r.node_names) for r in sent if isinstance(r, AutoLayoutFlowRequest)]
-        assert layouts == [(_AGENT_FLOW, ["Middle"])]
+        assert not [r for r in sent if isinstance(r, AutoLayoutFlowRequest)]
         assert self._metadata(engine, workflow, ["Feeder", "Sink", "Below"]) == before
+        # Straight up out of the way of the node below, clearance kept, still between its feeder and sink.
+        assert flow.nodes["Middle"].metadata["position"] == {"x": 650.0, "y": -260.0}
+        assert layout.layout_problems_note() is None
 
     @pytest.mark.asyncio
     async def test_replacement_in_a_group_keeps_its_spot_in_the_group(
@@ -779,6 +781,138 @@ class TestArrangeNewNodes:
 
         assert sent == []
         assert "position" not in self._metadata(engine, workflow, ["Placed_A"])["Placed_A"]
+
+    def _hand_place(self, engine: Engine, workflow: WorkflowRuntime, boxes: dict[str, tuple[float, ...]]) -> None:
+        """Add a node per entry, placed and sized by hand: name -> (x, y, width, height)."""
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        for name, (x, y, width, height) in boxes.items():
+            self._add_node(engine, workflow, name)
+            flow.nodes[name].metadata["position"] = {"x": x, "y": y}
+            flow.nodes[name].metadata["size"] = {"width": width, "height": height}
+
+    @pytest.mark.asyncio
+    async def test_new_nodes_that_overlap_once_measured_are_arranged_again_at_turn_end(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._hand_place(engine, workflow, {"Feeder": (0.0, 0.0, 400, 200), "Other": (650.0, 400.0, 400, 200)})
+        before = self._metadata(engine, workflow, ["Feeder", "Other"])
+        layout = _begin(engine, workflow)
+        self._add_node(engine, workflow, "Upscale")
+        self._add_node(engine, workflow, "Save")
+        self._connect(engine, "Feeder", "Upscale")
+        self._connect(engine, "Upscale", "Save")
+        await layout.arrange_new_nodes()
+        assert layout.layout_problems_note() is None
+
+        # The editor measures the new node much taller than the estimate it was placed by.
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        flow.nodes["Upscale"].metadata["size"] = {"width": 400, "height": 1400}
+        assert layout.layout_problems_note() is not None
+
+        await layout.rearrange_new_nodes_with_problems()
+
+        assert layout.layout_problems_note() is None
+        assert self._metadata(engine, workflow, ["Feeder", "Other"]) == before
+
+    @pytest.mark.asyncio
+    async def test_replacement_that_does_not_fit_stays_near_the_old_spot(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        # A hand layout read top to bottom, with less than the placement clearance around the old node.
+        self._create_flow(engine)
+        self._hand_place(
+            engine,
+            workflow,
+            {
+                "Prompt": (989.0, 2640.0, 600, 708),
+                "Visual": (1013.0, 3577.0, 600, 652),
+                "Output": (1720.0, 3602.0, 600, 348),
+                "Describer": (977.0, 4439.0, 600, 624),
+                "Brief": (1003.0, 5303.0, 600, 500),
+            },
+        )
+        self._connect(engine, "Prompt", "Visual")
+        self._connect(engine, "Visual", "Output")
+        self._connect(engine, "Visual", "Describer")
+        self._connect(engine, "Describer", "Brief")
+        fixed = ["Prompt", "Output", "Describer", "Brief"]
+        before = self._metadata(engine, workflow, fixed)
+        layout = _begin(engine, workflow)
+
+        # Replaced in one go by a taller node under the same name, with the same wires.
+        result = engine.handle_request(DeleteNodeRequest(node_name="Visual"))
+        assert isinstance(result, DeleteNodeResultSuccess), result.result_details
+        self._add_node(engine, workflow, "Visual")
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        flow.nodes["Visual"].metadata["size"] = {"width": 600, "height": 988}
+        self._connect(engine, "Prompt", "Visual")
+        self._connect(engine, "Visual", "Output")
+        self._connect(engine, "Visual", "Describer")
+        sent = self._record_requests(monkeypatch, workflow)
+
+        await layout.arrange_new_nodes()
+
+        assert not [r for r in sent if isinstance(r, AutoLayoutFlowRequest)]
+        assert self._metadata(engine, workflow, fixed) == before
+        # Up into the gap below its feeder, just clear of the node below: 126 px, not across the canvas.
+        assert flow.nodes["Visual"].metadata["position"] == {"x": 1013.0, "y": 3451.0}
+        assert layout.layout_problems_note() is None
+
+    @pytest.mark.asyncio
+    async def test_nodes_wired_in_a_later_call_are_arranged_again(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._hand_place(
+            engine,
+            workflow,
+            {"Feeder": (0.0, 0.0, 400, 200), "Old": (650.0, 0.0, 400, 200), "Sink": (1950.0, 0.0, 400, 200)},
+        )
+        self._connect(engine, "Feeder", "Old")
+        self._connect(engine, "Old", "Sink")
+        before = self._metadata(engine, workflow, ["Feeder", "Sink"])
+        layout = _begin(engine, workflow)
+
+        # First call: two nodes with no wires, and the old node deleted.
+        self._add_node(engine, workflow, "Summary")
+        self._add_node(engine, workflow, "Tried")
+        result = engine.handle_request(DeleteNodeRequest(node_name="Old"))
+        assert isinstance(result, DeleteNodeResultSuccess), result.result_details
+        await layout.arrange_new_nodes()
+        # Second call: one of them swapped for another node, still with no wires.
+        result = engine.handle_request(DeleteNodeRequest(node_name="Tried"))
+        assert isinstance(result, DeleteNodeResultSuccess), result.result_details
+        self._add_node(engine, workflow, "List")
+        await layout.arrange_new_nodes()
+        # Third call: everything wired, nothing created.
+        self._connect(engine, "Feeder", "List")
+        self._connect(engine, "List", "Summary")
+        self._connect(engine, "Summary", "Sink")
+        await layout.arrange_new_nodes()
+
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        assert self._metadata(engine, workflow, ["Feeder", "Sink"]) == before
+        # List took over the old node's feeder and its spot; Summary sits between it and the sink.
+        assert flow.nodes["List"].metadata["position"] == {"x": 650.0, "y": 0.0}
+        summary = flow.nodes["Summary"].metadata["position"]
+        assert 650.0 + 400 < summary["x"] < 1950.0 - 400
+        assert summary["y"] == 0.0
+
+    @pytest.mark.asyncio
+    async def test_node_moved_before_it_was_wired_stays_put(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+        self._create_flow(engine)
+        self._hand_place(engine, workflow, {"Feeder": (0.0, 0.0, 400, 200)})
+        layout = _begin(engine, workflow)
+        self._add_node(engine, workflow, "New")
+        await layout.arrange_new_nodes()
+
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        flow.nodes["New"].metadata["position"] = {"x": -900.0, "y": 1234.0}
+        self._connect(engine, "Feeder", "New")
+        await layout.arrange_new_nodes()
+
+        assert flow.nodes["New"].metadata["position"] == {"x": -900.0, "y": 1234.0}
 
     def test_no_workflow_is_skipped(self, engine: Engine) -> None:
         assert TurnLayout.begin(engine, None) is None
