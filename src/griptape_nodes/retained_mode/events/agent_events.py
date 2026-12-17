@@ -12,6 +12,7 @@ from griptape_nodes.retained_mode.events.base_events import (
     SkipTheLineMixin,
     WorkflowNotAlteredMixin,
 )
+from griptape_nodes.retained_mode.events.config_events import ConfigValueSource
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 
 
@@ -20,7 +21,7 @@ class ProviderConfig(BaseModel):
 
     name: str
     type: str
-    model: str
+    model: str = ""
     base_url: str | None = None
     api_key_secret_name: str | None = None
     enabled: bool = True
@@ -922,10 +923,13 @@ class ListAgentProvidersResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSucc
         providers: Ordered list of provider configs. ``griptape_cloud`` is
             always the first entry and cannot be deleted.
         active_provider: ``name`` of the currently active provider.
+        providers_source: Which config layer supplies the provider list. A layer other
+            than ``user`` or ``default`` owns the whole list; the editor shows it read-only.
     """
 
     providers: list[ProviderConfig] = field(default_factory=list)
     active_provider: str = ""
+    providers_source: ConfigValueSource = field(default_factory=lambda: ConfigValueSource(layer="default"))
 
 
 @dataclass

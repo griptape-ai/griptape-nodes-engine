@@ -261,3 +261,46 @@ def test_preservation_setting_loads_environment(value: str, *, expected: bool) -
         {"preserve_source_metadata_in_thumbnails": value}, context={FROM_ENV_CONTEXT: True}
     )
     assert settings.preserve_source_metadata_in_thumbnails is expected
+
+
+def test_image_processing_backend_defaults_to_pillow() -> None:
+    """Installing OpenImageIO does not switch the backend without opting in."""
+    assert Settings().image_processing_backend == "pillow"
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"), [("pillow", "pillow"), ("openimageio", "openimageio"), ("OpenImageIO", "openimageio")]
+)
+def test_image_processing_backend_accepts_any_case(value: str, expected: str) -> None:
+    """The backend name matches regardless of case."""
+    settings = Settings.model_validate({"image_processing_backend": value})
+    assert settings.image_processing_backend == expected
+
+
+@pytest.mark.parametrize("value", ["imagemagick", None, 1])
+def test_image_processing_backend_falls_back_to_pillow(value: object, caplog: pytest.LogCaptureFixture) -> None:
+    """An unknown backend falls back to Pillow with a warning instead of failing the whole config."""
+    with caplog.at_level(logging.WARNING, logger=settings_module.logger.name):
+        settings = Settings.model_validate({"image_processing_backend": value, "thread_storage_backend": "local"})
+
+    assert settings.image_processing_backend == "pillow"
+    assert settings.thread_storage_backend == "local"
+    assert f"Ignoring image_processing_backend = {value!r}: expected one of pillow, openimageio" in caplog.text
+
+
+@pytest.mark.parametrize("value", [None, 1, "imagemagick"])
+def test_merged_config_image_processing_backend_falls_back_to_pillow(value: object) -> None:
+    """A raw merged-config value that Settings coerced is coerced the same way at the read site."""
+    assert settings_module.coerce_image_processing_backend(value) == "pillow"
+
+
+def test_image_processing_backend_from_environment_accepts_any_case() -> None:
+    """A GTN_CONFIG_ variable matches the backend name regardless of case."""
+    settings = Settings.model_validate({"image_processing_backend": "OpenImageIO"}, context={FROM_ENV_CONTEXT: True})
+    assert settings.image_processing_backend == "openimageio"
+
+
+def test_image_processing_backend_from_environment_rejects_unknown_backend() -> None:
+    """An unknown GTN_CONFIG_ backend is invalid, so it can't override the config file with Pillow."""
+    with pytest.raises(ValidationError, match="image_processing_backend must be one of pillow, openimageio"):
+        Settings.model_validate({"image_processing_backend": "oiio"}, context={FROM_ENV_CONTEXT: True})
