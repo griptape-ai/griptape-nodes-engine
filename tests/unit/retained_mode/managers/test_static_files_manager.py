@@ -1,14 +1,17 @@
+import logging
 import threading
 import time
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx2
 import pytest
 
 from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.drivers.storage import StorageBackend
 from griptape_nodes.drivers.storage.griptape_cloud_storage_driver import GriptapeCloudStorageDriver
 from griptape_nodes.drivers.storage.local_storage_driver import LocalStorageDriver
+from griptape_nodes.files.path_utils import canonicalize_for_identity
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
 from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy
@@ -2004,3 +2007,117 @@ class TestStaticFilesManagerWatchesMintedFiles:
 
         manager.file_watcher.clear.assert_not_called()
         manager.file_watcher.set_max_files.assert_not_called()
+
+
+class TestStaticFilesManagerIdentityCheck:
+    """The engine checks that the adopted base URL reaches a server for ITS workspace.
+
+    When two engines run at once, the static server port belongs to whichever bound it first, and
+    URLs minted against the loser's workspace all 404 with nothing saying why. The check turns that
+    silence into a warning naming both workspaces. Anything short of a mismatch answer (no server
+    yet, an older app without the endpoint, a non-identity reply) must stay quiet: those setups can
+    still work later, per the "URLs load whenever that server runs" design.
+    """
+
+    @pytest.fixture
+    def manager(self) -> StaticFilesManager:
+        mock_config = Mock()
+        mock_config.get_config_value.side_effect = lambda key, default=None: {
+            "storage_backend": "local",
+        }.get(key, default)
+        mock_config.workspace_path = Path("/mock/workspace")
+
+        with patch("griptape_nodes.retained_mode.managers.static_files_manager.LocalStorageDriver") as driver_cls:
+            driver_cls.return_value = Mock(spec=LocalStorageDriver)
+            return StaticFilesManager(config_manager=mock_config, secrets_manager=Mock(), event_manager=None)
+
+    def _engine_workspace(self, manager: StaticFilesManager) -> str:
+        return str(canonicalize_for_identity(manager.config_manager.workspace_path))
+
+    def test_resolution_spawns_the_check_for_a_newly_adopted_url(self, manager: StaticFilesManager) -> None:
+        with patch("griptape_nodes.retained_mode.managers.static_files_manager.threading.Thread") as thread_cls:
+            manager.on_app_initialization_complete(
+                AppInitializationComplete(static_server_base_url="http://localhost:54321")
+            )
+
+        thread_cls.assert_called_once()
+        assert thread_cls.call_args.kwargs["target"] == manager._verify_static_server_identity
+        assert thread_cls.call_args.kwargs["args"] == ("http://localhost:54321",)
+        thread_cls.return_value.start.assert_called_once()
+
+    def test_repeat_initialization_with_the_same_url_does_not_recheck(self, manager: StaticFilesManager) -> None:
+        with patch("griptape_nodes.retained_mode.managers.static_files_manager.threading.Thread") as thread_cls:
+            manager.on_app_initialization_complete(
+                AppInitializationComplete(static_server_base_url="http://localhost:54321")
+            )
+            manager.on_app_initialization_complete(AppInitializationComplete())
+
+        thread_cls.assert_called_once()
+
+    def test_mismatched_workspace_warns(self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture) -> None:
+        response = Mock(status_code=200)
+        response.json.return_value = {"workspace_directory": "/somebody/elses/workspace", "pid": 999}
+
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124")
+
+        assert "different workspace" in caplog.text
+        assert "/somebody/elses/workspace" in caplog.text
+        assert self._engine_workspace(manager) in caplog.text
+
+    def test_matching_workspace_stays_quiet(
+        self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        response = Mock(status_code=200)
+        response.json.return_value = {"workspace_directory": self._engine_workspace(manager)}
+
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124")
+
+        assert caplog.text == ""
+
+    def test_missing_endpoint_stays_quiet(self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture) -> None:
+        """An older app without /server-identity answers 404; nothing is wrong."""
+        response = Mock(status_code=404)
+
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124")
+
+        assert caplog.text == ""
+
+    def test_no_server_listening_stays_quiet(
+        self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A standalone run mints URLs before any server starts; that is the documented design."""
+        with (
+            patch(
+                "griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get",
+                side_effect=httpx2.ConnectError("refused"),
+            ),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124")
+
+        assert caplog.text == ""
+
+    def test_non_json_reply_stays_quiet(self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture) -> None:
+        """An unrelated program squatting the port can answer 200 with anything."""
+        response = Mock(status_code=200)
+        response.json.side_effect = ValueError("not json")
+
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124")
+
+        assert caplog.text == ""
