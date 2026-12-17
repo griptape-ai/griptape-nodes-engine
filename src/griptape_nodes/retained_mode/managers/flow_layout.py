@@ -90,6 +90,10 @@ GROUP_WALL_LABEL_CHAR_WIDTH = 8.0
 # Space between a wall and the members beside it. Narrower than the layout's column gap, which
 # spaces whole nodes: this only has to let a wire leave a wall handle and reach a member's input.
 GROUP_WALL_GAP = 120.0
+# A collapsed group is drawn this wide with only its header and wall rows, whatever its stored size
+# (griptape-vsl-gui src/constructors/ConstructNode.ts): the wall rows get the walls' top and bottom
+# padding, and a group with empty walls that shows its connections gets one row for those handles.
+COLLAPSED_GROUP_WIDTH = 400.0
 
 
 @dataclass(frozen=True)
@@ -655,11 +659,29 @@ def estimate_size(metadata_size: object, parameters_hidden: Iterable[bool], defa
 
 
 def group_size_from_metadata(expanded_dimensions: object, metadata_size: object) -> BoxSize | None:
-    """A group's size as the editor draws it: `expanded_dimensions` first, then `size`; None when neither is set."""
+    """A group's size as the editor draws it expanded: `expanded_dimensions` first, then `size`; None when neither is set.
+
+    A collapsed group is drawn at `collapsed_group_size` instead.
+    """
     expanded = _size_from_metadata(expanded_dimensions)
     if expanded is not None:
         return expanded
     return _size_from_metadata(metadata_size)
+
+
+def collapsed_group_size(wall_rows: int, *, shows_connections: bool) -> BoxSize:
+    """The size the editor draws a collapsed group at, with `wall_rows` rows on its longer wall.
+
+    `shows_connections` is the group's "show connections when collapsed" setting; it adds a row for the
+    connection handles only when both walls are empty.
+    """
+    rows = wall_rows
+    if rows <= 0:
+        rows = 1 if shows_connections else 0
+    height = GROUP_HEADER_HEIGHT + GROUP_WALL_BOTTOM
+    if rows > 0:
+        height += GROUP_WALL_TOP + rows * GROUP_WALL_ROW_HEIGHT
+    return BoxSize(width=COLLAPSED_GROUP_WIDTH, height=height)
 
 
 def point_from_metadata(metadata_position: object) -> CanvasPoint | None:
