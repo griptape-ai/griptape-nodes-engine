@@ -17,6 +17,7 @@ from griptape_nodes.retained_mode.events.connection_events import (
     CreateConnectionRequest,
     CreateConnectionResultSuccess,
 )
+from griptape_nodes.retained_mode.events.execution_events import StartFlowRequest, StartFlowResultFailure
 from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
     CreateFlowResultSuccess,
@@ -220,6 +221,17 @@ def _summary(engine: Engine, flow_name: str | None = None) -> GetFlowSummaryResu
 
 def _node(summary: GetFlowSummaryResultSuccess, name: str) -> FlowSummaryNode:
     return next(node for node in summary.nodes if node.name == name)
+
+
+@pytest.mark.usefixtures("summary_flow")
+class TestStartingAFlowFromAName:
+    @pytest.mark.asyncio
+    async def test_a_flow_name_given_as_the_node_name_says_it_takes_a_node(self, engine: Engine) -> None:
+        result = await engine.ahandle_request(StartFlowRequest(flow_name="main", flow_node_name="main"))
+
+        assert isinstance(result, StartFlowResultFailure), result
+        assert "no node has that name" in str(result.result_details)
+        assert "takes the name of a node, not of a flow" in str(result.result_details)
 
 
 @pytest.mark.usefixtures("summary_flow")
