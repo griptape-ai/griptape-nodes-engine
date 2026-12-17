@@ -33,6 +33,7 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _VOICE_INSTRUCTIONS,
     _VOICE_REQUEST_CANCELLED,
     _VOICE_REQUEST_HISTORY_LIMIT,
+    _VOICE_TOOL_RETRIES,
     AgentManager,
     VoiceAgentSetup,
     _ActiveRun,
@@ -522,6 +523,15 @@ class TestPreparingAVoiceAgent:
 
         assert setup is not None
         assert list(setup.agent._function_toolset.tools) == ["ask_agent"]
+
+    @pytest.mark.asyncio
+    async def test_the_ask_agent_tool_may_be_retried_more_than_once_after_bad_arguments(self) -> None:
+        manager = _manager_that_prepares_a_voice_agent()
+
+        setup = await manager.prepare_voice_agent("t1", None, mcp_server_names=[], library_mcp_server_names=[])
+
+        assert setup is not None
+        assert setup.agent._function_toolset.tools["ask_agent"].max_retries == _VOICE_TOOL_RETRIES
 
     @pytest.mark.asyncio
     async def test_the_voice_agent_shares_one_repeat_count_with_its_session(self) -> None:

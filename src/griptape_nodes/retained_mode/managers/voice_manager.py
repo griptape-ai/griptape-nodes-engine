@@ -357,9 +357,9 @@ class VoiceManager(EngineScoped):
         live.gate.hear(audio, live.session.audio_input_sample_rate)
         try:
             await live.session.send_audio(audio)
-        except RealtimeError:
-            # The provider closed the call and the session is shutting down. The editor learns that from the
-            # session state, so each chunk it still sends gets a short answer in place of a traceback.
+        except (RealtimeError, UserError):
+            # The call ended, either closed by the provider or after the session failed. The editor learns that
+            # from the session state, so each chunk it still sends gets a short answer in place of a traceback.
             details = (
                 f"Attempted to send microphone audio to voice session {request.session_id}. "
                 "Failed because the voice provider has closed the connection."

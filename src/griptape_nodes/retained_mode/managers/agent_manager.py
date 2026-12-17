@@ -766,6 +766,10 @@ _VOICE_REQUEST_CANCELLED = "The request was cancelled before it finished."
 _VOICE_REQUEST_DONE = "The assistant finished the request and had nothing to add."
 _VOICE_CALL_ENDED = "The voice call ended before the user answered this approval request."
 
+# How many times a voice model may resend a tool call whose arguments were not valid before the call ends. Realtime
+# models sometimes send the request as plain text instead of JSON, and one retry was not always enough to recover.
+_VOICE_TOOL_RETRIES = 3
+
 # How many of the thread's latest messages a voice session starts out knowing about.
 _VOICE_HISTORY_LIMIT = 40
 
@@ -2057,7 +2061,7 @@ class AgentManager(EngineScoped):
                 model_name=model_name,
             )
 
-            @agent.tool_plain
+            @agent.tool_plain(retries=_VOICE_TOOL_RETRIES)
             async def ask_agent(request: str) -> str:
                 """Hand a request to the assistant that works on the user's workflow, and get its answer in writing."""
                 return await self._ask_chat_agent(chat, setup, request)

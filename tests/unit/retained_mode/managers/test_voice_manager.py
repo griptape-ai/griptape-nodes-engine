@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Self
 import httpx2
 import pytest
 from google.auth.exceptions import DefaultCredentialsError, RefreshError
+from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import (
     ImageUrl,
     ModelMessage,
@@ -576,6 +577,24 @@ class TestAnEditorThatLeaves:
         assert isinstance(result, SendVoiceAudioResultSuccess)
         assert live.audio_seen.is_set()
         assert len(sent) == 1
+
+    @pytest.mark.asyncio
+    async def test_audio_for_a_session_that_already_failed_gets_a_failure_not_a_traceback(self) -> None:
+        class _FailedSession(_FakeRealtimeSession):
+            async def send_audio(self, _audio: bytes) -> None:
+                msg = "This realtime session is closed."
+                raise UserError(msg)
+
+        live, _ = _session_to_run(lambda: None)
+        live.session = _FailedSession()  # type: ignore[assignment]
+        manager = _manager_with(live)
+
+        result = await manager.on_handle_send_voice_audio_request(
+            SendVoiceAudioRequest(session_id="s1", audio=base64.b64encode(_pcm(0, 100)).decode())
+        )
+
+        assert isinstance(result, SendVoiceAudioResultFailure)
+        assert "closed the connection" in str(result.result_details)
 
     @pytest.mark.asyncio
     async def test_audio_for_a_connection_the_provider_closed_gets_a_failure_not_a_traceback(self) -> None:
