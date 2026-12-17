@@ -149,7 +149,12 @@ class LayerAssignment:
 
 @dataclass(frozen=True)
 class LayoutResult:
-    """Positions for the laid-out nodes, ordered by column and then by row."""
+    """Positions for the laid-out nodes.
+
+    With no fixed boxes, `placed` is ordered by column and then by row. With fixed boxes it comes
+    one connected group at a time, each ordered by column then row in that group's own direction
+    (for a top-to-bottom group, its columns are on-screen rows).
+    """
 
     placed: list[PlacedBox]
     layer_count: int

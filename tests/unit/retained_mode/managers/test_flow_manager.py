@@ -839,7 +839,7 @@ class TestAutoLayoutFlowRequest:
     async def test_lays_out_chain_left_to_right_without_overlap(
         self, engine: Engine, layout_workflow: WorkflowRuntime
     ) -> None:
-        # Mixed heights: the old fixed-pitch grid stacked a tall node over its neighbor.
+        # Mixed heights, so a fixed row pitch would overlap them.
         self._add_layout_node(engine, layout_workflow, "A", height=700)
         self._add_layout_node(engine, layout_workflow, "B", height=150)
         self._add_layout_node(engine, layout_workflow, "C", height=400)
