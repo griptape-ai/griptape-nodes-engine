@@ -152,6 +152,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     NodeBox,
     PlacedBox,
     group_content_origin,
+    keep_inside_content,
     layout_nodes,
 )
 from griptape_nodes.retained_mode.managers.group_geometry import (
@@ -1463,6 +1464,10 @@ class FlowManager(EngineScoped):
             if isinstance(target_node, ErrorProxyNode):
                 target_node.set_post_init_connections_modified()
         self.engine.node_manager.refresh_over_limit(workflow, target_node, target_param)
+        # A node created in a group before it was wired was stacked below the other members; now that its
+        # feeder is known, it goes beside it.
+        if not request.initial_setup:
+            self.engine.node_manager.place_beside_new_feeder(workflow, source_node, target_node)
 
         result = CreateConnectionResultSuccess(result_details=details, replaced_connection=replaced_connection)
 
@@ -2516,7 +2521,12 @@ class FlowManager(EngineScoped):
         )
         boundary = _group_boundary(connections, members, group)
         layout = layout_nodes(boxes, _layout_edges(connections, members, group), inside_spacing, fixed, boundary)
-        positioned = await self._write_layout_positions(workflow, group.name, layout.placed)
+        placed = layout.placed
+        if fixed:
+            # The group only grows right and down around members it already has, so nothing may go above
+            # or left of where its members start.
+            placed = keep_inside_content(placed, fixed, origin, spacing.row_spacing)
+        positioned = await self._write_layout_positions(workflow, group.name, placed)
         self.engine.node_manager.fit_group(workflow, group, refit=not fixed)
         return _GroupLayout(positioned=positioned, column_count=layout.layer_count)
 

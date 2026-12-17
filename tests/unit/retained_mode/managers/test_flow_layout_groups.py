@@ -8,6 +8,7 @@ from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
 from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.retained_mode.managers.flow_layout import (
     DEFAULT_GROUP_INSETS,
+    GROUP_FEEDER_GAP,
     GROUP_HEADER_HEIGHT,
     GROUP_MEMBER_GAP,
     GROUP_PADDING_X,
@@ -22,6 +23,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     NO_WALLS,
     BoxSize,
     CanvasPoint,
+    GroupContent,
     GroupInsets,
     GroupWall,
     GroupWalls,
@@ -31,13 +33,16 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     NodeBox,
     PlacedBox,
     fit_group_box,
+    group_content,
     group_content_origin,
     group_insets_for_walls,
     group_size_from_metadata,
     group_wall_area_height,
     group_wall_width,
     grow_group_box,
+    keep_inside_content,
     layout_nodes,
+    place_beside_feeders,
     point_from_metadata,
     stack_below,
     to_absolute,
@@ -82,14 +87,18 @@ class TestGrowGroupBox:
 
         assert grown == PlacedBox(name="G", x=0.0, y=0.0, width=750.0, height=500.0)
 
-    def test_grows_up_and_left_for_a_member_above_the_box(self) -> None:
+    def test_never_grows_up_or_left(self) -> None:
         current = PlacedBox(name="G", x=0.0, y=0.0, width=500.0, height=500.0)
-        members = [PlacedBox(name="A", x=-200.0, y=-300.0, width=100.0, height=100.0)]
+        members = [
+            PlacedBox(name="A", x=-200.0, y=-300.0, width=100.0, height=100.0),
+            PlacedBox(name="B", x=600.0, y=500.0, width=100.0, height=100.0),
+        ]
 
         grown = grow_group_box(current, members)
 
-        top = -300.0 - GROUP_PADDING_Y - GROUP_HEADER_HEIGHT
-        assert grown == PlacedBox(name="G", x=-250.0, y=top, width=750.0, height=500.0 - top)
+        right = 700.0 + GROUP_PADDING_X
+        bottom = 600.0 + GROUP_PADDING_Y
+        assert grown == PlacedBox(name="G", x=0.0, y=0.0, width=right, height=bottom)
 
     def test_no_members_keeps_the_box(self) -> None:
         current = PlacedBox(name="G", x=10.0, y=20.0, width=30.0, height=40.0)
@@ -116,6 +125,95 @@ class TestStackBelow:
         stacked = stack_below([], [NodeBox(name="C", width=10.0, height=10.0)], CanvasPoint(x=7.0, y=9.0))
 
         assert (stacked[0].x, stacked[0].y) == (7.0, 9.0)
+
+    def test_column_never_starts_left_of_or_above_the_content(self) -> None:
+        placed = [PlacedBox(name="A", x=-500.0, y=-400.0, width=100.0, height=100.0)]
+        content = GroupContent(left=50.0, top=94.0)
+
+        stacked = stack_below(placed, [NodeBox(name="C", width=10.0, height=10.0)], CanvasPoint(x=0.0, y=0.0), content)
+
+        assert (stacked[0].x, stacked[0].y) == (50.0, 94.0)
+
+
+class TestPlaceBesideFeeders:
+    FEEDER = PlacedBox(name="F", x=0.0, y=0.0, width=100.0, height=100.0)
+    NEW = NodeBox(name="N", width=100.0, height=100.0)
+    BESIDE_X = 100.0 + GROUP_FEEDER_GAP
+
+    def test_goes_one_gap_right_of_the_feeder_top_aligned(self) -> None:
+        placed = place_beside_feeders(self.NEW, [self.FEEDER], [self.FEEDER])
+
+        assert (placed.x, placed.y) == (self.BESIDE_X, 0.0)
+
+    def test_uses_the_rightmost_feeder(self) -> None:
+        other = PlacedBox(name="G", x=0.0, y=300.0, width=400.0, height=100.0)
+
+        placed = place_beside_feeders(self.NEW, [self.FEEDER, other], [self.FEEDER, other])
+
+        assert (placed.x, placed.y) == (400.0 + GROUP_FEEDER_GAP, 300.0)
+
+    def test_searches_right_then_down_inside_the_box(self) -> None:
+        # The spot beside the feeder is taken and the box has no room further right, so it goes down a row.
+        blocker = PlacedBox(name="B", x=self.BESIDE_X, y=0.0, width=100.0, height=100.0)
+        content = GroupContent(left=0.0, top=0.0, right=self.BESIDE_X + 100.0, bottom=1000.0)
+
+        placed = place_beside_feeders(self.NEW, [self.FEEDER], [self.FEEDER, blocker], content)
+
+        assert (placed.x, placed.y) == (self.BESIDE_X, 100.0 + GROUP_MEMBER_GAP)
+
+    def test_with_no_room_inside_it_stays_in_the_feeder_row_right_of_the_others(self) -> None:
+        blocker = PlacedBox(name="B", x=self.BESIDE_X, y=0.0, width=100.0, height=100.0)
+        content = GroupContent(left=0.0, top=0.0, right=self.BESIDE_X + 100.0, bottom=100.0)
+
+        placed = place_beside_feeders(self.NEW, [self.FEEDER], [self.FEEDER, blocker], content)
+
+        assert (placed.x, placed.y) == (self.BESIDE_X + 100.0 + GROUP_FEEDER_GAP, 0.0)
+
+    def test_never_goes_above_or_left_of_the_content(self) -> None:
+        feeder = PlacedBox(name="F", x=-2000.0, y=-500.0, width=100.0, height=100.0)
+        content = GroupContent(left=50.0, top=94.0)
+
+        placed = place_beside_feeders(self.NEW, [feeder], [feeder], content)
+
+        assert (placed.x, placed.y) == (50.0, 94.0)
+
+    def test_content_of_a_box_is_inside_its_insets(self) -> None:
+        content = group_content(PlacedBox(name="G", x=10.0, y=20.0, width=1000.0, height=500.0))
+
+        assert content == GroupContent(
+            left=10.0 + GROUP_PADDING_X,
+            top=20.0 + GROUP_PADDING_Y + GROUP_HEADER_HEIGHT,
+            right=1010.0 - GROUP_PADDING_X,
+            bottom=520.0 - GROUP_PADDING_Y,
+        )
+
+
+class TestKeepInsideContent:
+    ORIGIN = CanvasPoint(x=50.0, y=94.0)
+
+    def test_a_block_inside_is_unchanged(self) -> None:
+        placed = [PlacedBox(name="A", x=60.0, y=100.0, width=10.0, height=10.0)]
+
+        assert keep_inside_content(placed, [], self.ORIGIN, 150.0) == placed
+
+    def test_a_block_left_of_the_origin_moves_right_as_a_whole(self) -> None:
+        placed = [
+            PlacedBox(name="A", x=-300.0, y=100.0, width=100.0, height=100.0),
+            PlacedBox(name="B", x=-100.0, y=300.0, width=100.0, height=100.0),
+        ]
+        fixed = [PlacedBox(name="F", x=2000.0, y=100.0, width=100.0, height=100.0)]
+
+        moved = keep_inside_content(placed, fixed, self.ORIGIN, 150.0)
+
+        assert [(box.x, box.y) for box in moved] == [(50.0, 100.0), (250.0, 300.0)]
+
+    def test_a_moved_block_that_would_overlap_goes_below_the_fixed_members(self) -> None:
+        placed = [PlacedBox(name="A", x=-450.0, y=94.0, width=100.0, height=100.0)]
+        fixed = [PlacedBox(name="F", x=50.0, y=94.0, width=400.0, height=200.0)]
+
+        moved = keep_inside_content(placed, fixed, self.ORIGIN, 150.0)
+
+        assert [(box.x, box.y) for box in moved] == [(50.0, 294.0 + 150.0)]
 
 
 class TestCoordinates:

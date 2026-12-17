@@ -14,6 +14,10 @@ from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
 from griptape_nodes.exe_types.node_groups.subflow_node_group import SubflowNodeGroup
 from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.node_library.library_registry import LibraryRegistry
+from griptape_nodes.retained_mode.events.connection_events import (
+    CreateConnectionRequest,
+    CreateConnectionResultSuccess,
+)
 from griptape_nodes.retained_mode.events.node_events import (
     AddNodesToNodeGroupRequest,
     AddNodesToNodeGroupResultSuccess,
@@ -25,6 +29,7 @@ from griptape_nodes.retained_mode.events.node_events import (
 )
 from griptape_nodes.retained_mode.managers.flow_layout import (
     DEFAULT_GROUP_INSETS,
+    GROUP_FEEDER_GAP,
     GROUP_HEADER_HEIGHT,
     GROUP_MEMBER_GAP,
     GROUP_PADDING_X,
@@ -94,6 +99,17 @@ class _Scene:
         assert isinstance(result, AddNodesToNodeGroupResultSuccess), result.result_details
         return result
 
+    def connect(self, source: str, target: str) -> None:
+        result = self.engine.handle_request(
+            CreateConnectionRequest(
+                source_node_name=source,
+                source_parameter_name="value",
+                target_node_name=target,
+                target_parameter_name="value",
+            )
+        )
+        assert isinstance(result, CreateConnectionResultSuccess), result.result_details
+
     def get(self, name: str) -> BaseNode:
         return self.engine.node_manager.get_node_by_name(name)
 
@@ -131,6 +147,20 @@ def _record_broadcasts(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> list[
 
     def recording(event: Any) -> None:
         broadcast.append(event.wrapped_event.result)
+        original(event)
+
+    monkeypatch.setattr(engine.event_manager, "put_event", recording)
+    return broadcast
+
+
+def _record_broadcast_events(monkeypatch: pytest.MonkeyPatch, engine: Engine) -> list[Any]:
+    """Every request and its result the engine broadcasts, in order."""
+    broadcast: list[Any] = []
+    original = engine.event_manager.put_event
+
+    def recording(event: Any) -> None:
+        if hasattr(event.wrapped_event, "result"):
+            broadcast.append(event.wrapped_event)
         original(event)
 
     monkeypatch.setattr(engine.event_manager, "put_event", recording)
@@ -232,7 +262,7 @@ class TestAddNodesToGroup:
         }
         assert scene.position("A") == INSIDE
 
-    def test_member_above_the_group_moves_the_box_and_keeps_others_in_place(self, scene: _Scene) -> None:
+    def test_member_above_the_group_moves_down_into_it_and_the_box_stays(self, scene: _Scene) -> None:
         scene.node("Old", 200.0, 300.0)
         scene.group(
             "G",
@@ -243,11 +273,25 @@ class TestAddNodesToGroup:
 
         scene.add("G", "High")
 
-        new_top = -500.0 - GROUP_PADDING_Y - GROUP_HEADER_HEIGHT
-        assert scene.position("G") == {"x": 0.0, "y": new_top}
-        # Same canvas position as before, measured from the group's new top.
-        assert scene.position("Old") == {"x": 200.0, "y": 300.0 - new_top}
+        # The user's group keeps its top-left; the joining node moves down to the top of the content area.
+        assert scene.position("G") == {"x": 0.0, "y": 0.0}
+        assert scene.size("G") == {"width": 1000.0, "height": 1000.0}
+        assert scene.position("Old") == {"x": 200.0, "y": 300.0}
         assert scene.position("High") == INSIDE | {"x": 200.0}
+
+    def test_member_left_of_the_group_that_would_overlap_goes_below_the_others(self, scene: _Scene) -> None:
+        scene.node("Old", INSIDE["x"], INSIDE["y"])
+        scene.group(
+            "G",
+            {"position": {"x": 0.0, "y": 0.0}, "size": {"width": 1000.0, "height": 1000.0}},
+            node_names_to_add=["Old"],
+        )
+        scene.node("Left", -800.0, INSIDE["y"])
+
+        scene.add("G", "Left")
+
+        assert scene.position("G") == {"x": 0.0, "y": 0.0}
+        assert scene.position("Left") == {"x": INSIDE["x"], "y": INSIDE["y"] + NODE_HEIGHT + GROUP_MEMBER_GAP}
 
     def test_nested_group_growth_grows_the_outer_group(self, scene: _Scene) -> None:
         scene.node("Seed", INSIDE["x"], INSIDE["y"])
@@ -312,6 +356,135 @@ class TestCreateNodeInGroup:
         below = INSIDE["y"] + NODE_HEIGHT + GROUP_MEMBER_GAP
         assert scene.position("Later") == {"x": INSIDE["x"], "y": below}
         assert scene.size("G")["height"] == height_before + NODE_HEIGHT + GROUP_MEMBER_GAP
+
+
+# Right of a feeder at the content origin, one feeder gap away, top-aligned with it.
+BESIDE_FEEDER = {"x": INSIDE["x"] + NODE_WIDTH + GROUP_FEEDER_GAP, "y": INSIDE["y"]}
+
+
+class TestPlaceBesideFeeder:
+    """A node joining a group with no position goes beside the member that feeds it (#6503, S6)."""
+
+    def _sized_group(self, scene: _Scene, width: float, height: float, *members: str) -> None:
+        scene.group(
+            "G",
+            {"position": {"x": 0.0, "y": 0.0}, "size": {"width": width, "height": height}},
+            node_names_to_add=list(members),
+        )
+
+    def test_added_node_fed_by_a_member_goes_right_of_it_and_the_group_keeps_its_box(self, scene: _Scene) -> None:
+        scene.node("Feeder", INSIDE["x"], INSIDE["y"])
+        scene.node("Other", INSIDE["x"], INSIDE["y"] + NODE_HEIGHT + GROUP_MEMBER_GAP)
+        self._sized_group(scene, 2000.0, 1000.0, "Feeder", "Other")
+        scene.node("New")
+        scene.connect("Feeder", "New")
+
+        scene.add("G", "New")
+
+        assert scene.position("New") == BESIDE_FEEDER
+        assert scene.position("G") == {"x": 0.0, "y": 0.0}
+        assert scene.size("G") == {"width": 2000.0, "height": 1000.0}
+
+    def test_without_room_the_group_grows_only_right(self, scene: _Scene) -> None:
+        scene.node("Feeder", INSIDE["x"], INSIDE["y"])
+        height = INSIDE["y"] + NODE_HEIGHT + GROUP_PADDING_Y
+        self._sized_group(scene, 1000.0, height, "Feeder")
+        scene.node("New")
+        scene.connect("Feeder", "New")
+
+        scene.add("G", "New")
+
+        assert scene.position("New") == BESIDE_FEEDER
+        assert scene.position("G") == {"x": 0.0, "y": 0.0}
+        assert scene.size("G") == {"width": BESIDE_FEEDER["x"] + NODE_WIDTH + GROUP_PADDING_X, "height": height}
+
+    def test_a_member_in_the_way_sends_it_further_right(self, scene: _Scene) -> None:
+        scene.node("Feeder", INSIDE["x"], INSIDE["y"])
+        scene.node("Blocker", BESIDE_FEEDER["x"], BESIDE_FEEDER["y"])
+        self._sized_group(scene, 3000.0, 1000.0, "Feeder", "Blocker")
+        scene.node("New")
+        scene.connect("Feeder", "New")
+
+        scene.add("G", "New")
+
+        assert scene.position("New") == {"x": BESIDE_FEEDER["x"] + NODE_WIDTH + GROUP_FEEDER_GAP, "y": INSIDE["y"]}
+        assert scene.size("G") == {"width": 3000.0, "height": 1000.0}
+
+    def test_never_lands_above_or_left_of_the_group_content(self, scene: _Scene) -> None:
+        # The user dragged the feeder far out past the group's top-left corner.
+        scene.node("Seed", INSIDE["x"], INSIDE["y"])
+        self._sized_group(scene, 2000.0, 1000.0, "Seed")
+        scene.get("Seed").metadata["position"] = {"x": -1500.0, "y": -400.0}
+        scene.node("New")
+        scene.connect("Seed", "New")
+
+        scene.add("G", "New")
+
+        position = scene.position("New")
+        assert position["x"] >= INSIDE["x"]
+        assert position["y"] >= INSIDE["y"]
+        assert scene.position("G") == {"x": 0.0, "y": 0.0}
+
+    def test_node_created_in_the_group_then_wired_moves_beside_its_feeder(
+        self, scene: _Scene, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # S6: the agent creates the node in the group, then wires it. Creating it stacks it below the
+        # members and makes the group taller; wiring it puts it beside its feeder and takes that back.
+        scene.node("Feeder", INSIDE["x"], INSIDE["y"])
+        height = INSIDE["y"] + NODE_HEIGHT + GROUP_PADDING_Y
+        self._sized_group(scene, 2000.0, height, "Feeder")
+        scene.node("New", parent_group_name="G")
+        assert scene.position("New") == {"x": INSIDE["x"], "y": INSIDE["y"] + NODE_HEIGHT + GROUP_MEMBER_GAP}
+        assert scene.size("G")["height"] > height
+        broadcast = _record_broadcast_events(monkeypatch, scene.engine)
+
+        scene.connect("Feeder", "New")
+
+        assert scene.position("New") == BESIDE_FEEDER
+        assert scene.position("G") == {"x": 0.0, "y": 0.0}
+        assert scene.size("G") == {"width": 2000.0, "height": height}
+        # The editor already drew the node below the others, so it hears the move and the group's new box.
+        moved = [r.request.node_name for r in broadcast if isinstance(r.result, SetNodeMetadataResultSuccess)]
+        assert sorted(moved) == ["G", "New"]
+
+    def test_wiring_one_of_two_stacked_nodes_restacks_the_other(self, scene: _Scene) -> None:
+        scene.node("Feeder", INSIDE["x"], INSIDE["y"])
+        height = INSIDE["y"] + NODE_HEIGHT + GROUP_PADDING_Y
+        self._sized_group(scene, 2000.0, height, "Feeder")
+        scene.node("First", parent_group_name="G")
+        scene.node("Second", parent_group_name="G")
+
+        scene.connect("Feeder", "First")
+
+        assert scene.position("First") == BESIDE_FEEDER
+        assert scene.position("Second") == {"x": INSIDE["x"], "y": INSIDE["y"] + NODE_HEIGHT + GROUP_MEMBER_GAP}
+
+        scene.connect("First", "Second")
+
+        right_of_first = BESIDE_FEEDER["x"] + NODE_WIDTH + GROUP_FEEDER_GAP
+        assert scene.position("Second") == {"x": right_of_first, "y": INSIDE["y"]}
+        assert scene.size("G") == {"width": 2000.0, "height": height}
+
+    def test_a_node_the_user_moved_after_it_was_stacked_stays_put(self, scene: _Scene) -> None:
+        scene.node("Feeder", INSIDE["x"], INSIDE["y"])
+        self._sized_group(scene, 2000.0, 1000.0, "Feeder")
+        scene.node("New", parent_group_name="G")
+        scene.get("New").metadata["position"] = {"x": 900.0, "y": 600.0}
+
+        scene.connect("Feeder", "New")
+
+        assert scene.position("New") == {"x": 900.0, "y": 600.0}
+
+    def test_a_feeder_outside_the_group_leaves_it_stacked(self, scene: _Scene) -> None:
+        scene.node("Feeder", INSIDE["x"], INSIDE["y"])
+        self._sized_group(scene, 2000.0, 1000.0, "Feeder")
+        scene.node("Outside", 3000.0, 0.0)
+        scene.node("New", parent_group_name="G")
+        stacked = scene.position("New")
+
+        scene.connect("Outside", "New")
+
+        assert scene.position("New") == stacked
 
 
 class TestRemoveNodesFromGroup:

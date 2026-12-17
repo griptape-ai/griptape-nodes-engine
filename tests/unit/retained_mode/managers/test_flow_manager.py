@@ -968,6 +968,31 @@ class TestAutoLayoutFlowRequest:
         assert second.metadata["position"]["y"] == origin.y
 
     @pytest.mark.asyncio
+    async def test_new_member_stays_inside_a_group_whose_member_was_dragged_past_its_corner(
+        self, engine: Engine, layout_workflow: WorkflowRuntime
+    ) -> None:
+        # The user dragged a member up and left past the group's corner. Lined up with it, the new member
+        # would sit there too, but the group only grows right and down, so it goes inside instead.
+        origin = group_content_origin()
+        dragged = self._add_layout_node(engine, layout_workflow, "Dragged")
+        new = self._add_layout_node(engine, layout_workflow, "New")
+        group = _LayoutPlainGroup(
+            "Group", metadata={"position": {"x": 0.0, "y": 0.0}, "size": {"width": 1500, "height": 1000}}
+        )
+        self._add_node(engine, layout_workflow, group)
+        group.add_nodes_to_group([dragged, new])
+        dragged.metadata["position"] = {"x": -1500.0, "y": -300.0}
+
+        result = await self._lay_out(
+            engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW, node_names=["New"])
+        )
+
+        assert isinstance(result, AutoLayoutFlowResultSuccess)
+        assert new.metadata["position"]["x"] >= origin.x
+        assert new.metadata["position"]["y"] >= origin.y
+        assert group.metadata["position"] == {"x": 0.0, "y": 0.0}
+
+    @pytest.mark.asyncio
     async def test_empty_flow_is_handled_gracefully(self, engine: Engine, layout_workflow: WorkflowRuntime) -> None:
         result = await self._lay_out(engine, layout_workflow, AutoLayoutFlowRequest(flow_name=LAYOUT_FLOW))
 

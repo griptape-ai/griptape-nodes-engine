@@ -288,14 +288,18 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
 )
 from griptape_nodes.retained_mode.managers.context_manager import ContextManager
 from griptape_nodes.retained_mode.managers.flow_layout import (
+    NO_GROUP_LIMITS,
     CanvasPoint,
+    GroupContent,
     GroupInsets,
     NodeBox,
     PlacedBox,
     fit_group_box,
+    group_content,
     group_content_origin,
     group_size_from_metadata,
     grow_group_box,
+    place_beside_feeders,
     stack_below,
     to_absolute,
     to_relative,
@@ -375,6 +379,55 @@ class _FlowCancelOutcome:
 
     failure: ResultPayload | None = None
     cancelled_for_node_name: str | None = None
+
+
+@dataclass
+class _StackedMembers:
+    """Members of a group the engine stacked below the others because they joined with no position and no feeder.
+
+    A caller often wires a node only after creating it in a group, so the engine stacks it first and has
+    to place it again once its feeder is known. These records let it: while the group's box is still
+    `box_after` and a member is still where it was stacked, the engine may take that growth back and
+    place the member again. Kept in memory only; nothing here is saved.
+
+    Attributes:
+        group: The group, to tell it apart from a later group with the same name.
+        box_before: The group's canvas box before the engine stacked the first of these members.
+        box_after: The group's canvas box the engine last wrote.
+        positions: Each stacked member's position relative to the group, by name.
+    """
+
+    group: BaseNodeGroup
+    box_before: PlacedBox
+    box_after: PlacedBox
+    positions: dict[str, CanvasPoint]
+
+
+@dataclass(frozen=True)
+class _MemberPlacementInputs:
+    """What placing a group's members needs besides the group.
+
+    Attributes:
+        group_origin: The group's top-left on the canvas.
+        joined_at: Canvas positions of members that just joined, read before they joined.
+        insets: The space the group leaves around its members.
+        content: Where placed members may go; no limits when the group is fitted from scratch.
+        reposition: Members to place again as if they had no position.
+    """
+
+    group_origin: CanvasPoint
+    joined_at: Mapping[str, CanvasPoint]
+    insets: GroupInsets
+    content: GroupContent
+    reposition: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _MemberPlacement:
+    """Every member's canvas box, and which members were stacked below the others for want of a feeder."""
+
+    boxes: list[PlacedBox]
+    stacked: list[str]
 
 
 class _ConvertsToSpec[SpecT](Protocol):
@@ -513,6 +566,10 @@ class NodeManager(EngineScoped):
         # Held while a list's `over_limit` is worked out and written, so two threads refreshing the same
         # list can't finish in the opposite order to the one they read in.
         self._over_limit_lock = threading.Lock()
+
+        # Group members the engine stacked for want of a feeder, by group name, so they can be placed beside
+        # their feeder when it is wired to them. See `place_beside_new_feeder`.
+        self._stacked_members: dict[str, _StackedMembers] = {}
 
         event_manager.register_request_handlers(self)
 
@@ -1415,11 +1472,11 @@ class NodeManager(EngineScoped):
     ) -> None:
         """Size `group` around its members and store each member's position relative to the group.
 
-        A group with no size is fitted around its members. A group with a size only grows, so a group the
-        user sized is never shrunk; `refit` fits it anyway, for a group that was empty before these nodes
-        joined or whose members were all just re-arranged.
-        Members with no position go in a column below the others. When the group's box changes, the
-        group it sits in grows to hold it.
+        A group with no size is fitted around its members. A group with a size only grows, right and down,
+        so a group the user sized is never shrunk and its top-left never moves; `refit` fits it anyway, for
+        a group that was empty before these nodes joined or whose members were all just re-arranged.
+        Members with no position go beside the member that feeds them, or in a column below the others
+        when no member does. When the group's box changes, the group it sits in grows to hold it.
 
         The group's position, size and expanded dimensions are broadcast so the editor redraws the box.
         Member positions are stored without broadcasting: the editor works them out itself when it
@@ -1432,27 +1489,77 @@ class NodeManager(EngineScoped):
                 positions are still absolute, or relative to the group they left.
             refit: Fit the box to the members even when the group already has a size.
         """
+        self._fit_group(workflow, group, joined_at or {}, refit=refit)
+
+    def place_beside_new_feeder(self, workflow: WorkflowRuntime, source: BaseNode, target: BaseNode) -> None:
+        """Place `target` beside `source` after they were wired, when the engine stacked `target` for want of a feeder.
+
+        Does nothing unless both are members of the same group, the engine stacked `target` there, and
+        neither `target` nor the group's box has changed since. Then the group's growth for the stacked
+        members is taken back and they are placed again: `target` beside `source`, the others beside their
+        own feeders or stacked as before. The moved members' positions are broadcast, since the editor
+        already drew them.
+        """
+        group = target.parent_group
+        if not isinstance(group, BaseNodeGroup) or source.parent_group is not group:
+            return
+        stacked = self._valid_stacked_members(group)
+        if stacked is None or target.name not in stacked.positions:
+            return
+        self._fit_group(
+            workflow,
+            group,
+            {},
+            refit=False,
+            reposition=frozenset(stacked.positions),
+            grow_from=stacked.box_before,
+        )
+
+    def _fit_group(  # noqa: PLR0913
+        self,
+        workflow: WorkflowRuntime,
+        group: BaseNodeGroup,
+        joined_at: Mapping[str, CanvasPoint],
+        *,
+        refit: bool,
+        reposition: frozenset[str] = frozenset(),
+        grow_from: PlacedBox | None = None,
+    ) -> None:
+        """`fit_group`, plus placing the `reposition` members again as if they had no position, growing from `grow_from`.
+
+        `grow_from` stands in for the group's current box as the box to grow; it is only used when growing.
+        """
         if not group.nodes:
             return
 
         group_origin = node_absolute_position(group)
         insets = group_insets(group)
-        member_boxes = self._member_canvas_boxes(group, group_origin, joined_at or {}, insets)
-        current_size = group_size_from_metadata(group.metadata.get("expanded_dimensions"), group.metadata.get("size"))
-        current_box = None
-        if current_size is not None:
-            current_box = PlacedBox(
-                name=group.name,
-                x=group_origin.x,
-                y=group_origin.y,
-                width=current_size.width,
-                height=current_size.height,
-            )
+        current_box = self._group_canvas_box(group)
+        previous_stacked = self._valid_stacked_members(group)
 
-        if current_box is None or refit:
+        # The box to grow; None when the group is fitted from scratch.
+        base_box = None
+        if current_box is not None and not refit:
+            base_box = current_box
+            if grow_from is not None:
+                base_box = grow_from
+        content = NO_GROUP_LIMITS
+        if base_box is not None:
+            content = group_content(base_box, insets)
+
+        placement = self._member_canvas_boxes(
+            workflow,
+            group,
+            _MemberPlacementInputs(
+                group_origin=group_origin, joined_at=joined_at, insets=insets, content=content, reposition=reposition
+            ),
+        )
+        member_boxes = placement.boxes
+
+        if base_box is None:
             new_box = fit_group_box(group.name, member_boxes, insets)
         else:
-            new_box = grow_group_box(current_box, member_boxes, insets)
+            new_box = grow_group_box(base_box, member_boxes, insets)
         if new_box is None:
             return
 
@@ -1460,46 +1567,174 @@ class NodeManager(EngineScoped):
         if box_changed:
             self._write_group_box(workflow, group, new_box)
 
-        new_origin = CanvasPoint(x=new_box.x, y=new_box.y)
+        new_positions = self._store_member_positions(workflow, group, new_box, member_boxes, reposition)
+
+        if base_box is None:
+            self._stacked_members.pop(group.name, None)
+        else:
+            self._remember_stacked_members(
+                group,
+                previous=previous_stacked,
+                base_box=base_box,
+                new_box=new_box,
+                stacked_names=placement.stacked,
+                positions=new_positions,
+            )
+
+        if box_changed and isinstance(group.parent_group, BaseNodeGroup):
+            self.fit_group(workflow, group.parent_group)
+
+    def _store_member_positions(
+        self,
+        workflow: WorkflowRuntime,
+        group: BaseNodeGroup,
+        group_box: PlacedBox,
+        member_boxes: Sequence[PlacedBox],
+        broadcast: frozenset[str],
+    ) -> dict[str, CanvasPoint]:
+        """Store each member's position relative to `group_box`; return them by name.
+
+        Only the `broadcast` members' changes are broadcast; see `fit_group` for why the rest are not.
+        """
+        origin = CanvasPoint(x=group_box.x, y=group_box.y)
+        positions: dict[str, CanvasPoint] = {}
         for box in member_boxes:
             member = group.nodes[box.name]
-            relative = to_relative(CanvasPoint(x=box.x, y=box.y), new_origin)
+            relative = to_relative(CanvasPoint(x=box.x, y=box.y), origin)
+            positions[box.name] = relative
             if node_position(member) == relative:
                 continue
             workflow.handle_request(
                 SetNodeMetadataRequest(
                     node_name=member.name,
                     metadata={"position": {"x": relative.x, "y": relative.y}},
-                    broadcast_result=False,
+                    broadcast_result=member.name in broadcast,
                 )
             )
-
-        if box_changed and isinstance(group.parent_group, BaseNodeGroup):
-            self.fit_group(workflow, group.parent_group)
+        return positions
 
     def _member_canvas_boxes(
-        self,
-        group: BaseNodeGroup,
-        group_origin: CanvasPoint,
-        joined_at: Mapping[str, CanvasPoint],
-        insets: GroupInsets,
-    ) -> list[PlacedBox]:
-        """Each member's box on the canvas, with members that have no position stacked below the rest."""
+        self, workflow: WorkflowRuntime, group: BaseNodeGroup, inputs: _MemberPlacementInputs
+    ) -> _MemberPlacement:
+        """Each member's box on the canvas, placing members that have no position.
+
+        A member that just joined keeps its canvas position, moved right and down into the content area
+        when it is above or left of it; one that would then overlap a member is placed like a member with
+        no position. Those go beside the member feeding them, or below the others when none does.
+        """
         placed: list[PlacedBox] = []
+        clamped: list[PlacedBox] = []
         unplaced: list[NodeBox] = []
         for member in group.nodes.values():
             size = node_canvas_size(member)
-            absolute = joined_at.get(member.name)
-            if absolute is None:
-                relative = node_position(member)
-                if relative is not None:
-                    absolute = to_absolute(relative, group_origin)
-            if absolute is None:
+            if member.name in inputs.reposition:
                 unplaced.append(NodeBox(name=member.name, width=size.width, height=size.height))
                 continue
+            absolute = inputs.joined_at.get(member.name)
+            if absolute is not None:
+                inside = inputs.content.clamp(absolute)
+                box = PlacedBox(name=member.name, x=inside.x, y=inside.y, width=size.width, height=size.height)
+                if inside == absolute:
+                    placed.append(box)
+                else:
+                    clamped.append(box)
+                continue
+            relative = node_position(member)
+            if relative is None:
+                unplaced.append(NodeBox(name=member.name, width=size.width, height=size.height))
+                continue
+            absolute = to_absolute(relative, inputs.group_origin)
             placed.append(PlacedBox(name=member.name, x=absolute.x, y=absolute.y, width=size.width, height=size.height))
-        stacked = stack_below(placed, unplaced, to_absolute(group_content_origin(insets), group_origin))
-        return placed + stacked
+
+        for box in clamped:
+            if any(box.overlaps(other) for other in placed):
+                unplaced.append(NodeBox(name=box.name, width=box.width, height=box.height))
+                continue
+            placed.append(box)
+
+        default_origin = to_absolute(group_content_origin(inputs.insets), inputs.group_origin)
+        stacked: list[str] = []
+        for box in unplaced:
+            feeder_names = self._feeder_names(workflow, box.name)
+            feeders = [other for other in placed if other.name in feeder_names]
+            if feeders:
+                placed.append(place_beside_feeders(box, feeders, placed, inputs.content))
+                continue
+            placed.extend(stack_below(placed, [box], default_origin, inputs.content))
+            stacked.append(box.name)
+        return _MemberPlacement(boxes=placed, stacked=stacked)
+
+    def _feeder_names(self, workflow: WorkflowRuntime, node_name: str) -> set[str]:
+        """Names of the nodes wired into `node_name`'s inputs."""
+        connections = workflow.flows.connections
+        names: set[str] = set()
+        for connection_ids in connections.incoming_index.get(node_name, {}).values():
+            for connection_id in connection_ids:
+                connection = connections.connections.get(connection_id)
+                if connection is not None:
+                    names.add(connection.source_node.name)
+        return names
+
+    def _valid_stacked_members(self, group: BaseNodeGroup) -> _StackedMembers | None:
+        """The record of `group`'s stacked members, with members that moved dropped; None when it no longer holds.
+
+        A record stops holding when the group's box is not the one the engine last wrote, which means
+        someone resized or moved it, or when every member it lists has moved or left.
+        """
+        stacked = self._stacked_members.get(group.name)
+        if stacked is None:
+            return None
+        if stacked.group is not group or self._group_canvas_box(group) != stacked.box_after:
+            del self._stacked_members[group.name]
+            return None
+        stacked.positions = {
+            name: position
+            for name, position in stacked.positions.items()
+            if name in group.nodes and node_position(group.nodes[name]) == position
+        }
+        if not stacked.positions:
+            del self._stacked_members[group.name]
+            return None
+        return stacked
+
+    def _remember_stacked_members(  # noqa: PLR0913
+        self,
+        group: BaseNodeGroup,
+        *,
+        previous: _StackedMembers | None,
+        base_box: PlacedBox,
+        new_box: PlacedBox,
+        stacked_names: Sequence[str],
+        positions: Mapping[str, CanvasPoint],
+    ) -> None:
+        """Record the members this fit stacked, keeping earlier ones that are still where they were stacked.
+
+        The record keeps the box from before the first of them was stacked, so placing them again can take
+        back all of their growth.
+        """
+        remembered: dict[str, CanvasPoint] = {}
+        box_before = base_box
+        if previous is not None:
+            remembered = {
+                name: position for name, position in previous.positions.items() if positions.get(name) == position
+            }
+            box_before = previous.box_before
+        for name in stacked_names:
+            remembered[name] = positions[name]
+        if not remembered:
+            self._stacked_members.pop(group.name, None)
+            return
+        self._stacked_members[group.name] = _StackedMembers(
+            group=group, box_before=box_before, box_after=new_box, positions=remembered
+        )
+
+    def _group_canvas_box(self, group: BaseNodeGroup) -> PlacedBox | None:
+        """The group's box on the canvas, from its stored position and size; None when it has no size."""
+        size = group_size_from_metadata(group.metadata.get("expanded_dimensions"), group.metadata.get("size"))
+        if size is None:
+            return None
+        origin = node_absolute_position(group)
+        return PlacedBox(name=group.name, x=origin.x, y=origin.y, width=size.width, height=size.height)
 
     def _write_group_box(self, workflow: WorkflowRuntime, group: BaseNodeGroup, box: PlacedBox) -> None:
         """Store the group's canvas box, with its position relative to the group it sits in, if any."""

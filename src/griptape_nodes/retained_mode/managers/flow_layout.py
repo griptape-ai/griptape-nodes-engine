@@ -71,6 +71,9 @@ GROUP_PADDING_Y = 50.0
 GROUP_HEADER_HEIGHT = 44.0
 # Gap between members the engine stacks below the others because they had no position.
 GROUP_MEMBER_GAP = 50.0
+# Gap between a member and the member feeding it when the engine places it beside its feeder. Matches
+# AutoLayoutFlowRequest's default layer_spacing, so a later auto layout keeps the column where it is.
+GROUP_FEEDER_GAP = 250.0
 # A subflow or loop group draws its own parameters as rows down its left and right walls, under the
 # header, matching the editor's group node (griptape-vsl-gui src/components/GroupNode.tsx and
 # GroupNodeWallParameter.tsx: wall rows of 32, starting 16 below the header and ending 8 above the
@@ -709,36 +712,160 @@ def fit_group_box(
 def grow_group_box(
     current: PlacedBox, member_boxes: Sequence[PlacedBox], insets: GroupInsets = DEFAULT_GROUP_INSETS
 ) -> PlacedBox:
-    """`current` grown just enough to also hold the fitted box of `member_boxes`. Never smaller than `current`."""
+    """`current` grown right and down just enough to also hold the fitted box of `member_boxes`.
+
+    Never smaller than `current`, and its top-left never moves: a group someone placed stays where they
+    put it. A member above or left of the box is not reached; callers place new members inside the
+    group's content area (see `GroupContent`).
+    """
     fitted = fit_group_box(current.name, member_boxes, insets)
     if fitted is None:
         return current
-    left = min(current.x, fitted.x)
-    top = min(current.y, fitted.y)
     right = max(current.right, fitted.right)
     bottom = max(current.bottom, fitted.bottom)
-    return PlacedBox(name=current.name, x=left, y=top, width=right - left, height=bottom - top)
+    return PlacedBox(name=current.name, x=current.x, y=current.y, width=right - current.x, height=bottom - current.y)
+
+
+@dataclass(frozen=True)
+class GroupContent:
+    """Where in a group the engine may put a member it places, on the canvas.
+
+    `left` and `top` are the content origin, the edge no placed member crosses so the group never has to
+    grow up or left. `right` and `bottom` are the inner edges of the group's current box, the room it has
+    without growing. Each is None when there is no such limit: a group fitted from scratch can move and
+    grow any way.
+    """
+
+    left: float | None = None
+    top: float | None = None
+    right: float | None = None
+    bottom: float | None = None
+
+    def holds(self, box: PlacedBox) -> bool:
+        """True when `box` fits in the content area without the group growing."""
+        if self.left is not None and box.x < self.left:
+            return False
+        if self.top is not None and box.y < self.top:
+            return False
+        if self.right is not None and box.right > self.right:
+            return False
+        return not (self.bottom is not None and box.bottom > self.bottom)
+
+    def clamp(self, point: CanvasPoint) -> CanvasPoint:
+        """`point` moved right and down, as little as needed, so it is not above or left of the content origin."""
+        x = point.x
+        if self.left is not None:
+            x = max(x, self.left)
+        y = point.y
+        if self.top is not None:
+            y = max(y, self.top)
+        return CanvasPoint(x=x, y=y)
+
+
+NO_GROUP_LIMITS = GroupContent()
+
+
+def group_content(box: PlacedBox, insets: GroupInsets = DEFAULT_GROUP_INSETS) -> GroupContent:
+    """The content area of a group whose canvas box is `box`: inside its padding, header and walls."""
+    return GroupContent(
+        left=box.x + insets.left,
+        top=box.y + insets.top,
+        right=box.right - insets.right,
+        bottom=box.bottom - insets.bottom,
+    )
 
 
 def stack_below(
-    placed: Sequence[PlacedBox], unplaced: Sequence[NodeBox], default_origin: CanvasPoint
+    placed: Sequence[PlacedBox],
+    unplaced: Sequence[NodeBox],
+    default_origin: CanvasPoint,
+    content: GroupContent = NO_GROUP_LIMITS,
 ) -> list[PlacedBox]:
     """Put `unplaced` boxes in a column under the `placed` ones, `GROUP_MEMBER_GAP` apart.
 
     The column lines up with the leftmost placed box and starts one gap below the lowest one.
-    With nothing placed it starts at `default_origin`.
+    With nothing placed it starts at `default_origin`. It never starts above or left of `content`'s origin.
     """
     if placed:
-        x = min(box.x for box in placed)
-        y = max(box.bottom for box in placed) + GROUP_MEMBER_GAP
+        start = CanvasPoint(x=min(box.x for box in placed), y=max(box.bottom for box in placed) + GROUP_MEMBER_GAP)
     else:
-        x = default_origin.x
-        y = default_origin.y
+        start = default_origin
+    start = content.clamp(start)
+    x = start.x
+    y = start.y
     stacked: list[PlacedBox] = []
     for box in unplaced:
         stacked.append(PlacedBox(name=box.name, x=x, y=y, width=box.width, height=box.height))
         y += box.height + GROUP_MEMBER_GAP
     return stacked
+
+
+def place_beside_feeders(
+    box: NodeBox,
+    feeders: Sequence[PlacedBox],
+    members: Sequence[PlacedBox],
+    content: GroupContent = NO_GROUP_LIMITS,
+) -> PlacedBox:
+    """Where `box` goes in a group: one `GROUP_FEEDER_GAP` right of its rightmost feeder, top-aligned with it.
+
+    When that spot overlaps a member, the search goes right along the feeder's row, then down a row at a
+    time, for the first free spot that fits in the group's current box. When no spot fits, `box` goes in
+    the feeder's row right of every member there, so the group only grows right. It never goes above or
+    left of `content`'s origin, and keeps `GROUP_MEMBER_GAP` clear of every member.
+    """
+    feeder = max(feeders, key=lambda candidate: (candidate.right, -candidate.y))
+    start = content.clamp(CanvasPoint(x=feeder.right + GROUP_FEEDER_GAP, y=feeder.y))
+    columns = sorted(
+        {start.x} | {member.right + GROUP_FEEDER_GAP for member in members if member.right + GROUP_FEEDER_GAP > start.x}
+    )
+    rows = sorted(
+        {start.y}
+        | {member.bottom + GROUP_MEMBER_GAP for member in members if member.bottom + GROUP_MEMBER_GAP > start.y}
+    )
+
+    for y in rows:
+        for x in columns:
+            candidate = PlacedBox(name=box.name, x=x, y=y, width=box.width, height=box.height)
+            if content.holds(candidate) and _is_clear(candidate, members):
+                return candidate
+
+    # The last column is right of every member, so the row always has a free spot.
+    for x in columns:
+        candidate = PlacedBox(name=box.name, x=x, y=start.y, width=box.width, height=box.height)
+        if _is_clear(candidate, members):
+            return candidate
+    return PlacedBox(name=box.name, x=columns[-1], y=start.y, width=box.width, height=box.height)
+
+
+def keep_inside_content(
+    placed: Sequence[PlacedBox], fixed: Sequence[PlacedBox], origin: CanvasPoint, gap: float
+) -> list[PlacedBox]:
+    """`placed`, moved as a block so none of it is above or left of `origin`; unchanged when none of it is.
+
+    A block moved right or down that would then overlap a `fixed` box goes below all of them instead,
+    `gap` under the lowest, so a group that only grows right and down still holds every member.
+    """
+    if not placed:
+        return list(placed)
+    left = min(box.x for box in placed)
+    top = min(box.y for box in placed)
+    dx = max(0.0, origin.x - left)
+    dy = max(0.0, origin.y - top)
+    if dx == 0.0 and dy == 0.0:
+        return list(placed)
+    shifted = [replace(box, x=box.x + dx, y=box.y + dy) for box in placed]
+    if not any(box.inflated(gap, gap).overlaps(other) for box in shifted for other in fixed):
+        return shifted
+    below = max(box.bottom for box in fixed) + gap
+    dx = origin.x - left
+    dy = below - top
+    return [replace(box, x=box.x + dx, y=box.y + dy) for box in placed]
+
+
+def _is_clear(candidate: PlacedBox, members: Sequence[PlacedBox]) -> bool:
+    """True when `candidate` stays `GROUP_MEMBER_GAP` away from every member."""
+    padded = candidate.inflated(GROUP_MEMBER_GAP, GROUP_MEMBER_GAP)
+    return not any(padded.overlaps(member) for member in members)
 
 
 def group_content_origin(insets: GroupInsets = DEFAULT_GROUP_INSETS) -> CanvasPoint:
