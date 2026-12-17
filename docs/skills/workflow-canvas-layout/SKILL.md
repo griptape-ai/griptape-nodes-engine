@@ -15,7 +15,7 @@ This skill covers where nodes go on the canvas and how big they are. Every node 
     - The editor draws an expanded node at least 600 wide. A smaller stored width is shown as 600.
     - A collapsed node is 300 by 48.
 - **Read** them with `GetNodeMetadataRequest(node_name)`. `GetFlowSummaryRequest` lists every node's position and size in one call.
-- **Write** them with `SetNodeMetadataRequest(node_name, metadata={...})`, or `BatchSetNodeMetadataRequest` for several nodes. A key you pass replaces its whole value, so always send both `x` and `y`, and both `width` and `height`. A size with only a height drops the width.
+- **Write** them with `SetNodeMetadataRequest(node_name, metadata={...})`, or wrap several of them in one `EventRequestBatch` call to change many nodes at once. A key you pass replaces its whole value, so always send both `x` and `y`, and both `width` and `height`. A size with only a height drops the width.
 - The editor moves or resizes the node on the canvas as soon as the request succeeds.
 
 ## Place a new node when you create it
@@ -40,7 +40,7 @@ Use these steps to tidy or respace a flow that already has nodes.
 1. **Place side branches.** A node that feeds a column from outside the main row goes above or below that column, aligned to its left edge, close enough that its wire is short.
 1. **Keep wires short and uncrossed.** Order the nodes in a column so wires run left to right. If a wire must loop back, move its source closer to its target.
 1. **Anchor notes.** A note that describes a node goes directly above it, with the same left edge and width, and a gap of 50 to 110 px. Moving a node does not move its note, so move each note too.
-1. **Apply in one batch.** Send all the position and size changes in one `BatchSetNodeMetadataRequest`.
+1. **Apply in one batch.** Send all the position and size changes as `SetNodeMetadataRequest` entries in one `EventRequestBatch` call.
 1. **Verify and show.** Read the positions back, check the alignments and gaps, and fix any misses. Then frame only the nodes you moved with `FrameNodesRequest(node_names=[...], mode="fit")`.
 
 ## Rules
