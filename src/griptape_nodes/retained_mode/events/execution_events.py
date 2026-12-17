@@ -1,6 +1,6 @@
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Required, TypedDict
+from typing import Any, Required, TypedDict
 
 from griptape_nodes.retained_mode.events.base_events import (
     ExecutionEvent,
@@ -597,6 +597,32 @@ class ParameterValueUpdateEvent(ExecutionPayload):
 
 @dataclass
 @PayloadRegistry.register
+class SelectionChangedEvent(ExecutionPayload):
+    """A script or another client set the workflow's selection. `selection` is in selection order.
+
+    Sent only for `SetSelectionRequest`. Deleting or renaming a node, or undoing an edit, can change the
+    selection without it, so treat the selection as advisory (see `GetSelectionRequest`).
+    """
+
+    selection: list[str]
+
+
+class FrameMode(StrEnum):
+    FIT = "fit"
+    CENTER = "center"
+
+
+@dataclass
+@PayloadRegistry.register
+class FrameNodesEvent(ExecutionPayload):
+    """Ask the editor to bring nodes into view: `fit` zooms to show them all, `center` pans to them at the current zoom."""
+
+    node_names: list[str]
+    mode: FrameMode = FrameMode.FIT
+
+
+@dataclass
+@PayloadRegistry.register
 class NodeUnresolvedEvent(ExecutionPayload):
     node_name: str
 
@@ -839,11 +865,15 @@ class ExecuteNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
             `outputs_set_by_run`. A value with no plain-data form stays in the worker.
         outputs_set_by_run: Names in `parameter_output_values` whose value the run also gave the
             parameter itself, so the engine's copy takes it from there rather than receiving it twice.
+        routing_state: Run state a node's control-flow routing needs carried back from a worker (see
+            `BaseNode.routing_state_for_sync`), because it lives in a plain attribute rather than a
+            parameter. `None` means the node has nothing to carry, not that it reported a result.
     """
 
     parameter_output_values: dict[str, Value] = field(default_factory=dict)
     parameter_values_set_by_run: dict[str, Value] = field(default_factory=dict)
     outputs_set_by_run: list[str] = field(default_factory=list)
+    routing_state: dict[str, Any] | None = None
 
 
 @dataclass

@@ -8,10 +8,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import anyio
 import pytest
 import send2trash
+from pytest_mock import MockerFixture
 
 from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.common.sequences import MissingItemPolicy, NoTokenBehavior, SequenceScanOptions
 from griptape_nodes.files.drivers.griptape_cloud_file_driver import GriptapeCloudFileDriver
+from griptape_nodes.files.drivers.local_file_driver import LocalFileDriver
 from griptape_nodes.files.file_driver import FileDriverRegistry
 from griptape_nodes.files.path_utils import normalize_path_for_platform, resolve_path_safely
 from griptape_nodes.retained_mode.engine import Engine
@@ -235,6 +237,34 @@ class TestReadFileRequest:
         assert result.content == "Test content"
         assert result.encoding == "utf-8"
 
+    def test_raw_read_preserves_bytes_of_text_file(self, engine: Engine, tmp_path: Path) -> None:
+        """Keep the original bytes and MIME type, with no text encoding."""
+        file_path = tmp_path / "test.txt"
+        content = b"First line\r\nSecond line\n"
+        file_path.write_bytes(content)
+
+        result = engine.handle_request(ReadFileRequest(file_path=str(file_path), return_raw_bytes=True))
+
+        assert isinstance(result, ReadFileResultSuccess)
+        assert result.content == content
+        assert result.file_size == len(content)
+        assert result.mime_type == "text/plain"
+        assert result.encoding is None
+        assert result.is_text is False
+
+    def test_resolver_oserror_uses_normal_driver_not_found_result(
+        self, engine: Engine, tmp_path: Path, mocker: MockerFixture
+    ) -> None:
+        source = tmp_path / "source.png"
+        source.write_bytes(b"readable file")
+        resolve = mocker.patch.object(LocalFileDriver, "_resolve_path", side_effect=OSError("network host unavailable"))
+
+        result = engine.handle_request(ReadFileRequest(file_path=str(source), return_raw_bytes=True))
+
+        resolve.assert_called_once_with(str(source))
+        assert isinstance(result, ReadFileResultFailure)
+        assert result.failure_reason is FileIOFailureReason.FILE_NOT_FOUND
+
     def test_read_binary_file_success(self, engine: Engine, tmp_path: Path) -> None:
         """Test successfully reading a binary file."""
         file_path = tmp_path / "test.bin"
@@ -388,6 +418,19 @@ class TestReadFileRequestImagePreview:
         assert isinstance(result, ReadFileResultSuccess)
         assert isinstance(result.content, str)
         assert result.content.startswith("data:image/aces;base64,")
+
+    def test_raw_read_takes_precedence_over_thumbnail_conversion(self, engine: Engine, tmp_path: Path) -> None:
+        """Return the full image even when thumbnail conversion defaults to on."""
+        file_path = tmp_path / "test.png"
+        file_path.write_bytes(self._ONE_PIXEL_PNG)
+
+        result = engine.handle_request(ReadFileRequest(file_path=str(file_path), return_raw_bytes=True))
+
+        assert isinstance(result, ReadFileResultSuccess)
+        assert result.content == self._ONE_PIXEL_PNG
+        assert result.mime_type == "image/png"
+        assert result.encoding is None
+        assert result.is_text is False
 
     def test_should_transform_image_content_to_thumbnail_false_skips_decoding(
         self, engine: Engine, tmp_path: Path

@@ -49,7 +49,10 @@ from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.managers.event_manager import EventManager, _active_request_sender
 from griptape_nodes.retained_mode.managers.library.common import LibraryLifecycleState
 from griptape_nodes.retained_mode.managers.node_manager import NodeManager
-from griptape_nodes.retained_mode.managers.settings import DISTRIBUTED_EXECUTION_LIBRARY_ENGINES_KEY
+from griptape_nodes.retained_mode.managers.settings import (
+    DISTRIBUTED_EXECUTION_LIBRARY_ENGINES_KEY,
+    WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
+)
 from griptape_nodes.retained_mode.managers.worker_manager import (
     _REPORT_ATTEMPTS,
     _STATIC_URL_SETTLE_TIMEOUT_S,
@@ -228,7 +231,16 @@ class TestProjectSwitchWaitsForWorkers:
         route_to_worker has no ceiling: it argues liveness from the heartbeat, which evicts a SILENT
         worker and says nothing about one busy adopting. Unbounded, the switch never returns.
         """
-        worker_manager.library_load_timeout_s = 0.05
+        read_default = worker_manager.engine.config_manager.get_config_value.side_effect  # type: ignore[union-attr]
+
+        def get_config_value(
+            key: str, default: object = None, cast_type: type | None = None, **kwargs: object
+        ) -> object:
+            if key == WORKER_LIBRARY_LOAD_TIMEOUT_KEY:
+                return 0.05
+            return read_default(key, default, cast_type, **kwargs)
+
+        worker_manager.engine.config_manager.get_config_value.side_effect = get_config_value  # type: ignore[union-attr]
         worker_manager._workers = {"stuck": WorkerRegistration(worker_key=None)}
 
         async def never_answers(_event: object, _worker_engine_id: str) -> dict:
@@ -842,7 +854,7 @@ class TestStopWorkerForLibrary:
         worker_manager._managed_worker_processes["Lib A"] = proc_a
         worker_manager._managed_worker_processes["Lib B"] = proc_b
 
-        await worker_manager.stop_worker_for_library("Lib A")
+        await worker_manager.stop_worker_for_library("Lib A", action="reset")
 
         proc_a.terminate.assert_called_once()
         proc_b.terminate.assert_not_called()
@@ -853,7 +865,7 @@ class TestStopWorkerForLibrary:
         worker_manager._workers["eng-a"] = WorkerRegistration(worker_key="Lib A")
         worker_manager._workers["eng-b"] = WorkerRegistration(worker_key="Lib B")
 
-        await worker_manager.stop_worker_for_library("Lib A")
+        await worker_manager.stop_worker_for_library("Lib A", action="reset")
 
         assert list(worker_manager._workers) == ["eng-b"]
 
@@ -881,7 +893,7 @@ class TestStopWorkerForLibrary:
                 )
             )
             await asyncio.sleep(0.01)
-            stop = asyncio.create_task(worker_manager.stop_worker_for_library("Lib A"))
+            stop = asyncio.create_task(worker_manager.stop_worker_for_library("Lib A", action="reset"))
             await asyncio.sleep(0.01)
             assert not stop.done()
 
@@ -900,7 +912,7 @@ class TestStopWorkerForLibrary:
         """A node waiting on the readiness gate learns why instead of waiting out the load timeout."""
         worker_manager.expect_worker("Lib A")
 
-        await worker_manager.stop_worker_for_library("Lib A")
+        await worker_manager.stop_worker_for_library("Lib A", action="reset")
 
         assert worker_manager.has_settled("Lib A")
         assert worker_manager.worker_unavailable_reason("Lib A") is not None
@@ -910,7 +922,7 @@ class TestStopWorkerForLibrary:
         proc = _managed_proc_mock()
         worker_manager._managed_worker_processes["Lib B"] = proc
 
-        await worker_manager.stop_worker_for_library("Lib A")
+        await worker_manager.stop_worker_for_library("Lib A", action="reset")
 
         proc.terminate.assert_not_called()
         assert list(worker_manager._managed_worker_processes) == ["Lib B"]
@@ -1160,7 +1172,7 @@ class TestHandleStartWorkerRequest:
             if stop == "reset_workers":
                 await worker_manager.reset_workers()
             else:
-                await worker_manager.stop_worker_for_library("Lib")
+                await worker_manager.stop_worker_for_library("Lib", action="reset")
             await asyncio.wait({pending}, timeout=1)
 
             assert pending.cancelled()
@@ -1941,13 +1953,29 @@ class TestStartingAWorkerOnAnotherEngine:
             await links.arrived["StartWorkerForEngineRequest"].wait()
             worker_engine_id = _started_worker_id(links)
 
-            await worker_manager.stop_worker_for_library(_LIBRARY)
+            await worker_manager.stop_worker_for_library(_LIBRARY, action="reset")
             await asyncio.gather(start, return_exceptions=True)
             await asyncio.gather(*worker_manager._stop_requests)
 
         (stop,) = links.sent_of(worker_events.StopWorkerForEngineRequest)
         assert stop == worker_events.StopWorkerForEngineRequest(worker_engine_id=worker_engine_id)
         assert worker_manager._starts_asked_of_hosts == {}
+
+    @pytest.mark.asyncio
+    async def test_stopping_a_library_tells_the_engine_running_its_worker_to_stop_it(
+        self, worker_manager: WorkerManager
+    ) -> None:
+        """Otherwise that engine keeps running it after the library moved elsewhere."""
+        links = _host_engine(worker_manager)
+        worker_manager._workers["remote-worker"] = WorkerRegistration(worker_key=_LIBRARY, host_engine_id=_HOST_ENGINE)
+
+        await worker_manager.stop_worker_for_library(_LIBRARY, action="reload")
+        await asyncio.gather(*worker_manager._stop_requests)
+
+        assert links.sent_of(worker_events.StopWorkerForEngineRequest) == [
+            worker_events.StopWorkerForEngineRequest(worker_engine_id="remote-worker")
+        ]
+        assert worker_manager.get_worker_for_key(_LIBRARY) is None
 
     @pytest.mark.asyncio
     async def test_a_start_that_fails_unexpectedly_is_forgotten_and_that_worker_stopped(
@@ -2183,7 +2211,7 @@ async def _sent_by[R](sender: RequestSender, handler: Callable[[Any], Awaitable[
         _active_request_sender.reset(token)
 
 
-def _register_session(worker_manager: WorkerManager, **overrides: object) -> object:
+def _register_session(worker_manager: WorkerManager, *, sender: RequestSender = _ARTIST, **overrides: object) -> object:
     fields: dict[str, object] = {
         "schema_version": DISTRIBUTED_EXECUTION_SCHEMA_VERSION,
         "engine_version": engine_version,
@@ -2191,7 +2219,7 @@ def _register_session(worker_manager: WorkerManager, **overrides: object) -> obj
         "static_server_base_url": "http://workstation:8124",
     }
     fields.update(overrides)
-    token = _active_request_sender.set(_ARTIST)
+    token = _active_request_sender.set(sender)
     try:
         return worker_manager.handle_offer_session_for_workers_request(
             worker_events.OfferSessionForWorkersRequest(**fields)  # type: ignore[arg-type]
@@ -2466,7 +2494,7 @@ class TestServingAnotherEnginesSession:
         proc = await _host(worker_manager, exits=asyncio.Event())
 
         with patch.object(worker_manager, "_terminate_via_spawn_loop", new=AsyncMock()) as terminate:
-            await worker_manager.stop_worker_for_library(_LIBRARY)
+            await worker_manager.stop_worker_for_library(_LIBRARY, action="reset")
 
         terminate.assert_awaited_once_with(f"{_ARTIST_SESSION}/{_LIBRARY}", proc)
 
@@ -2513,6 +2541,143 @@ class TestServingAnotherEnginesSession:
 
         assert isinstance(result, worker_events.StartWorkerForEngineResultFailure)
         assert worker_manager._workers_served_for() == {}
+
+    @pytest.mark.asyncio
+    async def test_a_start_naming_an_id_already_hosted_for_another_session_is_refused(
+        self, worker_manager: WorkerManager
+    ) -> None:
+        """A second session choosing the same worker ID must not overwrite who the first one is hosted for."""
+        _host_engine(worker_manager)
+        _register_session(worker_manager)
+        await _host(worker_manager)
+        other_artist = RequestSender(engine_id="other-artist-engine", session_id="other-sess")
+        _register_session(worker_manager, sender=other_artist)
+
+        with patch.object(worker_manager, "_start_worker_process", new=AsyncMock()) as spawn:
+            result = await _sent_by(
+                other_artist, worker_manager.handle_start_worker_for_engine_request, _start_for_artist()
+            )
+
+        assert isinstance(result, worker_events.StartWorkerForEngineResultFailure)
+        assert "w1" in str(result.result_details)
+        assert "already in use" in str(result.result_details)
+        spawn.assert_not_awaited()
+        served = worker_manager._served_worker("w1")
+        assert served is not None
+        assert cast("_ServedFor", served.serves).owning_engine_id == _ARTIST_ENGINE
+
+    @pytest.mark.asyncio
+    async def test_a_start_naming_an_id_already_served_for_the_same_engine_replaces_it(
+        self, worker_manager: WorkerManager
+    ) -> None:
+        """Only another engine's worker is protected; the engine it serves may start it again."""
+        _host_engine(worker_manager)
+        _register_session(worker_manager)
+        await _host(worker_manager)
+
+        with (
+            patch.object(worker_manager, "_terminate_via_spawn_loop", new=AsyncMock()),
+            patch.object(
+                worker_manager, "_start_worker_process", new=AsyncMock(return_value=_managed_proc_mock())
+            ) as spawn,
+            patch.object(worker_manager, "_connect_served_worker", side_effect=_skip_connecting),
+        ):
+            result = await _sent_by(_ARTIST, worker_manager.handle_start_worker_for_engine_request, _start_for_artist())
+
+        assert isinstance(result, worker_events.StartWorkerForEngineResultSuccess)
+        spawn.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_a_start_reusing_a_served_id_for_another_library_is_refused(
+        self, worker_manager: WorkerManager
+    ) -> None:
+        """The earlier process is stopped by its worker key, so another key's reuse would orphan it."""
+        _host_engine(worker_manager)
+        _register_session(worker_manager)
+        await _host(worker_manager)
+
+        with patch.object(worker_manager, "_start_worker_process", new=AsyncMock()) as spawn:
+            result = await _sent_by(
+                _ARTIST,
+                worker_manager.handle_start_worker_for_engine_request,
+                _start_for_artist(library_name="Another Library"),
+            )
+
+        assert isinstance(result, worker_events.StartWorkerForEngineResultFailure)
+        assert "already in use" in str(result.result_details)
+        spawn.assert_not_awaited()
+        served = worker_manager._served_worker("w1")
+        assert served is not None
+        assert served.worker_key == f"{_ARTIST_SESSION}/{_LIBRARY}"
+
+    @pytest.mark.asyncio
+    async def test_a_start_naming_a_pending_remote_start_s_id_is_refused(self, worker_manager: WorkerManager) -> None:
+        """An ID this engine already asked another engine to start under must not be reused for a session it hosts."""
+        links = _host_engine(worker_manager)
+        await _start_on_host_engine(worker_manager)
+        worker_engine_id = _started_worker_id(links)
+        _register_session(worker_manager)
+
+        with patch.object(worker_manager, "_start_worker_process", new=AsyncMock()) as spawn:
+            result = await _sent_by(
+                _ARTIST,
+                worker_manager.handle_start_worker_for_engine_request,
+                _start_for_artist(worker_engine_id=worker_engine_id),
+            )
+
+        assert isinstance(result, worker_events.StartWorkerForEngineResultFailure)
+        spawn.assert_not_awaited()
+        assert worker_manager._workers_served_for() == {}
+
+    @pytest.mark.asyncio
+    async def test_a_start_naming_this_engine_s_own_id_is_refused(self, worker_manager: WorkerManager) -> None:
+        """This engine's own ID must never be handed to a worker, or the worker could be mistaken for it."""
+        _host_engine(worker_manager)
+        _register_session(worker_manager)
+
+        with patch.object(worker_manager, "_start_worker_process", new=AsyncMock()) as spawn:
+            result = await _sent_by(
+                _ARTIST,
+                worker_manager.handle_start_worker_for_engine_request,
+                _start_for_artist(worker_engine_id=_ENGINE),
+            )
+
+        assert isinstance(result, worker_events.StartWorkerForEngineResultFailure)
+        assert "already in use" in str(result.result_details)
+        spawn.assert_not_awaited()
+        assert worker_manager._workers_served_for() == {}
+
+    @pytest.mark.asyncio
+    async def test_a_refused_duplicate_leaves_the_first_hosted_worker_s_stop_working(
+        self, worker_manager: WorkerManager
+    ) -> None:
+        links = _host_engine(worker_manager)
+        _register_session(worker_manager)
+        exits = asyncio.Event()
+        proc = await _host(worker_manager, exits=exits)
+        other_artist = RequestSender(engine_id="other-artist-engine", session_id="other-sess")
+        _register_session(worker_manager, sender=other_artist)
+        with patch.object(worker_manager, "_start_worker_process", new=AsyncMock()) as spawn:
+            duplicate = await _sent_by(
+                other_artist, worker_manager.handle_start_worker_for_engine_request, _start_for_artist()
+            )
+        assert isinstance(duplicate, worker_events.StartWorkerForEngineResultFailure)
+        spawn.assert_not_awaited()
+
+        with patch.object(
+            worker_manager, "_terminate_via_spawn_loop", new=AsyncMock(side_effect=lambda *_args: exits.set())
+        ) as terminate:
+            result = await _sent_by(
+                _ARTIST,
+                worker_manager.handle_stop_worker_for_engine_request,
+                worker_events.StopWorkerForEngineRequest(worker_engine_id="w1"),
+            )
+        await asyncio.gather(*worker_manager._exit_watchers)
+
+        assert isinstance(result, worker_events.StopWorkerForEngineResultSuccess)
+        terminate.assert_awaited_once_with(f"{_ARTIST_SESSION}/{_LIBRARY}", proc)
+        (report,) = links.sent_of(worker_events.ReportWorkerExitedRequest)
+        assert cast("worker_events.ReportWorkerExitedRequest", report).reason == "stopped"
 
     @pytest.mark.asyncio
     async def test_a_worker_that_exits_on_its_own_is_reported_exited_with_its_code(
@@ -3154,7 +3319,7 @@ class TestSharingThisEngineBetweenRuns:
             result = await _sent_by(_ARTIST, worker_manager.handle_start_worker_for_engine_request, _start_for_artist())
 
         assert isinstance(result, worker_events.StartWorkerForEngineResultFailure)
-        assert "already names one of this engine's workers" in str(result.result_details)
+        assert "already in use on this engine" in str(result.result_details)
         assert worker_manager._workers["w1"] is own
         spawn.assert_not_awaited()
 

@@ -2,7 +2,7 @@ import json
 import logging
 from enum import StrEnum
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError, ValidationInfo, field_validator
 from pydantic import Field as PydanticField
@@ -36,6 +36,13 @@ LIBRARIES_DIRECTORY_KEY = "libraries_directory"
 DEFAULT_LIBRARIES_DIRECTORY = "libraries"
 LIBRARY_DEPENDENCY_INSTALL_BEHAVIOR_KEY = "library.dependency_install_behavior"
 LIBRARY_PROVISIONED_BY_KEY = "library.provisioned_by"
+LIBRARY_ENVIRONMENTS_DIRECTORY_KEY = "library.environments_directory"
+# Not a setting: the orchestrator sets this on every local worker it starts, holding its resolved
+# library.environments_directory, or empty when that is unset. A worker that finds it present uses it
+# instead of reading the setting. GTN_CONFIG_LIBRARY__ENVIRONMENTS_DIRECTORY cannot do this job,
+# because an empty GTN_CONFIG_ value does not override a value in the config file, so a worker would
+# pick up a folder added to the config after the orchestrator started.
+ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR = "GTN_ORCHESTRATOR_LIBRARY_ENVIRONMENTS_DIRECTORY"
 LIBRARY_SANDBOX_ENABLED_KEY = "library.sandbox_enabled"
 LIBRARY_MINIMUM_RELEASE_AGE_KEY = "library.minimum_release_age"
 LIBRARY_LAZY_NODE_LOADING_KEY = "library.lazy_node_loading"
@@ -117,6 +124,12 @@ def _warn_once(report_key: tuple[str, str], message: str, *, level: int = loggin
 REFRESH_PREVIEWS_MAX_FILES_KEY = "refresh_previews_max_files"
 DEFAULT_REFRESH_PREVIEWS_MAX_FILES = 1000
 
+IMAGE_PROCESSING_BACKEND_KEY = "image_processing_backend"
+ImageProcessingBackend = Literal["pillow", "openimageio"]
+IMAGE_PROCESSING_BACKENDS: tuple[ImageProcessingBackend, ...] = get_args(ImageProcessingBackend)
+PILLOW_BACKEND: ImageProcessingBackend = "pillow"
+OPENIMAGEIO_BACKEND: ImageProcessingBackend = "openimageio"
+
 
 def coerce_refresh_previews_max_files(value: Any) -> int:
     """The refresh_previews_max_files value to use: a whole number of at least 1, else the default.
@@ -134,6 +147,25 @@ def coerce_refresh_previews_max_files(value: Any) -> int:
         f"Watching up to {DEFAULT_REFRESH_PREVIEWS_MAX_FILES} files for preview refreshes.",
     )
     return DEFAULT_REFRESH_PREVIEWS_MAX_FILES
+
+
+def coerce_image_processing_backend(value: Any) -> ImageProcessingBackend:
+    """The image_processing_backend to use: a backend name in any case, else Pillow.
+
+    Used by the Settings validator and by ArtifactManager, which reads the merged config, where raw
+    values are kept. Warns once per bad value instead of failing, so a typo or a backend removed
+    later can't reset the rest of the config.
+    """
+    backend = value.lower() if isinstance(value, str) else value
+    if backend in IMAGE_PROCESSING_BACKENDS:
+        return backend
+
+    _warn_once(
+        (IMAGE_PROCESSING_BACKEND_KEY, repr(value)),
+        f"Ignoring {IMAGE_PROCESSING_BACKEND_KEY} = {value!r}: expected one of "
+        f"{', '.join(IMAGE_PROCESSING_BACKENDS)}. Using {PILLOW_BACKEND}.",
+    )
+    return PILLOW_BACKEND
 
 
 def coerce_max_workflow_recursion_depth(value: Any) -> int:
@@ -488,7 +520,7 @@ class DistributedExecutionSettings(BaseModel):
         default_factory=dict,
         description=(
             "Libraries whose nodes run on another computer's engine. Each entry pairs a library's name with "
-            'that engine\'s ID, for example {"Griptape Nodes Diffusers Library": '
+            'that engine\'s ID, for example {"Griptape Modular Diffusion Nodes Library": '
             '"3f2c8e1a-5b7d-4c9e-a0f1-2b3c4d5e6f70"}. Libraries not listed, or listed with this engine\'s '
             "own ID, run on this computer. Set it in a config file, not an environment variable: library "
             "names are case-sensitive, and environment variable names are lowercased. See the guide "
@@ -547,6 +579,20 @@ class LibrarySettings(BaseModel):
             "A library dependency is then satisfied only by a library the environment provides. Any other "
             "value is treated as 'environment' and reported as an error, so a misspelled value never "
             "downloads or builds."
+        ),
+    )
+    environments_directory: str | None = Field(
+        default=None,
+        description=(
+            "Folder for the Python environments of libraries registered by path (libraries_to_register, "
+            "GTN_LIBRARY_PATHS, Add Library). Each library gets its own subfolder, named after the library "
+            "plus a short code from its location, holding its .venv and .venv-exec. Unset (the default) "
+            "keeps them beside the library's griptape_nodes_library.json, or in the library_environments "
+            "folder of the engine data directory when that folder is read-only (macOS and Linux only). "
+            "Libraries installed by package name are not affected. Relative paths are interpreted relative "
+            "to the workspace directory. Takes effect when the engine restarts. Environments already built "
+            "in the old location are left there, and resetting a library does not remove them; delete them "
+            "yourself once you no longer need them."
         ),
     )
     sandbox_enabled: bool | None = Field(
@@ -711,7 +757,8 @@ class Settings(BaseModel):
     ffmpeg_directory: str = Field(
         category=FILE_SYSTEM,
         default="",
-        description="Absolute path to the directory holding the ffmpeg/ffprobe binaries the engine downloads on first use. Unlike the other directory settings, this is never interpreted relative to the workspace: the ffmpeg cache belongs to the machine, not to a workspace, so it is shared across every workspace and project. A relative value is ignored with a warning. Empty (the default) means the `ffmpeg` folder in the engine data directory: `<XDG_DATA_HOME>/griptape_nodes`, or the path in `GTN_ENGINE_DATA_DIR` when that is set. Which ffmpeg runs: binaries you supplied here win, then ffmpeg and ffprobe on your `PATH`, and only then a download into this directory. Leaving it empty never overrides `PATH`. To supply your own binaries, set this and put ffmpeg, ffprobe, and an empty `installed.crumb` file in its `bin/<platform>/` folder; static-ffmpeg treats that marker as proof of a completed install.",
+        description="Absolute path to the directory holding the ffmpeg/ffprobe binaries the engine downloads on first use. Unlike the other directory settings, this is never interpreted relative to the workspace: the ffmpeg cache belongs to the machine, not to a workspace, so it is shared across every workspace and project. Not yet supported in a project or workspace config file; set it in your user config or as an environment variable. A relative value is ignored with a warning. Empty (the default) means the `ffmpeg` folder in the engine data directory: `<XDG_DATA_HOME>/griptape_nodes`, or the path in `GTN_ENGINE_DATA_DIR` when that is set. Which ffmpeg runs: binaries you supplied here win, then ffmpeg and ffprobe on your `PATH`, and only then a download into this directory. Leaving it empty never overrides `PATH`. To supply your own binaries, set this and put ffmpeg, ffprobe, and an empty `installed.crumb` file in its `bin/<platform>/` folder; static-ffmpeg treats that marker as proof of a completed install.",
+        json_schema_extra={"process_scoped": True},
     )
     app_events: AppEvents = Field(
         category=APPLICATION_EVENTS,
@@ -827,7 +874,7 @@ class Settings(BaseModel):
         category=SYSTEM_REQUIREMENTS,
         default=178956970,
         gt=0,
-        description="Maximum stored source pixels allowed when creating a standard thumbnail. Pillow also enforces its own pixel ceiling; raising this setting beyond that ceiling requires the OpenImageIO backend. Raising the limit can require substantial memory; channel count, bit depth and processing copies also affect memory use.",
+        description="Maximum stored source pixels allowed for standard thumbnails and OpenImageIO rounded previews. Pillow also enforces its own pixel ceiling; raising this setting beyond that ceiling requires the OpenImageIO backend. Raising the limit can require substantial memory; channel count, bit depth and processing copies also affect memory use.",
     )
     minimum_disk_space_gb_libraries: float = Field(
         category=SYSTEM_REQUIREMENTS,
@@ -934,6 +981,31 @@ class Settings(BaseModel):
         default_factory=dict,
         description="Control how previews are generated for images and other media files",
     )
+    image_processing_backend: ImageProcessingBackend = Field(
+        category=ARTIFACTS,
+        default=PILLOW_BACKEND,
+        description="Library the engine uses to generate image thumbnails and previews. 'pillow' is the default. 'openimageio' preserves higher bit depths and reads more formats; when OpenImageIO is not installed, or the value is not one of these, the engine logs a warning and uses Pillow. Takes effect when the engine restarts.",
+    )
+
+    @field_validator("image_processing_backend", mode="before")
+    @classmethod
+    def validate_image_processing_backend(cls, v: Any, info: ValidationInfo) -> ImageProcessingBackend:
+        """Accept the backend name in any case, e.g. 'OpenImageIO', and fall back to Pillow for anything else.
+
+        A `GTN_CONFIG_IMAGE_PROCESSING_BACKEND` variable is validated under `FROM_ENV_CONTEXT` and
+        raises on an unknown name, so the env loader reports the variable as invalid instead of
+        letting it override the config file.
+        """
+        from_env = bool(info.context and info.context.get(FROM_ENV_CONTEXT))
+        if not from_env:
+            return coerce_image_processing_backend(v)
+
+        backend = v.lower() if isinstance(v, str) else v
+        if backend not in IMAGE_PROCESSING_BACKENDS:
+            msg = f"{IMAGE_PROCESSING_BACKEND_KEY} must be one of {', '.join(IMAGE_PROCESSING_BACKENDS)}, got {v!r}"
+            raise ValueError(msg)
+        return backend
+
     project_file: str | None = Field(
         category=PROJECTS,
         default=None,

@@ -1,8 +1,8 @@
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel
 
@@ -24,6 +24,9 @@ from griptape_nodes.retained_mode.events.flow_events import (
 from griptape_nodes.retained_mode.events.flow_events import SerializedFlowCommands
 from griptape_nodes.retained_mode.events.os_events import FileIOFailureReason
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
+
+if TYPE_CHECKING:
+    from griptape_nodes.exe_types.node_types import BaseNode
 
 
 class WorkflowStatus(StrEnum):
@@ -695,6 +698,10 @@ class GetPublishOptionsRequest(RequestPayload):
     workflow_id: str | None = None
     publisher_name: str = field(kw_only=True)
     current_selections: dict | None = None  # current user selections; used for dependent field resolution
+    # The values held by this workflow's Configuration node for the target, read by the engine. None
+    # when the target declares no Configuration node or the workflow doesn't have one yet. Clients
+    # leave it unset; the engine fills it before calling the publisher.
+    configuration: dict[str, Any] | None = None
 
 
 @dataclass
@@ -738,11 +745,30 @@ class PublishWorkflowRegisteredEventData:
         description: Optional short description of the publishing target. When set, the GUI may show
             it alongside the target in the publish menu/dialog (e.g. as a subtitle or tooltip). When
             None, no description is shown, preserving today's behavior.
+        configuration_node_type: Optional node type of this target's Configuration node, a
+            ``ConfigurationNode`` subclass. When set, the engine creates one in the workflow before
+            the first publish to this target if the workflow doesn't have one yet, reuses it
+            afterwards, passes its values to the publisher as ``configuration`` and writes back the
+            ``configuration`` the publisher returns. When None, the target keeps no Configuration
+            node.
+        configuration_node_library_name: Library that provides the Configuration node type.
+            Required whenever configuration_node_type is set: on_register_event_handler() raises
+            if a Configuration node type is named without it.
         icon: Optional icon identifier for the publishing target. When set, the GUI may render it
             next to the target in the publish menu/dropdown. The value is either a Lucide icon name
             (e.g. "rocket") or a path/URL to an image the frontend renders as-is (e.g.
             "logos/my-target.svg" or "https://example.com/logo.png") — not raw image data. When
             None, the GUI uses its default/no icon, preserving today's behavior.
+        library_pre_run_hook: Optional async callable that massages a published workflow's input
+            before it's set on the Start node(s), when the running artifact's `publish_target`
+            matches this target. Receives and returns the flow input dict. Requires
+            configuration_node_type (see library_post_run_hook).
+        library_post_run_hook: Optional async callable that massages a published workflow's output
+            after the flow resolves, before it's submitted, when the running artifact's
+            `publish_target` matches this target. Receives and returns the flow output dict.
+            Either hook requires configuration_node_type: the Configuration node is what puts
+            this target's library, and so its hooks, into the bundle, and
+            on_register_event_handler() raises if a hook is set without it.
     """
 
     start_flow_node_type: str
@@ -753,6 +779,19 @@ class PublishWorkflowRegisteredEventData:
     display_name: str | None = None
     description: str | None = None
     icon: str | None = None
+    configuration_node_type: str | None = None
+    configuration_node_library_name: str | None = None
+    library_pre_run_hook: Callable[[dict], Coroutine[Any, Any, dict]] | None = None
+    library_post_run_hook: Callable[[dict], Coroutine[Any, Any, dict]] | None = None
+
+    def owns_configuration_node(self, node: "BaseNode") -> bool:
+        """Whether `node` is this target's Configuration node, matched by its node type and library."""
+        if self.configuration_node_type is None:
+            return False
+        return (
+            node.metadata.get("node_type") == self.configuration_node_type
+            and node.metadata.get("library") == self.configuration_node_library_name
+        )
 
 
 @dataclass
@@ -779,6 +818,10 @@ class PublishWorkflowRequest(RequestPayload):
     # Deprecated and ignored. Flow results always travel as plain data.
     pickle_control_flow_result: bool = False
     metadata: dict | None = None
+    # The values held by this workflow's Configuration node for the target, read by the engine. None
+    # when the target declares no Configuration node or the workflow doesn't have one yet. Clients
+    # leave it unset; the engine fills it before calling the publisher.
+    configuration: dict[str, Any] | None = None
 
 
 @dataclass
@@ -788,11 +831,15 @@ class PublishWorkflowResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess
 
     Args:
         published_workflow_file_path: Path to the published workflow file
+        configuration: Values for the engine to store in the target's Configuration node, keyed by
+            parameter name, so the next publish dialog and publish start from them. None leaves the
+            node's values unchanged.
     """
 
     published_workflow_file_path: str
     metadata: dict | None = None
     skip_published_workflow_registration: bool = False
+    configuration: dict[str, Any] | None = None
 
 
 @dataclass

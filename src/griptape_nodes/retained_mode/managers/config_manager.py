@@ -109,6 +109,16 @@ _KEY_NOT_IN_LAYER = object()
 # re-supplies its own value on every load_configs(), making a user-layer write invisible.
 _WRITABLE_LAYERS: frozenset[ConfigLayerName] = frozenset({"default", "user"})
 
+# Top-level Settings fields marked `json_schema_extra={"process_scoped": True}`: settings that
+# belong to the machine running the process (e.g. ffmpeg_directory), not to a project or
+# workspace. _load_file_layer drops them from those two layers so merged_config, value_source,
+# config_layers and category_sources agree on where the value came from.
+_PROCESS_SCOPED_KEYS: frozenset[str] = frozenset(
+    name
+    for name, field_info in Settings.model_fields.items()
+    if isinstance(field_info.json_schema_extra, dict) and field_info.json_schema_extra.get("process_scoped")
+)
+
 # Environment variable the engine PUBLISHES (it is never read as config input) carrying the absolute
 # directory libraries install under when no project declares a libraries_dir. Deliberately outside
 # the GTN_CONFIG_ prefix: that prefix is the highest-priority config INPUT layer, so publishing there
@@ -354,6 +364,8 @@ class ConfigManager(EngineScoped):
         self._reported_invalid_env_vars: set[tuple[str, str]] = set()
         # (file, key) pairs already reported as dotted. Files are re-read on every load_configs().
         self._reported_dotted_keys: set[tuple[Path, str]] = set()
+        # (file, key) pairs already reported as process-scoped. Files are re-read on every load_configs().
+        self._reported_process_scoped_keys: set[tuple[Path, str]] = set()
         # The GTN_CONFIG_ variable each env-layer key came from, recorded by load_configs as the
         # names are parsed and keyed by key segments. A name cannot be rebuilt from a config key:
         # segments are separated by ENV_VAR_PATH_SEPARATOR, so a rebuilt name is wrong for every
@@ -1120,8 +1132,9 @@ class ConfigManager(EngineScoped):
             label: Human-readable layer name for the log lines.
 
         Returns:
-            This layer's own parsed contents, unmerged and without its blank-string entries.
-            `{}` when there is no file, the file is missing, or it failed to parse.
+            This layer's own parsed contents, unmerged, without its blank-string entries, and
+            (for the project and workspace layers) without any process-scoped setting. `{}` when
+            there is no file, the file is missing, or it failed to parse.
         """
         if path is None:
             self._layer_parse_errors[layer] = None
@@ -1132,7 +1145,34 @@ class ConfigManager(EngineScoped):
         # A blank string means this layer states nothing about that setting, so the key is dropped
         # here and the next layer down (or the built-in default) supplies the value. Dropping it as
         # the layer loads is what keeps `merged_config` and provenance agreeing with the read path.
-        return drop_blank_values(loaded.contents)
+        contents = drop_blank_values(loaded.contents)
+        if layer in ("project", "workspace"):
+            contents = self._drop_process_scoped_keys(contents, path)
+        return contents
+
+    def _drop_process_scoped_keys(self, contents: dict, path: Path) -> dict:
+        """Drop process-scoped settings (e.g. `ffmpeg_directory`) from a project or workspace layer.
+
+        A process-scoped setting belongs to the machine running the process, so a project or
+        workspace file cannot supply it yet; only the user config or an environment variable can.
+        Warns once per (file, key).
+        """
+        result = dict(contents)
+        for key in _PROCESS_SCOPED_KEYS:
+            if key not in result:
+                continue
+            del result[key]
+            report_key = (path, key)
+            if report_key in self._reported_process_scoped_keys:
+                continue
+            self._reported_process_scoped_keys.add(report_key)
+            logger.warning(
+                "Ignored `%s` in %s: it is not supported in project or workspace config yet. "
+                "Set it in your user config or as an environment variable.",
+                key,
+                path,
+            )
+        return result
 
     def load_configs(self) -> None:
         """Load and merge configs from all sources in priority order.

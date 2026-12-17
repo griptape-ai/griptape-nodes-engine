@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, NamedTuple, Protocol, cast, runtime_checkable
 
 if TYPE_CHECKING:
     from griptape_nodes.retained_mode.events.base_events import ResultPayload
+    from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
@@ -297,6 +298,7 @@ class File:
         file_path: str | MacroPath,
         *,
         file_metadata: SidecarContent | None = None,
+        provenance: ProvenanceContent | None = None,
         workflow: WorkflowRuntime | None = None,
     ) -> None:
         """Store file reference. No I/O is performed.
@@ -311,10 +313,13 @@ class File:
                 (which contains macro variables).
             file_metadata: Optional caller-provided context to include in the sidecar
                 metadata file alongside auto-collected workflow metadata.
+            provenance: Optional provenance for writes through this file (see
+                ``WriteFileRequest.provenance``).
             workflow: The workflow to resolve macros and send requests in. Defaults to the
                 workflow the calling code is bound to, or none (see the class docstring).
         """
         self._file_metadata = file_metadata
+        self._provenance = provenance
         self._workflow = workflow if workflow is not None else workflow_building_now()
         if isinstance(file_path, str):
             try:
@@ -758,6 +763,7 @@ class File:
             append=append,
             create_parents=create_parents,
             file_metadata=self._build_file_metadata(),
+            provenance=self._provenance,
             coerce_extension_to_match_bytes=coerce_extension_to_match_bytes,
         )
         result = handle_request_in(self._workflow, request)
@@ -810,6 +816,7 @@ class File:
             append=append,
             create_parents=create_parents,
             file_metadata=self._build_file_metadata(),
+            provenance=self._provenance,
             coerce_extension_to_match_bytes=coerce_extension_to_match_bytes,
         )
         result = await ahandle_request_in(self._workflow, request)
@@ -860,6 +867,7 @@ class FileDestination:
         append: bool = False,
         create_parents: bool = True,
         file_metadata: SidecarContent | None = None,
+        provenance: ProvenanceContent | None = None,
         coerce_extension_to_match_bytes: bool = True,
         workflow: WorkflowRuntime | None = None,
     ) -> None:
@@ -875,6 +883,8 @@ class FileDestination:
                 Defaults to True.
             file_metadata: Optional caller-provided context to include in the sidecar
                 metadata file alongside auto-collected workflow metadata.
+            provenance: Optional provenance for writes through this destination; see
+                ``File``.
             coerce_extension_to_match_bytes: If True (default), the OSManager
                 rewrites the on-disk suffix to match the sniffed bytes when
                 they disagree. If False, the write fails with an
@@ -882,7 +892,7 @@ class FileDestination:
             workflow: The workflow to write in. Defaults to the workflow the calling code is
                 bound to (see ``File``).
         """
-        self._file = File(file_path, file_metadata=file_metadata, workflow=workflow)
+        self._file = File(file_path, file_metadata=file_metadata, provenance=provenance, workflow=workflow)
         self._existing_file_policy = existing_file_policy
         self._append = append
         self._create_parents = create_parents
@@ -1015,6 +1025,7 @@ class FileDestination:
             coerce_extension_to_match_bytes=self._coerce_extension_to_match_bytes,
             file_metadata=self._file._file_metadata,
             map_to_project=False,
+            provenance=self._file._provenance,
         )
 
 

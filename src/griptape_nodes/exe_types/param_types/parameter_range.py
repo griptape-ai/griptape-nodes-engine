@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import Any
 
-from griptape_nodes.exe_types.core_types import BadgeData, Parameter, ParameterMode, Trait
+from griptape_nodes.exe_types.core_types import BadgeData, Parameter, ParameterDeprecation, ParameterMode, Trait
 
 
 class ParameterRange(Parameter):
@@ -74,6 +74,7 @@ class ParameterRange(Parameter):
         user_defined: bool = False,
         private: bool = False,
         exclude_from_metadata: bool = False,
+        deprecation: ParameterDeprecation | None = None,
         element_id: str | None = None,
         element_type: str | None = None,
         parent_container_name: str | None = None,
@@ -122,6 +123,7 @@ class ParameterRange(Parameter):
             user_defined: Whether the parameter is user-defined
             private: Whether this parameter is private
             exclude_from_metadata: Whether this parameter is excluded from plaintext sidecar and image metadata
+            deprecation: Marks the parameter deprecated and names the parameter that replaces it
             element_id: Element ID
             element_type: Element type
             parent_container_name: Name of parent container
@@ -186,6 +188,7 @@ class ParameterRange(Parameter):
             user_defined=user_defined,
             private=private,
             exclude_from_metadata=exclude_from_metadata,
+            deprecation=deprecation,
             element_id=element_id,
             element_type=element_type,
             parent_container_name=parent_container_name,

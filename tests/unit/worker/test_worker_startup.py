@@ -282,9 +282,40 @@ def test_a_worker_that_cannot_adopt_its_engines_project_exits_saying_why(
         engine_thread.stop()
 
     assert exit_code == 1
-    assert engine.hellos == []
     assert "could not take on the project of the engine that started it" in caplog.text
     assert "the test's engine cannot say which project it is on." in caplog.text
+    # The engine hears why, in the hello a worker that did not load sends.
+    [hello] = engine.hellos
+    assert hello["loaded"] is False
+    assert hello["failure_reason"].startswith("it could not take on the project of the engine that started it: ")
+    assert "the test's engine cannot say which project it is on." in hello["failure_reason"]
+
+
+@pytest.mark.usefixtures("worker_process_state")
+def test_a_worker_whose_startup_raises_tells_its_engine_why(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An error nothing anticipated still reaches the engine as the reason the worker failed to start."""
+    engine_thread = _listen(monkeypatch, accept=True)
+    monkeypatch.setattr(runtime, "_exit_now", lambda: None)
+
+    def fail(_engine: object) -> None:
+        msg = "the test broke startup"
+        raise RuntimeError(msg)
+
+    monkeypatch.setattr(runtime, "_route_logs_to_parent", fail)
+
+    try:
+        exit_code = run_worker([])
+        engine = engine_thread.engine()
+    finally:
+        engine_thread.stop()
+
+    assert exit_code == 1
+    assert "the test broke startup" in caplog.text
+    [hello] = engine.hellos
+    assert hello["loaded"] is False
+    assert hello["failure_reason"] == "RuntimeError: the test broke startup"
 
 
 @pytest.mark.usefixtures("worker_process_state")

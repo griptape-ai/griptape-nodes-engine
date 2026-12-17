@@ -1,0 +1,519 @@
+{
+  "version": 1,
+  "commands": {
+    "serialized_node_commands": [
+      {
+        "create_node_command": {
+          "broadcast_result": true,
+          "request_id": null,
+          "failure_log_level": null,
+          "fields": null,
+          "undo_group": null,
+          "undo_label": null,
+          "node_type": "LegacyValuesNode",
+          "specific_library_name": "Pickle Era Fixture Library",
+          "node_name": "A",
+          "override_parent_flow_name": null,
+          "metadata": {
+            "position": {
+              "x": 1,
+              "y": 2
+            },
+            "library_node_metadata": {
+              "category": "test",
+              "description": "Holds one any-typed parameter per fixture value",
+              "display_name": "Legacy Values",
+              "tags": null,
+              "icon": null,
+              "color": null,
+              "group": null,
+              "deprecation": null,
+              "is_node_group": null,
+              "declarations": []
+            },
+            "library": "Pickle Era Fixture Library",
+            "node_type": "LegacyValuesNode"
+          },
+          "resolution": "unresolved",
+          "initial_setup": true,
+          "set_as_new_context": false,
+          "create_error_proxy_on_failure": true,
+          "node_names_to_add": null,
+          "subflow_name": null,
+          "parent_group_name": null
+        },
+        "element_modification_commands": [],
+        "node_dependencies": {
+          "referenced_workflows": [],
+          "static_files": [],
+          "imports": [],
+          "libraries": [
+            [
+              "Pickle Era Fixture Library",
+              "0.1.0"
+            ]
+          ],
+          "variable_references": []
+        },
+        "lock_node_command": null,
+        "is_node_group": false,
+        "node_uuid": "A"
+      },
+      {
+        "create_node_command": {
+          "broadcast_result": true,
+          "request_id": null,
+          "failure_log_level": null,
+          "fields": null,
+          "undo_group": null,
+          "undo_label": null,
+          "node_type": "LegacyValuesNode",
+          "specific_library_name": "Pickle Era Fixture Library",
+          "node_name": "B",
+          "override_parent_flow_name": null,
+          "metadata": {
+            "position": {
+              "x": 1,
+              "y": 2
+            },
+            "library_node_metadata": {
+              "category": "test",
+              "description": "Holds one any-typed parameter per fixture value",
+              "display_name": "Legacy Values",
+              "tags": null,
+              "icon": null,
+              "color": null,
+              "group": null,
+              "deprecation": null,
+              "is_node_group": null,
+              "declarations": []
+            },
+            "library": "Pickle Era Fixture Library",
+            "node_type": "LegacyValuesNode"
+          },
+          "resolution": "unresolved",
+          "initial_setup": true,
+          "set_as_new_context": false,
+          "create_error_proxy_on_failure": true,
+          "node_names_to_add": null,
+          "subflow_name": null,
+          "parent_group_name": null
+        },
+        "element_modification_commands": [],
+        "node_dependencies": {
+          "referenced_workflows": [],
+          "static_files": [],
+          "imports": [],
+          "libraries": [
+            [
+              "Pickle Era Fixture Library",
+              "0.1.0"
+            ]
+          ],
+          "variable_references": []
+        },
+        "lock_node_command": null,
+        "is_node_group": false,
+        "node_uuid": "B"
+      }
+    ],
+    "set_parameter_value_commands": {
+      "A": [
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "ratio",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "51687ac9d75b4be75c009c132fc5ccaf"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "items",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "d09834a5aada72a470e1d7430072039a"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "mapping",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "49e1f8ab3e24c0d5e08be97acc722e03"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "int_keyed",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "e939a1a29967ecdfeb02c7b45e56ae0d"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "pair",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "99d27136e87373e2274063481f48984e"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "blob",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "1a707df7d3f31ec681850770b4c2cd48"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "image",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "8edc92d8572bac71b729b1de7e8602d9"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "ruleset",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "b28a3f97ca519065ab44efa88f8723d5"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "mode",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "5a298781fb5fae541c76acfc839dad31"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "custom_artifact",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "8b58dee01481bc5b8f35760bc9ac1f63"
+        }
+      ],
+      "B": [
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "ratio",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "51687ac9d75b4be75c009c132fc5ccaf"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "items",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "d09834a5aada72a470e1d7430072039a"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "mapping",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "49e1f8ab3e24c0d5e08be97acc722e03"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "int_keyed",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "e939a1a29967ecdfeb02c7b45e56ae0d"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "pair",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "99d27136e87373e2274063481f48984e"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "blob",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "1a707df7d3f31ec681850770b4c2cd48"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "image",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "8edc92d8572bac71b729b1de7e8602d9"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "ruleset",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "b28a3f97ca519065ab44efa88f8723d5"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "mode",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "5a298781fb5fae541c76acfc839dad31"
+        },
+        {
+          "set_parameter_value_command": {
+            "broadcast_result": true,
+            "request_id": null,
+            "failure_log_level": null,
+            "fields": null,
+            "undo_group": null,
+            "undo_label": null,
+            "parameter_name": "custom_artifact",
+            "value": null,
+            "node_name": null,
+            "data_type": null,
+            "initial_setup": true,
+            "is_output": false,
+            "incoming_connection_source_node_name": null,
+            "incoming_connection_source_parameter_name": null
+          },
+          "unique_value_uuid": "8b58dee01481bc5b8f35760bc9ac1f63"
+        }
+      ]
+    },
+    "set_lock_commands_per_node": {
+      "A": null,
+      "B": null
+    },
+    "serialized_connection_commands": [
+      {
+        "source_node_uuid": "A",
+        "source_parameter_name": "result",
+        "target_node_uuid": "B",
+        "target_parameter_name": "text"
+      }
+    ]
+  }
+}

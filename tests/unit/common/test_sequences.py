@@ -22,6 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from griptape_nodes.common.sequences import MissingItemPolicy, NoTokenBehavior
+from griptape_nodes.common.sequences.scan import scan_sequences_from_filenames
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.os_events import (
     FileIOFailureReason,
@@ -368,45 +369,49 @@ class TestAbortPolicy:
         assert [e.number for e in seqs[0].entries] == [1, 2, 3]
 
 
-# --- Negative numbers ---------------------------------------------------
+# --- Hyphen-prefixed numbers --------------------------------------------
 
 
-class TestNegativeNumbers:
+class TestHyphenPrefixedNumbers:
+    @pytest.mark.parametrize(
+        ("pattern", "filenames", "expected"),
+        [
+            (
+                "render.####.png",
+                ["render.-0005.png", "render.0001.png", "render.0002.png"],
+                ["render.0001.png", "render.0002.png"],
+            ),
+            (
+                "render.#####.png",
+                ["render.-0005.png", "render.00005.png", "render.00010.png"],
+                ["render.00005.png", "render.00010.png"],
+            ),
+        ],
+    )
     @pytest.mark.asyncio
-    async def test_negatives_with_different_padding_filter_out_silently(self, engine: Engine) -> None:
-        """Negative numbers at a different padding width are filtered by the padding match.
-
-        When `-0005.png` has 5 total chars (sign + 4 digits), fileseq groups
-        it as a width-5 sequence — separate from the positive width-4 numbers.
-        Our zfill filter discards it before we ever see the negative.
-        """
+    async def test_hyphen_name_is_not_part_of_undelimited_pattern(
+        self, engine: Engine, monkeypatch: pytest.MonkeyPatch, pattern: str, filenames: list[str], expected: list[str]
+    ) -> None:
+        """`render.-0005.png` belongs to `render.-####.png`, so it never joins `render.####.png`."""
         directory = "/work/in"
-        filenames = ["render.-0005.png", "render.0001.png", "render.0002.png"]
-        with patch.object(engine, "handle_request", side_effect=_stub_listing(directory, filenames)):
-            result = await _scan(engine, directory, "render.####.png", policy=MissingItemPolicy.SPLIT)
+        monkeypatch.setattr(engine, "handle_request", _stub_listing(directory, filenames))
+        result = await _scan(engine, directory, pattern, policy=MissingItemPolicy.SKIP)
         assert isinstance(result, ScanSequencesResultSuccess)
-        seqs = result.sequences
-        assert len(seqs) == 1
-        assert [e.number for e in seqs[0].entries] == [1, 2]
-        # Negatives never entered our loop; the counter sees zero.
-        assert seqs[0].dropped_negative_number_count == 0
+        assert [e.path for s in result.sequences for e in s.entries] == [f"{directory}/{name}" for name in expected]
+        assert all(s.dropped_negative_number_count == 0 for s in result.sequences)
 
     @pytest.mark.asyncio
-    async def test_negatives_with_matching_padding_dropped_with_counter(self, engine: Engine) -> None:
-        """When padding matches, negatives DO enter the loop and get filtered out."""
+    async def test_hyphen_name_scans_as_its_own_sequence(self, engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+        """`render.-0005.png` is number 5 of `render.-####.png`."""
         directory = "/work/in"
-        # Width-5 pattern: `-0005` and `00005` both have 5 digits in their slot.
-        filenames = ["render.-0005.png", "render.00005.png", "render.00010.png"]
-        with patch.object(engine, "handle_request", side_effect=_stub_listing(directory, filenames)):
-            result = await _scan(engine, directory, "render.#####.png", policy=MissingItemPolicy.SPLIT)
+        filenames = ["render.-0005.png", "render.-0006.png", "render.0001.png"]
+        monkeypatch.setattr(engine, "handle_request", _stub_listing(directory, filenames))
+        result = await _scan(engine, directory, "render.-####.png", policy=MissingItemPolicy.SPLIT)
         assert isinstance(result, ScanSequencesResultSuccess)
-        seqs = result.sequences
-        # The negative is dropped; positives 5 and 10 are in the same sequence
-        # under SPLIT but they aren't contiguous, so they split into two runs.
-        assert len(seqs) == 2
-        assert {e.number for s in seqs for e in s.entries} == {5, 10}
-        # The counter should have noted the dropped negative on every produced sequence.
-        assert all(s.dropped_negative_number_count == 1 for s in seqs)
+        assert [e.path for s in result.sequences for e in s.entries] == [
+            "/work/in/render.-0005.png",
+            "/work/in/render.-0006.png",
+        ]
 
 
 # --- Subset clipping ----------------------------------------------------
@@ -524,6 +529,44 @@ class TestPatternVariants:
         assert result.discovered_first is None
         assert result.discovered_last is None
 
+    @pytest.mark.parametrize(
+        ("pattern", "filenames", "expected"),
+        [
+            (
+                "shot-####.exr",
+                ["shot-0001.exr", "shot-0001.proxy.exr", "shot-0002.exr"],
+                [(1, "shot-0001.exr"), (2, "shot-0002.exr")],
+            ),
+            ("shot-####.exr", ["shot-0001.proxy.exr"], []),
+            (
+                "shot_####.exr",
+                ["shot_0001.exr", "shot_0001.proxy.exr"],
+                [(1, "shot_0001.exr")],
+            ),
+            (
+                "shot.####.exr",
+                ["shot.0001.exr", "shot.0001.proxy.exr"],
+                [(1, "shot.0001.exr")],
+            ),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_extra_extension_not_matched_to_template(
+        self,
+        engine: Engine,
+        monkeypatch: pytest.MonkeyPatch,
+        pattern: str,
+        filenames: list[str],
+        expected: list[tuple[int, str]],
+    ) -> None:
+        """`shot.0001.proxy.exr` is not a frame of `shot.####.exr` and can't replace `shot.0001.exr`."""
+        directory = "/work/in"
+        monkeypatch.setattr(engine, "handle_request", _stub_listing(directory, filenames))
+        result = await _scan(engine, directory, pattern, policy=MissingItemPolicy.SPLIT)
+        assert isinstance(result, ScanSequencesResultSuccess)
+        found = [(e.number, e.path) for s in result.sequences for e in s.entries]
+        assert found == [(number, f"{directory}/{name}") for number, name in expected]
+
     @pytest.mark.asyncio
     async def test_unpadded_printf_round_trip(self, engine: Engine) -> None:
         """`%d` matches an unpadded directory and yields bare integer padded_numbers.
@@ -629,6 +672,100 @@ class TestPatternValidation:
             result = await _scan(engine, directory, "render.####.png")
         assert isinstance(result, ScanSequencesResultSuccess)
         assert len(result.sequences) == 1
+
+
+# --- Hyphen delimiters -------------------------------------------------
+
+
+def _shape(result: ScanSequencesResultSuccess) -> list[tuple[int, set[int]]]:
+    """Return each sequence's entry count and present numbers."""
+    return [(len(s.entries), set(s.present_numbers)) for s in result.sequences]
+
+
+class TestHyphenDelimiter:
+    """A `-` between a name and its number is a delimiter, not a minus sign.
+
+    fileseq reads `shot-0001.png` as frame -1 and fails to parse
+    `PF0044-####.png` as a template; the scanner has to keep the `-` in the
+    basename for both.
+    """
+
+    @pytest.mark.parametrize(
+        ("pattern", "basename"),
+        [
+            ("PF0044-####.png", "PF0044"),
+            ("PF0044-%04d.png", "PF0044"),
+            ("shot-####.png", "shot"),
+            ("shot-@@@@.png", "shot"),
+        ],
+    )
+    @pytest.mark.asyncio
+    async def test_hyphen_before_number_matches(
+        self, engine: Engine, monkeypatch: pytest.MonkeyPatch, pattern: str, basename: str
+    ) -> None:
+        """Frames named `<name>-0001.png` are found for every token form."""
+        directory = "/work/in"
+        filenames = [f"{basename}-{n:04d}.png" for n in [1, 2, 3]]
+        monkeypatch.setattr(engine, "handle_request", _stub_listing(directory, filenames))
+        result = await _scan(engine, directory, pattern, policy=MissingItemPolicy.SPLIT)
+        assert isinstance(result, ScanSequencesResultSuccess)
+        assert len(result.sequences) == 1
+        seq = result.sequences[0]
+        assert seq.pattern == pattern
+        assert [e.number for e in seq.entries] == [1, 2, 3]
+        assert [e.path for e in seq.entries] == [f"{directory}/{name}" for name in filenames]
+        assert seq.dropped_negative_number_count == 0
+
+    @pytest.mark.asyncio
+    async def test_hyphen_and_underscore_behave_alike_with_text_after_token(
+        self, engine: Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A `-` and a `_` around text after the token scan alike, and a lookalike never matches.
+
+        fileseq's listing doesn't find frame numbers followed by text that isn't a dot-separated
+        extension, such as `_left` / `-left` (`shot.0001.left.png` is found, because `.left.png`
+        is an extension). Whatever it finds, the hyphen and underscore forms must agree.
+        """
+        directory = "/work/in"
+        hyphen_files = ["shot-0001-left.png", "shot-0002-left.png", "shot_####-lef-.png"]
+        underscore_files = ["shot_0001_left.png", "shot_0002_left.png", "shot_####_lef_.png"]
+        lookalikes = {f"{directory}/shot_####-lef-.png", f"{directory}/shot_####_lef_.png"}
+
+        monkeypatch.setattr(engine, "handle_request", _stub_listing(directory, hyphen_files))
+        hyphen_result = await _scan(engine, directory, "shot-####-left.png", policy=MissingItemPolicy.SPLIT)
+        monkeypatch.setattr(engine, "handle_request", _stub_listing(directory, underscore_files))
+        underscore_result = await _scan(engine, directory, "shot_####_left.png", policy=MissingItemPolicy.SPLIT)
+
+        assert isinstance(hyphen_result, ScanSequencesResultSuccess)
+        assert isinstance(underscore_result, ScanSequencesResultSuccess)
+        assert _shape(hyphen_result) == _shape(underscore_result)
+        paths = [e.path for r in (hyphen_result, underscore_result) for s in r.sequences for e in s.entries]
+        assert not lookalikes.intersection(paths)
+
+    @pytest.mark.asyncio
+    async def test_hyphen_sequence_not_mixed_into_undelimited_pattern(
+        self, engine: Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`shot-0002.png` shares the `shot` prefix but isn't a frame of `shot####.png`."""
+        directory = "/work/in"
+        filenames = ["shot0001.png", "shot0002.png", "shot0003.png", "shot-0002.png"]
+        monkeypatch.setattr(engine, "handle_request", _stub_listing(directory, filenames))
+        result = await _scan(engine, directory, "shot####.png", policy=MissingItemPolicy.SPLIT)
+        assert isinstance(result, ScanSequencesResultSuccess)
+        assert [e.path for s in result.sequences for e in s.entries] == [
+            "/work/in/shot0001.png",
+            "/work/in/shot0002.png",
+            "/work/in/shot0003.png",
+        ]
+
+    def test_scan_from_filenames_groups_hyphen_sequence(self) -> None:
+        """Directory-listing grouping recognizes hyphen-delimited sequences."""
+        filenames = ["PF0044-0001.png", "PF0044-0002.png", "notes.txt"]
+        sequences, consumed = scan_sequences_from_filenames(filenames, "/work/in")
+        assert len(sequences) == 1
+        assert sequences[0].pattern == "PF0044-####.png"
+        assert [e.number for e in sequences[0].entries] == [1, 2]
+        assert consumed == {"PF0044-0001.png", "PF0044-0002.png"}
 
 
 # --- Path round-trip ---------------------------------------------------

@@ -6,11 +6,11 @@ exports the data shapes (`Sequence`, `SequenceEntry`, `MissingItemPolicy`,
 `MissingItemError`) but not the scan function itself — that lives on the bus
 to keep disk I/O async-friendly and observable.
 
-The scanner provides a thin wrapper over `fileseq.FileSequence` that:
+The scanner provides a thin wrapper over fileseq that:
 
 - Routes all filesystem I/O through `ListDirectoryRequest` (no `os.scandir` calls).
-- Drops negative numbers at scan time (intentional — they're a footgun in
-  downstream tools).
+- Reads a hyphen as part of the file name, so negative numbers can't occur
+  (`render.-0005.exr` is number 5 of `render.-####.exr`).
 - Adds explicit user-facing policy options for handling gaps within a number
   range (`ABORT`, `SPLIT`, `SKIP`, `FILL_NEAREST`).
 - Exposes both the integer key and the zero-padded string form per Sequence

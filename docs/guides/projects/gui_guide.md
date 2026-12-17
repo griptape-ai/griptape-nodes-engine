@@ -137,6 +137,24 @@ For the full reference, see [File Extension Directories](file_extension_director
 
 For the full reference, see [Environment & Builtin Variables](environment.md).
 
+### Provenance
+
+!!! note "Which plans include it"
+
+    The **Provenance** card appears only on the Professional plan, with engine 0.116.0 or later. On Enterprise, an organization admin sets provenance in the [Permission Editor](../../enterprise/admin_dashboard.md#provenance) instead.
+
+**Provenance** sets what each image, video and audio file saved in this project records about how it was made. Each kind of file has its own row with three choices, and hovering a choice shows what it records:
+
+- **Full workflow:** the node that made the file, with its settings and the files it was made from, plus the whole workflow. This is the default.
+- **Producing node only:** the node, its settings and the files it was made from, but not the workflow.
+- **Off:** nothing.
+
+![The Provenance card with Images at Producing node only, Video at Full workflow and Audio at Off](../../assets/img/projects/projects-gui-provenance.png)
+
+A project with nowhere to put records, such as one on template schema 0.x, shows a sentence saying so instead of the choices; [upgrading its schema](#upgrading-a-projects-schema) fixes that. The built-in **Default Project** shows the card but can't be changed.
+
+The card saves to the project's `provenance` block with the rest of the project. Changing a row saves the whole table into this project, so later changes to the project it inherits from no longer reach its provenance settings. For what a record holds and where it goes, see [Artifact Provenance](../provenance.md).
+
 ### Situations
 
 **Situations** are named file-saving scenarios (for example, saving a node's output, or downloading a URL). Each has a path template (a macro) and a policy for what to do if a file already exists. Use **Add Situation** to define one.

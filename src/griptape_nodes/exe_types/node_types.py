@@ -579,16 +579,27 @@ class BaseNode(ABC):
     def parent_group(self, parent_group: BaseNode | None) -> None:
         self._parent_group = parent_group
 
+    @property
+    def is_frozen(self) -> bool:
+        """Whether a run passes through this node without executing it, keeping its current values.
+
+        A run marks a frozen node done instead of queueing it, pushes no upstream values into it,
+        and hands downstream nodes the values it already holds. A locked node is frozen. Subclasses
+        that never execute (see ``ConfigurationNode``) are frozen without being locked, so the
+        engine can still write their values.
+        """
+        return self.lock
+
     def prepare_to_run_again(self) -> None:
         """Clear this node's resolution so it executes again, and tell the editor it did.
 
-        Locked nodes keep the values they were locked with, so they are left alone.
+        Frozen nodes keep the values they hold, so they are left alone.
 
         Unlike a bare ``make_node_unresolved``, the change event fires from every state
         rather than only from the ones that made visible progress: a node that is about to
         run needs its status cleared in the editor even if it already looked unresolved.
         """
-        if self.lock:
+        if self.is_frozen:
             return
 
         self.make_node_unresolved(
@@ -1527,6 +1538,19 @@ class BaseNode(ABC):
         was_reset = self._deferred_inputs_were_reset
         self._deferred_inputs_were_reset = False
         return was_reset
+
+    def routing_state_for_sync(self) -> dict[str, Any] | None:
+        """Run state a subclass's `get_next_control_output()` needs carried back from a worker.
+
+        A plain attribute a subclass's own `process()` writes never travels back from a worker's
+        copy of the node (only parameter values do), so a node whose control-flow routing branches
+        on one needs it carried across that boundary explicitly, as a dict the subclass defines and
+        owns. `None` means this node type has nothing to carry.
+        """
+        return None
+
+    def apply_synced_routing_state(self, routing_state: dict[str, Any]) -> None:  # noqa: B027
+        """Apply routing state a worker's run of this node carried back. Paired with `routing_state_for_sync`."""
 
     def get_next_control_output(self) -> Parameter | None:
         # The default behavior for nodes is to find the first control output found.
@@ -2764,7 +2788,7 @@ class SuccessFailureNode(BaseNode):
         # _set_status_results and reset by _clear_execution_status, both reached via process()).
         # Follow the success path so locking a node to freeze its outputs doesn't route down
         # Failed or dead-end the control flow.
-        if self.lock:
+        if self.is_frozen:
             return self.control_parameter_out
 
         if self._execution_succeeded is None:
@@ -2775,6 +2799,20 @@ class SuccessFailureNode(BaseNode):
         if self._execution_succeeded:
             return self.control_parameter_out
         return self.failure_output
+
+    def routing_state_for_sync(self) -> dict[str, Any] | None:
+        """`_execution_succeeded`, so a worker's run of this node carries it back to the orchestrator.
+
+        `get_next_control_output` branches on this plain attribute rather than the already-synced
+        `was_successful` parameter so an author's `process()` that never reports a result still routes
+        to a stop rather than being misread as a reported failure; a worker's run needs that same
+        three-way read, so the attribute (not just the parameter) has to make the trip.
+        """
+        return {"execution_succeeded": self._execution_succeeded}
+
+    def apply_synced_routing_state(self, routing_state: dict[str, Any]) -> None:
+        """Apply the routing state a worker's run of this node carried back. Paired with `routing_state_for_sync`."""
+        self._execution_succeeded = routing_state["execution_succeeded"]
 
     def _has_outgoing_connections(self, parameter: Parameter) -> bool:
         """Check if a specific parameter has outgoing connections."""
@@ -2948,6 +2986,30 @@ class EndNode(BaseNode):
         # Update which control parameter to flag as the output value.
         if entry_parameter is not None:
             self.parameter_output_values[entry_parameter.name] = CONTROL_INPUT_PARAMETER
+
+
+class ConfigurationNode(BaseNode):
+    """Holds one publish target's settings for a workflow. It is not part of the flow and never executes.
+
+    A library ships one subclass per publish target and names it in its
+    ``PublishWorkflowRegisteredEventData.configuration_node_type``. The engine creates the node
+    before the first publish to that target if the workflow doesn't have one yet, reuses it on
+    later publishes, hands its values to the publisher, and writes back the values the publisher
+    returns. A workflow holds at most one per target.
+
+    Settings the publish dialog asks for or the publisher records are PROPERTY parameters. Values
+    the target supplies when the published workflow runs (for example a webhook payload) are
+    OUTPUT parameters, which the user can wire into the flow. Configuration nodes have no control
+    parameters and are not part of the workflow's inputs or outputs.
+    """
+
+    @property
+    def is_frozen(self) -> bool:
+        """Always frozen: a run reads this node's values but never executes it or clears them."""
+        return True
+
+    def process(self) -> None:
+        pass
 
 
 # StartLoopNode and EndLoopNode have been moved to base_iterative_nodes.py

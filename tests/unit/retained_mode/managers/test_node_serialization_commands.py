@@ -60,10 +60,13 @@ from griptape_nodes.retained_mode.events.node_events import (
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.events.parameter_events import (
+    AddParameterGroupToNodeRequest,
     AddParameterToNodeRequest,
     AddParameterToNodeResultFailure,
     AddParameterToNodeResultSuccess,
     AlterParameterDetailsRequest,
+    MoveElementToPositionRequest,
+    MoveElementToPositionResultSuccess,
     RemoveParameterFromNodeRequest,
     RemoveParameterFromNodeResultFailure,
     RemoveParameterFromNodeResultSuccess,
@@ -714,6 +717,147 @@ class TestElementModificationCommands:
         altered = new_node.get_parameter_by_name("prompt_1")
         assert altered is not None
         assert altered.tooltip == "Retitled"
+
+    def _add_user_parameters(self, engine: Engine, node_name: str, *parameter_names: str) -> None:
+        for parameter_name in parameter_names:
+            add_result = engine.handle_request(
+                AddParameterToNodeRequest(
+                    node_name=node_name,
+                    parameter_name=parameter_name,
+                    type="str",
+                    default_value="",
+                    tooltip=parameter_name,
+                    is_user_defined=True,
+                )
+            )
+            assert isinstance(add_result, AddParameterToNodeResultSuccess), add_result
+
+    def _first_position_of(self, engine: Engine, node_name: str, element_name: str) -> int:
+        node = engine.object_manager.get_object_by_name(node_name)
+        assert isinstance(node, BaseNode)
+        return [element.name for element in node.root_ui_element.children].index(element_name)
+
+    def test_moved_user_parameters_are_saved_as_if_added_in_the_new_order(
+        self, engine: Engine, library_name: str
+    ) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        self._add_user_parameters(engine, node_name, "first", "second", "third")
+        move_result = engine.handle_request(
+            MoveElementToPositionRequest(
+                node_name=node_name,
+                element_name="third",
+                position=self._first_position_of(engine, node_name, "first"),
+            )
+        )
+        assert isinstance(move_result, MoveElementToPositionResultSuccess), move_result
+
+        serialize_result, _ = _serialize(engine, node_name)
+
+        commands = serialize_result.serialized_node_commands.element_modification_commands
+        assert not [command for command in commands if isinstance(command, MoveElementToPositionRequest)]
+        added = [command.parameter_name for command in commands if isinstance(command, AddParameterToNodeRequest)]
+        assert added == ["third", "first", "second"]
+
+    def test_moved_user_parameters_keep_their_order_across_a_round_trip(
+        self, engine: Engine, library_name: str
+    ) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        self._add_user_parameters(engine, node_name, "first", "second", "third")
+        move_result = engine.handle_request(
+            MoveElementToPositionRequest(
+                node_name=node_name,
+                element_name="third",
+                position=self._first_position_of(engine, node_name, "first"),
+            )
+        )
+        assert isinstance(move_result, MoveElementToPositionResultSuccess), move_result
+        node = engine.object_manager.get_object_by_name(node_name)
+        assert isinstance(node, BaseNode)
+        original = [
+            element.name for element in node.root_ui_element.children if element.name in {"first", "second", "third"}
+        ]
+
+        copy = _round_trip(engine, node_name)
+
+        copied = [
+            element.name for element in copy.root_ui_element.children if element.name in {"first", "second", "third"}
+        ]
+        assert copied == original == ["third", "first", "second"]
+
+    def test_user_parameters_moved_inside_a_user_group_keep_their_order_across_a_round_trip(
+        self, engine: Engine, library_name: str
+    ) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        group_result = engine.handle_request(
+            AddParameterGroupToNodeRequest(node_name=node_name, group_name="Extras", is_user_defined=True)
+        )
+        assert group_result.succeeded(), group_result
+        for parameter_name in ("first", "second", "third"):
+            add_result = engine.handle_request(
+                AddParameterToNodeRequest(
+                    node_name=node_name,
+                    parameter_name=parameter_name,
+                    type="str",
+                    default_value="",
+                    tooltip=parameter_name,
+                    is_user_defined=True,
+                    parent_element_name="Extras",
+                )
+            )
+            assert isinstance(add_result, AddParameterToNodeResultSuccess), add_result
+        move_result = engine.handle_request(
+            MoveElementToPositionRequest(node_name=node_name, element_name="third", position=0)
+        )
+        assert isinstance(move_result, MoveElementToPositionResultSuccess), move_result
+
+        copy = _round_trip(engine, node_name)
+
+        group = copy.root_ui_element.find_element_by_name("Extras")
+        assert group is not None
+        assert [child.name for child in group.children] == ["third", "first", "second"]
+
+    def test_a_user_parameter_moved_between_containers_keeps_its_group_across_a_round_trip(
+        self, engine: Engine, library_name: str
+    ) -> None:
+        node_name = _create_text_node(engine, library_name, "N1")
+        engine.handle_request(
+            AddParameterGroupToNodeRequest(node_name=node_name, group_name="Extras", is_user_defined=True)
+        )
+        self._add_user_parameters(engine, node_name, "outside", "inside")
+        into_group = engine.handle_request(
+            MoveElementToPositionRequest(
+                node_name=node_name, element_name="inside", position=0, destination_group_name="Extras"
+            )
+        )
+        assert isinstance(into_group, MoveElementToPositionResultSuccess), into_group
+
+        copy = _round_trip(engine, node_name)
+
+        group = copy.root_ui_element.find_element_by_name("Extras")
+        assert group is not None
+        assert [child.name for child in group.children] == ["inside"]
+        outside = copy.get_parameter_by_name("outside")
+        assert outside is not None
+        assert outside.parent_group_name is None
+
+        out_of_group = engine.handle_request(
+            MoveElementToPositionRequest(
+                node_name=node_name,
+                element_name="inside",
+                position=self._first_position_of(engine, node_name, "outside"),
+                to_top_level=True,
+            )
+        )
+        assert isinstance(out_of_group, MoveElementToPositionResultSuccess), out_of_group
+
+        copy = _round_trip(engine, node_name)
+
+        group = copy.root_ui_element.find_element_by_name("Extras")
+        assert group is not None
+        assert [child.name for child in group.children] == []
+        inside = copy.get_parameter_by_name("inside")
+        assert inside is not None
+        assert inside.parent_group_name is None
 
 
 class TestLockState:

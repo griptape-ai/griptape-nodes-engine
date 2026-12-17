@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -32,17 +32,21 @@ class MediaInfo(BaseModel):
     Each artifact metadata model maps its own field names onto these in `to_media_info`, so one
     template works for images and video. A field is None when it does not apply to the file or
     could not be read.
+
+    Each field's description is shown to artists when the editor lists the variables, so it says
+    what the value holds and which files it is filled in for. The table in
+    `docs/guides/projects/situations.md` lists the same fields and descriptions.
     """
 
     model_config = ConfigDict(frozen=True)
 
-    width: int | None = None
-    height: int | None = None
-    fps: float | None = None
-    duration: float | None = None
-    codec: str | None = None
-    channels: int | None = None
-    color_space: str | None = None
+    width: int | None = Field(default=None, description="Width in pixels (images and video)")
+    height: int | None = Field(default=None, description="Height in pixels (images and video)")
+    fps: float | None = Field(default=None, description="Frames per second, such as 24 or 23.976 (video)")
+    duration: float | None = Field(default=None, description="Length in seconds (video)")
+    codec: str | None = Field(default=None, description="Codec name, such as h264 (video)")
+    channels: int | None = Field(default=None, description="Number of color channels, such as 3 for RGB (images)")
+    color_space: str | None = Field(default=None, description="Color space, such as RGB or RGBA (images)")
 
     def to_macro_variables(self) -> dict[str, str]:
         """Return the fields that have values as `media.<field>` macro variables."""
@@ -52,7 +56,13 @@ class MediaInfo(BaseModel):
         }
 
 
-MEDIA_VARIABLE_NAMES = frozenset(f"{MEDIA_VARIABLE_PREFIX}{name}" for name in MediaInfo.model_fields)
+# Each `media.*` name mapped to its artist-facing description, in field order.
+MEDIA_VARIABLE_DESCRIPTIONS: dict[str, str] = {
+    f"{MEDIA_VARIABLE_PREFIX}{name}": field_info.description or ""
+    for name, field_info in MediaInfo.model_fields.items()
+}
+
+MEDIA_VARIABLE_NAMES = frozenset(MEDIA_VARIABLE_DESCRIPTIONS)
 
 
 def is_media_variable(name: str) -> bool:
