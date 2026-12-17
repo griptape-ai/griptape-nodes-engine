@@ -43,6 +43,10 @@ from typing import TYPE_CHECKING, TypeGuard
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
+# Width the editor draws a node at, at least, before and after it measures it: the editor floors every
+# regular node's width at its NODE_MIN_WIDTH (griptape-vsl-gui src/constants/nodeLayout.ts). Estimating
+# narrower packed nodes and group walls closer than the editor then draws them.
+NODE_CANVAS_MIN_WIDTH = 600.0
 # Height of a node's title bar and padding, used when the editor has not measured the node yet.
 HEADER_HEIGHT = 80.0
 # Height of one visible parameter row, used when the editor has not measured the node yet.
