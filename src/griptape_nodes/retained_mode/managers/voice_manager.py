@@ -809,7 +809,7 @@ def _explain_google_cloud_failure(error: Exception, text: str) -> str:
     if "could not resolve project" in lowered:
         reason = (
             "Google Cloud does not know which project to use. "
-            "Set agent.voice_google_project in your settings to your Google Cloud project ID."
+            "Enter your Google Cloud project ID in the Google Cloud project setting in the chat settings."
         )
     elif isinstance(error, DefaultCredentialsError) or "default credentials" in lowered:
         reason = f"Google Cloud could not find a Google login on this computer. Run '{login_command}' in a terminal."
@@ -822,8 +822,8 @@ def _explain_google_cloud_failure(error: Exception, text: str) -> str:
         )
     elif "not_found" in lowered or re.search(r"\b404\b", lowered):
         reason = (
-            "Google Cloud does not offer this voice model in this region. Set agent.voice_google_location to a "
-            "region that has Gemini Live, such as us-central1, or choose another model."
+            "Google Cloud does not offer this voice model in this region. Enter a region that has Gemini Live, "
+            "such as us-central1, in the Google Cloud region setting in the chat settings."
         )
     elif isinstance(error, OSError):
         reason = "Google Cloud could not be reached. Check your internet connection and try again."

@@ -161,7 +161,7 @@ class TestStartChecks:
 
         result = await _start(_manager(config, {}))
 
-        assert "agent.voice_google_project" in str(result.result_details)
+        assert "Google Cloud project setting" in str(result.result_details)
 
     @pytest.mark.asyncio
     async def test_google_cloud_says_when_there_is_no_google_login(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -335,7 +335,7 @@ class TestExplainGoogleCloudFailure:
     def test_points_to_the_project_setting_when_no_project_is_found(self) -> None:
         text = self._explain(ValueError("Could not resolve project using application default credentials."))
 
-        assert "agent.voice_google_project" in text
+        assert "Google Cloud project setting" in text
 
     def test_points_to_the_vertex_ai_api_when_google_denies_permission(self) -> None:
         text = self._explain(RuntimeError("received 1008 (policy violation) PERMISSION_DENIED"))
@@ -345,7 +345,7 @@ class TestExplainGoogleCloudFailure:
     def test_points_to_the_location_setting_when_the_model_is_not_found(self) -> None:
         text = self._explain(RuntimeError("404 NOT_FOUND model not available"))
 
-        assert "agent.voice_google_location" in text
+        assert "Google Cloud region setting" in text
 
     def test_a_status_number_inside_other_text_is_not_a_permission_failure(self) -> None:
         text = self._explain(RuntimeError("could not reach port 14030"))
