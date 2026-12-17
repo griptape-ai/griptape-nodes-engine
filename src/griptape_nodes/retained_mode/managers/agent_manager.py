@@ -722,7 +722,8 @@ _VOICE_WORK_INSTRUCTIONS = (
     "twice. Write the request as full sentences with every detail the user gave, since the assistant does not "
     "hear the call. Add any rule or preference the user gave earlier that applies, in this call or in the "
     "conversation before it, such as how to name nodes or which size to use. The assistant reads only the last "
-    "few messages of the conversation, so a rule you leave out is lost."
+    "few messages of the conversation, so a rule you leave out is lost. Make one ask_agent call at a time, and "
+    "put everything the user asked for in it."
 )
 
 _VOICE_CALL_INSTRUCTIONS = (
@@ -732,7 +733,8 @@ _VOICE_CALL_INSTRUCTIONS = (
     "turn after only saying you will do it: the user sees nothing happening and has to ask again. When the user "
     "asks whether something worked, call a tool to find out instead of answering with only a promise. There is "
     "no batch tool in a voice call, so make each call on its own, all in the same turn when they do not depend "
-    "on each other.\n\n"
+    "on each other. The node list and flow above were read when the call started. After nodes change during "
+    "the call, call GriptapeNodes_GetFlowSummaryRequest again before you place a node next to one of them.\n\n"
     "ask_agent answers in writing. Tell the user the result in a sentence or two. When a tool needs the user's "
     "approval, they see an approval card in the chat and the call returns once they answer, so say so in a few "
     "words, then wait for the result without speaking again. You cannot see images in a voice call. If the user "
@@ -848,11 +850,11 @@ def _direct_voice_tools(toolset: AbstractToolset[Any]) -> AbstractToolset[Any]:
     return toolset.filtered(lambda _ctx, tool_def: tool_def.name in _VOICE_DIRECT_TOOL_NAMES)
 
 
-# A voice model that repeats one call this many times since the user last spoke is stuck.
+# A voice model that makes one call this many times in a row since the user last spoke is stuck.
 _MAX_IDENTICAL_VOICE_CALLS = 3
 
 _REPEATED_CALL_NOTE = (
-    "You have already made this exact call several times since the user last spoke, with the same result. "
+    "You have already made this exact call several times in a row since the user last spoke. "
     "Do not make it again. Tell the user what you found, or try something different."
 )
 
@@ -862,7 +864,8 @@ class _StopRepeatedCalls(WrapperToolset[Any]):
     """Stops a voice model that keeps making one call, which would otherwise run again each time.
 
     A tool the user approved for the conversation runs every time it is called. ``repeats`` counts the
-    calls made since the user last spoke; the voice session clears it each time the user starts talking.
+    identical calls made in a row, so a different call in between starts the count over. The voice session
+    also clears it each time the user starts talking.
     """
 
     repeats: Counter[str]
@@ -871,6 +874,8 @@ class _StopRepeatedCalls(WrapperToolset[Any]):
         self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
     ) -> Any:
         call = f"{name} {json.dumps(tool_args, sort_keys=True, default=str)}"
+        if call not in self.repeats:
+            self.repeats.clear()
         if self.repeats[call] >= _MAX_IDENTICAL_VOICE_CALLS:
             return _REPEATED_CALL_NOTE
         result = await super().call_tool(name, tool_args, ctx, tool)
@@ -917,6 +922,9 @@ class _VoiceChat:
     library_mcp_server_names: list[str]
     provider_name: str | None
     model_name: str | None
+    # One request at a time: the chat agent runs one turn per thread, and a second turn would overwrite the
+    # first one's saved messages and cancel state.
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class _RunnerCacheKey(NamedTuple):
@@ -2066,7 +2074,8 @@ class AgentManager(EngineScoped):
                 """Hand a request to the assistant that works on the user's workflow, and get its answer in writing."""
                 return await self._ask_chat_agent(chat, setup, request)
 
-        except Exception:
+        except BaseException:
+            # Cancellation too: the start can be cancelled while it reads the node types and skills.
             self._release_thread(thread_id, active)
             raise
         return setup
@@ -2075,9 +2084,14 @@ class AgentManager(EngineScoped):
         """Run ``request`` as a chat turn on the call's thread and return what the chat agent answered.
 
         A failure comes back as text for the voice agent to tell the user, as it does for a typed message.
+        Requests that overlap wait their turn.
         """
         logger.info("ask_agent on thread %s: handing %d characters to the chat agent", chat.thread_id, len(request))
         logger.debug("ask_agent on thread %s: request %r", chat.thread_id, request)
+        async with chat.lock:
+            return await self._answer_request(chat, setup, request)
+
+    async def _answer_request(self, chat: _VoiceChat, setup: VoiceAgentSetup, request: str) -> str:
         started = time.monotonic()
         # A new request starts a fresh run, which an earlier cancel must not stop.
         chat.active.cancel_event.clear()

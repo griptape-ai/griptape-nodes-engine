@@ -273,26 +273,15 @@ class VoiceManager(EngineScoped):
         if sensitivity not in _INTERRUPT_GATE_MS:
             sensitivity = DEFAULT_SENSITIVITY
         try:
-            model = self._build_model(provider, sensitivity)
+            # Google's login lookup can wait on the network, so it runs off the event loop.
+            model = await asyncio.to_thread(self._build_model, provider, sensitivity)
         except _VoiceStartError as e:
             details = f"Attempted to start voice chat on thread {request.thread_id}. Failed because {e}"
             return StartVoiceSessionResultFailure(result_details=details)
 
-        setup = await self.engine.agent_manager.prepare_voice_agent(
-            request.thread_id,
-            workflow,
-            mcp_server_names=request.additional_mcp_servers,
-            library_mcp_server_names=request.library_mcp_servers,
-            provider_name=request.provider_name,
-            model_name=request.model_name,
-        )
-        if setup is None:
-            details = (
-                f"Attempted to start voice chat on thread {request.thread_id}. "
-                "Failed because the agent is already replying or talking on this conversation. "
-                "Wait for it to finish, or stop it, and try again."
-            )
-            return StartVoiceSessionResultFailure(result_details=details)
+        setup = await self._claim_agent(request, workflow)
+        if isinstance(setup, StartVoiceSessionResultFailure):
+            return setup
 
         live = _LiveVoiceSession(
             session_id=uuid.uuid4().hex,
@@ -507,6 +496,35 @@ class VoiceManager(EngineScoped):
             audio_url=audio_url, result_details=f"Generated a sample of the {voice} voice."
         )
 
+    async def _claim_agent(
+        self, request: StartVoiceSessionRequest, workflow: WorkflowRuntime | None
+    ) -> VoiceAgentSetup | StartVoiceSessionResultFailure:
+        """Take the thread for the call and build its agent, or say why the call cannot start."""
+        try:
+            setup = await self.engine.agent_manager.prepare_voice_agent(
+                request.thread_id,
+                workflow,
+                mcp_server_names=request.additional_mcp_servers,
+                library_mcp_server_names=request.library_mcp_servers,
+                provider_name=request.provider_name,
+                model_name=request.model_name,
+            )
+        except ValueError:
+            # The only thing it rejects a thread for is that the conversation is archived.
+            details = (
+                f"Attempted to start voice chat on thread {request.thread_id}. "
+                "Failed because the conversation is archived. Unarchive it, then try again."
+            )
+            return StartVoiceSessionResultFailure(result_details=details)
+        if setup is None:
+            details = (
+                f"Attempted to start voice chat on thread {request.thread_id}. "
+                "Failed because the agent is already replying or talking on this conversation. "
+                "Wait for it to finish, or stop it, and try again."
+            )
+            return StartVoiceSessionResultFailure(result_details=details)
+        return setup
+
     def _build_model(self, provider: RealtimeProviderID, sensitivity: str) -> Any:
         """Build the realtime model for ``provider`` from the saved settings and secrets.
 
@@ -636,10 +654,14 @@ class VoiceManager(EngineScoped):
             asyncio.create_task(self._relay_transcripts(live, session)),
             asyncio.create_task(self._relay_events(live, session)),
         ]
-        done, pending = await asyncio.wait([stop, editor_gone, *streams], return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
+        tasks = [stop, editor_gone, *streams]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            # Also on cancellation, which `asyncio.wait` does not pass on to the tasks it waits for.
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
         if stop in done:
             return None
@@ -759,10 +781,9 @@ class VoiceManager(EngineScoped):
         logger.debug("Voice session %s: result %s", live.session_id, result_event.content[:_TOOL_LOG_LIMIT])
         if result_event.is_error:
             logger.warning(
-                "Voice session %s: tool %s failed: %s",
+                "Voice session %s: tool %s failed. Its answer is in the debug log.",
                 live.session_id,
                 result_event.tool_name,
-                result_event.content[:500],
             )
         live.emit(result_event)
 
@@ -794,7 +815,7 @@ class VoiceManager(EngineScoped):
         thread_id = live.setup.thread_id
         history = storage.load_history(thread_id)
         storage.save_history(thread_id, [*history, *new_messages])
-        if history:
+        if storage.get_thread_metadata(thread_id).title:
             return
         title = _first_user_text(new_messages)
         if title:
@@ -834,7 +855,7 @@ class VoiceManager(EngineScoped):
             )
         if "maximum duration" in text.lower() or "max_duration" in text.lower():
             return (
-                "the voice provider ended the call because it reached its time limit. "
+                "The voice provider ended the call because it reached its time limit. "
                 "Press the microphone to start another call. What was said is saved to the conversation."
             )
         if "goaway" in text.lower():
@@ -843,7 +864,7 @@ class VoiceManager(EngineScoped):
                 "Press the microphone to start another call. What was said is saved to the conversation."
             )
         return (
-            "the voice connection dropped. Press the microphone to start another call. "
+            "The voice connection dropped. Press the microphone to start another call. "
             f"({text or type(error).__name__})"
         )
 

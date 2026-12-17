@@ -157,6 +157,12 @@ class TestVoiceInstructions:
     def test_describing_a_node_type_is_one_of_the_quick_tools(self) -> None:
         assert "DescribeNodeTypeRequest" in _VOICE_DIRECT_REQUESTS
 
+    def test_say_to_make_one_ask_agent_call_at_a_time(self) -> None:
+        assert "Make one ask_agent call at a time" in _VOICE_INSTRUCTIONS
+
+    def test_say_to_read_the_flow_again_after_nodes_change_during_the_call(self) -> None:
+        assert "call GriptapeNodes_GetFlowSummaryRequest again before you place a node" in _VOICE_INSTRUCTIONS
+
     def test_say_there_is_no_batch_tool(self) -> None:
         assert "no batch tool" in _VOICE_INSTRUCTIONS
 
@@ -210,6 +216,31 @@ class TestStopRepeatedCalls:
 
         assert len(runs) == _MAX_IDENTICAL_VOICE_CALLS
         assert returned[-1] == _REPEATED_CALL_NOTE
+
+    @pytest.mark.asyncio
+    async def test_a_different_call_in_between_starts_the_count_over(self) -> None:
+        runs: list[str] = []
+        toolset = FunctionToolset()
+
+        @toolset.tool_plain
+        def look() -> str:
+            runs.append("look")
+            return "same answer"
+
+        @toolset.tool_plain
+        def change() -> str:
+            runs.append("change")
+            return "changed"
+
+        repeats: Counter[str] = Counter()
+        wrapped = _StopRepeatedCalls(toolset, repeats=repeats)
+        looks = Agent(TestModel(call_tools=["look"]), toolsets=[wrapped])
+        changes = Agent(TestModel(call_tools=["change"]), toolsets=[wrapped])
+        for _ in range(_MAX_IDENTICAL_VOICE_CALLS * 2):
+            await looks.run("go")
+            await changes.run("go")
+
+        assert runs.count("look") == _MAX_IDENTICAL_VOICE_CALLS * 2
 
     @pytest.mark.asyncio
     async def test_the_call_runs_again_once_the_count_is_cleared(self) -> None:
@@ -557,3 +588,54 @@ class TestPreparingAVoiceAgent:
         assert isinstance(first_request, ModelRequest)
         assert "- blender-rig: Rigs a character." in str(first_request.instructions)
         assert "## Node types" in str(first_request.instructions)
+
+
+class TestRequestsThatOverlap:
+    @pytest.mark.asyncio
+    async def test_a_second_request_waits_for_the_first_to_finish(self) -> None:
+        storage = _Storage()
+        running = 0
+        most_running = 0
+
+        async def run_turn(**_: Any) -> SimpleNamespace:
+            nonlocal running, most_running
+            running += 1
+            most_running = max(most_running, running)
+            await asyncio.sleep(0.01)
+            running -= 1
+            return _finished_turn()
+
+        manager = _manager_with(_ChatTurns(storage, []), storage)
+        manager._run_turn = run_turn  # type: ignore[method-assign]
+        chat = _chat()
+        setup = _setup()
+
+        await asyncio.gather(
+            manager._ask_chat_agent(chat, setup, "first"), manager._ask_chat_agent(chat, setup, "second")
+        )
+
+        assert most_running == 1
+
+
+class TestAVoiceStartThatIsCancelled:
+    @pytest.mark.asyncio
+    async def test_gives_back_the_thread_when_cancelled_while_reading_the_flow(self) -> None:
+        reading = asyncio.Event()
+
+        async def slow_workflow_context(_workflow: object) -> _WorkflowContext:
+            reading.set()
+            await asyncio.sleep(3600)
+            return _WorkflowContext(node_types="", flow="")
+
+        manager = _manager_that_prepares_a_voice_agent()
+        manager._workflow_context = slow_workflow_context  # type: ignore[method-assign]
+        start = asyncio.create_task(
+            manager.prepare_voice_agent("t1", None, mcp_server_names=[], library_mcp_server_names=[])
+        )
+        await reading.wait()
+
+        start.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await start
+
+        assert manager._active_runs == {}

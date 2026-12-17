@@ -6,6 +6,7 @@ the ``VoiceAudioEvent`` chunks it receives. Audio is mono 16-bit PCM, base64 enc
 rates the start result reports.
 """
 
+import logging
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -93,12 +94,14 @@ class SendVoiceAudioRequest(RequestPayload):
         session_id: Session from ``StartVoiceSessionResultSuccess``.
         audio: Base64 of mono 16-bit little-endian PCM at the session's ``input_sample_rate``.
 
-    The result is not broadcast, since the editor sends many of these a second.
+    The result is not broadcast, and a failure is logged at debug level, since the editor sends many of these a
+    second and keeps sending until it hears that the call ended.
     """
 
     session_id: str
     audio: str
     broadcast_result: bool = field(default=False, kw_only=True)
+    failure_log_level: int | None = field(default=logging.DEBUG, kw_only=True)
 
 
 @dataclass
@@ -180,7 +183,8 @@ class ListVoicesRequest(RequestPayload):
     Use when: Filling the voice picker in the chat settings.
 
     Args:
-        provider: ``elevenlabs`` or ``openai``. Defaults to the provider chosen in the chat settings.
+        provider: ``elevenlabs``, ``openai``, ``xai`` or ``google_cloud``. Defaults to the provider chosen in the
+            chat settings.
 
     Results: ListVoicesResultSuccess | ListVoicesResultFailure
     """
@@ -309,9 +313,9 @@ class VoiceSessionStateEvent(VoiceExecutionPayload):
     """The session's state changed.
 
     Args:
-        state: ``listening`` once connected, ``ended`` after a hang-up or when the provider closed
-            the connection, ``error`` when the session failed.
-        message: Artist-readable reason, set for ``error`` and for an ``ended`` the user did not ask for.
+        state: ``listening`` once connected, ``ended`` after a hang-up or when the editor stopped sending audio,
+            ``error`` when the session failed or the provider closed the connection.
+        message: Artist-readable reason, set for ``error``.
     """
 
     state: VoiceSessionState

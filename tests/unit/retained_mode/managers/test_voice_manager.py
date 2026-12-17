@@ -6,6 +6,7 @@ import array
 import asyncio
 import base64
 import functools
+import logging
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Self
 
@@ -691,7 +692,7 @@ class TestExplainSessionFailure:
     def test_says_the_call_dropped_and_keeps_the_detail_or_names_the_kind(self) -> None:
         text = VoiceManager._explain_session_failure(RuntimeError("socket closed"))
 
-        assert "the voice connection dropped" in text
+        assert "The voice connection dropped" in text
         assert "(socket closed)" in text
         assert "(TimeoutError)" in VoiceManager._explain_session_failure(TimeoutError())
 
@@ -1263,3 +1264,103 @@ class TestVoiceHistory:
         saved = _text_only_history(history, 3)
 
         assert [message.parts[0].content for message in saved] == ["m7", "m8", "m9"]  # type: ignore[union-attr]
+
+
+class _ArchivedAgentManager:
+    async def prepare_voice_agent(self, thread_id: str, workflow: object, **_: object) -> None:  # noqa: ARG002
+        msg = f"Cannot run agent on archived thread {thread_id}. Unarchive it first."
+        raise ValueError(msg)
+
+
+class TestAnArchivedConversation:
+    @pytest.mark.asyncio
+    async def test_the_call_is_refused_with_a_reason_the_user_can_act_on(self) -> None:
+        manager = _manager({"beta_features.realtime_voice": True}, {"ELEVEN_LABS_API_KEY": "k"})
+        manager._engine.agent_manager = _ArchivedAgentManager()  # type: ignore[attr-defined]
+
+        result = await _start(manager)
+
+        assert "the conversation is archived" in str(result.result_details)
+        assert "Unarchive it" in str(result.result_details)
+
+
+class _ThreadStorage:
+    def __init__(self, history: list[Any], title: str | None) -> None:
+        self.history = history
+        self.title = title
+        self.new_title: str | None = None
+
+    def load_history(self, _thread_id: str) -> list[Any]:
+        return self.history
+
+    def save_history(self, _thread_id: str, history: list[Any]) -> None:
+        self.history = history
+
+    def get_thread_metadata(self, _thread_id: str) -> SimpleNamespace:
+        return SimpleNamespace(title=self.title)
+
+    def update_thread_metadata(self, _thread_id: str, **updates: Any) -> None:
+        self.new_title = updates["title"]
+
+
+class TestTitlingTheThread:
+    @staticmethod
+    def _save(storage: _ThreadStorage) -> None:
+        spoken = [
+            ModelRequest(parts=[SpeechPart(speaker="user", transcript="build me a flow")]),
+            ModelResponse(parts=[SpeechPart(speaker="assistant", transcript="Sure.")]),
+        ]
+        live = SimpleNamespace(setup=SimpleNamespace(thread_storage=storage, thread_id="t1"))
+        session = SimpleNamespace(new_messages=lambda: spoken)
+        VoiceManager.__new__(VoiceManager)._save_conversation(live, session)  # type: ignore[arg-type]
+
+    def test_a_thread_without_a_title_gets_one_even_when_the_chat_agent_already_wrote_to_it(self) -> None:
+        storage = _ThreadStorage(history=[ModelRequest(parts=[UserPromptPart(content="earlier")])], title=None)
+
+        self._save(storage)
+
+        assert storage.new_title == "build me a flow"
+
+    def test_a_thread_that_has_a_title_keeps_it(self) -> None:
+        storage = _ThreadStorage(history=[], title="My flow")
+
+        self._save(storage)
+
+        assert storage.new_title is None
+
+
+class TestAudioForAFinishedCall:
+    def test_a_rejected_chunk_is_logged_at_debug_level(self) -> None:
+        request = SendVoiceAudioRequest(session_id="s1", audio="")
+
+        assert request.failure_log_level == logging.DEBUG
+
+
+class TestTheRelayBeingCancelled:
+    @pytest.mark.asyncio
+    async def test_cancelling_it_cancels_the_streams_it_started(self) -> None:
+        live, _, _ = _live_session()
+        cancelled: list[str] = []
+
+        def forever(name: str) -> Any:
+            async def stream(*_: object) -> None:
+                try:
+                    await asyncio.sleep(3600)
+                except asyncio.CancelledError:
+                    cancelled.append(name)
+                    raise
+
+            return stream
+
+        manager = _manager_with(live)
+        manager._relay_audio = forever("audio")  # type: ignore[method-assign]
+        manager._relay_transcripts = forever("transcripts")  # type: ignore[method-assign]
+        manager._relay_events = forever("events")  # type: ignore[method-assign]
+        relay = asyncio.create_task(manager._relay(live, SimpleNamespace()))  # type: ignore[arg-type]
+        await asyncio.sleep(0.01)
+
+        relay.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await relay
+
+        assert sorted(cancelled) == ["audio", "events", "transcripts"]

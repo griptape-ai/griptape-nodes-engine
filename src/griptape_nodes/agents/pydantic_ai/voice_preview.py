@@ -66,7 +66,8 @@ async def synthesize_gemini_voice_sample(voice: str, project: str | None = None,
     Raises the errors ``build_google_cloud_provider`` raises for a missing project or login, ``google.genai`` errors
     when Google refuses or cannot be reached, and ``NoSampleAudioError`` when no audio comes back.
     """
-    client = build_google_cloud_provider(project, location).client
+    # Building the provider looks up the user's Google login, which can wait on the network.
+    client = (await asyncio.to_thread(build_google_cloud_provider, project, location)).client
     config = types.GenerateContentConfig(
         response_modalities=["AUDIO"],
         speech_config=types.SpeechConfig(
