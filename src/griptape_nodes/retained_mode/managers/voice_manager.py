@@ -56,7 +56,7 @@ from griptape_nodes.agents.pydantic_ai.realtime import (
     build_realtime_model,
 )
 from griptape_nodes.agents.pydantic_ai.runner import pending_approval_for
-from griptape_nodes.agents.pydantic_ai.voice_preview import NoSampleAudioError, synthesize_gemini_voice_sample
+from griptape_nodes.agents.pydantic_ai.voice_preview import NoSampleAudioError, cached_gemini_voice_sample
 from griptape_nodes.retained_mode.beta_features import REALTIME_VOICE, is_beta_enabled
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.agent_events import AgentToolCallEvent, AgentToolResultEvent
@@ -88,6 +88,7 @@ from griptape_nodes.retained_mode.events.voice_events import (
 )
 from griptape_nodes.retained_mode.managers.agent_manager import plan_tool_approvals
 from griptape_nodes.retained_mode.request_handlers import handles
+from griptape_nodes.utils.engine_dirs import engine_data_dir
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
@@ -129,6 +130,8 @@ _PROVIDER_SECRET_NAMES = {
 # xAI documents only its default voice and has no endpoint that lists voices. Any other voice, including a
 # cloned one, is typed by its ID.
 _XAI_VOICES = ("eve",)
+# Folder under the engine's data directory that keeps the generated voice samples.
+_VOICE_SAMPLES_DIR = "voice_samples"
 # What a call to Google Cloud raises when it has no login or project, is refused, or cannot be reached.
 _GOOGLE_CALL_ERRORS = (genai_errors.APIError, GoogleAuthError, ValueError, OSError, httpx.HTTPError)
 # The Gemini Live voices Google lists for Vertex AI. Google has others, which can be typed by name.
@@ -473,7 +476,7 @@ class VoiceManager(EngineScoped):
         project = config.get_config_value(VOICE_GOOGLE_PROJECT_CONFIG_KEY, default="").strip() or None
         location = config.get_config_value(VOICE_GOOGLE_LOCATION_CONFIG_KEY, default="").strip() or None
         try:
-            wav = await synthesize_gemini_voice_sample(voice, project, location)
+            wav = await cached_gemini_voice_sample(voice, project, location, engine_data_dir() / _VOICE_SAMPLES_DIR)
         except NoSampleAudioError as e:
             return PreviewVoiceResultFailure(
                 result_details=f"Attempted to preview the voice {voice}. Failed because {e}"

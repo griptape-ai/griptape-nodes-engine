@@ -5,7 +5,7 @@ from __future__ import annotations
 import io
 import wave
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -13,8 +13,12 @@ from griptape_nodes.agents.pydantic_ai import voice_preview
 from griptape_nodes.agents.pydantic_ai.voice_preview import (
     GEMINI_TTS_MODEL,
     NoSampleAudioError,
+    cached_gemini_voice_sample,
     synthesize_gemini_voice_sample,
 )
+
+if TYPE_CHECKING:
+    from pathlib import Path
 
 _TWO_SAMPLES = b"\x01\x00\x02\x00"
 _CALL_RATE = 16000
@@ -102,3 +106,61 @@ class TestSynthesizeGeminiVoiceSample:
 
         with pytest.raises(NoSampleAudioError, match="Puck"):
             await synthesize_gemini_voice_sample("Puck")
+
+
+class TestCachedGeminiVoiceSample:
+    @pytest.mark.asyncio
+    async def test_makes_a_voice_once_and_reads_it_from_disk_after_that(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        models = _use_client(monkeypatch, _response(_TWO_SAMPLES))
+
+        first = await cached_gemini_voice_sample("Puck", "p", None, tmp_path)
+        second = await cached_gemini_voice_sample("Puck", "p", None, tmp_path)
+
+        assert first == second
+        assert len(models.calls) == 1
+        assert (tmp_path / GEMINI_TTS_MODEL / "Puck.wav").read_bytes() == first
+
+    @pytest.mark.asyncio
+    async def test_keeps_each_voice_apart(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        models = _use_client(monkeypatch, _response(_TWO_SAMPLES))
+
+        await cached_gemini_voice_sample("Puck", "p", None, tmp_path)
+        await cached_gemini_voice_sample("Kore", "p", None, tmp_path)
+
+        assert len(models.calls) == 2  # noqa: PLR2004
+
+    @pytest.mark.asyncio
+    async def test_does_not_save_a_failed_sample(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+        _use_client(monkeypatch, _response(None))
+
+        with pytest.raises(NoSampleAudioError):
+            await cached_gemini_voice_sample("Puck", "p", None, tmp_path)
+
+        assert list(tmp_path.rglob("*.wav")) == []  # noqa: ASYNC240
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("voice", ["../escape", "a/b", "my voice", ""])
+    async def test_never_uses_an_unusual_voice_name_as_a_file_name(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, voice: str
+    ) -> None:
+        models = _use_client(monkeypatch, _response(_TWO_SAMPLES))
+
+        await cached_gemini_voice_sample(voice, "p", None, tmp_path)
+        await cached_gemini_voice_sample(voice, "p", None, tmp_path)
+
+        assert len(models.calls) == 2  # noqa: PLR2004
+        assert list(tmp_path.rglob("*")) == []  # noqa: ASYNC240
+
+    @pytest.mark.asyncio
+    async def test_still_returns_the_sample_when_it_cannot_be_saved(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        _use_client(monkeypatch, _response(_TWO_SAMPLES))
+        blocker = tmp_path / "not-a-folder"
+        blocker.write_text("a file where the cache folder should go")
+
+        wav = await cached_gemini_voice_sample("Puck", "p", None, blocker)
+
+        assert wav.startswith(b"RIFF")

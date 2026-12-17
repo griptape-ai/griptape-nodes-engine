@@ -64,6 +64,7 @@ from griptape_nodes.retained_mode.managers.voice_manager import (
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from pathlib import Path
 
 _TWO_COMPLETE_MESSAGES = 2
 _HALF_AN_HOUR = 1800
@@ -378,11 +379,11 @@ class TestPreviewVoice:
     ) -> None:
         asked: dict[str, Any] = {}
 
-        async def fake_synthesize(voice: str, project: str | None, location: str | None) -> bytes:
+        async def fake_synthesize(voice: str, project: str | None, location: str | None, _cache_dir: Path) -> bytes:
             asked.update(voice=voice, project=project, location=location)
             return b"RIFF-bytes"
 
-        monkeypatch.setattr(voice_manager, "synthesize_gemini_voice_sample", fake_synthesize)
+        monkeypatch.setattr(voice_manager, "cached_gemini_voice_sample", fake_synthesize)
         config = {"agent.voice_google_project": " my-project ", "agent.voice_google_location": ""}
 
         result = await _manager(config, {}).on_handle_preview_voice_request(
@@ -408,7 +409,7 @@ class TestPreviewVoice:
             msg = "Your default credentials were not found."
             raise DefaultCredentialsError(msg)
 
-        monkeypatch.setattr(voice_manager, "synthesize_gemini_voice_sample", no_login)
+        monkeypatch.setattr(voice_manager, "cached_gemini_voice_sample", no_login)
 
         result = await _manager({}, {}).on_handle_preview_voice_request(
             PreviewVoiceRequest(provider="google_cloud", voice="Puck")
@@ -423,7 +424,7 @@ class TestPreviewVoice:
             msg = "Google Cloud returned no audio for the voice Puck."
             raise NoSampleAudioError(msg)
 
-        monkeypatch.setattr(voice_manager, "synthesize_gemini_voice_sample", silent)
+        monkeypatch.setattr(voice_manager, "cached_gemini_voice_sample", silent)
 
         result = await _manager({}, {}).on_handle_preview_voice_request(
             PreviewVoiceRequest(provider="google_cloud", voice="Puck")
