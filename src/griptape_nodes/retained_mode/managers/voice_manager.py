@@ -21,8 +21,10 @@ import uuid
 from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import httpx
 import httpx2
-from google.auth.exceptions import DefaultCredentialsError, RefreshError
+from google.auth.exceptions import DefaultCredentialsError, GoogleAuthError, RefreshError
+from google.genai import errors as genai_errors
 from pydantic_ai.capabilities import HandleDeferredToolCalls
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import (
@@ -54,6 +56,7 @@ from griptape_nodes.agents.pydantic_ai.realtime import (
     build_realtime_model,
 )
 from griptape_nodes.agents.pydantic_ai.runner import pending_approval_for
+from griptape_nodes.agents.pydantic_ai.voice_preview import NoSampleAudioError, synthesize_gemini_voice_sample
 from griptape_nodes.retained_mode.beta_features import REALTIME_VOICE, is_beta_enabled
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.agent_events import AgentToolCallEvent, AgentToolResultEvent
@@ -62,6 +65,9 @@ from griptape_nodes.retained_mode.events.voice_events import (
     ListVoicesRequest,
     ListVoicesResultFailure,
     ListVoicesResultSuccess,
+    PreviewVoiceRequest,
+    PreviewVoiceResultFailure,
+    PreviewVoiceResultSuccess,
     ResolveVoiceToolApprovalsRequest,
     ResolveVoiceToolApprovalsResultFailure,
     ResolveVoiceToolApprovalsResultSuccess,
@@ -123,6 +129,8 @@ _PROVIDER_SECRET_NAMES = {
 # xAI documents only its default voice and has no endpoint that lists voices. Any other voice, including a
 # cloned one, is typed by its ID.
 _XAI_VOICES = ("eve",)
+# What a call to Google Cloud raises when it has no login or project, is refused, or cannot be reached.
+_GOOGLE_CALL_ERRORS = (genai_errors.APIError, GoogleAuthError, ValueError, OSError, httpx.HTTPError)
 # The Gemini Live voices Google lists for Vertex AI. Google has others, which can be typed by name.
 _GOOGLE_VOICES = ("Aoede", "Charon", "Fenrir", "Kore", "Leda", "Orus", "Puck", "Zephyr")
 
@@ -449,6 +457,36 @@ class VoiceManager(EngineScoped):
 
         return ListVoicesResultSuccess(
             provider=provider.value, voices=voices, result_details=f"Found {len(voices)} ElevenLabs voices."
+        )
+
+    @handles(PreviewVoiceRequest)
+    async def on_handle_preview_voice_request(self, request: PreviewVoiceRequest) -> ResultPayload:
+        voice = request.voice.strip()
+        if request.provider != RealtimeProviderID.GOOGLE_CLOUD.value or not voice:
+            details = (
+                f"Attempted to preview the voice '{voice}' from provider '{request.provider}'. "
+                "Failed because only a named Google Cloud voice has a sample to generate."
+            )
+            return PreviewVoiceResultFailure(result_details=details)
+
+        config = self.engine.config_manager
+        project = config.get_config_value(VOICE_GOOGLE_PROJECT_CONFIG_KEY, default="").strip() or None
+        location = config.get_config_value(VOICE_GOOGLE_LOCATION_CONFIG_KEY, default="").strip() or None
+        try:
+            wav = await synthesize_gemini_voice_sample(voice, project, location)
+        except NoSampleAudioError as e:
+            return PreviewVoiceResultFailure(
+                result_details=f"Attempted to preview the voice {voice}. Failed because {e}"
+            )
+        except _GOOGLE_CALL_ERRORS as e:
+            reason = self._explain_failure(e, _PROVIDER_LABELS[RealtimeProviderID.GOOGLE_CLOUD], None)
+            return PreviewVoiceResultFailure(
+                result_details=f"Attempted to preview the voice {voice}. Failed because {reason}"
+            )
+
+        audio_url = "data:audio/wav;base64," + base64.b64encode(wav).decode("ascii")
+        return PreviewVoiceResultSuccess(
+            audio_url=audio_url, result_details=f"Generated a sample of the {voice} voice."
         )
 
     def _build_model(self, provider: RealtimeProviderID, sensitivity: str) -> Any:

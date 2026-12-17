@@ -34,11 +34,15 @@ from griptape_nodes.agents.pydantic_ai.realtime import (
     build_google_cloud_realtime_model,
     build_realtime_model,
 )
+from griptape_nodes.agents.pydantic_ai.voice_preview import NoSampleAudioError
 from griptape_nodes.retained_mode.events.agent_events import ToolApprovalDecision
 from griptape_nodes.retained_mode.events.voice_events import (
     ListVoicesRequest,
     ListVoicesResultFailure,
     ListVoicesResultSuccess,
+    PreviewVoiceRequest,
+    PreviewVoiceResultFailure,
+    PreviewVoiceResultSuccess,
     ResolveVoiceToolApprovalsRequest,
     ResolveVoiceToolApprovalsResultFailure,
     ResolveVoiceToolApprovalsResultSuccess,
@@ -365,6 +369,68 @@ class TestExplainGoogleCloudFailure:
 
         assert "could not start the call" in text
         assert "(socket closed)" in text
+
+
+class TestPreviewVoice:
+    @pytest.mark.asyncio
+    async def test_returns_a_playable_sample_made_in_the_configured_project(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        asked: dict[str, Any] = {}
+
+        async def fake_synthesize(voice: str, project: str | None, location: str | None) -> bytes:
+            asked.update(voice=voice, project=project, location=location)
+            return b"RIFF-bytes"
+
+        monkeypatch.setattr(voice_manager, "synthesize_gemini_voice_sample", fake_synthesize)
+        config = {"agent.voice_google_project": " my-project ", "agent.voice_google_location": ""}
+
+        result = await _manager(config, {}).on_handle_preview_voice_request(
+            PreviewVoiceRequest(provider="google_cloud", voice=" Puck ")
+        )
+
+        assert isinstance(result, PreviewVoiceResultSuccess)
+        assert result.audio_url == "data:audio/wav;base64," + base64.b64encode(b"RIFF-bytes").decode()
+        assert asked == {"voice": "Puck", "project": "my-project", "location": None}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("provider", "voice"), [("openai", "alloy"), ("google_cloud", "  ")])
+    async def test_refuses_what_has_no_sample_to_generate(self, provider: str, voice: str) -> None:
+        result = await _manager({}, {}).on_handle_preview_voice_request(
+            PreviewVoiceRequest(provider=provider, voice=voice)
+        )
+
+        assert isinstance(result, PreviewVoiceResultFailure)
+
+    @pytest.mark.asyncio
+    async def test_explains_a_missing_google_login(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def no_login(*_: Any) -> bytes:
+            msg = "Your default credentials were not found."
+            raise DefaultCredentialsError(msg)
+
+        monkeypatch.setattr(voice_manager, "synthesize_gemini_voice_sample", no_login)
+
+        result = await _manager({}, {}).on_handle_preview_voice_request(
+            PreviewVoiceRequest(provider="google_cloud", voice="Puck")
+        )
+
+        assert isinstance(result, PreviewVoiceResultFailure)
+        assert "gcloud auth application-default login" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_says_when_google_sends_no_audio(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def silent(*_: Any) -> bytes:
+            msg = "Google Cloud returned no audio for the voice Puck."
+            raise NoSampleAudioError(msg)
+
+        monkeypatch.setattr(voice_manager, "synthesize_gemini_voice_sample", silent)
+
+        result = await _manager({}, {}).on_handle_preview_voice_request(
+            PreviewVoiceRequest(provider="google_cloud", voice="Puck")
+        )
+
+        assert isinstance(result, PreviewVoiceResultFailure)
+        assert "returned no audio" in str(result.result_details)
 
 
 class TestErrorWithoutAMessage:

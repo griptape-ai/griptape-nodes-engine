@@ -209,6 +209,45 @@ class ListVoicesResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
 
 
 @dataclass
+@PayloadRegistry.register
+class PreviewVoiceRequest(RequestPayload):
+    """Generate a short spoken sample of a voice, for providers that offer no sample of their own.
+
+    Use when: The user presses play next to a voice in the chat settings and the voice list gave it no ``preview_url``.
+
+    Args:
+        provider: The voice provider. Only ``google_cloud`` generates samples.
+        voice: The ``id`` of the voice, as listed by ``ListVoicesRequest``.
+
+    Results: PreviewVoiceResultSuccess | PreviewVoiceResultFailure
+    """
+
+    provider: str
+    voice: str
+
+
+@dataclass
+@PayloadRegistry.register
+class PreviewVoiceResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """A spoken sample of the voice.
+
+    Args:
+        audio_url: The sample as a ``data:audio/wav;base64,...`` URL the editor can play directly.
+    """
+
+    audio_url: str
+
+
+@dataclass
+@PayloadRegistry.register
+class PreviewVoiceResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """The sample could not be generated.
+
+    Common causes: no Google login, a project that has not turned on Vertex AI, or a voice name Google does not know.
+    """
+
+
+@dataclass
 class VoiceExecutionPayload(ExecutionPayload):
     """Base class for live payloads from a voice session, broadcast to every connected client.
 

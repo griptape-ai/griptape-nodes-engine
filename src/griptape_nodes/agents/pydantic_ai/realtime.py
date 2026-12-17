@@ -67,15 +67,25 @@ def build_google_cloud_realtime_model(
     turn_detection = _turn_detection(sensitivity)
     if turn_detection is not None:
         settings["turn_detection"] = turn_detection
-    # An explicit location keeps an API key in the environment from switching the call to Express Mode.
-    google_provider = GoogleCloudProvider(
-        project=project or None,
-        location=location or os.getenv("GOOGLE_CLOUD_LOCATION") or DEFAULT_GOOGLE_CLOUD_LOCATION,
-    )
+    google_provider = build_google_cloud_provider(project, location)
     return GoogleRealtimeModel(
         model_name or DEFAULT_REALTIME_MODELS[RealtimeProviderID.GOOGLE_CLOUD],
         provider=google_provider,
         settings=settings,
+    )
+
+
+def build_google_cloud_provider(project: str | None = None, location: str | None = None) -> GoogleCloudProvider:
+    """Return the Google Cloud (Vertex AI) provider, signed in with Application Default Credentials.
+
+    ``project`` falls back to ``GOOGLE_CLOUD_PROJECT`` and then to the project of the login. ``location`` falls back
+    to ``GOOGLE_CLOUD_LOCATION`` and then to :data:`DEFAULT_GOOGLE_CLOUD_LOCATION`. Raises ``ValueError`` when no
+    project can be found, and ``DefaultCredentialsError`` when there is no login.
+    """
+    # An explicit location keeps an API key in the environment from switching the call to Express Mode.
+    return GoogleCloudProvider(
+        project=project or None,
+        location=location or os.getenv("GOOGLE_CLOUD_LOCATION") or DEFAULT_GOOGLE_CLOUD_LOCATION,
     )
 
 
