@@ -755,7 +755,8 @@ class _LayoutNode(DataNode):
             Parameter(name="out", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.OUTPUT})
         )
 
-    def process(self) -> None: ...
+    def process(self) -> None:
+        pass
 
 
 class _LayoutPlainGroup(BaseNodeGroup):
