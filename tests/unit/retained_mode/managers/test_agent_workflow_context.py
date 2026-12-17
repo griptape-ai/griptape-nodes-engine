@@ -119,6 +119,43 @@ class TestVoiceInstructions:
             [_build_agent_instructions(include_image_tool=False), _VOICE_INSTRUCTIONS, "RUN CONTEXT"]
         )
 
+    def test_turns_the_saved_personalization_into_sentences(self) -> None:
+        saved = (
+            '{"name":"Jason","role":"Artist","about":"Likes Blender.","tone":"sarcastic",'
+            '"instructions":"Persona: Grippy"}'
+        )
+
+        instructions = _build_voice_instructions(
+            include_image_tool=False, personalization=saved, skills=WorkspaceSkills(), run_instructions="RUN"
+        )
+
+        assert "Address the user as Jason." in instructions
+        assert "The user's role: Artist." in instructions
+        assert "About the user: Likes Blender." in instructions
+        assert "Speak in a sarcastic tone." in instructions
+        assert instructions.index("Speak in a sarcastic tone.") < instructions.index("Persona: Grippy")
+        assert '{"name"' not in instructions
+
+    def test_says_nothing_of_a_default_tone_or_an_empty_field(self) -> None:
+        instructions = _build_voice_instructions(
+            include_image_tool=False,
+            personalization='{"tone":"default","name":"  ","instructions":"Be brief."}',
+            skills=WorkspaceSkills(),
+            run_instructions="RUN",
+        )
+
+        assert "tone" not in instructions.split(_VOICE_INSTRUCTIONS)[1]
+        assert "Address the user" not in instructions
+        assert "Be brief." in instructions
+
+    @pytest.mark.parametrize("text", ["Call me Boss.", "{not json", "[1, 2]", "42"])
+    def test_keeps_personalization_that_is_not_a_saved_object_as_it_is(self, text: str) -> None:
+        instructions = _build_voice_instructions(
+            include_image_tool=False, personalization=text, skills=WorkspaceSkills(), run_instructions="RUN"
+        )
+
+        assert text in instructions
+
     def test_lists_the_skills_a_voice_session_can_load(self) -> None:
         skills = WorkspaceSkills(names=["recolor"], descriptions={"recolor": "Changes colors."})
 

@@ -723,13 +723,48 @@ def _build_voice_instructions(
     ``personalization`` is the user's own text from Agent Settings, which the text chat sends too.
     """
     parts = [_build_agent_instructions(include_image_tool=include_image_tool), _VOICE_INSTRUCTIONS]
-    if personalization:
-        parts.append(personalization)
+    personalization_text = _personalization_as_text(personalization)
+    if personalization_text:
+        parts.append(personalization_text)
     if skills.names:
         catalog = "\n".join(f"- {name}: {skills.descriptions[name]}" for name in skills.names)
         parts.append(_VOICE_SKILLS_INSTRUCTIONS.format(catalog=catalog))
     parts.append(run_instructions)
     return "\n\n".join(parts)
+
+
+def _personalization_as_text(personalization: str) -> str:
+    """Turn the Agent Settings personalization into plain sentences.
+
+    The editor saves it as a JSON object with ``name``, ``role``, ``about``, ``tone`` and ``instructions``. The text
+    chat passes that string on as it is. A realtime voice model reads it better as sentences, and one was seen
+    continuing the JSON instead of answering. Text that is not such an object is returned as it is.
+    """
+    try:
+        fields = json.loads(personalization)
+    except json.JSONDecodeError:
+        return personalization
+    if not isinstance(fields, dict):
+        return personalization
+
+    def field(key: str) -> str:
+        value = fields.get(key)
+        if isinstance(value, str):
+            return value.strip()
+        return ""
+
+    lines: list[str] = []
+    if field("name"):
+        lines.append(f"Address the user as {field('name')}.")
+    if field("role"):
+        lines.append(f"The user's role: {field('role')}.")
+    if field("about"):
+        lines.append(f"About the user: {field('about')}")
+    if field("tone") and field("tone") != "default":
+        lines.append(f"Speak in a {field('tone')} tone.")
+    if field("instructions"):
+        lines.append(field("instructions"))
+    return "\n\n".join(lines)
 
 
 def _without_batch_tool(toolset: AbstractToolset[Any]) -> AbstractToolset[Any]:

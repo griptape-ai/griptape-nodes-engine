@@ -369,9 +369,12 @@ class VoiceManager(EngineScoped):
         try:
             await asyncio.wait_for(asyncio.shield(live.task), timeout=_STOP_TIMEOUT_SECONDS)
         except TimeoutError:
+            # A call that will not close still holds the provider connection open, and the provider bills for it.
+            live.task.cancel()
             details = (
                 f"Attempted to stop voice session {request.session_id}. "
-                f"Failed because it did not finish closing within {_STOP_TIMEOUT_SECONDS:.0f} seconds."
+                f"Failed because it did not finish closing within {_STOP_TIMEOUT_SECONDS:.0f} seconds, "
+                "so the connection was dropped."
             )
             return StopVoiceSessionResultFailure(result_details=details)
 
@@ -542,6 +545,12 @@ class VoiceManager(EngineScoped):
                 live.session = session
                 live.ready.set_result(_SessionRates(session.audio_input_sample_rate, session.audio_output_sample_rate))
                 connected = True
+                logger.info(
+                    "Voice session %s: connected to %s, model %s",
+                    live.session_id,
+                    _PROVIDER_LABELS[live.provider],
+                    getattr(model, "model_name", "unknown"),
+                )
                 self._emit_state(live, "listening")
                 try:
                     failure = await self._relay(live, session)

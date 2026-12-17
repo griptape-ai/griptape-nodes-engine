@@ -50,6 +50,8 @@ from griptape_nodes.retained_mode.events.voice_events import (
     SendVoiceAudioResultSuccess,
     StartVoiceSessionRequest,
     StartVoiceSessionResultFailure,
+    StopVoiceSessionRequest,
+    StopVoiceSessionResultFailure,
     VoiceToolApprovalEvent,
 )
 from griptape_nodes.retained_mode.managers import voice_manager
@@ -599,6 +601,25 @@ class TestATeardownThatFails:
         assert listed_while_releasing == [False]
         assert manager._sessions == {}
         assert emitted[-1].state == "ended"
+
+
+class TestAStopThatNeverFinishes:
+    @pytest.mark.asyncio
+    async def test_drops_the_connection_instead_of_leaving_the_call_open(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def refuses_to_close() -> None:
+            await asyncio.sleep(3600)
+
+        live, _ = _session_to_run(lambda: None)
+        live.task = asyncio.create_task(refuses_to_close())
+        manager = _manager_with(live)
+        monkeypatch.setattr(voice_manager, "_STOP_TIMEOUT_SECONDS", 0.05)
+
+        result = await manager.on_handle_stop_voice_session_request(StopVoiceSessionRequest(session_id="s1"))
+        await asyncio.sleep(0)
+
+        assert isinstance(result, StopVoiceSessionResultFailure)
+        assert "connection was dropped" in str(result.result_details)
+        assert live.task.cancelled()
 
 
 class TestExplainSessionFailure:
