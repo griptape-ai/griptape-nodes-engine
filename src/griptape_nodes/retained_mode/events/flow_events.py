@@ -306,8 +306,9 @@ class AutoLayoutFlowRequest(RequestPayload, GraphAccessMixin):
     - Building a workflow from scratch, or the user asks to re-arrange everything: omit
       `node_names` and the whole flow is laid out.
     - Adding nodes to an existing workflow: pass `node_names` with only the nodes you created.
-      Every other node stays exactly where it is, and the new nodes are placed to the right of the
-      existing nodes that feed them, below any node that would be in the way. Never re-arrange a
+      Every other node stays exactly where it is. Each group of new nodes wired to each other goes
+      after the existing nodes that feed it and before the ones it feeds, reading left to right or
+      top to bottom like the nodes around it, in the nearest free spot. Never re-arrange a
       workflow the user arranged by hand unless they ask.
 
     Each node goes in a column after the nodes that feed it, and nodes in a column are ordered to

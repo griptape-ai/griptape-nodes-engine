@@ -2297,7 +2297,7 @@ class FlowManager(EngineScoped):
 
         Every top-level node is a box with its measured or estimated size. The requested nodes
         (all of them when `node_names` is None) are laid out; the rest stay put and the laid-out
-        block is kept clear of them. Children of a group are never moved: their positions are
+        nodes are kept clear of them. Children of a group are never moved: their positions are
         relative to the group, and subflow children run inside their group's own subflow.
         """
         flow_name = request.flow_name

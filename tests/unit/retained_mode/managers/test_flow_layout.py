@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import itertools
+import math
 
 from griptape_nodes.retained_mode.managers.flow_layout import (
     HEADER_HEIGHT,
     MAX_ESTIMATED_HEIGHT,
     PARAMETER_ROW_HEIGHT,
+    PLACEMENT_CLEARANCE,
     BoxSize,
     LayoutEdge,
     LayoutSpacing,
@@ -38,6 +40,14 @@ def _columns_from_positions(placed: list[PlacedBox]) -> list[list[str]]:
 def _assert_no_overlap(boxes: list[PlacedBox]) -> None:
     for first, second in itertools.combinations(boxes, 2):
         assert not first.overlaps(second), f"{first} overlaps {second}"
+
+
+def _assert_clear_of(placed: list[PlacedBox], fixed: list[PlacedBox]) -> None:
+    """No placed box comes within PLACEMENT_CLEARANCE of a fixed box, and placed boxes don't overlap."""
+    _assert_no_overlap(placed)
+    for box in placed:
+        for other in fixed:
+            assert not box.overlaps(other.inflated(PLACEMENT_CLEARANCE, PLACEMENT_CLEARANCE)), f"{box} crowds {other}"
 
 
 class TestOrdering:
@@ -156,7 +166,7 @@ class TestAnchorBlock:
         assert new.x == upstream.right + SPACING.layer_spacing
         assert new.y == upstream.y
 
-    def test_block_jumps_below_a_fixed_node_in_the_way(self) -> None:
+    def test_block_moves_to_the_nearest_clear_spot_past_a_fixed_node_in_the_way(self) -> None:
         upstream = PlacedBox(name="Existing", x=0.0, y=0.0, width=400.0, height=200.0)
         in_the_way = PlacedBox(name="Downstream", x=650.0, y=0.0, width=400.0, height=500.0)
         fixed = [upstream, in_the_way]
@@ -168,13 +178,11 @@ class TestAnchorBlock:
             fixed=fixed,
         )
 
-        _assert_no_overlap(result.placed + fixed)
-        for box in result.placed:
-            for other in fixed:
-                assert not box.overlaps(other.inflated(SPACING.layer_spacing, SPACING.row_spacing))
+        _assert_clear_of(result.placed, fixed)
         new = next(box for box in result.placed if box.name == "New")
         assert new.x == upstream.right + SPACING.layer_spacing
-        assert new.y == in_the_way.bottom + SPACING.row_spacing
+        # Going up past the 500 px tall node is a shorter move than going below it.
+        assert new.y == in_the_way.y - PLACEMENT_CLEARANCE - new.height
 
     def test_block_without_upstream_goes_right_of_all_fixed_nodes(self) -> None:
         fixed = [
@@ -219,6 +227,85 @@ class TestExtendingAHandLayout:
         assert boxes["New"].y == fixed[0].y
         assert boxes["Newer"].x == boxes["New"].right + SPACING.layer_spacing
         _assert_no_overlap(result.placed + fixed)
+
+
+class TestPlacementAmongFixedNodes:
+    def test_each_group_lands_next_to_its_own_feeder(self) -> None:
+        top = PlacedBox(name="Top", x=0.0, y=0.0, width=400.0, height=200.0)
+        far = PlacedBox(name="Far", x=-2000.0, y=1500.0, width=400.0, height=200.0)
+        fixed = [top, far]
+        edges = [LayoutEdge("Top", "NewA"), LayoutEdge("Far", "NewB")]
+
+        result = layout_nodes([_box("NewA"), _box("NewB")], edges, SPACING, fixed=fixed)
+
+        boxes = {box.name: box for box in result.placed}
+        assert (boxes["NewA"].x, boxes["NewA"].y) == (top.right + SPACING.layer_spacing, top.y)
+        assert (boxes["NewB"].x, boxes["NewB"].y) == (far.right + SPACING.layer_spacing, far.y)
+        _assert_clear_of(result.placed, fixed)
+
+    def test_inserted_node_goes_between_its_feeder_and_the_node_it_feeds(self) -> None:
+        # 800 px between the two: room for the 400 px node, not for a full column gap on each side.
+        feeder = PlacedBox(name="Feeder", x=0.0, y=0.0, width=400.0, height=200.0)
+        consumer = PlacedBox(name="Consumer", x=1200.0, y=0.0, width=400.0, height=200.0)
+        fixed = [feeder, consumer]
+        edges = [LayoutEdge("Feeder", "New"), LayoutEdge("New", "Consumer")]
+
+        result = layout_nodes([_box("New")], edges, SPACING, fixed=fixed)
+
+        (new,) = result.placed
+        assert feeder.right < new.x
+        assert new.right < consumer.x
+        assert new.y == feeder.y
+        _assert_clear_of(result.placed, fixed)
+
+    def test_node_that_only_feeds_goes_one_gap_left_of_what_it_feeds(self) -> None:
+        consumer = PlacedBox(name="Consumer", x=1000.0, y=300.0, width=400.0, height=200.0)
+        other = PlacedBox(name="Other", x=0.0, y=-400.0, width=400.0, height=200.0)
+        fixed = [consumer, other]
+
+        result = layout_nodes([_box("New")], [LayoutEdge("New", "Consumer")], SPACING, fixed=fixed)
+
+        (new,) = result.placed
+        assert new.right == consumer.x - SPACING.layer_spacing
+        assert new.y == consumer.y
+        _assert_clear_of(result.placed, fixed)
+
+    def test_top_to_bottom_layout_gets_additions_below(self) -> None:
+        fixed = [
+            PlacedBox(name="A", x=0.0, y=0.0, width=400.0, height=200.0),
+            PlacedBox(name="B", x=0.0, y=350.0, width=400.0, height=200.0),
+            PlacedBox(name="C", x=20.0, y=700.0, width=400.0, height=200.0),
+        ]
+        edges = [LayoutEdge("A", "B"), LayoutEdge("B", "C"), LayoutEdge("C", "New"), LayoutEdge("New", "Newer")]
+
+        result = layout_nodes([_box("New"), _box("Newer")], edges, SPACING, fixed=fixed)
+
+        boxes = {box.name: box for box in result.placed}
+        assert boxes["New"].x == fixed[2].x
+        assert boxes["New"].y == fixed[2].bottom + SPACING.row_spacing
+        assert boxes["Newer"].x == boxes["New"].x
+        assert boxes["Newer"].y == boxes["New"].bottom + SPACING.row_spacing
+        _assert_clear_of(result.placed, fixed)
+
+    def test_dense_layout_uses_a_nearby_free_spot_not_the_bottom(self) -> None:
+        feeder = PlacedBox(name="Feeder", x=0.0, y=0.0, width=400.0, height=200.0)
+        # A tall stack right where the new node would go, too tightly packed to fit between.
+        stack = [
+            PlacedBox(name=f"Stack{index}", x=650.0, y=index * 350.0, width=400.0, height=200.0) for index in range(12)
+        ]
+        fixed = [feeder, *stack]
+        before = list(fixed)
+
+        result = layout_nodes([_box("New")], [LayoutEdge("Feeder", "New")], SPACING, fixed=fixed)
+
+        (new,) = result.placed
+        _assert_clear_of(result.placed, fixed)
+        target_x = feeder.right + SPACING.layer_spacing
+        assert math.hypot(new.x - target_x, new.y - feeder.y) < feeder.height + 2 * PLACEMENT_CLEARANCE + new.height
+        assert new.bottom < stack[-1].y
+        # Fixed boxes are never moved or returned.
+        assert fixed == before
+        assert [box.name for box in result.placed] == ["New"]
 
 
 class TestEstimateSize:
