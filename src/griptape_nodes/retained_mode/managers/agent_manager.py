@@ -86,6 +86,7 @@ from griptape_nodes.drivers.cloud_models import (
     provider_catalog_entries,
 )
 from griptape_nodes.drivers.thread_storage.local_thread_storage_driver import LocalThreadStorageDriver
+from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_groups import BaseNodeGroup
 from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.retained_mode.engine import EngineScoped
@@ -346,22 +347,27 @@ class _WorkflowContext:
 
 @dataclass(frozen=True)
 class _FlowSnapshot:
-    """The flow a run starts in and the nodes it already holds, so the run's new nodes can be arranged at its end."""
+    """The flow a run starts in and the nodes it already holds, so the run's new nodes can be arranged at its end.
+
+    Holds the objects, not their names: a node or flow the run renames is still the same object, and a node
+    deleted and recreated under the same name is a new one. Holding the nodes also keeps their `id()`s from
+    being reused by nodes the run creates.
+    """
 
     # None when the workflow had no flow yet: every node in the flow the run makes is new.
-    flow_name: str | None
+    flow: ControlFlow | None
     # The flow's nodes and, at any depth, the members of its groups, including those in a group's subflow.
-    node_names: frozenset[str]
+    nodes: tuple[object, ...]
 
 
 def _snapshot_flow(workflow: WorkflowRuntime | None) -> _FlowSnapshot | None:
-    """The current flow of `workflow` and its node names; None when the run has no workflow to arrange."""
+    """The current flow of `workflow` and its nodes; None when the run has no workflow to arrange."""
     if workflow is None:
         return None
     if not workflow.context.has_current_flow():
-        return _FlowSnapshot(flow_name=None, node_names=frozenset())
+        return _FlowSnapshot(flow=None, nodes=())
     flow = workflow.context.get_current_flow()
-    return _FlowSnapshot(flow_name=flow.name, node_names=frozenset(_nodes_with_group_members(flow.nodes)))
+    return _FlowSnapshot(flow=flow, nodes=tuple(_nodes_with_group_members(flow.nodes).values()))
 
 
 def _nodes_with_group_members(nodes: Mapping[str, object]) -> dict[str, object]:
@@ -379,6 +385,14 @@ def _nodes_with_group_members(nodes: Mapping[str, object]) -> dict[str, object]:
         if isinstance(node, BaseNodeGroup):
             pending.extend(node.nodes.items())
     return found
+
+
+def _registered_flow_name(workflow: WorkflowRuntime, flow: ControlFlow) -> str | None:
+    """The name `workflow` holds `flow` under now, which a rename changes; None when the flow is gone."""
+    for name, obj in workflow.objects.get_filtered_subset(type=ControlFlow).items():
+        if obj is flow:
+            return name
+    return None
 
 
 def _compose_run_instructions(workflow_context: _WorkflowContext, server_rules: str) -> str:
@@ -1278,20 +1292,20 @@ class AgentManager(EngineScoped):
         """
         if workflow is None or before is None:
             return
-        if not workflow.context.has_current_flow():
-            return
-        flow_name = before.flow_name
+        flow = before.flow
+        if flow is None:
+            if not workflow.context.has_current_flow():
+                return
+            flow = workflow.context.get_current_flow()
+        flow_name = _registered_flow_name(workflow, flow)
         if flow_name is None:
-            flow_name = workflow.context.get_current_flow().name
-        try:
-            flow = self.engine.flow_manager.get_flow_by_name_in(workflow, flow_name)
-        except KeyError:
-            logger.info("Did not arrange the chat's new nodes because flow '%s' no longer exists.", flow_name)
+            logger.info("Did not arrange the chat's new nodes because flow '%s' no longer exists.", flow.name)
             return
+        existing = {id(node) for node in before.nodes}
         new_nodes = {
             name: node
             for name, node in _nodes_with_group_members(flow.nodes).items()
-            if name not in before.node_names and isinstance(node, BaseNode)
+            if id(node) not in existing and isinstance(node, BaseNode)
         }
         # New nodes inside a group are arranged inside it first, deepest group first, so each group has
         # its final size before the boxes holding it are arranged. A group made this turn gets every
