@@ -179,7 +179,6 @@ def chat_manager(engine: Engine) -> Iterator[AgentManager]:
         _ContextNode, NodeMetadata(category="text", description="Holds a prompt", display_name="Context")
     )
     manager = AgentManager.__new__(AgentManager)
-    manager._mcp_server_boot_token = "boot-token"  # noqa: S105
     manager._engine = engine
     try:
         yield manager

@@ -45,6 +45,10 @@ if TYPE_CHECKING:
 # pydantic-ai converts it for the SDK.
 DEFAULT_REQUEST_TIMEOUT = httpx.Timeout(600.0, connect=60.0)
 
+# Sent to endpoints that need no auth. The OpenAI client requires a non-empty key, and
+# given none it falls back to `OPENAI_API_KEY`, sending the user's OpenAI key to that endpoint.
+PLACEHOLDER_API_KEY = "no-api-key"
+
 
 def build_griptape_cloud_model(
     model_name: str,
@@ -113,8 +117,8 @@ def build_model(
             ``"anthropic"``, or ``"custom"``.
         api_key: API key for the target endpoint. Required for
             ``"griptape_cloud"`` (falls back to the license, then
-            ``GT_CLOUD_API_KEY``), ``"anthropic"``, and ``"custom"``. Ignored
-            for ``"ollama"`` and ``"lmstudio"`` (no auth needed).
+            ``GT_CLOUD_API_KEY``) and ``"anthropic"``; optional for
+            ``"custom"``. Ignored for ``"ollama"`` and ``"lmstudio"`` (no auth needed).
         base_url: Base URL of the endpoint. For ``"griptape_cloud"`` the
             ``/api/v1`` suffix is appended automatically. For ``"ollama"``
             defaults to :data:`OLLAMA_DEFAULT_BASE_URL`. For ``"lmstudio"``
@@ -142,7 +146,7 @@ def build_model(
             # Ollama doesn't require auth but the OpenAI client needs a non-empty key.
             return OpenAIChatModel(
                 model_name,
-                provider=OpenAIProvider(base_url=resolved_url, api_key="ollama"),
+                provider=OpenAIProvider(base_url=resolved_url, api_key=PLACEHOLDER_API_KEY),
                 settings=_with_request_timeout(settings),
             )
         case ProviderID.LMSTUDIO:
@@ -150,7 +154,7 @@ def build_model(
             # LM Studio doesn't require auth but the OpenAI client needs a non-empty key.
             return OpenAIChatModel(
                 model_name,
-                provider=OpenAIProvider(base_url=resolved_url, api_key="lm-studio"),
+                provider=OpenAIProvider(base_url=resolved_url, api_key=PLACEHOLDER_API_KEY),
                 settings=_with_request_timeout(settings),
             )
         case ProviderID.ANTHROPIC:
@@ -169,16 +173,14 @@ def build_model(
                 settings=_with_request_timeout(resolved_settings),
             )
         case _:
-            # "custom" or any future provider: caller must supply both url and key.
+            # "custom" or any future provider: caller must supply the url; the key is
+            # optional for endpoints without auth.
             if not base_url:
                 msg = f"base_url is required for provider '{provider}'."
                 raise ValueError(msg)
-            if not api_key:
-                msg = f"api_key is required for provider '{provider}'."
-                raise ValueError(msg)
             return OpenAIChatModel(
                 model_name,
-                provider=OpenAIProvider(base_url=base_url.rstrip("/"), api_key=api_key),
+                provider=OpenAIProvider(base_url=base_url.rstrip("/"), api_key=api_key or PLACEHOLDER_API_KEY),
                 settings=_with_request_timeout(settings),
             )
 

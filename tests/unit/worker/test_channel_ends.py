@@ -4,7 +4,7 @@ Each test joins the engine's end (`ParentEnd`) and the worker's end over a real 
 in this process, with a real `Engine` behind whichever end the test exercises.
 These are the security guarantees a worker relies on to never get more than the engine that started it:
 
-- every request a worker sends passes the engine's worker request gates, and one they deny never runs
+- every request a worker sends passes the engine's request gates, and one they deny never runs
 - a gate that raises denies
 - every checkpoint is decided by the engine, and denied whenever it cannot be
 - a worker refuses to start without that checkpoint hook
@@ -57,7 +57,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointFailure,
     CheckpointSubjectType,
 )
-from griptape_nodes.retained_mode.managers.event_manager import WorkerRequestGateDecision, read_forwarded_result
+from griptape_nodes.retained_mode.managers.event_manager import RequestGateDecision, read_forwarded_result
 from griptape_nodes.retained_mode.managers.read_through_secrets_manager import ReadThroughSecretsManager
 from griptape_nodes.retained_mode.runtime.binding import NO_WORKFLOW
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -168,8 +168,8 @@ class TestWorkerRequestGate:
             return WhoAnswersResultSuccess(answered_by="parent", result_details="ok")
 
         parent_engine.event_manager.assign_manager_to_request_type(WhoAnswersRequest, handle)
-        parent_engine.event_manager.add_worker_request_gate(
-            lambda _envelope: WorkerRequestGateDecision(forward=None, denials=["not on this license"])
+        parent_engine.event_manager.add_request_gate(
+            lambda _envelope: RequestGateDecision(forward=None, denials=["not on this license"])
         )
         _parent_end(parent_engine).attach(pair.parent)
         _start_plain(pair.worker)
@@ -192,12 +192,12 @@ class TestWorkerRequestGate:
         """The app's license wire policy evaluates exactly the envelope a client's request arrives in."""
         seen: list[dict] = []
 
-        def allow(envelope: dict) -> WorkerRequestGateDecision:
+        def allow(envelope: dict) -> RequestGateDecision:
             seen.append(envelope)
-            return WorkerRequestGateDecision(forward=envelope, denials=[])
+            return RequestGateDecision(forward=envelope, denials=[])
 
         parent_engine.event_manager.assign_manager_to_request_type(WhoAnswersRequest, _answer_as("parent"))
-        parent_engine.event_manager.add_worker_request_gate(allow)
+        parent_engine.event_manager.add_request_gate(allow)
         _parent_end(parent_engine).attach(pair.parent)
         _start_plain(pair.worker)
 
@@ -218,11 +218,11 @@ class TestWorkerRequestGate:
     def test_a_gate_that_raises_denies_and_says_so_at_error(
         self, parent_engine: Engine, caplog: pytest.LogCaptureFixture
     ) -> None:
-        def broken(_envelope: dict) -> WorkerRequestGateDecision:
+        def broken(_envelope: dict) -> RequestGateDecision:
             msg = "policy failed to load"
             raise RuntimeError(msg)
 
-        parent_engine.event_manager.add_worker_request_gate(broken)
+        parent_engine.event_manager.add_request_gate(broken)
         envelope = event_request_envelope(EventRequest(request=WhoAnswersRequest()))
 
         with caplog.at_level(logging.ERROR, logger="griptape_nodes"):
@@ -245,7 +245,7 @@ class TestWorkerRequestGate:
     ) -> None:
         """The wire policy passes what does not declare itself a request, so it must never be read as one."""
         gate = MagicMock(side_effect=AssertionError("must not run"))
-        parent_engine.event_manager.add_worker_request_gate(gate)
+        parent_engine.event_manager.add_request_gate(gate)
         envelope = event_request_envelope(EventRequest(request=WhoAnswersRequest()))
         envelope["payload"]["event_type"] = "EventRequestBatch"
 

@@ -28,6 +28,7 @@ class MCPTool:
 
     Attributes:
         request_type: A request type this library handles, returned from get_request_handlers().
+            It must also be registered with @PayloadRegistry.register.
         read_only: Whether the tool only reads state. Clients use this to decide which tools
             need the user's approval and which to offer in read-only modes.
     """
@@ -164,8 +165,10 @@ class AdvancedNodeLibrary:
         """Return the request types to expose as tools on the engine's MCP server.
 
         Each request type must also be returned from get_request_handlers(), so a library can
-        only expose requests it handles itself. A tool that breaks this rule is reported as an
-        MCPToolRegistrationProblem and none of the library's tools are exposed.
+        only expose requests it handles itself, and must be registered with
+        @PayloadRegistry.register, so the engine's request gates can read it on the wire. A tool
+        that breaks either rule is reported as an MCPToolRegistrationProblem and none of the
+        library's tools are exposed.
 
         The engine registers the tools after get_request_handlers() and removes them when the
         library is unloaded.

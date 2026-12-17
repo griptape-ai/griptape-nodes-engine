@@ -392,13 +392,6 @@ class WorkerManager(EngineScoped):
         self._execution_ready: dict[str | None, asyncio.Event] = {}
         self._worker_unavailable: dict[str | None, _WorkerUnavailable] = {}
 
-        config = engine.config_manager
-        self.library_load_timeout_s: float = config.get_config_value(
-            WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
-            default=WorkerManager.DEFAULT_LIBRARY_LOAD_TIMEOUT_S,
-            cast_type=float,
-        )
-
         event_manager.register_request_handlers(self)
         event_manager.recognize_sessions(self.has_registered_session)
         event_manager.admit_remote_worker_requests(self.admit_remote_worker_request)
@@ -416,6 +409,14 @@ class WorkerManager(EngineScoped):
             msg = "WorkerManager transport has not been attached; call attach_transport() before use."
             raise RuntimeError(msg)
         return self._transport
+
+    @property
+    def library_load_timeout_s(self) -> float:
+        return self.engine.config_manager.get_config_value(
+            WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
+            default=WorkerManager.DEFAULT_LIBRARY_LOAD_TIMEOUT_S,
+            cast_type=float,
+        )
 
     def attach_transport(
         self,
@@ -1692,7 +1693,7 @@ class WorkerManager(EngineScoped):
     ) -> RemoteWorkerRequest | ResultPayload:
         """Admit a request another engine relays from a worker it runs for this one, as this engine's own worker's.
 
-        It passes the same worker request gates a local worker's request does, so the license wire
+        It passes the same request gates a local worker's request does, so the license wire
         policy sees the request's own type. A secret it reads is answered by the remote worker secret
         policy when one decides it, and otherwise from this engine's secrets, as a local worker's is.
         """
@@ -1711,7 +1712,7 @@ class WorkerManager(EngineScoped):
             request_id=result_context.get("request_id"),
             open_workflow_id=result_context.get("open_workflow_id"),
         )
-        decision = self._event_manager.evaluate_worker_request_gate(event_request_envelope(event_request))
+        decision = self._event_manager.evaluate_request_gate(event_request_envelope(event_request))
         if decision.forward is None:
             logger.warning(
                 "The license policy refused a %s from a library's worker process on %s: %s",
