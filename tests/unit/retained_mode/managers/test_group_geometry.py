@@ -489,6 +489,31 @@ class TestPlaceBesideFeeder:
 
         assert scene.position("New") == stacked
 
+    def test_wiring_a_later_stacked_node_into_an_earlier_one_puts_the_earlier_one_beside_it(
+        self, scene: _Scene
+    ) -> None:
+        scene.node("Seed", INSIDE["x"], INSIDE["y"])
+        self._sized_group(scene, 3000.0, 2000.0, "Seed")
+        scene.node("B", parent_group_name="G")
+        scene.node("A", parent_group_name="G")
+
+        scene.connect("A", "B")
+
+        a = scene.position("A")
+        assert scene.position("B") == {"x": a["x"] + NODE_WIDTH + GROUP_FEEDER_GAP, "y": a["y"]}
+
+    def test_added_nodes_go_beside_their_feeders_whatever_order_they_are_added_in(self, scene: _Scene) -> None:
+        scene.node("Seed", INSIDE["x"], INSIDE["y"])
+        self._sized_group(scene, 3000.0, 2000.0, "Seed")
+        scene.node("B")
+        scene.node("A")
+        scene.connect("A", "B")
+
+        scene.add("G", "B", "A")
+
+        a = scene.position("A")
+        assert scene.position("B") == {"x": a["x"] + NODE_WIDTH + GROUP_FEEDER_GAP, "y": a["y"]}
+
 
 class TestGrowthKeepsClearOfNeighbors:
     """A group never grows into the user's boxes beside it when another spot avoids them (#6503, S6, D28)."""
