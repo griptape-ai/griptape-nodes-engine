@@ -7,11 +7,13 @@ The math lives in `flow_layout`; this module only reads nodes.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from griptape_nodes.exe_types.elements.parameter_types import ParameterMode
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
-from griptape_nodes.exe_types.node_types import NODE_DEFAULT_SIZE, BaseNode
 from griptape_nodes.retained_mode.managers.flow_layout import (
     NO_WALLS,
+    NODE_CANVAS_MIN_WIDTH,
     BoxSize,
     CanvasPoint,
     GroupInsets,
@@ -26,6 +28,9 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     group_wall_width,
     point_from_metadata,
 )
+
+if TYPE_CHECKING:
+    from griptape_nodes.exe_types.node_types import BaseNode
 
 # The editor's box for a group made with nothing selected (useGroupCreation.ts, resolveGroupGeometry).
 EMPTY_GROUP_SIZE = BoxSize(width=400.0, height=300.0)
@@ -51,7 +56,7 @@ def node_canvas_size(node: BaseNode) -> BoxSize:
     return estimate_size(
         node.metadata.get("size"),
         [parameter.hide for parameter in node.parameters],
-        NODE_DEFAULT_SIZE["width"],
+        NODE_CANVAS_MIN_WIDTH,
     )
 
 

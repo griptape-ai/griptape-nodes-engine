@@ -32,6 +32,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     GROUP_WALL_BOTTOM,
     GROUP_WALL_GAP,
     GROUP_WALL_INSET,
+    NODE_CANVAS_MIN_WIDTH,
     BoxSize,
     group_wall_area_height,
     group_wall_width,
@@ -379,6 +380,17 @@ class TestGroupCanvasSize:
 
     def test_empty_unsized_group_uses_the_editor_default(self) -> None:
         assert node_canvas_size(_PlainGroup("G")) == EMPTY_GROUP_SIZE
+
+
+class TestNodeCanvasSize:
+    def test_unmeasured_node_is_as_wide_as_the_editor_draws_it(self) -> None:
+        # The editor never draws a regular node narrower than its minimum width, measured or not.
+        assert node_canvas_size(_Plain("A")).width == NODE_CANVAS_MIN_WIDTH
+
+    def test_measured_size_wins(self) -> None:
+        node = _Plain("A", metadata={"size": {"width": 720, "height": 410}})
+
+        assert node_canvas_size(node) == BoxSize(width=720.0, height=410.0)
 
 
 class TestGroupWallRows:
