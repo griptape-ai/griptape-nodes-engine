@@ -39,6 +39,10 @@ class StartVoiceSessionRequest(RequestPayload):
             ``RunAgentRequest``.
         library_mcp_servers: Names of library MCP servers whose tools the agent can use, as in
             ``RunAgentRequest``.
+        provider_name: Chat provider the agent's requests run on, as in ``RunAgentRequest``. The voice
+            provider only speaks and listens, and hands each request to this chat agent. ``None`` uses the
+            active provider.
+        model_name: Model on that provider, as in ``RunAgentRequest``. ``None`` uses the provider's own.
 
     Results: StartVoiceSessionResultSuccess | StartVoiceSessionResultFailure
     """
@@ -46,6 +50,8 @@ class StartVoiceSessionRequest(RequestPayload):
     thread_id: str
     additional_mcp_servers: list[str] = field(default_factory=list)
     library_mcp_servers: list[str] = field(default_factory=list)
+    provider_name: str | None = None
+    model_name: str | None = None
 
 
 @dataclass

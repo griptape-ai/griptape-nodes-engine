@@ -52,9 +52,13 @@ An ElevenLabs call ends on its own after 30 minutes. Press the microphone to sta
 
 ## What the agent can do by voice
 
-The agent can use the same tools as in text chat: the engine's own tools, such as looking at your flow or listing node types, and the MCP servers you have switched on for the chat. A tool that needs your [approval](./approvals.md) shows the same approval card in the chat as in a text reply. The agent says it is waiting, and carries on when you choose **Approve once**, **Approve for conversation** or **Deny**. Tools you already chose to **Approve for conversation** run without asking.
+The voice agent talks, and the same agent that answers in text chat does the work. When you ask for something that touches your flow, the voice agent says what it is about to do and hands your request to the chat agent. The chat agent uses the model chosen for the chat and has everything it has in text chat: the engine's own tools, such as looking at your flow or listing node types, the MCP servers you have switched on for the chat, your [skills](./skills.md), and the personalization text you set in Agent Settings. It also sees your current flow and the node types you can create. The voice agent then tells you the result.
 
-The agent also hears the conversation so far, in text, when a call starts. It does not see images or earlier tool results from the thread. It knows you attached an image, but it can't see it, so describe the picture out loud or ask about it in a typed message after the call. A tool that returns an image, such as a screenshot, still runs, but the agent can't look at the picture. It follows the personalization text you set in Agent Settings, as the text chat does. It can load your [skills](./skills.md) and, if you have a Griptape Cloud key saved, generate images, the same as in text chat.
+What the chat agent does shows up as tool cards in the conversation, and it is saved to the thread like a typed message. A request takes as long as the same message would in text chat. The voice agent says a few words, then waits for the answer.
+
+A tool that needs your [approval](./approvals.md) shows the same approval card in the chat as in a text reply. The agent says it is waiting, and carries on when you choose **Approve once**, **Approve for conversation** or **Deny**. Tools you already chose to **Approve for conversation** run without asking. If you hang up before answering, the waiting tool calls are denied.
+
+The agent also hears the conversation so far, in text, when a call starts. It does not see images or earlier tool results from the thread. It knows you attached an image, but it can't see it, so describe the picture out loud or ask about it in a typed message after the call. If you have a Griptape Cloud key saved, the voice agent can also generate images, the same as in text chat.
 
 ## If it doesn't work
 

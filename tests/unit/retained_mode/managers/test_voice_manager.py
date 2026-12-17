@@ -887,12 +887,16 @@ class TestListVoices:
         assert "refused the API key" in str(result.result_details)
 
 
-class TestToolsForTheSession:
+class TestChoicesForTheSession:
     @pytest.mark.asyncio
-    async def test_asks_for_the_mcp_servers_chosen_in_the_chat(self) -> None:
+    async def test_asks_for_the_mcp_servers_provider_and_model_chosen_in_the_chat(self) -> None:
         manager = _manager({"beta_features.realtime_voice": True}, {"ELEVEN_LABS_API_KEY": "k"})
         request = StartVoiceSessionRequest(
-            thread_id="t1", additional_mcp_servers=["notes"], library_mcp_servers=["standard"]
+            thread_id="t1",
+            additional_mcp_servers=["notes"],
+            library_mcp_servers=["standard"],
+            provider_name="anthropic",
+            model_name="claude",
         )
 
         await manager.on_handle_start_voice_session_request(request)
@@ -900,27 +904,9 @@ class TestToolsForTheSession:
         assert manager.engine.agent_manager.requested == {  # type: ignore[attr-defined]
             "mcp_server_names": ["notes"],
             "library_mcp_server_names": ["standard"],
-            "compact_tool_schemas": False,
+            "provider_name": "anthropic",
+            "model_name": "claude",
         }
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        ("provider", "compact"),
-        [("elevenlabs", False), ("google_cloud", False), ("openai", True), ("xai", True)],
-    )
-    async def test_sends_compact_tool_schemas_only_to_providers_that_cannot_take_the_full_ones(
-        self, provider: str, *, compact: bool
-    ) -> None:
-        config = {
-            "beta_features.realtime_voice": True,
-            "agent.voice_provider": provider,
-            "agent.voice_google_project": "p",
-        }
-        manager = _manager(config, {"ELEVEN_LABS_API_KEY": "k", "OPENAI_API_KEY": "k", "GROK_API_KEY": "k"})
-
-        await manager.on_handle_start_voice_session_request(StartVoiceSessionRequest(thread_id="t1"))
-
-        assert manager.engine.agent_manager.requested["compact_tool_schemas"] is compact  # type: ignore[attr-defined]
 
 
 class _FakeStorage:

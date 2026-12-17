@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import ControlNode
 from griptape_nodes.node_library.library_registry import (
@@ -99,25 +98,19 @@ class TestAgentInstructions:
 
 
 class TestVoiceInstructions:
-    def test_includes_the_users_personalization_after_how_to_talk_and_before_the_run_context(self) -> None:
-        instructions = _build_voice_instructions(
-            include_image_tool=False,
-            personalization="Call me Boss.",
-            skills=WorkspaceSkills(),
-            run_instructions="RUN CONTEXT",
-        )
+    def test_includes_the_users_personalization_after_how_to_talk(self) -> None:
+        instructions = _build_voice_instructions("Call me Boss.")
 
         assert instructions.index(_VOICE_INSTRUCTIONS) < instructions.index("Call me Boss.")
-        assert instructions.index("Call me Boss.") < instructions.index("RUN CONTEXT")
 
     def test_leaves_personalization_out_when_there_is_none(self) -> None:
-        instructions = _build_voice_instructions(
-            include_image_tool=False, personalization="", skills=WorkspaceSkills(), run_instructions="RUN CONTEXT"
-        )
+        assert _build_voice_instructions("") == _VOICE_INSTRUCTIONS
 
-        assert instructions == "\n\n".join(
-            [_build_agent_instructions(include_image_tool=False), _VOICE_INSTRUCTIONS, "RUN CONTEXT"]
-        )
+    def test_leaves_out_what_the_chat_agent_is_told(self) -> None:
+        instructions = _build_voice_instructions("")
+
+        assert "Node types" not in instructions
+        assert "load_skill" not in instructions
 
     def test_turns_the_saved_personalization_into_sentences(self) -> None:
         saved = (
@@ -125,9 +118,7 @@ class TestVoiceInstructions:
             '"instructions":"Persona: Grippy"}'
         )
 
-        instructions = _build_voice_instructions(
-            include_image_tool=False, personalization=saved, skills=WorkspaceSkills(), run_instructions="RUN"
-        )
+        instructions = _build_voice_instructions(saved)
 
         assert "Address the user as Jason." in instructions
         assert "The user's role: Artist." in instructions
@@ -137,12 +128,7 @@ class TestVoiceInstructions:
         assert '{"name"' not in instructions
 
     def test_says_nothing_of_a_default_tone_or_an_empty_field(self) -> None:
-        instructions = _build_voice_instructions(
-            include_image_tool=False,
-            personalization='{"tone":"default","name":"  ","instructions":"Be brief."}',
-            skills=WorkspaceSkills(),
-            run_instructions="RUN",
-        )
+        instructions = _build_voice_instructions('{"tone":"default","name":"  ","instructions":"Be brief."}')
 
         assert "tone" not in instructions.split(_VOICE_INSTRUCTIONS)[1]
         assert "Address the user" not in instructions
@@ -150,20 +136,7 @@ class TestVoiceInstructions:
 
     @pytest.mark.parametrize("text", ["Call me Boss.", "{not json", "[1, 2]", "42"])
     def test_keeps_personalization_that_is_not_a_saved_object_as_it_is(self, text: str) -> None:
-        instructions = _build_voice_instructions(
-            include_image_tool=False, personalization=text, skills=WorkspaceSkills(), run_instructions="RUN"
-        )
-
-        assert text in instructions
-
-    def test_lists_the_skills_a_voice_session_can_load(self) -> None:
-        skills = WorkspaceSkills(names=["recolor"], descriptions={"recolor": "Changes colors."})
-
-        instructions = _build_voice_instructions(
-            include_image_tool=False, personalization="", skills=skills, run_instructions="RUN CONTEXT"
-        )
-
-        assert "- recolor: Changes colors." in instructions
+        assert text in _build_voice_instructions(text)
 
 
 class TestRenderNodeTypes:

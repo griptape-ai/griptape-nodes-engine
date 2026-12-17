@@ -1,16 +1,13 @@
-"""Voice call tool handling: ids a typed chat accepts, and the tools a voice model is offered."""
+"""Voice calls: ids a typed chat accepts, and the one tool a voice model uses to hand requests to the chat agent."""
 
 from __future__ import annotations
 
-from collections import Counter
+import asyncio
 from types import SimpleNamespace
-from typing import Any, ClassVar, Self
+from typing import Any
 
 import pytest
-from pydantic_ai import Agent
 from pydantic_ai.messages import (
-    BinaryContent,
-    BinaryImage,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -20,21 +17,18 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
-from pydantic_ai.models.test import TestModel
-from pydantic_ai.toolsets import FunctionToolset
+from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolApproved, ToolDenied
 
 from griptape_nodes.retained_mode.managers.agent_manager import (
-    _IMAGE_RESULT_NOTE,
-    _MAX_IDENTICAL_VOICE_CALLS,
-    _REPEATED_CALL_NOTE,
+    _VOICE_CALL_ENDED,
     _VOICE_INSTRUCTIONS,
+    _VOICE_REQUEST_CANCELLED,
     AgentManager,
-    _compact_tool_schema,
-    _CompactToolSchemas,
+    VoiceAgentSetup,
+    _ActiveRun,
     _rehydrate_history,
-    _VoiceToolResults,
+    _VoiceChat,
     _with_accepted_tool_call_ids,
-    _without_batch_tool,
 )
 
 _LONG_ID = "call_" + "x" * 80
@@ -122,137 +116,214 @@ class TestAcceptedToolCallIds:
         assert len(call.tool_call_id) <= _BEDROCK_LIMIT
 
 
-class TestVoiceToolset:
+class TestVoiceInstructions:
+    def test_tell_the_voice_agent_to_hand_workflow_requests_to_ask_agent(self) -> None:
+        assert "ask_agent" in _VOICE_INSTRUCTIONS
+
+    def test_say_to_call_the_tool_in_the_turn_that_announces_it(self) -> None:
+        assert "call ask_agent in that same turn" in _VOICE_INSTRUCTIONS
+
+
+def _paused_on(call_id: str) -> list[ModelMessage]:
+    return [
+        ModelRequest(parts=[UserPromptPart(content="delete it")]),
+        ModelResponse(parts=[ToolCallPart(tool_name="DeleteNode", args={}, tool_call_id=call_id)]),
+    ]
+
+
+def _finished_turn(output: str = "Added a text node.", *, cancelled: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(output=output, cancelled=cancelled)
+
+
+class _Storage:
+    def __init__(self, history: list[ModelMessage] | None = None) -> None:
+        self.history = history or []
+
+    def load_history(self, _thread_id: str) -> list[ModelMessage]:
+        return self.history
+
+    def get_thread_metadata(self, _thread_id: str) -> SimpleNamespace:
+        return SimpleNamespace(tool_grants=[])
+
+
+class _ChatTurns:
+    """Stands in for the chat agent: plays one scripted outcome per turn and records how it was called."""
+
+    def __init__(self, storage: _Storage, outcomes: list[Any]) -> None:
+        self.storage = storage
+        self.outcomes = outcomes
+        self.calls: list[dict[str, Any]] = []
+
+    async def run_turn(self, **kwargs: Any) -> SimpleNamespace:
+        self.calls.append(kwargs)
+        outcome = self.outcomes.pop(0)
+        if isinstance(outcome, BaseException):
+            raise outcome
+        history, turn = outcome
+        self.storage.history = history
+        return turn
+
+
+def _manager_with(turns: _ChatTurns, storage: _Storage) -> AgentManager:
+    manager = AgentManager.__new__(AgentManager)
+    manager._thread_storage = storage  # type: ignore[assignment]
+    manager._run_turn = turns.run_turn  # type: ignore[method-assign]
+    manager._finish_turn = lambda *_, **__: None  # type: ignore[method-assign]
+    manager._agent_run_failure = lambda exc, _provider: SimpleNamespace(result_details=f"Error running agent: {exc}")  # type: ignore[method-assign]
+    return manager
+
+
+def _chat() -> _VoiceChat:
+    active = _ActiveRun(cancel_event=asyncio.Event(), loop=asyncio.get_running_loop())
+    return _VoiceChat(
+        thread_id="t1",
+        active=active,
+        workflow=None,
+        mcp_server_names=["m"],
+        library_mcp_server_names=["l"],
+        provider_name="anthropic",
+        model_name="claude",
+    )
+
+
+def _setup(resolve: Any = None) -> VoiceAgentSetup:
+    setup = VoiceAgentSetup(
+        thread_id="t1",
+        agent=None,  # type: ignore[arg-type]
+        deps=None,  # type: ignore[arg-type]
+        thread_storage=None,  # type: ignore[arg-type]
+        release=None,  # type: ignore[arg-type]
+    )
+    if resolve is not None:
+        setup.resolve_deferred = resolve
+    return setup
+
+
+class TestAskingTheChatAgent:
     @pytest.mark.asyncio
-    async def test_a_voice_model_is_not_offered_the_batch_tool(self) -> None:
-        toolset = FunctionToolset()
-        toolset.add_function(lambda: "ok", name="GriptapeNodes_EventRequestBatch")
-        toolset.add_function(lambda: "ok", name="GriptapeNodes_CreateNodeRequest")
-        model = TestModel(call_tools=[])
-        agent = Agent(model, toolsets=[_without_batch_tool(toolset)])
+    async def test_runs_the_request_as_a_chat_turn_and_returns_its_answer(self) -> None:
+        storage = _Storage()
+        turns = _ChatTurns(storage, [([], _finished_turn())])
+        manager = _manager_with(turns, storage)
 
-        await agent.run("hi")
+        answer = await manager._ask_chat_agent(_chat(), _setup(), "add a text node")
 
-        assert model.last_model_request_parameters is not None
-        offered = [tool.name for tool in model.last_model_request_parameters.function_tools]
-        assert offered == ["GriptapeNodes_CreateNodeRequest"]
-
-    def test_the_voice_instructions_say_there_is_no_batch_tool(self) -> None:
-        assert "GriptapeNodes_EventRequestBatch" in _VOICE_INSTRUCTIONS
-        assert "no GriptapeNodes_EventRequestBatch tool" in _VOICE_INSTRUCTIONS
-
-    def test_the_voice_instructions_say_to_call_the_tool_in_the_turn_that_announces_it(self) -> None:
-        assert "make the tool call in that same turn" in _VOICE_INSTRUCTIONS
-
-
-class TestVoiceToolResults:
-    @pytest.mark.asyncio
-    async def test_an_image_in_a_tool_result_reaches_the_voice_model_as_text(self) -> None:
-        toolset = FunctionToolset()
-
-        @toolset.tool_plain
-        def screenshot() -> BinaryContent:
-            return BinaryImage(data=b"\x89PNG", media_type="image/png")
-
-        @toolset.tool_plain
-        def screenshot_and_text() -> list[str | BinaryContent]:
-            return ["viewport", BinaryImage(data=b"\x89PNG", media_type="image/png")]
-
-        @toolset.tool_plain
-        def words() -> str:
-            return "just words"
-
-        agent = Agent(TestModel(), toolsets=[_VoiceToolResults(toolset, repeats=Counter())])
-
-        result = await agent.run("go")
-
-        returned = {
-            part.tool_name: part.content
-            for message in result.all_messages()
-            for part in message.parts
-            if isinstance(part, ToolReturnPart)
-        }
-        assert returned["screenshot"] == _IMAGE_RESULT_NOTE
-        assert returned["screenshot_and_text"] == ["viewport", _IMAGE_RESULT_NOTE]
-        assert returned["words"] == "just words"
-
-
-class TestVoiceToolLoop:
-    @pytest.mark.asyncio
-    async def test_a_call_the_model_keeps_repeating_stops_running(self) -> None:
-        runs: list[str] = []
-        toolset = FunctionToolset()
-
-        @toolset.tool_plain
-        def look() -> str:
-            runs.append("ran")
-            return "same answer"
-
-        repeats: Counter[str] = Counter()
-        wrapped = _VoiceToolResults(toolset, repeats=repeats)
-        agent = Agent(TestModel(call_tools=["look"]), toolsets=[wrapped])
-        returned: list[str] = []
-        for _ in range(_MAX_IDENTICAL_VOICE_CALLS + 2):
-            result = await agent.run("go")
-            returned.extend(
-                str(part.content)
-                for message in result.new_messages()
-                for part in message.parts
-                if isinstance(part, ToolReturnPart)
-            )
-
-        assert len(runs) == _MAX_IDENTICAL_VOICE_CALLS
-        assert returned[-1] == _REPEATED_CALL_NOTE
+        assert answer == "Added a text node."
+        call = turns.calls[0]
+        assert call["prompt"] == "add a text node"
+        assert call["thread_id"] == "t1"
+        assert call["mcp_server_names"] == ["m"]
+        assert call["library_mcp_server_names"] == ["l"]
+        assert (call["provider_name"], call["model_name"]) == ("anthropic", "claude")
 
     @pytest.mark.asyncio
-    async def test_the_call_runs_again_once_the_count_is_cleared(self) -> None:
-        runs: list[str] = []
-        toolset = FunctionToolset()
+    async def test_a_cancel_from_an_earlier_request_does_not_stop_the_next_one(self) -> None:
+        storage = _Storage()
+        turns = _ChatTurns(storage, [([], _finished_turn())])
+        manager = _manager_with(turns, storage)
+        chat = _chat()
+        chat.active.cancel_event.set()
 
-        @toolset.tool_plain
-        def look() -> str:
-            runs.append("ran")
-            return "same answer"
+        await manager._ask_chat_agent(chat, _setup(), "go")
 
-        repeats: Counter[str] = Counter()
-        agent = Agent(TestModel(call_tools=["look"]), toolsets=[_VoiceToolResults(toolset, repeats=repeats)])
-        for _ in range(_MAX_IDENTICAL_VOICE_CALLS + 1):
-            await agent.run("go")
-        repeats.clear()
+        assert not chat.active.cancel_event.is_set()
 
-        await agent.run("go")
+    @pytest.mark.asyncio
+    async def test_says_so_when_the_user_cancelled_the_request(self) -> None:
+        storage = _Storage()
+        turns = _ChatTurns(storage, [([], _finished_turn("", cancelled=True))])
+        manager = _manager_with(turns, storage)
 
-        assert len(runs) == _MAX_IDENTICAL_VOICE_CALLS + 1
+        assert await manager._ask_chat_agent(_chat(), _setup(), "go") == _VOICE_REQUEST_CANCELLED
 
+    @pytest.mark.asyncio
+    async def test_a_failed_turn_comes_back_as_text_for_the_voice_agent_to_say(self) -> None:
+        storage = _Storage()
+        turns = _ChatTurns(storage, [ValueError("the key is missing")])
+        manager = _manager_with(turns, storage)
 
-class _FakeLease:
-    def __init__(self) -> None:
-        self.toolsets: list[Any] = []
-        self.entered = 0
-        self.exited = 0
+        answer = await manager._ask_chat_agent(_chat(), _setup(), "go")
 
-    async def __aenter__(self) -> Self:
-        self.entered += 1
-        return self
+        assert answer.startswith("The request failed.")
+        assert "the key is missing" in answer
 
-    async def __aexit__(self, *_: object) -> None:
-        self.exited += 1
+    @pytest.mark.asyncio
+    async def test_resumes_a_paused_turn_with_the_users_answer(self) -> None:
+        storage = _Storage()
+        paused = _paused_on("c1")
+        turns = _ChatTurns(storage, [(paused, _finished_turn("")), ([], _finished_turn("Deleted."))])
+        manager = _manager_with(turns, storage)
+        asked: list[DeferredToolRequests] = []
+
+        async def user_says_yes(requests: DeferredToolRequests) -> DeferredToolResults:
+            asked.append(requests)
+            return DeferredToolResults(approvals={"c1": ToolApproved()})
+
+        answer = await manager._ask_chat_agent(_chat(), _setup(user_says_yes), "delete it")
+
+        assert answer == "Deleted."
+        assert [call.tool_call_id for call in asked[0].approvals] == ["c1"]
+        resumed = turns.calls[1]
+        assert resumed["prompt"] is None
+        assert isinstance(resumed["deferred_tool_results"].approvals["c1"], ToolApproved)
+
+    @pytest.mark.asyncio
+    async def test_denies_a_call_nobody_is_set_up_to_approve(self) -> None:
+        storage = _Storage()
+        turns = _ChatTurns(storage, [(_paused_on("c1"), _finished_turn("")), ([], _finished_turn("Left it."))])
+        manager = _manager_with(turns, storage)
+
+        await manager._ask_chat_agent(_chat(), _setup(), "delete it")
+
+        assert isinstance(turns.calls[1]["deferred_tool_results"].approvals["c1"], ToolDenied)
+
+    @pytest.mark.asyncio
+    async def test_closes_the_paused_calls_as_denied_when_the_call_ends_while_waiting(self) -> None:
+        storage = _Storage()
+        turns = _ChatTurns(storage, [(_paused_on("c1"), _finished_turn("")), ([], _finished_turn("", cancelled=True))])
+        manager = _manager_with(turns, storage)
+        chat = _chat()
+
+        async def call_ends(_requests: DeferredToolRequests) -> DeferredToolResults:
+            raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await manager._ask_chat_agent(chat, _setup(call_ends), "delete it")
+
+        closing = turns.calls[1]
+        denied = closing["deferred_tool_results"].approvals["c1"]
+        assert isinstance(denied, ToolDenied)
+        assert denied.message == _VOICE_CALL_ENDED
+        assert chat.active.cancel_event.is_set()
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_ends_mid_request_cancels_the_run_and_lets_it_finish(self) -> None:
+        storage = _Storage()
+        started = asyncio.Event()
+        finished = asyncio.Event()
+        chat = _chat()
+
+        async def slow_turn(**_: Any) -> SimpleNamespace:
+            started.set()
+            await chat.active.cancel_event.wait()
+            finished.set()
+            return _finished_turn("", cancelled=True)
+
+        manager = _manager_with(_ChatTurns(storage, []), storage)
+        manager._run_turn = slow_turn  # type: ignore[method-assign]
+        task = asyncio.ensure_future(manager._ask_chat_agent(chat, _setup(), "build it"))
+        await started.wait()
+
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert finished.is_set()
 
 
 class TestAVoiceSetupThatFails:
     @pytest.mark.asyncio
-    async def test_gives_back_the_thread_and_the_lease_when_it_fails_after_taking_them(self) -> None:
-        lease = _FakeLease()
-
-        async def workflow_context(_workflow: object) -> str:
-            return ""
-
-        async def skills() -> SimpleNamespace:
-            return SimpleNamespace(names=[], descriptions={}, instructions={})
-
-        async def acquire(_names: list[str]) -> SimpleNamespace:
-            return SimpleNamespace(lease=lease, instructions="")
-
+    async def test_gives_back_the_thread_when_it_fails_after_taking_it(self) -> None:
         def image_config() -> None:
             msg = "no image settings"
             raise RuntimeError(msg)
@@ -260,99 +331,25 @@ class TestAVoiceSetupThatFails:
         manager = AgentManager.__new__(AgentManager)
         manager._active_runs = {}
         manager._system_prompt_extra = ""
-        manager._thread_storage = SimpleNamespace(  # type: ignore[assignment]
-            get_thread_metadata=lambda _thread_id: SimpleNamespace(tool_grants=[]), load_history=lambda _thread_id: []
-        )
+        manager._thread_storage = _Storage()  # type: ignore[assignment]
         manager._validate_thread_for_run = lambda thread_id: thread_id  # type: ignore[method-assign]
-        manager._workflow_context = workflow_context  # type: ignore[method-assign]
-        manager._library_toolsets = lambda *_: []  # type: ignore[method-assign]
-        manager._voice_skills = skills  # type: ignore[method-assign]
-        manager._acquire_mcp_toolsets = acquire  # type: ignore[method-assign]
         manager._voice_image_config = image_config  # type: ignore[method-assign]
 
         with pytest.raises(RuntimeError, match="no image settings"):
             await manager.prepare_voice_agent("t1", None, mcp_server_names=[], library_mcp_server_names=[])
 
         assert manager._active_runs == {}
-        assert (lease.entered, lease.exited) == (1, 1)
-
-
-class TestCompactToolSchemas:
-    _SCHEMA: ClassVar[dict[str, Any]] = {
-        "type": "object",
-        "title": "Args",
-        "properties": {
-            "node": {"type": "string", "description": "Name of the node.", "title": "Node"},
-            "options": {"$ref": "#/$defs/Options", "description": "How to place it."},
-            "description": {"type": "object", "properties": {"text": {"type": "string", "description": "Words."}}},
-        },
-        "required": ["node"],
-        "$defs": {
-            "Options": {
-                "type": "object",
-                "description": "Placement choices.",
-                "properties": {
-                    "x": {"type": "number", "description": "Left edge.", "default": 0, "examples": [1]},
-                    "mode": {"enum": ["a", "b"], "title": "Mode", "description": "Which way."},
-                },
-            }
-        },
-    }
-
-    def test_keeps_the_shape_and_the_top_level_descriptions(self) -> None:
-        compact = _compact_tool_schema(self._SCHEMA)
-
-        assert compact["required"] == ["node"]
-        assert compact["properties"]["node"] == {"type": "string", "description": "Name of the node."}
-        assert compact["properties"]["options"] == {"$ref": "#/$defs/Options", "description": "How to place it."}
-        assert compact["$defs"]["Options"]["properties"]["mode"] == {"enum": ["a", "b"]}
-
-    def test_drops_the_prose_below_the_top_level(self) -> None:
-        compact = _compact_tool_schema(self._SCHEMA)
-
-        assert "title" not in compact
-        assert compact["$defs"]["Options"] == {
-            "type": "object",
-            "properties": {"x": {"type": "number"}, "mode": {"enum": ["a", "b"]}},
-        }
-
-    def test_keeps_a_parameter_that_is_itself_called_description(self) -> None:
-        compact = _compact_tool_schema(self._SCHEMA)
-
-        assert compact["properties"]["description"] == {
-            "type": "object",
-            "properties": {"text": {"type": "string"}},
-        }
-
-    def test_leaves_the_original_schema_alone(self) -> None:
-        before = repr(self._SCHEMA)
-
-        _compact_tool_schema(self._SCHEMA)
-
-        assert repr(self._SCHEMA) == before
 
     @pytest.mark.asyncio
-    async def test_the_model_sees_the_compact_schema_and_the_tool_still_runs(self) -> None:
-        toolset = FunctionToolset()
+    async def test_the_voice_agent_has_only_the_ask_agent_tool(self) -> None:
+        manager = AgentManager.__new__(AgentManager)
+        manager._active_runs = {}
+        manager._system_prompt_extra = ""
+        manager._thread_storage = _Storage()  # type: ignore[assignment]
+        manager._validate_thread_for_run = lambda thread_id: thread_id  # type: ignore[method-assign]
+        manager._voice_image_config = lambda: None  # type: ignore[method-assign]
 
-        @toolset.tool_plain
-        def place(node: str, x: float = 0) -> str:
-            """Put a node somewhere.
+        setup = await manager.prepare_voice_agent("t1", None, mcp_server_names=[], library_mcp_server_names=[])
 
-            Args:
-                node: Name of the node.
-                x: Left edge.
-            """
-            return f"{node}@{x}"
-
-        model = TestModel(call_tools=["place"])
-        agent = Agent(model, toolsets=[_CompactToolSchemas(toolset)])
-
-        result = await agent.run("go")
-
-        parameters = model.last_model_request_parameters
-        assert parameters is not None
-        seen = parameters.function_tools[0].parameters_json_schema["properties"]["x"]
-        assert "title" not in seen
-        assert seen["description"] == "Left edge."
-        assert "place" in str(result.all_messages())
+        assert setup is not None
+        assert list(setup.agent._function_toolset.tools) == ["ask_agent"]

@@ -132,9 +132,6 @@ _PROVIDER_SECRET_NAMES = {
 _XAI_VOICES = ("eve",)
 # Folder under the engine's data directory that keeps the generated voice samples.
 _VOICE_SAMPLES_DIR = "voice_samples"
-# Providers whose realtime model cannot take the engine's tools with their full schemas, so a call sends them
-# compacted. Measured with OpenAI, where the full set made the model fail. xAI speaks the same protocol.
-_SMALL_CONTEXT_PROVIDERS = frozenset({RealtimeProviderID.OPENAI, RealtimeProviderID.XAI})
 # What a call to Google Cloud raises when it has no login or project, is refused, or cannot be reached.
 _GOOGLE_CALL_ERRORS = (genai_errors.APIError, GoogleAuthError, ValueError, OSError, httpx.HTTPError)
 # The Gemini Live voices Google lists for Vertex AI. Google has others, which can be typed by name.
@@ -286,7 +283,8 @@ class VoiceManager(EngineScoped):
             workflow,
             mcp_server_names=request.additional_mcp_servers,
             library_mcp_server_names=request.library_mcp_servers,
-            compact_tool_schemas=provider in _SMALL_CONTEXT_PROVIDERS,
+            provider_name=request.provider_name,
+            model_name=request.model_name,
         )
         if setup is None:
             details = (
@@ -304,6 +302,7 @@ class VoiceManager(EngineScoped):
             ready=asyncio.get_running_loop().create_future(),
             gate=_SpeechGate(required_ms=_INTERRUPT_GATE_MS[sensitivity]),
         )
+        setup.resolve_deferred = lambda requests: self._resolve_deferred(live, requests)
         task = asyncio.create_task(self._run_session(live, model))
         live.task = task
         try:
@@ -541,7 +540,6 @@ class VoiceManager(EngineScoped):
             realtime = setup.agent.realtime(
                 model,
                 deps=setup.deps,
-                toolsets=setup.toolsets,
                 capabilities=[HandleDeferredToolCalls(handler=resolve_deferred)],
                 message_history=setup.message_history,
             )
@@ -689,7 +687,6 @@ class VoiceManager(EngineScoped):
         async for event in session:
             if isinstance(event, RealtimeInputSpeechStartEvent):
                 logger.info("Voice session %s: the user started speaking", live.session_id)
-                live.setup.repeated_calls.clear()
                 if live.gate.required_ms == 0:
                     await self._interrupt_reply(live, session)
                 else:
