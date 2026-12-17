@@ -187,6 +187,40 @@ class TestAnchorBlock:
         assert placed == [PlacedBox(name="New", x=1000.0 + SPACING.layer_spacing, y=-100.0, width=400.0, height=200.0)]
 
 
+class TestExtendingAHandLayout:
+    """Placement that already reads well and must not change."""
+
+    def test_node_fed_by_the_last_node_of_a_chain_lands_one_gap_right_of_it(self) -> None:
+        fixed = [
+            PlacedBox(name="A", x=0.0, y=0.0, width=400.0, height=200.0),
+            PlacedBox(name="B", x=650.0, y=0.0, width=400.0, height=300.0),
+            PlacedBox(name="C", x=1300.0, y=40.0, width=400.0, height=200.0),
+        ]
+        edges = [LayoutEdge("A", "B"), LayoutEdge("B", "C"), LayoutEdge("C", "New")]
+
+        result = layout_nodes([_box("New")], edges, SPACING, fixed=fixed)
+
+        (new,) = result.placed
+        assert new.x == fixed[2].right + SPACING.layer_spacing
+        assert new.y == fixed[2].y
+        _assert_no_overlap(result.placed + fixed)
+
+    def test_chain_without_upstream_goes_right_of_everything_top_aligned(self) -> None:
+        fixed = [
+            PlacedBox(name="A", x=0.0, y=-50.0, width=400.0, height=200.0),
+            PlacedBox(name="B", x=650.0, y=100.0, width=400.0, height=600.0),
+        ]
+        edges = [LayoutEdge("A", "B"), LayoutEdge("New", "Newer")]
+
+        result = layout_nodes([_box("New"), _box("Newer")], edges, SPACING, fixed=fixed)
+
+        boxes = {box.name: box for box in result.placed}
+        assert boxes["New"].x == fixed[1].right + SPACING.layer_spacing
+        assert boxes["New"].y == fixed[0].y
+        assert boxes["Newer"].x == boxes["New"].right + SPACING.layer_spacing
+        _assert_no_overlap(result.placed + fixed)
+
+
 class TestEstimateSize:
     def test_measured_size_wins(self) -> None:
         size = estimate_size({"width": 512, "height": 780}, [False] * 30, default_width=400.0)
