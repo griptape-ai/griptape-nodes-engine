@@ -347,6 +347,14 @@ class TestExplainGoogleCloudFailure:
 
         assert "Google Cloud region setting" in text
 
+    def test_points_to_the_location_setting_when_google_says_the_model_was_not_found(self) -> None:
+        error = RuntimeError(
+            "Gemini Live connection closed: 1008 None. Publisher model "
+            "`projects/p/locations/global/publishers/google/models/gemini-3.8-live` was not found or you"
+        )
+
+        assert "Google Cloud region setting" in self._explain(error)
+
     def test_a_status_number_inside_other_text_is_not_a_permission_failure(self) -> None:
         text = self._explain(RuntimeError("could not reach port 14030"))
 

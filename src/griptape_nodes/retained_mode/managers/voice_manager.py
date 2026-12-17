@@ -820,7 +820,7 @@ def _explain_google_cloud_failure(error: Exception, text: str) -> str:
             "Google Cloud refused the call. Check that the Vertex AI API is turned on for your project, "
             "that your Google login may use it, and that billing is enabled."
         )
-    elif "not_found" in lowered or re.search(r"\b404\b", lowered):
+    elif "not_found" in lowered or "was not found" in lowered or re.search(r"\b404\b", lowered):
         reason = (
             "Google Cloud does not offer this voice model in this region. Enter a region that has Gemini Live, "
             "such as us-central1, in the Google Cloud region setting in the chat settings."
