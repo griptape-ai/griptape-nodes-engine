@@ -1,6 +1,6 @@
 # Voice Chat (Beta)
 
-Voice chat lets you talk to the agent with your microphone and hear it answer out loud. It is a [beta feature](../configuration.md), so it is off until you turn it on.
+Voice chat lets you talk to the agent with your microphone and hear it answer out loud. It is a [beta feature](../editor/beta_features.md), so it is off until you turn it on.
 
 ## What you need
 
@@ -18,7 +18,7 @@ An ElevenLabs key must be unrestricted or allowed to use realtime voice. The Ele
 
 ## Turn it on
 
-1. Open **Settings → Beta** and turn on **Voice chat**.
+1. Open **Settings → All Settings → Beta Features** and turn on **Voice chat**.
 1. Open **Settings → Secrets** and save your provider's key under the secret name in the table above.
 1. In the chat settings, turn on **Voice chat** and choose your provider.
 1. For Google Cloud, follow [Use Google Cloud](#use-google-cloud) instead of saving a key.

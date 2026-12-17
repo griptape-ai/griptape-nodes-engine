@@ -571,22 +571,29 @@ class VoiceManager(EngineScoped):
                 capabilities=[HandleDeferredToolCalls(handler=resolve_deferred)],
                 message_history=setup.message_history,
             )
-            async with realtime.session() as session:
-                live.session = session
-                live.ready.set_result(_SessionRates(session.audio_input_sample_rate, session.audio_output_sample_rate))
-                connected = True
-                logger.info(
-                    "Voice session %s: connected to %s, model %s",
-                    live.session_id,
-                    _PROVIDER_LABELS[live.provider],
-                    getattr(model, "model_name", "unknown"),
-                )
-                self._emit_state(live, "listening")
-                try:
+            try:
+                async with realtime.session() as session:
+                    live.session = session
+                    live.ready.set_result(
+                        _SessionRates(session.audio_input_sample_rate, session.audio_output_sample_rate)
+                    )
+                    connected = True
+                    logger.info(
+                        "Voice session %s: connected to %s, model %s",
+                        live.session_id,
+                        _PROVIDER_LABELS[live.provider],
+                        getattr(model, "model_name", "unknown"),
+                    )
+                    self._emit_state(live, "listening")
                     failure = await self._relay(live, session)
-                finally:
-                    # A call that dies, at its length limit or on a dropped connection, still keeps what was said.
-                    self._save_conversation(live, session)
+            finally:
+                # A call that dies, at its length limit or on a dropped connection, still keeps what was said.
+                # It is saved after the session closes, so a request the chat agent was working on has been
+                # cancelled and its paused tool calls closed first. Saved earlier, the spoken turns would land
+                # after those unanswered calls.
+                save_failure = self._keep_conversation(live)
+                if save_failure is not None and failure is None:
+                    failure = save_failure
         except Exception as e:
             if not connected:
                 live.ready.set_exception(e)
@@ -805,6 +812,21 @@ class VoiceManager(EngineScoped):
             content=content[:_TOOL_RESULT_LIMIT],
             is_error=isinstance(part, RetryPromptPart),
         )
+
+    def _keep_conversation(self, live: _LiveVoiceSession) -> str | None:
+        """Save what was said, and return why it could not be saved, or ``None`` when it was."""
+        session = live.session
+        if session is None:
+            return None
+        try:
+            self._save_conversation(live, session)
+        except OSError as e:
+            logger.exception("Voice session %s could not save its conversation.", live.session_id)
+            return (
+                f"Attempted to save the voice conversation to thread {live.setup.thread_id}. "
+                f"Failed because the conversation could not be written to disk. What was said is not in the chat. ({e})"
+            )
+        return None
 
     def _save_conversation(self, live: _LiveVoiceSession, session: RealtimeSession) -> None:
         """Append what was said to the thread as ordinary text messages, so it reloads like any chat."""

@@ -2122,12 +2122,23 @@ class AgentManager(EngineScoped):
                     # The call ended before the user answered. The paused calls are closed as denied, so the
                     # thread can carry on as a text conversation.
                     chat.active.cancel_event.set()
-                    await self._run_chat_turn(chat, None, _denied(waiting, _VOICE_CALL_ENDED))
+                    await self._close_paused_calls(chat, waiting)
                     raise
                 prompt = None
         except Exception as e:
             # Everything a chat turn can fail on, from a missing key to a provider outage, is worded for the user.
             return f"The request failed. {self._agent_run_failure(e, chat.provider_name).result_details}"
+
+    async def _close_paused_calls(self, chat: _VoiceChat, waiting: list[ToolCallPart]) -> None:
+        """Answer the calls a hung-up request left waiting as denied. A failure is logged, never raised."""
+        try:
+            await self._run_chat_turn(chat, None, _denied(waiting, _VOICE_CALL_ENDED))
+        except Exception:
+            # The call is already over, so there is nobody to tell. The cancellation that got us here must
+            # still reach the voice session.
+            logger.exception(
+                "Could not close the calls left waiting on thread %s when the voice call ended.", chat.thread_id
+            )
 
     async def _run_chat_turn(
         self, chat: _VoiceChat, prompt: str | None, answers: DeferredToolResults | None

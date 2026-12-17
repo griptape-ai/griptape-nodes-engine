@@ -457,6 +457,18 @@ class TestAskingTheChatAgent:
         assert isinstance(resumed["deferred_tool_results"].approvals["c1"], ToolApproved)
 
     @pytest.mark.asyncio
+    async def test_the_call_ending_still_cancels_the_request_when_closing_the_paused_calls_fails(self) -> None:
+        storage = _Storage()
+        turns = _ChatTurns(storage, [(_paused_on("c1"), _finished_turn("")), RuntimeError("the model is down")])
+        manager = _manager_with(turns, storage)
+
+        async def call_ends(_requests: DeferredToolRequests) -> DeferredToolResults:
+            raise asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await manager._ask_chat_agent(_chat(), _setup(call_ends), "delete it")
+
+    @pytest.mark.asyncio
     async def test_denies_a_call_nobody_is_set_up_to_approve(self) -> None:
         storage = _Storage()
         turns = _ChatTurns(storage, [(_paused_on("c1"), _finished_turn("")), ([], _finished_turn("Left it."))])

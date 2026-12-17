@@ -505,6 +505,60 @@ class TestACallThatDies:
         assert "30 minutes" in state.message
 
 
+class TestSavingAfterTheSessionCloses:
+    @pytest.mark.asyncio
+    async def test_the_conversation_is_saved_once_the_session_has_closed(self) -> None:
+        order: list[str] = []
+
+        class _Session(_FakeRealtimeSession):
+            async def __aexit__(self, *_: object) -> bool:
+                order.append("closed")
+                return False
+
+        async def release() -> None:
+            order.append("released")
+
+        live, _ = _session_to_run(release, _Session())
+
+        async def calm_relay(*_: object) -> None:
+            return None
+
+        manager = _manager_with(live)
+        manager._relay = calm_relay  # type: ignore[method-assign]
+        manager._save_conversation = lambda *_: order.append("saved")  # type: ignore[method-assign]
+
+        await manager._run_session(live, object())
+
+        assert order == ["closed", "saved", "released"]
+
+    @pytest.mark.asyncio
+    async def test_a_conversation_that_cannot_be_written_is_reported_as_that_and_the_call_still_ends(self) -> None:
+        released: list[bool] = []
+
+        async def release() -> None:
+            released.append(True)
+
+        live, emitted = _session_to_run(release)
+
+        async def calm_relay(*_: object) -> None:
+            return None
+
+        def disk_full(*_: object) -> None:
+            msg = "No space left on device"
+            raise OSError(msg)
+
+        manager = _manager_with(live)
+        manager._relay = calm_relay  # type: ignore[method-assign]
+        manager._save_conversation = disk_full  # type: ignore[method-assign]
+
+        await manager._run_session(live, object())
+
+        assert released == [True]
+        assert emitted[-1].state == "error"
+        assert "could not be written to disk" in emitted[-1].message
+        assert "What was said is not in the chat" in emitted[-1].message
+
+
 class _IdleRealtimeSession(_FakeRealtimeSession):
     """A connected session that never says or hears anything, as one whose editor has gone away."""
 
