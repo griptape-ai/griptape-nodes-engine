@@ -107,6 +107,34 @@ class TestAcceptedToolCallIds:
 
         assert _with_accepted_tool_call_ids(messages) is messages
 
+    def test_keeps_the_id_of_a_call_still_waiting_for_an_answer(self) -> None:
+        waiting = ToolCallPart(tool_name="t", args={}, tool_call_id="call:1/2")
+        messages: list[ModelMessage] = [
+            ModelRequest(parts=[UserPromptPart(content="hi")]),
+            ModelResponse(parts=[waiting]),
+        ]
+
+        fixed = _with_accepted_tool_call_ids(messages)
+
+        assert fixed[1].parts[0] is waiting
+
+    def test_keeps_the_waiting_id_but_still_replaces_the_id_of_a_call_that_ran(self) -> None:
+        ran = ToolCallPart(tool_name="t", args={}, tool_call_id="ran:1")
+        waiting = ToolCallPart(tool_name="t", args={}, tool_call_id="wait:2")
+        messages: list[ModelMessage] = [
+            ModelResponse(parts=[ran, waiting]),
+            ModelRequest(parts=[ToolReturnPart(tool_name="t", content="done", tool_call_id="ran:1")]),
+        ]
+
+        fixed = _with_accepted_tool_call_ids(messages)
+
+        call_ids = [part.tool_call_id for part in fixed[0].parts if isinstance(part, ToolCallPart)]
+        result = fixed[1].parts[0]
+        assert isinstance(result, ToolReturnPart)
+        assert call_ids[0] == result.tool_call_id
+        assert call_ids[0] != "ran:1"
+        assert call_ids[1] == "wait:2"
+
     def test_keeps_untouched_messages_as_the_same_objects(self) -> None:
         untouched = ModelRequest(parts=[UserPromptPart(content="hi")])
         messages = [untouched, *_tool_round(_LONG_ID)]
@@ -515,6 +543,34 @@ class TestAskingTheChatAgent:
         task = asyncio.ensure_future(manager._ask_chat_agent(chat, _setup(), "build it"))
         await started.wait()
 
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+        assert finished.is_set()
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_ends_twice_over_still_lets_the_run_finish(self) -> None:
+        # The realtime session cancels a running tool once when it starts closing and again while it drains.
+        storage = _Storage()
+        started = asyncio.Event()
+        finished = asyncio.Event()
+        chat = _chat()
+
+        async def slow_turn(**_: Any) -> SimpleNamespace:
+            started.set()
+            await chat.active.cancel_event.wait()
+            await asyncio.sleep(0.05)
+            finished.set()
+            return _finished_turn("", cancelled=True)
+
+        manager = _manager_with(_ChatTurns(storage, []), storage)
+        manager._run_turn = slow_turn  # type: ignore[method-assign]
+        task = asyncio.ensure_future(manager._ask_chat_agent(chat, _setup(), "build it"))
+        await started.wait()
+
+        task.cancel()
+        await asyncio.sleep(0)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task

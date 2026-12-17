@@ -78,16 +78,20 @@ async def synthesize_gemini_voice_sample(voice: str, project: str | None = None,
         model=GEMINI_TTS_MODEL, contents=f"Hi, I'm {voice}. Let's build something together.", config=config
     )
 
-    candidates = response.candidates or []
-    content = candidates[0].content if candidates else None
-    parts = (content.parts if content else None) or []
-    inline = parts[0].inline_data if parts else None
+    no_audio = f"Google Cloud returned no audio for the voice {voice}."
+    if not response.candidates:
+        raise NoSampleAudioError(no_audio)
+    content = response.candidates[0].content
+    if content is None or not content.parts:
+        raise NoSampleAudioError(no_audio)
+    inline = content.parts[0].inline_data
     if inline is None or not inline.data:
-        msg = f"Google Cloud returned no audio for the voice {voice}."
-        raise NoSampleAudioError(msg)
+        raise NoSampleAudioError(no_audio)
 
+    sample_rate = _DEFAULT_SAMPLE_RATE
     match = _SAMPLE_RATE_PATTERN.search(inline.mime_type or "")
-    sample_rate = int(match.group(1)) if match else _DEFAULT_SAMPLE_RATE
+    if match:
+        sample_rate = int(match.group(1))
     return _wav_from_pcm(inline.data, sample_rate)
 
 

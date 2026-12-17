@@ -20,6 +20,7 @@ Streaming tokens come straight off Pydantic AI's text deltas via the runner's
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
@@ -891,6 +892,20 @@ def _denied(calls: Sequence[ToolCallPart], message: str) -> DeferredToolResults:
     return DeferredToolResults(approvals={call.tool_call_id: ToolDenied(message) for call in calls})
 
 
+async def _wait_until_done(task: asyncio.Future[Any]) -> None:
+    """Wait for ``task`` to end however often the waiter is cancelled. ``task`` itself is never cancelled.
+
+    The realtime session cancels a running tool twice while it closes. Awaiting the task with ``gather``
+    would pass the second cancel on to the task, which leaves the work it started running unwatched.
+    """
+    while not task.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({task})
+    if not task.cancelled():
+        # Read so asyncio does not log a failure nobody is waiting for.
+        task.exception()
+
+
 @dataclass
 class VoiceAgentSetup:
     """What a voice session borrows from the chat agent: its thread, a few of its tools, and a way to hand it requests.
@@ -1458,6 +1473,9 @@ class AgentManager(EngineScoped):
         workflow_context = await self._workflow_context(workflow)
 
         event_manager = self.engine.event_manager
+        history_rehydrator = _rehydrate_history
+        if recent_history_only:
+            history_rehydrator = _rehydrate_recent_history
 
         def emit(event: RunEvent) -> None:
             payload = _run_event_to_payload(event, thread_id)
@@ -1482,7 +1500,7 @@ class AgentManager(EngineScoped):
                 event_sink=emit,
                 cancel_event=active.cancel_event,
                 persist_prompt=persist_prompt,
-                history_rehydrator=_rehydrate_recent_history if recent_history_only else _rehydrate_history,
+                history_rehydrator=history_rehydrator,
                 extra_toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
                 extra_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
                 extra_headers=attribution_headers,
@@ -2166,7 +2184,7 @@ class AgentManager(EngineScoped):
             result = await asyncio.shield(turn)
         except asyncio.CancelledError:
             chat.active.cancel_event.set()
-            await asyncio.gather(turn, return_exceptions=True)
+            await _wait_until_done(turn)
             raise
         self._finish_turn(
             result,
@@ -2647,7 +2665,9 @@ def _text_only_history(history: Sequence[ModelMessage], limit: int) -> list[Mode
 
 def _prompt_texts(part: UserPromptPart) -> list[str]:
     if isinstance(part.content, str):
-        return [part.content] if part.content else []
+        if not part.content:
+            return []
+        return [part.content]
     texts: list[str] = []
     for item in part.content:
         if isinstance(item, str):
@@ -2709,10 +2729,12 @@ def _with_accepted_tool_call_ids(messages: list[ModelMessage]) -> list[ModelMess
     the new id is derived from the old one. Messages with nothing to change are the same objects, and when none
     changes, the list itself is returned.
     """
+    # A paused turn is resumed with answers keyed by the ids it was saved with, so its waiting calls keep them.
+    waiting = {call.tool_call_id for call in pending_tool_calls(messages)}
     changed = False
     fixed: list[ModelMessage] = []
     for message in messages:
-        parts = [_with_accepted_tool_call_id(part) for part in message.parts]
+        parts = [_with_accepted_tool_call_id(part, waiting) for part in message.parts]
         if all(new is old for new, old in zip(parts, message.parts, strict=True)):
             fixed.append(message)
             continue
@@ -2723,10 +2745,10 @@ def _with_accepted_tool_call_ids(messages: list[ModelMessage]) -> list[ModelMess
     return fixed
 
 
-def _with_accepted_tool_call_id(part: Any) -> Any:
+def _with_accepted_tool_call_id(part: Any, waiting: set[str]) -> Any:
     if not isinstance(part, (ToolCallPart, ToolReturnPart, RetryPromptPart)):
         return part
-    if _ACCEPTED_TOOL_CALL_ID.match(part.tool_call_id):
+    if part.tool_call_id in waiting or _ACCEPTED_TOOL_CALL_ID.match(part.tool_call_id):
         return part
     digest = hashlib.sha256(part.tool_call_id.encode()).hexdigest()[:32]
     return replace(part, tool_call_id=f"call_{digest}")

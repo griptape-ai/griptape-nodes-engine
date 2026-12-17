@@ -19,7 +19,7 @@ An ElevenLabs key must be unrestricted or allowed to use realtime voice. The Ele
 ## Turn it on
 
 1. Open **Settings → All Settings → Beta Features** and turn on **Voice chat**.
-1. Open **Settings → Secrets** and save your provider's key under the secret name in the table above.
+1. Open **Settings → API Keys & Secrets** and save your provider's key under the secret name in the table above.
 1. In the chat settings, turn on **Voice chat** and choose your provider.
 1. For Google Cloud, follow [Use Google Cloud](#use-google-cloud) instead of saving a key.
 1. For ElevenLabs, optionally choose a **Voice model**. **Mini** answers faster and costs less. **Max** thinks before it answers, which helps with multi-step requests and tools, and costs more per minute. The default is Mini.
@@ -66,7 +66,7 @@ The agent also hears the conversation so far, in text, when a call starts. It do
 
 | What you see                              | What to do                                                                                                                                               |
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "no API key was found"                    | Save your provider's key under **Settings → Secrets** with the exact secret name above.                                                                  |
+| "no API key was found"                    | Save your provider's key under **Settings → API Keys & Secrets** with the exact secret name above.                                                       |
 | "refused the API key"                     | The key is wrong or restricted. Create a new unrestricted key and save it again.                                                                         |
 | "could not find a Google login"           | Run `gcloud auth application-default login` in a terminal, then try again. Run it again if Google Cloud says it no longer accepts your login.            |
 | "does not know which project to use"      | Enter your project ID in **Google Cloud project** in the chat settings.                                                                                  |
