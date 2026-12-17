@@ -9,11 +9,12 @@ the real config system.
 import asyncio
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, NamedTuple
 from unittest.mock import MagicMock
 
 import httpx2
@@ -27,6 +28,7 @@ from griptape_nodes.agents.pydantic_ai.mcp_servers import GTN_WORKFLOW_ID_HEADER
 from griptape_nodes.agents.pydantic_ai.mcp_toolset_cache import MCPToolsetCache
 from griptape_nodes.agents.pydantic_ai.runner import (
     AgentRunResult,
+    PendingApproval,
     RunEvent,
     TextDelta,
     ThinkingDelta,
@@ -34,6 +36,7 @@ from griptape_nodes.agents.pydantic_ai.runner import (
     ToolResult,
 )
 from griptape_nodes.agents.pydantic_ai.tool_approval import ToolApprovalDeps
+from griptape_nodes.agents.pydantic_ai.turn_layout import ArrangeAfterCallsToolset
 from griptape_nodes.drivers.cloud_models import (
     DEFAULT_CHAT_MODEL,
     DEPRECATED_MODELS,
@@ -2499,36 +2502,55 @@ class TestEngineAccess:
 class _RecordingTurnLayout:
     """Stands in for `TurnLayout`: records the flow's node names at the start and each arrange."""
 
-    def __init__(self, workflow: object, start: frozenset[str]) -> None:
+    def __init__(self, workflow: object, start: frozenset[str], note: str | None = None) -> None:
         self.workflow = workflow
         self.start = start
         self.arranged = 0
+        self.note = note
 
     async def arrange_new_nodes(self) -> None:
         self.arranged += 1
 
+    def layout_problems_note(self) -> str | None:
+        return self.note
+
+
+class _TurnHarness(NamedTuple):
+    manager: AgentManager
+    workflow: Any
+    began: list[_RecordingTurnLayout]
+    events: list[object]
+    run_kwargs: dict[str, Any]
+
 
 class TestRunTurnLaysOutNewNodes:
-    """`_run_turn` arranges new nodes even when the run fails, from a snapshot taken before it."""
+    """`_run_turn` arranges new nodes after each engine call and at its end, and reports problems left."""
 
-    @pytest.mark.asyncio
-    async def test_failed_run_still_lays_out_from_the_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    @staticmethod
+    def _harness(
+        monkeypatch: pytest.MonkeyPatch,
+        run: Callable[..., Awaitable[AgentRunResult]],
+        note: str | None = None,
+    ) -> _TurnHarness:
         nodes: dict[str, object] = {"Placed": object()}
         flow = SimpleNamespace(name="f", nodes=nodes)
 
         async def flow_summary(_request: object) -> GetFlowSummaryResultFailure:
             return GetFlowSummaryResultFailure(result_details="not needed here")
 
+        events: list[object] = []
         workflow = SimpleNamespace(
             workflow_id="wf",
             context=SimpleNamespace(has_current_flow=lambda: True, get_current_flow=lambda: flow),
             ahandle_request=flow_summary,
+            execution_event=lambda payload: payload,
         )
+        run_kwargs: dict[str, Any] = {}
 
-        async def failing_run(*_args: object, **_kwargs: object) -> AgentRunResult:
+        async def recording_run(*args: object, **kwargs: Any) -> AgentRunResult:
+            run_kwargs.update(kwargs)
             nodes["Built"] = object()
-            msg = "model went away"
-            raise RuntimeError(msg)
+            return await run(*args, **kwargs)
 
         manager = AgentManager.__new__(AgentManager)
         manager._mcp_server_boot_token = "boot-token"  # noqa: S105
@@ -2536,9 +2558,9 @@ class TestRunTurnLaysOutNewNodes:
         manager._mcp_server_port = 1234
         manager._active_provider_name = "griptape_cloud"
         manager._providers = [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="gpt-4o")]
-        monkeypatch.setattr(manager, "_build_runner", lambda *_a, **_k: SimpleNamespace(run=failing_run))
+        monkeypatch.setattr(manager, "_build_runner", lambda *_a, **_k: SimpleNamespace(run=recording_run))
         manager._engine = SimpleNamespace(  # type: ignore[assignment]
-            event_manager=SimpleNamespace(put_event=lambda _e: None),
+            event_manager=SimpleNamespace(put_event=events.append),
             handle_request=lambda _r: GetEnabledMCPServersResultSuccess(servers={}, result_details="none"),
             ahandle_request=_no_attribution,
             library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
@@ -2548,29 +2570,96 @@ class TestRunTurnLaysOutNewNodes:
         began: list[_RecordingTurnLayout] = []
 
         def begin(_engine: object, workflow_arg: Any) -> _RecordingTurnLayout:
-            layout = _RecordingTurnLayout(workflow_arg, frozenset(workflow_arg.context.get_current_flow().nodes))
+            start = frozenset(workflow_arg.context.get_current_flow().nodes)
+            layout = _RecordingTurnLayout(workflow_arg, start, note)
             began.append(layout)
             return layout
 
         monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.TurnLayout.begin", begin)
         # The stand-in runner has no model to ask about image support.
         monkeypatch.setattr(manager, "_canvas_toolsets", lambda *_a: [])
+        return _TurnHarness(manager=manager, workflow=workflow, began=began, events=events, run_kwargs=run_kwargs)
+
+    @staticmethod
+    async def _run(harness: _TurnHarness) -> AgentRunResult:
+        return await harness.manager._run_turn(
+            thread_id="t1",
+            active=_ActiveRun(cancel_event=asyncio.Event(), loop=asyncio.get_running_loop()),
+            provider_name=None,
+            model_name=None,
+            mcp_server_names=[],
+            library_mcp_server_names=[],
+            prompt="build it",
+            persist_prompt="build it",
+            approval=ToolApprovalDeps(granted=frozenset()),
+            deferred_tool_results=None,
+            workflow=harness.workflow,
+        )
+
+    @pytest.mark.asyncio
+    async def test_failed_run_still_lays_out_from_the_snapshot(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def failing_run(*_args: object, **_kwargs: object) -> AgentRunResult:
+            msg = "model went away"
+            raise RuntimeError(msg)
+
+        harness = self._harness(monkeypatch, failing_run)
 
         with pytest.raises(RuntimeError, match="model went away"):
-            await manager._run_turn(
-                thread_id="t1",
-                active=_ActiveRun(cancel_event=asyncio.Event(), loop=asyncio.get_running_loop()),
-                provider_name=None,
-                model_name=None,
-                mcp_server_names=[],
-                library_mcp_server_names=[],
-                prompt="build it",
-                persist_prompt="build it",
-                approval=ToolApprovalDeps(granted=frozenset()),
-                deferred_tool_results=None,
-                workflow=workflow,  # type: ignore[arg-type]
-            )
+            await self._run(harness)
 
-        assert [(layout.workflow, layout.start, layout.arranged) for layout in began] == [
-            (workflow, frozenset({"Placed"}), 1)
+        assert [(layout.workflow, layout.start, layout.arranged) for layout in harness.began] == [
+            (harness.workflow, frozenset({"Placed"}), 1)
         ]
+
+    @pytest.mark.asyncio
+    async def test_engine_tools_arrange_after_each_call(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def run(*_args: object, **_kwargs: object) -> AgentRunResult:
+            return AgentRunResult(thread_id="t1", output="Done.", message_count=2)
+
+        harness = self._harness(monkeypatch, run)
+
+        await self._run(harness)
+
+        engine_toolset = harness.run_kwargs["extra_toolsets"][0]
+        assert isinstance(engine_toolset, ArrangeAfterCallsToolset)
+        assert engine_toolset.turn_layout is harness.began[0]
+
+    @pytest.mark.asyncio
+    async def test_problems_left_add_one_sentence_to_the_reply(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        async def run(*_args: object, **_kwargs: object) -> AgentRunResult:
+            return AgentRunResult(thread_id="t1", output="Done.", message_count=2)
+
+        harness = self._harness(monkeypatch, run, note="Some nodes overlap.")
+
+        result = await self._run(harness)
+
+        assert result.output == "Done.\n\nSome nodes overlap."
+        streamed = [event.token for event in harness.events if isinstance(event, AgentStreamEvent)]
+        assert streamed == ["\n\nSome nodes overlap."]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "finished",
+        [
+            AgentRunResult(thread_id="t1", output="Stopped", message_count=2, cancelled=True),
+            AgentRunResult(
+                thread_id="t1",
+                output="",
+                message_count=2,
+                pending_approvals=[PendingApproval(tool_call_id="c1", tool_name="x", args="{}", grant_keys=[])],
+            ),
+        ],
+        ids=["cancelled", "paused"],
+    )
+    async def test_unfinished_turn_gets_no_sentence(
+        self, monkeypatch: pytest.MonkeyPatch, finished: AgentRunResult
+    ) -> None:
+        async def run(*_args: object, **_kwargs: object) -> AgentRunResult:
+            return finished
+
+        harness = self._harness(monkeypatch, run, note="Some nodes overlap.")
+
+        result = await self._run(harness)
+
+        assert result is finished
+        assert not [event for event in harness.events if isinstance(event, AgentStreamEvent)]

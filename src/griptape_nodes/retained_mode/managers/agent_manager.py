@@ -67,7 +67,7 @@ from griptape_nodes.agents.pydantic_ai.tool_approval import (
     pending_response_index,
     pending_tool_calls,
 )
-from griptape_nodes.agents.pydantic_ai.turn_layout import TurnLayout
+from griptape_nodes.agents.pydantic_ai.turn_layout import ArrangeAfterCallsToolset, TurnLayout
 from griptape_nodes.drivers.cloud_credentials import (
     MISSING_CREDENTIAL_MESSAGE,
     POLICY_DENIED_HINT,
@@ -209,7 +209,7 @@ from griptape_nodes.utils.budget_refusal import log_line as budget_log_line
 from griptape_nodes.utils.engine_dirs import engine_data_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from pydantic_ai.messages import ModelMessage, ToolCallPart, UserContent
     from pydantic_ai.toolsets import AbstractToolset
@@ -1251,12 +1251,15 @@ class AgentManager(EngineScoped):
 
         library_toolsets = self._library_toolsets(library_mcp_server_names, workflow)
         turn_layout = TurnLayout.begin(self.engine, workflow)
+        engine_toolset = self._engine_mcp_toolset(workflow)
+        if turn_layout is not None:
+            engine_toolset = ArrangeAfterCallsToolset(wrapped=engine_toolset, turn_layout=turn_layout)
         try:
             # Nothing may sit between this and the `async with` that releases
             # it: a server left with a stray use count is never shut down.
             mcp = await self._acquire_mcp_toolsets(mcp_server_names)
             async with mcp.lease:
-                return await runner.run(
+                result = await runner.run(
                     prompt,
                     thread_id=thread_id,
                     event_sink=emit,
@@ -1264,7 +1267,7 @@ class AgentManager(EngineScoped):
                     persist_prompt=persist_prompt,
                     history_rehydrator=_rehydrate_history,
                     extra_toolsets=[
-                        self._engine_mcp_toolset(workflow),
+                        engine_toolset,
                         *self._canvas_toolsets(workflow, runner),
                         *mcp.lease.toolsets,
                         *library_toolsets,
@@ -1275,9 +1278,11 @@ class AgentManager(EngineScoped):
                     deferred_tool_results=deferred_tool_results,
                 )
         finally:
-            # Also after a cancel, an error, or a pause for approval, so a partial build is arranged too.
+            # Nodes are arranged after each engine call. This catches the rest, such as nodes a library's
+            # tools made, and runs after a cancel, an error, or a pause for approval too.
             if turn_layout is not None:
                 await turn_layout.arrange_new_nodes()
+        return _with_layout_note(result, turn_layout, emit)
 
     def _invoke_denial(self, provider: ProviderConfig, model_name: str | None) -> str | None:
         """Why policy refuses running `model_name`, or else `provider`'s own model, on `provider`; None when it is allowed.
@@ -2414,6 +2419,26 @@ def _resolve_image_media_type(response: httpx2.Response, url: str) -> str:
     if guessed_media_type and guessed_media_type.startswith("image/"):
         return guessed_media_type
     return _DEFAULT_IMAGE_MEDIA_TYPE
+
+
+def _with_layout_note(
+    result: AgentRunResult, turn_layout: TurnLayout | None, emit: Callable[[RunEvent], None]
+) -> AgentRunResult:
+    """`result` with one sentence added to the reply when nodes the turn added still have layout problems.
+
+    The sentence is streamed like the rest of the reply and added to the run's output, but not saved in the
+    thread's history: it describes the canvas at the end of this turn, and the next turn reads the flow afresh.
+    Left off a cancelled turn and a turn paused for approval, which haven't finished.
+    """
+    if turn_layout is None or result.cancelled or result.pending_approvals:
+        return result
+    note = turn_layout.layout_problems_note()
+    if note is None:
+        return result
+    if result.output:
+        note = f"\n\n{note}"
+    emit(TextDelta(delta=note))
+    return replace(result, output=result.output + note)
 
 
 def _run_event_to_payload(event: RunEvent, thread_id: str) -> Any:

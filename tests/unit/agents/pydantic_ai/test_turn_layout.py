@@ -7,14 +7,17 @@ from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 import pytest
+from pydantic_ai.toolsets import AbstractToolset
 
 from griptape_nodes.agents.pydantic_ai.turn_layout import (
+    ArrangeAfterCallsToolset,
     Endpoint,
     FlowSnapshot,
     NodeState,
     Replacement,
     TurnLayout,
     created_nodes,
+    describe_layout_problems,
     match_replacements,
     old_spot_box,
     old_spot_is_clear,
@@ -31,6 +34,7 @@ from griptape_nodes.retained_mode.events.connection_events import (
 )
 from griptape_nodes.retained_mode.events.flow_events import (
     AutoLayoutFlowRequest,
+    AutoLayoutFlowResultFailure,
     CreateFlowRequest,
     CreateFlowResultSuccess,
 )
@@ -46,7 +50,10 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Callable, Generator
+
+    from pydantic_ai import RunContext
+    from pydantic_ai.toolsets import ToolsetTool
 
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.base_events import RequestPayload
@@ -253,6 +260,39 @@ class TestMatchReplacements:
         after = _swap([feeder, group], [(feeder, new)])  # type: ignore[list-item]
 
         assert match_replacements(removed_nodes(before, after), created_nodes(before, after), after) == []
+
+
+class _ActionToolset(AbstractToolset[Any]):
+    """Stands in for the engine's tools: every call runs `action` and returns what it returns."""
+
+    def __init__(self, action: Callable[[], Any]) -> None:
+        self._action = action
+
+    @property
+    def id(self) -> str | None:
+        return "fake"
+
+    async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:  # noqa: ARG002
+        return {}
+
+    async def call_tool(
+        self,
+        name: str,  # noqa: ARG002
+        tool_args: dict[str, Any],  # noqa: ARG002
+        ctx: RunContext[Any],  # noqa: ARG002
+        tool: ToolsetTool[Any],  # noqa: ARG002
+    ) -> Any:
+        return self._action()
+
+
+class TestDescribeLayoutProblems:
+    def test_names_a_few_nodes_and_counts_the_rest(self) -> None:
+        names = [f"Node_{index}" for index in range(7)]
+
+        note = describe_layout_problems(names)
+
+        assert "Node_0, Node_1, Node_2, Node_3, Node_4 and 2 more" in note
+        assert "Node_5" not in note
 
 
 class _Swapped(NamedTuple):
@@ -576,6 +616,121 @@ class TestArrangeNewNodes:
 
         assert flow.nodes["New"].metadata["position"] == old_relative
         assert group.metadata["position"] == {"x": 800.0, "y": 200.0}
+
+    @pytest.mark.asyncio
+    async def test_nodes_are_arranged_after_the_call_that_made_them(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "Placed")
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        flow.nodes["Placed"].metadata["position"] = {"x": 0.0, "y": 0.0}
+        layout = _begin(engine, workflow)
+        sent = self._record_requests(monkeypatch, workflow)
+
+        def build() -> str:
+            self._add_node(engine, workflow, "New")
+            self._connect(engine, "Placed", "New")
+            return "built"
+
+        toolset = ArrangeAfterCallsToolset(wrapped=_ActionToolset(build), turn_layout=layout)
+        result = await toolset.call_tool("build", {}, None, None)  # type: ignore[arg-type]
+
+        assert result == "built"
+        layouts = [(r.flow_name, r.node_names) for r in sent if isinstance(r, AutoLayoutFlowRequest)]
+        assert layouts == [(_AGENT_FLOW, ["New"])]
+        assert flow.nodes["New"].metadata["position"]["x"] > 0.0
+
+        # The next call adds nothing, so nothing is arranged again, and the turn-end pass has nothing left.
+        sent.clear()
+        reader = ArrangeAfterCallsToolset(wrapped=_ActionToolset(lambda: "read"), turn_layout=layout)
+        await reader.call_tool("read", {}, None, None)  # type: ignore[arg-type]
+        await layout.arrange_new_nodes()
+        assert sent == []
+
+    @pytest.mark.asyncio
+    async def test_call_that_fails_still_has_its_nodes_arranged(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        layout = _begin(engine, workflow)
+        sent = self._record_requests(monkeypatch, workflow)
+
+        def half_build() -> str:
+            self._add_node(engine, workflow, "Made")
+            msg = "the second create failed"
+            raise ValueError(msg)
+
+        toolset = ArrangeAfterCallsToolset(wrapped=_ActionToolset(half_build), turn_layout=layout)
+        with pytest.raises(ValueError, match="the second create failed"):
+            await toolset.call_tool("build", {}, None, None)  # type: ignore[arg-type]
+
+        layouts = [(r.flow_name, r.node_names) for r in sent if isinstance(r, AutoLayoutFlowRequest)]
+        assert layouts == [(_AGENT_FLOW, ["Made"])]
+
+    @pytest.mark.asyncio
+    async def test_replacement_made_in_a_later_call_still_takes_the_spot(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._chain_with_middle(engine, workflow)
+        layout = _begin(engine, workflow)
+        result = engine.handle_request(DeleteNodeRequest(node_name="Middle"))
+        assert isinstance(result, DeleteNodeResultSuccess), result.result_details
+        await layout.arrange_new_nodes()
+
+        self._add_node(engine, workflow, "Replacement")
+        self._connect(engine, "Feeder", "Replacement")
+        self._connect(engine, "Replacement", "Sink")
+        await layout.arrange_new_nodes()
+
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        assert flow.nodes["Replacement"].metadata["position"] == {"x": 650.0, "y": 0.0}
+
+    @pytest.mark.asyncio
+    async def test_failed_layout_is_tried_again_on_the_next_pass(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        layout = _begin(engine, workflow)
+        self._add_node(engine, workflow, "New")
+        sent = self._record_requests(monkeypatch, workflow)
+        recording = workflow.ahandle_request
+        failures = [AutoLayoutFlowResultFailure(result_details="not now")]
+
+        async def fail_once(request: RequestPayload) -> Any:
+            if isinstance(request, AutoLayoutFlowRequest) and failures:
+                sent.append(request)
+                return failures.pop()
+            return await recording(request)
+
+        monkeypatch.setattr(workflow, "ahandle_request", fail_once)
+
+        await layout.arrange_new_nodes()
+        await layout.arrange_new_nodes()
+
+        layouts = [(r.flow_name, r.node_names) for r in sent if isinstance(r, AutoLayoutFlowRequest)]
+        assert layouts == [(_AGENT_FLOW, ["New"]), (_AGENT_FLOW, ["New"])]
+
+    def test_note_names_new_nodes_that_overlap_others(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "Placed")
+        self._add_node(engine, workflow, "Also_Placed")
+        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+        # The user's own overlap is not the agent's to report.
+        flow.nodes["Placed"].metadata["position"] = {"x": 0.0, "y": 0.0}
+        flow.nodes["Also_Placed"].metadata["position"] = {"x": 10.0, "y": 10.0}
+        layout = _begin(engine, workflow)
+        assert layout.layout_problems_note() is None
+
+        self._add_node(engine, workflow, "New")
+        flow.nodes["New"].metadata["position"] = {"x": 2000.0, "y": 0.0}
+        assert layout.layout_problems_note() is None
+
+        flow.nodes["New"].metadata["position"] = {"x": 100.0, "y": 100.0}
+        note = layout.layout_problems_note()
+        assert note is not None
+        assert "(New)" in note
+        assert "Placed" not in note
 
     @pytest.mark.asyncio
     async def test_nothing_new_sends_no_layout(

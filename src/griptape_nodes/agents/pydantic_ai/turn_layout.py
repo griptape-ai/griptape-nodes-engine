@@ -13,13 +13,17 @@ turn changed, and keeping it here leaves the manager to run turns.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+from pydantic_ai.toolsets import WrapperToolset
 
 from griptape_nodes.exe_types.node_groups import BaseNodeGroup
 from griptape_nodes.retained_mode.events.flow_events import AutoLayoutFlowRequest
 from griptape_nodes.retained_mode.events.node_events import SetNodeMetadataRequest
+from griptape_nodes.retained_mode.managers.flow.canvas_layout import find_layout_problems, read_canvas_scene
 from griptape_nodes.retained_mode.managers.flow_layout import PlacedBox
 from griptape_nodes.retained_mode.managers.group_geometry import (
     group_depth,
@@ -31,6 +35,9 @@ from griptape_nodes.retained_mode.managers.group_geometry import (
 if TYPE_CHECKING:
     from collections.abc import Iterable, Mapping, Sequence
 
+    from pydantic_ai import RunContext
+    from pydantic_ai.toolsets import ToolsetTool
+
     from griptape_nodes.exe_types.connections import Connections
     from griptape_nodes.exe_types.flow import ControlFlow
     from griptape_nodes.exe_types.node_types import BaseNode
@@ -39,6 +46,9 @@ if TYPE_CHECKING:
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 logger = logging.getLogger("griptape_nodes")
+
+# Nodes named in the sentence about layout problems; the rest are counted.
+MAX_NAMED_NODES = 5
 
 
 class Endpoint(NamedTuple):
@@ -238,6 +248,18 @@ def old_spot_is_clear(replacement: Replacement, after: FlowSnapshot, created: Se
     return True
 
 
+def describe_layout_problems(node_names: Sequence[str]) -> str:
+    """The sentence added to the agent's reply when nodes it added still overlap others or leave their group."""
+    shown = ", ".join(node_names[:MAX_NAMED_NODES])
+    hidden_count = len(node_names) - MAX_NAMED_NODES
+    if hidden_count > 0:
+        shown = f"{shown} and {hidden_count} more"
+    return (
+        f"Some of the nodes I added still overlap other nodes or stick out of their group on the canvas ({shown}), "
+        "so you may want to move them."
+    )
+
+
 def nodes_with_group_members(nodes: Mapping[str, BaseNode]) -> list[BaseNode]:
     """`nodes` plus, at any depth, the members of the groups among them, each once.
 
@@ -285,6 +307,8 @@ class TurnLayout:
         self._last = start
         # Nodes deleted this turn that no node has replaced yet, by id; holding the state keeps the id unique.
         self._removed: dict[int, NodeState] = {}
+        # Tool calls can run in parallel; each pass must see the snapshot the previous one left.
+        self._lock = asyncio.Lock()
 
     @property
     def start(self) -> FlowSnapshot:
@@ -299,9 +323,33 @@ class TurnLayout:
         inside a group are arranged inside it and the group grows to hold them. Every member of a new group
         is arranged, and the group is fitted to them. New top-level nodes, new groups included, are arranged
         around the nodes already there.
-        A layout failure is only logged, and the next pass tries those nodes again: the run's result stays
-        what the agent did.
+        Never raises: a failure is logged, and the next pass tries those nodes again, so the run's result
+        stays what the agent did.
         """
+        async with self._lock:
+            # Arranging is a courtesy on top of what the agent did. Whatever goes wrong in it must not fail the
+            # agent's tool call or its turn, so this one place catches everything and logs it.
+            try:
+                await self._arrange()
+            except Exception:
+                logger.exception("Attempted to arrange the nodes the chat added. Failed; they stay where they are.")
+
+    def layout_problems_note(self) -> str | None:
+        """One sentence for the end of the agent's reply when nodes added this turn overlap others or leave their group.
+
+        None when the turn's nodes have no layout problems, the flow is gone, or the check fails (logged).
+        """
+        try:
+            names = self._new_nodes_with_problems()
+        except Exception:
+            # Same reason as in arrange_new_nodes: a failed check must not fail the turn.
+            logger.exception("Attempted to check the layout of the nodes the chat added. Failed.")
+            return None
+        if not names:
+            return None
+        return describe_layout_problems(names)
+
+    async def _arrange(self) -> None:
         flow = self._flow()
         if flow is None:
             return
@@ -332,6 +380,19 @@ class TurnLayout:
             return
         self._removed = removed
         self._last = take_snapshot(flow, self._workflow.flows.connections)
+
+    def _new_nodes_with_problems(self) -> list[str]:
+        """Names of the nodes added this turn that the canvas layout check finds a problem with."""
+        flow = self._flow()
+        if flow is None:
+            return []
+        connections = self._workflow.flows.connections
+        new_names = {state.node.name for state in created_nodes(self._start, take_snapshot(flow, connections))}
+        problems = find_layout_problems(read_canvas_scene(flow, connections).boxes)
+        involved: set[str] = set()
+        for problem in problems:
+            involved.update(name for name in problem.node_names if name in new_names)
+        return sorted(involved)
 
     def _flow(self) -> ControlFlow | None:
         """The flow the turn works in: the one it started in, else the current one; None when there is none."""
@@ -423,3 +484,26 @@ class TurnLayout:
             return cls(engine, workflow, FlowSnapshot(flow_name=None, nodes=()))
         flow = workflow.context.get_current_flow()
         return cls(engine, workflow, take_snapshot(flow, workflow.flows.connections))
+
+
+@dataclass
+class ArrangeAfterCallsToolset(WrapperToolset[Any]):
+    """Wraps the engine's tools so the nodes each call adds are arranged as soon as it returns.
+
+    The agent's next layout check or `view_canvas` then sees the layout the user will see, and can fix what it
+    caused. A call that adds nothing sends no layout request. A call that fails still has the nodes it made
+    before failing arranged.
+    """
+
+    turn_layout: TurnLayout
+
+    async def call_tool(
+        self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
+    ) -> Any:
+        try:
+            result = await self.wrapped.call_tool(name, tool_args, ctx, tool)
+        except Exception:
+            await self.turn_layout.arrange_new_nodes()
+            raise
+        await self.turn_layout.arrange_new_nodes()
+        return result
