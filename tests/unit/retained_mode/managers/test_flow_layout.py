@@ -307,6 +307,20 @@ class TestPlacementAmongFixedNodes:
         assert fixed == before
         assert [box.name for box in result.placed] == ["New"]
 
+    def test_free_spot_behind_the_feeder_loses_to_a_farther_forward_one(self) -> None:
+        feeder = PlacedBox(name="Feeder", x=0.0, y=0.0, width=400.0, height=200.0)
+        # A wide wall where the new node would go. Just left of it, behind the feeder's right edge,
+        # is the closest clear spot, but a wire into it would run backwards.
+        wall = PlacedBox(name="Wall", x=650.0, y=-400.0, width=2000.0, height=900.0)
+        fixed = [feeder, wall]
+
+        result = layout_nodes([_box("New")], [LayoutEdge("Feeder", "New")], SPACING, fixed=fixed)
+
+        (new,) = result.placed
+        _assert_clear_of(result.placed, fixed)
+        assert new.x >= feeder.right
+        assert (new.x, new.y) == (feeder.right + SPACING.layer_spacing, wall.bottom + PLACEMENT_CLEARANCE)
+
 
 class TestEstimateSize:
     def test_measured_size_wins(self) -> None:

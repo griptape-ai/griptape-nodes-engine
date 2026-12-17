@@ -21,7 +21,8 @@ into groups that are wired to each other, and each group is placed on its own by
 2. Target: one gap past the fixed nodes that feed the group, one gap before the fixed nodes it
    feeds, or between the two when it has both. A group with neither goes past every fixed node.
 3. Free spot: when the target would come within PLACEMENT_CLEARANCE of a fixed node or an already
-   placed group, the nearest clear spot in any direction is used instead. Only a capped number of
+   placed group, the nearest clear spot in any direction is used instead, preferring spots that
+   keep the group after its feeders and before the nodes it feeds. Only a capped number of
    spots is tried; when none of them is clear, the group slides down from the target until it is.
 """
 
@@ -437,7 +438,8 @@ def anchor_block(  # noqa: PLR0913
 
     Top to bottom swaps the axes, and uses the row gap where left to right uses the column gap.
     If the group's bounding box comes within PLACEMENT_CLEARANCE of a fixed box or a box in `avoid`
-    there, it goes to the nearest clear spot in any direction (see `nearest_clear_spot`). Fixed
+    there, it goes to the nearest clear spot in any direction, preferring spots that keep it after
+    its feeders and before the nodes it feeds (see `nearest_clear_spot`). Fixed
     boxes never move; only the group's boxes are returned.
     """
     if not block:
@@ -457,12 +459,20 @@ def anchor_block(  # noqa: PLR0913
     return _anchor_left_to_right(block, fixed, edges, spacing, avoid)
 
 
-def nearest_clear_spot(target: PlacedBox, obstacles: Sequence[PlacedBox]) -> PlacedBox | None:
+def nearest_clear_spot(
+    target: PlacedBox,
+    obstacles: Sequence[PlacedBox],
+    *,
+    earliest_left: float = -math.inf,
+    latest_right: float = math.inf,
+) -> PlacedBox | None:
     """The spot closest to `target` where a box its size overlaps none of `obstacles`.
 
     A nearest spot always has each coordinate either at the target's or touching an obstacle, so
     those are the only positions tried: the PLACEMENT_SEARCH_COORDINATES nearest on each axis, in
-    order of straight-line distance. Returns None when none of them is clear.
+    order of straight-line distance. Spots that start left of `earliest_left` or end right of
+    `latest_right` would make wires run backwards, so they are only used when no other tried spot
+    is clear. Returns None when none of them is clear.
     """
     xs = {target.x}
     ys = {target.y}
@@ -474,7 +484,12 @@ def nearest_clear_spot(target: PlacedBox, obstacles: Sequence[PlacedBox]) -> Pla
 
     candidates = sorted(
         itertools.product(nearest_xs, nearest_ys),
-        key=lambda spot: (math.hypot(spot[0] - target.x, spot[1] - target.y), spot[0], spot[1]),
+        key=lambda spot: (
+            spot[0] < earliest_left or spot[0] + target.width > latest_right,
+            math.hypot(spot[0] - target.x, spot[1] - target.y),
+            spot[0],
+            spot[1],
+        ),
     )
     for x, y in candidates:
         spot = replace(target, x=x, y=y)
@@ -567,7 +582,10 @@ def _anchor_left_to_right(
     footprint = _footprint(block)
     target = _target_spot(footprint, feeders, consumers, fixed, spacing)
     obstacles = [box.inflated(PLACEMENT_CLEARANCE, PLACEMENT_CLEARANCE) for box in (*fixed, *avoid)]
-    spot = nearest_clear_spot(target, obstacles)
+    # Behind the feeders or past the consumers, wires would run backwards.
+    earliest_left = max((box.right for box in feeders), default=-math.inf)
+    latest_right = min((box.x for box in consumers), default=math.inf)
+    spot = nearest_clear_spot(target, obstacles, earliest_left=earliest_left, latest_right=latest_right)
     if spot is None:
         spot = _slide_down_until_clear(target, obstacles)
 
