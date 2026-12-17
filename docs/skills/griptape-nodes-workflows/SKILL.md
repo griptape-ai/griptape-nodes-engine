@@ -364,6 +364,29 @@ against stale state.
     with just your new nodes. They land next to the nodes that feed them, and the
     user's nodes stay where they are. Omit `node_names`, which re-arranges every
     node, only for a new workflow or when the user asks for it.
+- **Create each group with its nodes.** Use `CreateNodeRequest(node_type="Group",   node_names_to_add=[...])` with no size and no position. To add nodes to an
+    existing group, use `AddNodesToNodeGroupRequest`. The engine sizes the group
+    around its nodes. Don't create empty groups to fill later, and don't set the
+    size or position of a group or of the nodes in it. A grouped node's
+    `metadata.position` is relative to its group's top-left corner.
+- **Color a group with `metadata.color`.** Use one of the editor's colors:
+    `#3b82f6` blue (the default), `#8b5cf6` purple, `#ec4899` pink, `#f59e0b`
+    amber, `#10b981` emerald, `#06b6d4` cyan, `#f97316` orange, `#ef4444` red.
+    Pass `metadata={"color": ...}` on the group's `CreateNodeRequest`, or call
+    `SetNodeMetadataRequest` later. The flow summary shows each group's color.
+- **Arrange the groups you made.** After grouping existing nodes, call
+    `AutoLayoutFlowRequest` with `node_names` set to the groups you created, so
+    each group moves as one box. Omit `node_names` only when the user asked to
+    re-arrange the whole workflow.
+- **Notes are `Note` nodes.** Put a note in the group it describes with
+    `node_names_to_add` or `AddNodesToNodeGroupRequest`, or leave it at the top
+    level with no position and let the layout place it. Don't place a note over
+    other nodes.
+- **Check the layout after you organize.** Call `GetCanvasLayoutRequest` and fix
+    what it reports, then check again. It reports boxes that overlap at the same
+    level (nodes, notes, and group boxes), grouped nodes that reach past
+    their group's box, and grouped nodes covering the parameter rows a subflow
+    or loop group shows down its walls. Its boxes are in canvas coordinates.
 - **`StartFlowRequest` returns when the run ends.** Read outputs straight after it;
     no polling needed.
 - **Omit `flow_name` on `StartFlowRequest`** when you just finished building a
@@ -502,6 +525,8 @@ and `CancelAllRunsRequest` cancels everything. A run request's result carries it
 | Add an item slot to a ParameterList input                                           | `AddParameterToNodeRequest(parent_container_name=...)` (returns the slot name to target)                                                                  |
 | Lay out the canvas after a multi-node build                                         | `AutoLayoutFlowRequest` (in an existing workflow, `node_names` = only the nodes you created)                                                              |
 | Move a single node to an explicit position                                          | `SetNodeMetadataRequest` (set `metadata.position`)                                                                                                        |
+| Put nodes in a group                                                                | `CreateNodeRequest(node_names_to_add=[...])` for a new group, `AddNodesToNodeGroupRequest` for an existing one                                            |
+| Check for overlapping nodes and nodes outside their group                           | `GetCanvasLayoutRequest`                                                                                                                                  |
 | Set a parameter value                                                               | `SetParameterValueRequest`                                                                                                                                |
 | Read a parameter value                                                              | `GetParameterValueRequest`                                                                                                                                |
 | Inspect a parameter's schema/details on a live node                                 | `GetParameterDetailsRequest`, `ListParametersOnNodeRequest`                                                                                               |

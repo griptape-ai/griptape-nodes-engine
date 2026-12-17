@@ -39,6 +39,7 @@ from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessagesTypeAdapt
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
 from pydantic_ai.usage import UsageLimits
 
+from griptape_nodes.agents.pydantic_ai.canvas_tools import build_canvas_toolset, image_input_support
 from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     grant_keys_for_call,
@@ -190,6 +191,7 @@ from griptape_nodes.retained_mode.events.mcp_events import (
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointAction
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
+from griptape_nodes.retained_mode.managers.flow.canvas_layout import CanvasScene, read_canvas_scene
 from griptape_nodes.retained_mode.managers.group_geometry import group_depth
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
@@ -270,12 +272,27 @@ _AGENT_INSTRUCTIONS_BASE = (
     "model look at, describe, or critique an image, use a node with such an input, such as DescribeImage, "
     "which answers a prompt about the images it is given, even when the user calls it an agent. Text "
     "inputs, such as an Agent's prompt or additional_context, receive an image only as text.\n"
-    "  6. The engine arranges the nodes you create when you finish. Call "
-    "GriptapeNodes_AutoLayoutFlowRequest only when the user asks to re-arrange the workflow, and never "
-    "move nodes the user placed otherwise.\n"
-    "  7. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
-    "  8. Make independent tool calls in parallel when they cannot go in one batch.\n"
-    "  9. When the task is done, reply with a short summary of what you did, including the names of any "
+    "  6. The engine arranges the nodes you create when you finish. Call GriptapeNodes_AutoLayoutFlowRequest "
+    "when the user asks to re-arrange the workflow (omit node_names), or right after you group existing nodes "
+    "(pass node_names with only the groups you created, so each group moves as one box). Otherwise never move "
+    "nodes the user placed.\n"
+    "  7. Create each group together with its nodes: GriptapeNodes_CreateNodeRequest with node_type Group and "
+    "node_names_to_add listing them, with no size and no position. To add nodes to an existing group, use "
+    "GriptapeNodes_AddNodesToNodeGroupRequest. The engine sizes the group around its nodes. Create a group only "
+    "when you have nodes to put in it, and leave the size and position of groups and of the nodes inside them "
+    "to the engine. A grouped node's position is relative to its group's top-left corner, not to the canvas. "
+    "A group's color is metadata color, one of the editor's colors: #3b82f6 blue (the default), #8b5cf6 purple, "
+    "#ec4899 pink, #f59e0b amber, #10b981 emerald, #06b6d4 cyan, #f97316 orange, #ef4444 red. Set it with "
+    'metadata {{"color": ...}} on the group\'s GriptapeNodes_CreateNodeRequest, or later with '
+    "GriptapeNodes_SetNodeMetadataRequest.\n"
+    "  8. A note or comment on the canvas is a Note node. Put it in the group it describes, with "
+    "node_names_to_add or GriptapeNodes_AddNodesToNodeGroupRequest, or leave it at the top level with no "
+    "position so the engine places it beside the other nodes.\n"
+    "  9. After you organize a workflow, call GriptapeNodes_GetCanvasLayoutRequest (and view_canvas when you "
+    "have it), fix every problem it reports, and check again.\n"
+    "  10. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
+    "  11. Make independent tool calls in parallel when they cannot go in one batch.\n"
+    "  12. When the task is done, reply with a short summary of what you did, including the names of any "
     "nodes you created or changed.\n"
 )
 
@@ -442,15 +459,44 @@ def _render_flow(summary: GetFlowSummaryResultSuccess) -> str:
 
 def _render_flow_node(node: FlowSummaryNode) -> str:
     parts = [f"{node.name} ({node.type} from '{node.library}')"]
+    parts.extend(_render_group_box(node))
     if node.group is not None:
         parts.append(f"in group '{node.group}'")
+    geometry = []
     if node.position is not None:
-        parts.append(f"at ({node.position['x']}, {node.position['y']})")
+        location = f"at ({_render_number(node.position['x'])}, {_render_number(node.position['y'])})"
+        if node.position_relative_to_group:
+            location = f"{location} relative to the group"
+        geometry.append(location)
+    if node.size is not None:
+        size = f"size {_render_number(node.size['width'])}x{_render_number(node.size['height'])}"
+        if node.size_estimated:
+            size = f"{size} (estimated)"
+        geometry.append(size)
+    if geometry:
+        parts.append(", ".join(geometry))
     if node.values:
         parts.append(f"values {json.dumps(node.values, default=str)}")
     if node.multi_inputs:
         parts.append(f"list inputs {', '.join(node.multi_inputs)}")
     return " ".join(parts)
+
+
+def _render_group_box(node: FlowSummaryNode) -> list[str]:
+    """The words that mark a group, with its color when it has one; nothing for other nodes."""
+    if not node.is_group:
+        return []
+    if node.color is None:
+        return ["group box"]
+    return ["group box", f"color {node.color}"]
+
+
+def _render_number(value: float) -> str:
+    """A canvas coordinate or size for the model: whole numbers without a decimal point, others to one decimal."""
+    rounded = round(float(value), 1)
+    if rounded.is_integer():
+        return str(int(rounded))
+    return str(rounded)
 
 
 def _plan_tool_approvals(
@@ -1257,7 +1303,12 @@ class AgentManager(EngineScoped):
                     cancel_event=active.cancel_event,
                     persist_prompt=persist_prompt,
                     history_rehydrator=_rehydrate_history,
-                    extra_toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
+                    extra_toolsets=[
+                        self._engine_mcp_toolset(workflow),
+                        *self._canvas_toolsets(workflow, runner),
+                        *mcp.lease.toolsets,
+                        *library_toolsets,
+                    ],
                     extra_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
                     extra_headers=attribution_headers,
                     approval=approval,
@@ -1924,6 +1975,31 @@ class AgentManager(EngineScoped):
         return streamable_http_local(
             f"http://localhost:{self._mcp_server_port}/mcp/", token=self._mcp_server_token(), workflow_id=workflow_id
         )
+
+    def _canvas_toolsets(
+        self, workflow: WorkflowRuntime | None, runner: PydanticAgentRunner
+    ) -> list[AbstractToolset[Any]]:
+        """The `view_canvas` tool for one run, drawing `workflow`'s current flow; empty without a workflow or for a model that can't read images.
+
+        Built per run because the cached runner is shared by chats about different workflows.
+        """
+        if workflow is None:
+            return []
+        support = image_input_support(
+            runner.provider,
+            runner.model_name,
+            profile_supports_image_input=runner.model.profile.get("supports_image_input", True),
+        )
+
+        def read_scene() -> CanvasScene | None:
+            if not workflow.context.has_current_flow():
+                return None
+            return read_canvas_scene(workflow.context.get_current_flow(), workflow.flows.connections)
+
+        toolset = build_canvas_toolset(read_scene, support)
+        if toolset is None:
+            return []
+        return [toolset]
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
         """Scaffold `<workspace>/.agents/skills` so the runner always has a library to scan.

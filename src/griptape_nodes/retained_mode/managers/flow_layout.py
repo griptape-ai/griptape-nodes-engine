@@ -102,6 +102,10 @@ class GroupWalls:
         return max(self.left.rows, self.right.rows)
 
 
+# Endings of the names `group_wall_boxes` gives its boxes.
+LEFT_WALL_SUFFIX = "left wall"
+RIGHT_WALL_SUFFIX = "right wall"
+
 NO_WALL = GroupWall(rows=0, width=0.0)
 NO_WALLS = GroupWalls(left=NO_WALL, right=NO_WALL)
 
@@ -494,6 +498,11 @@ def group_size_from_metadata(expanded_dimensions: object, metadata_size: object)
     return _size_from_metadata(metadata_size)
 
 
+def measured_size(metadata_size: object) -> BoxSize | None:
+    """The size the editor measured (`metadata["size"]`); None when it has no positive width and height."""
+    return _size_from_metadata(metadata_size)
+
+
 def point_from_metadata(metadata_position: object) -> CanvasPoint | None:
     """The `metadata["position"]` value as a point; None when it is missing or not two finite numbers."""
     if not isinstance(metadata_position, dict):
@@ -539,6 +548,33 @@ def group_wall_area_height(wall_rows: int) -> float:
     if wall_rows <= 0:
         return 0.0
     return GROUP_HEADER_HEIGHT + GROUP_WALL_TOP + wall_rows * GROUP_WALL_ROW_HEIGHT
+
+
+def group_wall_boxes(group: PlacedBox, walls: GroupWalls) -> list[PlacedBox]:
+    """The columns down `group`'s left and right walls where it draws its own parameter rows; none for a wall without rows."""
+    top = group.y + GROUP_HEADER_HEIGHT + GROUP_WALL_TOP
+    boxes: list[PlacedBox] = []
+    if walls.left.rows > 0:
+        boxes.append(
+            PlacedBox(
+                name=f"{group.name} {LEFT_WALL_SUFFIX}",
+                x=group.x + GROUP_WALL_INSET,
+                y=top,
+                width=walls.left.width,
+                height=walls.left.rows * GROUP_WALL_ROW_HEIGHT,
+            )
+        )
+    if walls.right.rows > 0:
+        boxes.append(
+            PlacedBox(
+                name=f"{group.name} {RIGHT_WALL_SUFFIX}",
+                x=group.right - GROUP_WALL_INSET - walls.right.width,
+                y=top,
+                width=walls.right.width,
+                height=walls.right.rows * GROUP_WALL_ROW_HEIGHT,
+            )
+        )
+    return boxes
 
 
 def fit_group_box(

@@ -89,6 +89,17 @@ class TestAgentInstructions:
         assert "Do not" not in instructions
         assert "NEVER" not in instructions
 
+    def test_base_instructions_explain_group_positions_and_the_layout_check(self) -> None:
+        """Without these the agent made empty groups, wrote canvas positions for grouped nodes, and left groups overlapping."""
+        instructions = _build_agent_instructions(include_image_tool=False)
+
+        assert "position is relative to its group's top-left corner" in instructions
+        assert "Create each group together with its nodes" in instructions
+        assert "node_names_to_add listing them, with no size and no position" in instructions
+        assert "pass node_names with only the groups you created" in instructions
+        assert "A note or comment on the canvas is a Note node" in instructions
+        assert "GriptapeNodes_GetCanvasLayoutRequest" in instructions
+
     def test_run_instructions_put_the_node_types_first_and_the_flow_last(self) -> None:
         composed = _compose_run_instructions(_WorkflowContext(node_types="NODE TYPES", flow="FLOW"), "RULES")
 
@@ -141,6 +152,21 @@ class TestRenderFlow:
                 values={"prompt": "a fox"},
                 multi_inputs=["images"],
                 position={"x": 10.0, "y": 20.5},
+                size={"width": 400.0, "height": 329.96},
+                size_estimated=True,
+                position_relative_to_group=True,
+            ),
+            FlowSummaryNode(
+                name="loop",
+                type="Group",
+                library="L",
+                group=None,
+                values={},
+                multi_inputs=[],
+                position={"x": 1500.0, "y": -40.0},
+                size={"width": 1200.0, "height": 800.0},
+                is_group=True,
+                color="#10b981",
             ),
             FlowSummaryNode(
                 name="save", type="Save", library="L", group=None, values={}, multi_inputs=[], position=None
@@ -152,7 +178,11 @@ class TestRenderFlow:
 
         assert lines[1:] == [
             "Nodes:",
-            "  - gen (Generate from 'L') in group 'loop' at (10.0, 20.5) values {\"prompt\": \"a fox\"} list inputs images",
+            (
+                "  - gen (Generate from 'L') in group 'loop' at (10, 20.5) relative to the group, "
+                'size 400x330 (estimated) values {"prompt": "a fox"} list inputs images'
+            ),
+            "  - loop (Group from 'L') group box color #10b981 at (1500, -40), size 1200x800",
             "  - save (Save from 'L')",
             "Connections:",
             "  - gen.image -> save.image",

@@ -401,6 +401,17 @@ class TestListTools:
         assert "RemoveNodeFromNodeGroupRequest" not in mcp_module.READ_ONLY_ENGINE_REQUESTS
 
     @pytest.mark.asyncio
+    async def test_advertises_the_canvas_layout_check_as_read_only(self) -> None:
+        """Agents check their layout with GetCanvasLayoutRequest, which never changes the workflow."""
+        result = await list_tools(_NO_CONTEXT, None)
+
+        tools = {tool.name: tool for tool in result.tools}
+        assert "GetCanvasLayoutRequest" in tools
+        annotations = tools["GetCanvasLayoutRequest"].annotations
+        assert annotations is not None
+        assert annotations.read_only_hint is True
+
+    @pytest.mark.asyncio
     async def test_runs_a_node_with_resolve_node_request_not_execute_node_request(self) -> None:
         """ExecuteNodeRequest skips the handling NodeExecutor gives groups and loops by type."""
         result = await list_tools(_NO_CONTEXT, None)

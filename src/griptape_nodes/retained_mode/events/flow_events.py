@@ -195,7 +195,17 @@ class FlowSummaryNode:
             the items not fed by a connection, as {item parameter name: value}.
         multi_inputs: Names of the node's ParameterList inputs. Each item of one is its own
             parameter, so a connection into an item names the item's parameter.
-        position: Editor position as {"x": ..., "y": ...}, or None if the node has none
+        position: Editor position as {"x": ..., "y": ...}, or None if the node has none. For a node
+            in a group it is relative to the group's top-left corner, not to the canvas.
+        size: The box the node takes on the canvas as {"width": ..., "height": ...}. A group's is
+            its drawn size, or the box around its members when it has none.
+        size_estimated: True when the editor has not measured the node, so `size` is an estimate
+            from its visible parameters (for a group: from its members).
+        position_relative_to_group: True when `position` is relative to `group` rather than to
+            the canvas.
+        is_group: True when the node is a group that holds other nodes.
+        color: A group's color as the editor draws it (`metadata["color"]`, such as "#10b981"), or
+            None for other nodes and for groups left at the editor's default.
     """
 
     name: str
@@ -205,6 +215,11 @@ class FlowSummaryNode:
     values: dict[str, Any]
     multi_inputs: list[str]
     position: dict[str, float] | None
+    size: dict[str, float] | None = None
+    size_estimated: bool = False
+    position_relative_to_group: bool = False
+    is_group: bool = False
+    color: str | None = None
 
 
 @dataclass
@@ -261,6 +276,135 @@ class GetFlowSummaryResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess)
 @PayloadRegistry.register
 class GetFlowSummaryResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
     """Flow summary failed. Common causes: flow not found, no current context."""
+
+
+@dataclass
+class CanvasLayoutWall:
+    """A column of a group's own parameter rows, down its left or right wall, in canvas coordinates.
+
+    Args:
+        side: "left" for the group's inputs, "right" for its outputs
+        x: Left edge on the canvas
+        y: Top edge on the canvas
+        width: Width on the canvas
+        height: Height on the canvas
+        rows: How many parameter rows the column holds
+    """
+
+    side: str
+    x: float
+    y: float
+    width: float
+    height: float
+    rows: int
+
+
+@dataclass
+class CanvasLayoutBox:
+    """Where one node sits on the canvas, in canvas coordinates.
+
+    Unlike a node's `metadata["position"]`, which is relative to its group, `x` and `y` here are
+    absolute: the group's position is already added in.
+
+    Args:
+        name: Node name
+        type: Node type name
+        x: Left edge on the canvas
+        y: Top edge on the canvas
+        width: Width on the canvas
+        height: Height on the canvas
+        group: Name of the group the node sits in directly, or None at the top level
+        is_group: True when the node is a group; its box is the frame around its members
+        is_note: True when the node is a Note
+        size_estimated: True when the editor has not measured the node, so its size is an estimate
+        walls: For a subflow or loop group, the columns down its left and right walls where it draws its
+            own parameter rows, in canvas coordinates; its members belong beside them. Empty for other nodes
+        color: A group's color (`metadata["color"]`), or None for other nodes and default-colored groups
+    """
+
+    name: str
+    type: str
+    x: float
+    y: float
+    width: float
+    height: float
+    group: str | None
+    is_group: bool
+    is_note: bool
+    size_estimated: bool
+    walls: list[CanvasLayoutWall] = field(default_factory=list)
+    color: str | None = None
+
+
+class CanvasLayoutProblemKind(StrEnum):
+    """What is wrong with part of a canvas layout."""
+
+    # Two boxes at the same level (top level, or directly inside the same group) cover each other.
+    OVERLAP = "overlap"
+    # A node in a group reaches past the edge of the group's box.
+    OUTSIDE_GROUP = "outside_group"
+    # A node in a subflow or loop group covers the parameter rows the group draws down its walls.
+    COVERS_GROUP_PARAMETERS = "covers_group_parameters"
+
+
+@dataclass
+class CanvasLayoutProblem:
+    """One thing on the canvas that a person would see as a mistake.
+
+    Args:
+        kind: What is wrong
+        node_names: The nodes involved: the two overlapping nodes, or the node outside its group
+        group: The group the problem is inside, or None at the top level
+        description: The problem in a sentence, with the distances involved
+    """
+
+    kind: CanvasLayoutProblemKind
+    node_names: list[str]
+    group: str | None
+    description: str
+
+
+@dataclass
+@PayloadRegistry.register
+class GetCanvasLayoutRequest(RequestPayload, GraphAccessMixin):
+    """Check how a flow looks on the canvas: every node's box in canvas coordinates, and the layout problems.
+
+    Use when: you have moved, grouped, or added nodes and want to confirm the result reads well
+    before you finish. Reports boxes that overlap at the same level, and nodes in a group that
+    reach past the group's box. Fix what it reports, then check again. Read-only.
+
+    Boxes use the editor's measured sizes, or estimates for nodes it has not drawn yet. Group
+    members are reported at their canvas position, with their group's position added in.
+
+    Args:
+        flow_name: Name of the flow to check (None for the current context flow)
+
+    Results: GetCanvasLayoutResultSuccess (boxes and problems) | GetCanvasLayoutResultFailure (flow not found, no current context)
+    """
+
+    flow_name: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
+class GetCanvasLayoutResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """Canvas layout checked.
+
+    Args:
+        flow_name: Name of the checked flow
+        boxes: Every node's box, each group followed by its members
+        problems: Layout problems found; empty when the layout is clean
+    """
+
+    flow_name: str
+    boxes: list[CanvasLayoutBox]
+    problems: list[CanvasLayoutProblem]
+
+
+@dataclass
+@PayloadRegistry.register
+class GetCanvasLayoutResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """Canvas layout check failed. Common causes: flow not found, no current context."""
 
 
 # We have two different ways to list flows:
