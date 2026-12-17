@@ -291,8 +291,8 @@ def spot_near_old_spot(replacement: Replacement, after: FlowSnapshot, created: S
 
     Searched with `flow_layout.nearest_clear_spot`, with the other nodes at the same level as obstacles; the
     other nodes created this time don't count. A spot that keeps REPLACEMENT_CLEARANCE from every neighbour
-    wins when it is within one node height of the old spot. Otherwise the nearer of it and the nearest spot
-    that only avoids covering a neighbour. The forward and backward rule for new nodes doesn't apply: the
+    wins when it is no further from the old spot than the node grew. Otherwise the nearer of it and the
+    nearest spot that only avoids covering a neighbour. The forward and backward rule for new nodes doesn't apply: the
     old spot already says where the node belongs. None when the removed node had no position or no spot
     was found.
     """
@@ -307,7 +307,8 @@ def spot_near_old_spot(replacement: Replacement, after: FlowSnapshot, created: S
     roomy = nearest_clear_spot(
         target, [box.inflated(REPLACEMENT_CLEARANCE, REPLACEMENT_CLEARANCE) for box in neighbours]
     )
-    if roomy is not None and _distance(roomy, target) <= target.height:
+    # A node that grew by G has to move about G when its neighbours are tight; further than that leaves its column.
+    if roomy is not None and _distance(roomy, target) <= max(_growth(replacement), REPLACEMENT_CLEARANCE):
         return roomy
     tight = nearest_clear_spot(target, neighbours)
     if roomy is None:
@@ -401,8 +402,19 @@ def _wired_outside(state: NodeState, turn_ids: set[int]) -> bool:
     return any(id(endpoint.node) not in turn_ids for endpoint in (*state.incoming, *state.outgoing))
 
 
+def _growth(replacement: Replacement) -> float:
+    """How much bigger the created node is than the one it replaces, in its larger direction; 0 when smaller."""
+    width_growth = replacement.created.size.width - replacement.removed.size.width
+    height_growth = replacement.created.size.height - replacement.removed.size.height
+    return max(width_growth, height_growth, 0.0)
+
+
 def _distance(spot: PlacedBox, target: PlacedBox) -> float:
     return math.hypot(spot.x - target.x, spot.y - target.y)
+
+
+def _gap(first: CanvasPoint, second: CanvasPoint) -> float:
+    return math.hypot(first.x - second.x, first.y - second.y)
 
 
 def _state_box(state: NodeState) -> PlacedBox:
@@ -585,6 +597,7 @@ class TurnLayout:
     async def _after_size_writes(self, writes: Sequence[_SizeWrite]) -> None:
         for write in writes:
             await self._keep_engine_position(write)
+            await self._retry_replacement_spot(write.node)
         if not self._turn_over:
             # The turn's own end pass re-arranges whatever then overlaps.
             return
@@ -617,6 +630,35 @@ class TurnLayout:
                 write.node.name,
                 result.result_details,
             )
+
+    async def _retry_replacement_spot(self, node: BaseNode) -> None:
+        """Search again near the old spot for a replacement placed elsewhere by its estimated size.
+
+        Moves the node when the spot found with its measured size is nearer the old spot than where it is,
+        and only while it is still where the engine put it.
+        """
+        earlier = self._replaced.get(id(node))
+        old_position = earlier.removed.position if earlier is not None else None
+        if earlier is None or old_position is None:
+            return
+        flow = self._flow()
+        if flow is None:
+            return
+        after = take_snapshot(flow, self._workflow.flows.connections)
+        state = next((state for state in after.nodes if state.node is node), None)
+        if state is None or state.position is None or not self._where_placed(state):
+            return
+        if state.position == old_position:
+            return
+        replacement = Replacement(created=state, removed=earlier.removed)
+        position = _replacement_position(replacement, after, [state])
+        if position is None or _gap(position, old_position) >= _gap(state.position, old_position):
+            return
+        if not await self._move_to(replacement, position):
+            return
+        self._replaced[id(node)] = replacement
+        self._last = take_snapshot(flow, self._workflow.flows.connections)
+        self._remember([state])
 
     def _placement_named(self, node_name: str) -> _Placement | None:
         """What a pass recorded for the node named `node_name`, if this turn placed that very node."""

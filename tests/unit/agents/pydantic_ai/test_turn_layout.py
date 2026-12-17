@@ -175,6 +175,15 @@ class _OtherNode(DataNode):
     def process(self) -> None: ...
 
 
+class _TallNode(_WiredNode):
+    """A node with so many parameters that its estimated height is the cap, taller than it will draw."""
+
+    def __init__(self, name: str, metadata: dict | None = None) -> None:
+        super().__init__(name, metadata)
+        for index in range(30):
+            self.add_parameter(Parameter(name=f"setting_{index}", type="str", default_value="", tooltip=""))
+
+
 def _sized(node_type: type[DataNode], name: str, x: float, y: float, height: float = 200) -> DataNode:
     return node_type(name, metadata={"position": {"x": x, "y": y}, "size": {"width": 400, "height": height}})
 
@@ -1013,6 +1022,65 @@ class TestArrangeNewNodes:
 
             assert flow.nodes["New"].metadata["position"] == placed
             assert flow.nodes["New"].metadata["size"] == {"width": 600, "height": 200}
+        finally:
+            layout.stop_listening()
+
+    @pytest.mark.asyncio
+    async def test_replacement_placed_by_an_estimate_moves_back_near_the_old_spot_once_measured(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        engine.event_manager.initialize_queue(asyncio.Queue())
+        self._create_flow(engine)
+        self._hand_place(
+            engine,
+            workflow,
+            {
+                "Prompt": (989.0, 2640.0, 600, 708),
+                "Visual": (1013.0, 3577.0, 600, 652),
+                "Output": (1720.0, 3602.0, 600, 348),
+                "Describer": (977.0, 4439.0, 600, 624),
+                "Brief": (1003.0, 5303.0, 600, 500),
+            },
+        )
+        self._connect(engine, "Prompt", "Visual")
+        self._connect(engine, "Visual", "Output")
+        self._connect(engine, "Visual", "Describer")
+        self._connect(engine, "Describer", "Brief")
+        layout = _begin(engine, workflow)
+        layout.start_listening()
+        try:
+            result = engine.handle_request(DeleteNodeRequest(node_name="Visual"))
+            assert isinstance(result, DeleteNodeResultSuccess), result.result_details
+            # Not drawn yet: estimated taller than the 1091 px gap between Prompt and Describer.
+            tall = _TallNode("Visual")
+            flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+            flow.add_node(tall)
+            engine.object_manager.add_object_by_name_in(workflow, "Visual", tall)
+            workflow.nodes.name_to_parent_flow_name["Visual"] = _AGENT_FLOW
+            self._connect(engine, "Prompt", "Visual")
+            self._connect(engine, "Visual", "Output")
+            self._connect(engine, "Visual", "Describer")
+            await layout.arrange_new_nodes()
+            placed = dict(tall.metadata["position"])
+            # Beside the node below, since the estimate fits nowhere in its column.
+            assert placed == {"x": 377.0, "y": 3577.0}
+            moved = self._signal_after(
+                monkeypatch,
+                workflow,
+                lambda request: isinstance(request, SetNodeMetadataRequest) and "size" not in request.metadata,
+            )
+
+            # The editor measures it at 1076, which fits in the column without covering a neighbour.
+            await workflow.ahandle_request(
+                SetNodeMetadataRequest(
+                    node_name="Visual", metadata={"position": placed, "size": {"width": 600, "height": 1076}}
+                )
+            )
+            await asyncio.wait_for(moved.wait(), 5)
+
+            # Back in its column, flush against the node below: 214 px from the old spot.
+            assert tall.metadata["position"] == {"x": 1013.0, "y": 3363.0}
+            assert layout.layout_problems_note() is None
         finally:
             layout.stop_listening()
 
