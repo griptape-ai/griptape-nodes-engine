@@ -23,9 +23,11 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _VOICE_CALL_ENDED,
     _VOICE_INSTRUCTIONS,
     _VOICE_REQUEST_CANCELLED,
+    _VOICE_REQUEST_HISTORY_LIMIT,
     AgentManager,
     VoiceAgentSetup,
     _ActiveRun,
+    _recent_history,
     _rehydrate_history,
     _VoiceChat,
     _with_accepted_tool_call_ids,
@@ -202,6 +204,54 @@ def _setup(resolve: Any = None) -> VoiceAgentSetup:
     return setup
 
 
+def _exchange(index: int) -> list[ModelMessage]:
+    """One finished turn: the user asks, the agent calls a tool and answers."""
+    call_id = f"call-{index}"
+    return [
+        ModelRequest(parts=[UserPromptPart(content=f"question {index}")]),
+        ModelResponse(parts=[ToolCallPart(tool_name="Look", args={}, tool_call_id=call_id)]),
+        ModelRequest(parts=[ToolReturnPart(tool_name="Look", content="a long result", tool_call_id=call_id)]),
+        ModelResponse(parts=[TextPart(content=f"answer {index}")]),
+    ]
+
+
+class TestRecentHistory:
+    def test_reads_only_the_latest_messages_as_plain_text(self) -> None:
+        history = [message for index in range(20) for message in _exchange(index)]
+
+        recent = _recent_history(history)
+
+        assert len(recent) <= _VOICE_REQUEST_HISTORY_LIMIT
+        assert isinstance(recent[0], ModelRequest)
+        assert not any(isinstance(part, (ToolCallPart, ToolReturnPart)) for message in recent for part in message.parts)
+        last = recent[-1]
+        assert isinstance(last, ModelResponse)
+        assert last.parts[0] == TextPart(content="answer 19")
+
+    def test_keeps_a_turn_waiting_for_approval_whole(self) -> None:
+        history = [message for index in range(20) for message in _exchange(index)]
+        paused = _paused_on("c1")
+        history.extend(paused)
+
+        recent = _recent_history(history)
+
+        assert recent[-2:] == paused
+        assert len(recent) <= _VOICE_REQUEST_HISTORY_LIMIT + len(paused)
+
+    def test_does_not_change_the_thread_it_was_given(self) -> None:
+        history = [message for index in range(20) for message in _exchange(index)]
+        before = list(history)
+
+        _recent_history(history)
+
+        assert history == before
+
+    def test_leaves_a_short_thread_as_it_is_in_substance(self) -> None:
+        recent = _recent_history(_exchange(0))
+
+        assert [type(message) for message in recent] == [ModelRequest, ModelResponse]
+
+
 class TestAskingTheChatAgent:
     @pytest.mark.asyncio
     async def test_runs_the_request_as_a_chat_turn_and_returns_its_answer(self) -> None:
@@ -218,6 +268,7 @@ class TestAskingTheChatAgent:
         assert call["mcp_server_names"] == ["m"]
         assert call["library_mcp_server_names"] == ["l"]
         assert (call["provider_name"], call["model_name"]) == ("anthropic", "claude")
+        assert call["recent_history_only"] is True
 
     @pytest.mark.asyncio
     async def test_a_cancel_from_an_earlier_request_does_not_stop_the_next_one(self) -> None:

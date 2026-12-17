@@ -711,6 +711,9 @@ _VOICE_CALL_ENDED = "The voice call ended before the user answered this approval
 # How many of the thread's latest messages a voice session starts out knowing about.
 _VOICE_HISTORY_LIMIT = 40
 
+# How many of the thread's latest messages the chat agent reads when it works on a voice request.
+_VOICE_REQUEST_HISTORY_LIMIT = 10
+
 # Stands in for an image the user attached in the typed chat. Without it the voice agent would not know the
 # image exists and would answer a question about it as if nothing had been attached.
 _ATTACHED_IMAGE_NOTE = "[The user attached an image here. You cannot see images during a voice call.]"
@@ -1307,8 +1310,12 @@ class AgentManager(EngineScoped):
         approval: ToolApprovalDeps,
         deferred_tool_results: DeferredToolResults | None,
         workflow: WorkflowRuntime | None,
+        recent_history_only: bool = False,
     ) -> AgentRunResult:
         """Run one agent turn on ``thread_id``, streaming its events.
+
+        ``recent_history_only`` sends the model the latest messages as plain text instead of the whole
+        thread. The saved thread is not changed.
 
         ``active`` is the thread's claim from :meth:`_claim_thread`; its cancel event
         is what ``CancelAgentRequest`` sets. The instructions describe ``workflow``'s current flow.
@@ -1352,7 +1359,7 @@ class AgentManager(EngineScoped):
                 event_sink=emit,
                 cancel_event=active.cancel_event,
                 persist_prompt=persist_prompt,
-                history_rehydrator=_rehydrate_history,
+                history_rehydrator=_rehydrate_recent_history if recent_history_only else _rehydrate_history,
                 extra_toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
                 extra_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
                 extra_headers=attribution_headers,
@@ -2002,6 +2009,7 @@ class AgentManager(EngineScoped):
                 approval=ToolApprovalDeps(granted=granted),
                 deferred_tool_results=answers,
                 workflow=chat.workflow,
+                recent_history_only=True,
             )
         )
         try:
@@ -2566,6 +2574,31 @@ def _with_accepted_tool_call_id(part: Any) -> Any:
         return part
     digest = hashlib.sha256(part.tool_call_id.encode()).hexdigest()[:32]
     return replace(part, tool_call_id=f"call_{digest}")
+
+
+def _recent_history(history: list[ModelMessage]) -> list[ModelMessage]:
+    """What the chat agent reads of a thread when it works on a voice request.
+
+    A caller waits on the answer, and every message in the thread is read again by each model request, so
+    the earlier conversation is cut to its latest messages as plain text. A turn waiting on approval is kept
+    whole from the message that started it, since resuming it needs its tool calls.
+    """
+    start = len(history)
+    if pending_tool_calls(history):
+        for index in range(len(history) - 1, -1, -1):
+            message = history[index]
+            if isinstance(message, ModelRequest) and any(isinstance(part, UserPromptPart) for part in message.parts):
+                start = index
+                break
+    earlier = _text_only_history(history[:start], _VOICE_REQUEST_HISTORY_LIMIT)
+    # A model expects the conversation to open with the user.
+    while earlier and not isinstance(earlier[0], ModelRequest):
+        earlier.pop(0)
+    return [*earlier, *history[start:]]
+
+
+async def _rehydrate_recent_history(messages: list[ModelMessage]) -> list[ModelMessage]:
+    return await _rehydrate_history(_recent_history(messages))
 
 
 async def _rehydrate_history(messages: list[ModelMessage]) -> list[ModelMessage]:
