@@ -21,12 +21,14 @@ from griptape_nodes.retained_mode.events.app_events import (
     UITargetInfo,
 )
 from griptape_nodes.retained_mode.events.base_events import AppEvent
+from griptape_nodes.retained_mode.managers.event_manager import ResultContext
 from griptape_nodes.retained_mode.request_handlers import RequestScope
 from griptape_nodes.servers.mcp import ENGINE_TOOLS, READ_ONLY_ENGINE_REQUESTS
 
 if TYPE_CHECKING:
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
+    from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 
 @pytest.fixture
@@ -49,10 +51,21 @@ async def _send(engine: Engine, request: RequestPayload) -> ResultPayload:
 
 async def _next_event(queue: asyncio.Queue, event_type: type) -> Any:
     """The payload of the next event of `event_type` the engine sent the editors."""
+    return (await _next_app_event(queue, event_type)).payload
+
+
+async def _next_app_event(queue: asyncio.Queue, event_type: type) -> AppEvent:
+    """The next app event carrying an `event_type` payload the engine sent the editors."""
     while True:
         event = await asyncio.wait_for(queue.get(), timeout=2)
         if isinstance(event, AppEvent) and isinstance(event.payload, event_type):
-            return event.payload
+            return event
+
+
+def _open(engine: Engine, display_name: str) -> WorkflowRuntime:
+    """Open a new unsaved workflow next to whatever is open, as an editor tab would."""
+    workflow = engine.workflow_registry.register_unsaved(display_name, listed=False)
+    return engine.open_workflow(workflow.workflow_id)
 
 
 def _no_event_was_sent(queue: asyncio.Queue) -> bool:
@@ -84,7 +97,6 @@ class TestShowUITarget:
         assert (event.target, event.args) == ("editor.parameter", {"node": "Text One", "parameter": "text"})
         assert isinstance(answered, ReportUITargetAnswerResultSuccess)
         assert isinstance(result, ShowUITargetResultSuccess)
-        assert result.confirmed
 
     @pytest.mark.asyncio
     async def test_a_missing_part_fails_with_the_ids_near_it(self, engine: Engine, queue: asyncio.Queue) -> None:
@@ -118,7 +130,7 @@ class TestShowUITarget:
         assert "ListUITargetsRequest" in str(result.result_details)
 
     @pytest.mark.asyncio
-    async def test_it_succeeds_unconfirmed_when_no_editor_answers(
+    async def test_it_fails_when_no_editor_answers(
         self,
         engine: Engine,
         queue: asyncio.Queue,
@@ -126,8 +138,8 @@ class TestShowUITarget:
     ) -> None:
         result = await _send(engine, ShowUITargetRequest(target="editor.panel.chat"))
 
-        assert isinstance(result, ShowUITargetResultSuccess)
-        assert not result.confirmed
+        assert isinstance(result, ShowUITargetResultFailure)
+        assert result.alternatives == []
         assert "in words" in str(result.result_details)
         event = await _next_event(queue, ShowUITargetEvent)
         late = await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=True))
@@ -176,7 +188,6 @@ class TestShowUITarget:
 
         assert isinstance(first, ReportUITargetAnswerResultSuccess)
         assert isinstance(result, ShowUITargetResultSuccess)
-        assert result.confirmed
         assert isinstance(second, ReportUITargetAnswerResultFailure)
 
 
@@ -226,10 +237,53 @@ class TestAnswers:
         assert "not-a-question" in str(result.result_details)
 
 
+class TestWorkflowScope:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("request_payload", "event_type"),
+        [
+            (ShowUITargetRequest(target="editor.canvas.node", args={"node": "Text One"}), ShowUITargetEvent),
+            (ListUITargetsRequest(under="editor.canvas"), ListUITargetsEvent),
+        ],
+    )
+    async def test_the_payload_names_the_workflow_the_request_ran_in(
+        self, engine: Engine, queue: asyncio.Queue, request_payload: RequestPayload, event_type: type
+    ) -> None:
+        first = _open(engine, "A")
+        _open(engine, "B")
+        asked = asyncio.create_task(
+            engine.event_manager.ahandle_request(
+                request_payload, result_context=ResultContext(open_workflow_id=first.workflow_id)
+            )
+        )
+
+        event = await _next_app_event(queue, event_type)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.payload.ask_id, shown=True))
+        await asked
+
+        assert event.payload.workflow_id == first.workflow_id
+        assert event.open_workflow_id is None
+
+    @pytest.mark.asyncio
+    async def test_with_no_workflow_the_payload_names_none(self, engine: Engine, queue: asyncio.Queue) -> None:
+        asked = asyncio.create_task(_send(engine, ShowUITargetRequest(target="editor.panel.chat")))
+
+        event = await _next_app_event(queue, ShowUITargetEvent)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.payload.ask_id, shown=True))
+        await asked
+
+        assert event.payload.workflow_id is None
+
+
 class TestWiring:
-    @pytest.mark.parametrize("request_type", [ShowUITargetRequest, ListUITargetsRequest, ReportUITargetAnswerRequest])
-    def test_none_of_them_needs_a_workflow(self, engine: Engine, request_type: type[RequestPayload]) -> None:
-        assert engine.event_manager.get_scope_for_request_type(request_type) is RequestScope.HOST
+    @pytest.mark.parametrize("request_type", [ShowUITargetRequest, ListUITargetsRequest])
+    def test_show_and_list_run_in_the_callers_workflow(
+        self, engine: Engine, request_type: type[RequestPayload]
+    ) -> None:
+        assert engine.event_manager.get_scope_for_request_type(request_type) is RequestScope.OPTIONAL_WORKFLOW
+
+    def test_the_editors_answer_needs_no_workflow(self, engine: Engine) -> None:
+        assert engine.event_manager.get_scope_for_request_type(ReportUITargetAnswerRequest) is RequestScope.HOST
 
     def test_the_mcp_server_offers_show_and_list_but_not_the_editors_answer(self) -> None:
         assert ENGINE_TOOLS["ShowUITargetRequest"].request_type is ShowUITargetRequest

@@ -1198,26 +1198,31 @@ class Engine:
         )
 
     @handles(ShowUITargetRequest)
-    async def handle_show_ui_target_request(self, request: ShowUITargetRequest) -> ResultPayload:
+    async def handle_show_ui_target_request(
+        self, request: ShowUITargetRequest, workflow: WorkflowRuntime | None = None
+    ) -> ResultPayload:
         """Ask the editors to show a part of the interface, and say what the one that owns it did.
 
         The id is not checked here, since each editor knows its own. An editor that does not own it ignores it.
+        The event names `workflow`, so the editor finds a canvas target such as a node in the caller's workflow.
         """
+        workflow_id = workflow.workflow_id if workflow is not None else None
         target = request.target.strip()
         if not target:
             details = "Attempted to show a part of the editor. Failed because no target was given."
             return ShowUITargetResultFailure(result_details=details)
         answer = await self._ui_asks.ask(
-            self._event_manager, lambda ask_id: ShowUITargetEvent(ask_id=ask_id, target=target, args=request.args)
+            self._event_manager,
+            lambda ask_id: ShowUITargetEvent(ask_id=ask_id, target=target, args=request.args, workflow_id=workflow_id),
         )
         if answer is None:
             details = (
-                f"Asked the editors to show '{target}', but none answered in time. No editor may be connected, or "
-                "the one that is does not report back. Tell the user where it is in words."
+                f"Attempted to show '{target}' in the editor. Failed because no editor answered in time. None may "
+                "be connected, or the one that is does not report back. Tell the user where it is in words."
             )
-            return ShowUITargetResultSuccess(confirmed=False, result_details=details)
+            return ShowUITargetResultFailure(result_details=details)
         if answer.shown:
-            return ShowUITargetResultSuccess(confirmed=True, result_details=f"The editor showed '{target}'.")
+            return ShowUITargetResultSuccess(result_details=f"The editor showed '{target}'.")
         details = (
             f"Attempted to show '{target}' in the editor. Failed because the editor has no such part, or has not "
             f"drawn it. {self._nearby_ids(answer.targets)}"
@@ -1225,11 +1230,18 @@ class Engine:
         return ShowUITargetResultFailure(alternatives=answer.targets, result_details=details)
 
     @handles(ListUITargetsRequest)
-    async def handle_list_ui_targets_request(self, request: ListUITargetsRequest) -> ResultPayload:
-        """List what the editors can show, as the one that answers first describes it."""
+    async def handle_list_ui_targets_request(
+        self, request: ListUITargetsRequest, workflow: WorkflowRuntime | None = None
+    ) -> ResultPayload:
+        """List what the editors can show, as the one that answers first describes it.
+
+        The event names `workflow`, so the editor lists the nodes and parameters of the caller's workflow.
+        """
+        workflow_id = workflow.workflow_id if workflow is not None else None
         under = request.under.strip() if request.under else None
         answer = await self._ui_asks.ask(
-            self._event_manager, lambda ask_id: ListUITargetsEvent(ask_id=ask_id, under=under or None)
+            self._event_manager,
+            lambda ask_id: ListUITargetsEvent(ask_id=ask_id, under=under or None, workflow_id=workflow_id),
         )
         if answer is None:
             details = (

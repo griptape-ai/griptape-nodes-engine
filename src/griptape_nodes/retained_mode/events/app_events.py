@@ -831,9 +831,9 @@ class ShowUITargetRequest(RequestPayload):
     Use when: Telling the user where a menu item, setting, panel, node or parameter is. Also say where it is
     in words, since no editor may be connected to see it.
     Sends ShowUITargetEvent to the connected editors and waits up to 10 seconds for one to answer, so the
-    result says whether it was shown. When the editor has no such part, the failure lists the ids it does have
-    near the one you gave, so retry with one of those. Ask ListUITargetsRequest first when you are unsure of
-    an id.
+    result says whether it was shown. Canvas targets are looked up in the workflow the request runs in. When
+    the editor has no such part, the failure lists the ids it does have near the one you gave, so retry with
+    one of those. Ask ListUITargetsRequest first when you are unsure of an id.
 
     Args:
         target: Dotted id of the part to show. Ids start with `editor.` for the editor and `admin.` for the
@@ -849,15 +849,15 @@ class ShowUITargetRequest(RequestPayload):
             `editor.settings.<page>.<setting>` points at one setting, as in
             `editor.settings.editor.auto-save-enabled`.
             `editor.canvas.node` selects and frames a node on the canvas. Needs the arg `node`, the name of
-            the node in the open workflow.
+            the node in the workflow the request runs in.
             `editor.canvas.node.parameter` points at one parameter of that node. Needs the args `node` and
             `parameter`.
             `admin.<section>` opens a section of the admin dashboard: license-keys, roles, permission-editor,
             manage-credits, usage-audit, pricing, organizations or api-reference.
         args: Extra values some ids take, as strings, such as `{"node": "Text One"}`
 
-    Results: ShowUITargetResultSuccess (an editor showed it, or none answered in time) | ShowUITargetResultFailure
-        (no target given, or the editor has no such part, with the ids near it)
+    Results: ShowUITargetResultSuccess (an editor showed it) | ShowUITargetResultFailure (no target given, no
+        editor answered in time, or the editor has no such part, with the ids near it)
     """
 
     target: str
@@ -867,25 +867,19 @@ class ShowUITargetRequest(RequestPayload):
 @dataclass
 @PayloadRegistry.register
 class ShowUITargetResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
-    """An editor showed the target, or none answered in time.
-
-    Args:
-        confirmed: True when an editor reported that it showed the target. False when none answered within
-            the wait, which happens with no editor connected or one that does not report back. Say where the
-            part is in words as well.
-    """
-
-    confirmed: bool
+    """An editor reported that it showed the target."""
 
 
 @dataclass
 @PayloadRegistry.register
 class ShowUITargetResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
-    """No target was given, or the editor has no such part or has not drawn it.
+    """No target was given, no editor answered in time, or the editor has no such part or has not drawn it.
+
+    No answer happens with no editor connected or one that does not report back. Say where the part is in words.
 
     Args:
         alternatives: Ids the editor has near the one asked for, such as the other items of the same menu.
-            Empty when no target was given or the editor named none.
+            Empty when no target was given, no editor answered, or the editor named none.
     """
 
     alternatives: list[UITargetInfo] = field(default_factory=list)
@@ -898,17 +892,21 @@ class ShowUITargetEvent(AppPayload):
 
     The engine does not check `target`. Each editor answers only the ids it owns and ignores the rest, so the
     web editor and a host's own windows can share one event. The one that owns it answers with
-    ReportUITargetAnswerRequest, naming `ask_id`.
+    ReportUITargetAnswerRequest, naming `ask_id`. The envelope names no workflow, since most targets belong to
+    the editor as a whole. `workflow_id` says which workflow canvas targets are in.
 
     Args:
         ask_id: Names the question, for the answer
         target: Dotted id of the part to show, such as `editor.menu.file.save-as`
         args: Extra values some ids take, such as the `node` of `editor.canvas.node`
+        workflow_id: The open workflow the request ran in, whose canvas a target such as `editor.canvas.node`
+            is on. None when the request ran in none, which means the workflow in front of the user.
     """
 
     ask_id: str
     target: str
     args: dict[str, str] = field(default_factory=dict)
+    workflow_id: str | None = None
 
 
 @dataclass
@@ -918,7 +916,7 @@ class ListUITargetsRequest(RequestPayload):
 
     Use when: You are unsure of an id, or want to see what is there before pointing at it. The editor lists
     only what is drawn: a menu's items while it is open, the node rows of a left rail popover while it is open,
-    and the nodes and parameters of the open workflow. Ask for a prefix, since the whole list is long.
+    and the nodes and parameters of the workflow the request runs in. Ask for a prefix, since the whole list is long.
     Sends ListUITargetsEvent to the connected editors and waits up to 10 seconds for one to answer.
 
     Args:
@@ -957,10 +955,13 @@ class ListUITargetsEvent(AppPayload):
     Args:
         ask_id: Names the question, for the answer
         under: Dotted id to list beneath, or None for all
+        workflow_id: The open workflow the request ran in, whose nodes and parameters the canvas ids describe.
+            None when the request ran in none, which means the workflow in front of the user.
     """
 
     ask_id: str
     under: str | None = None
+    workflow_id: str | None = None
 
 
 @dataclass
