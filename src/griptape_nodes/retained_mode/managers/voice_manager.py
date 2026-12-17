@@ -22,6 +22,7 @@ from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import httpx2
+from google.auth.exceptions import DefaultCredentialsError, RefreshError
 from pydantic_ai.capabilities import HandleDeferredToolCalls
 from pydantic_ai.exceptions import UserError
 from pydantic_ai.messages import (
@@ -49,6 +50,7 @@ from griptape_nodes.agents.pydantic_ai.mcp_servers import grant_keys_for_call
 from griptape_nodes.agents.pydantic_ai.realtime import (
     ELEVENLABS_MAX_CALL_SECONDS,
     RealtimeProviderID,
+    build_google_cloud_realtime_model,
     build_realtime_model,
 )
 from griptape_nodes.agents.pydantic_ai.runner import pending_approval_for
@@ -100,6 +102,8 @@ VOICE_PROVIDER_CONFIG_KEY = "agent.voice_provider"
 VOICE_MODELS_CONFIG_KEY = "agent.voice_models"
 VOICE_NAMES_CONFIG_KEY = "agent.voice_names"
 VOICE_SENSITIVITY_CONFIG_KEY = "agent.voice_interrupt_sensitivity"
+VOICE_GOOGLE_PROJECT_CONFIG_KEY = "agent.voice_google_project"
+VOICE_GOOGLE_LOCATION_CONFIG_KEY = "agent.voice_google_location"
 DEFAULT_SENSITIVITY = "medium"
 DEFAULT_VOICE_PROVIDER = RealtimeProviderID.ELEVENLABS
 
@@ -107,16 +111,20 @@ _PROVIDER_LABELS = {
     RealtimeProviderID.ELEVENLABS: "ElevenLabs",
     RealtimeProviderID.OPENAI: "OpenAI",
     RealtimeProviderID.XAI: "xAI",
+    RealtimeProviderID.GOOGLE_CLOUD: "Google Cloud",
 }
 _PROVIDER_SECRET_NAMES = {
     RealtimeProviderID.ELEVENLABS: "ELEVEN_LABS_API_KEY",
     RealtimeProviderID.OPENAI: "OPENAI_API_KEY",
     # The same secret the Grok nodes read, so a user who set those up already has it.
     RealtimeProviderID.XAI: "GROK_API_KEY",
+    # Google Cloud has no entry: it signs in with the Google login on this computer, not with a key.
 }
 # xAI documents only its default voice and has no endpoint that lists voices. Any other voice, including a
 # cloned one, is typed by its ID.
 _XAI_VOICES = ("eve",)
+# The Gemini Live voices Google lists for Vertex AI. Google has others, which can be typed by name.
+_GOOGLE_VOICES = ("Aoede", "Charon", "Fenrir", "Kore", "Leda", "Orus", "Puck", "Zephyr")
 
 _STOP_TIMEOUT_SECONDS = 10.0
 _CONNECT_TIMEOUT_SECONDS = 30.0
@@ -209,6 +217,10 @@ class _LiveVoiceSession:
     task: asyncio.Task[None] | None = None
 
 
+class _VoiceStartError(Exception):
+    """A call could not be set up. The message says why, in words the user can act on."""
+
+
 class VoiceManager(EngineScoped):
     """Owns the open voice sessions."""
 
@@ -238,33 +250,22 @@ class VoiceManager(EngineScoped):
             details = (
                 f"Attempted to start voice chat on thread {request.thread_id}. "
                 f"Failed because the voice provider '{provider_value}' is not supported. "
-                "Choose ElevenLabs, OpenAI or xAI in the chat settings."
+                "Choose ElevenLabs, OpenAI, xAI or Google Cloud in the chat settings."
             )
             return StartVoiceSessionResultFailure(result_details=details)
 
         label = _PROVIDER_LABELS[provider]
-        secret_name = _PROVIDER_SECRET_NAMES[provider]
-        api_key = self.engine.secrets_manager.get_secret(secret_name, should_error_on_not_found=False)
-        if not api_key:
-            details = (
-                f"Attempted to start voice chat on thread {request.thread_id}. "
-                f"Failed because no {label} API key was found. Add your {label} API key as a secret named "
-                f"{secret_name} in Settings, then try again."
-            )
-            return StartVoiceSessionResultFailure(result_details=details)
-
-        model_name = self.engine.config_manager.get_config_value(
-            f"{VOICE_MODELS_CONFIG_KEY}.{provider.value}", default=""
-        )
-        voice_name = self.engine.config_manager.get_config_value(
-            f"{VOICE_NAMES_CONFIG_KEY}.{provider.value}", default=""
-        )
+        secret_name = _PROVIDER_SECRET_NAMES.get(provider)
         sensitivity = self.engine.config_manager.get_config_value(
             VOICE_SENSITIVITY_CONFIG_KEY, default=DEFAULT_SENSITIVITY
         )
         if sensitivity not in _INTERRUPT_GATE_MS:
             sensitivity = DEFAULT_SENSITIVITY
-        model = build_realtime_model(provider, api_key, model_name or None, voice_name.strip() or None, sensitivity)
+        try:
+            model = self._build_model(provider, sensitivity)
+        except _VoiceStartError as e:
+            details = f"Attempted to start voice chat on thread {request.thread_id}. Failed because {e}"
+            return StartVoiceSessionResultFailure(result_details=details)
 
         setup = await self.engine.agent_manager.prepare_voice_agent(
             request.thread_id,
@@ -410,7 +411,7 @@ class VoiceManager(EngineScoped):
         except ValueError:
             details = (
                 f"Attempted to list voices. Failed because the voice provider '{provider_value}' is not supported. "
-                "Choose ElevenLabs, OpenAI or xAI."
+                "Choose ElevenLabs, OpenAI, xAI or Google Cloud."
             )
             return ListVoicesResultFailure(result_details=details)
 
@@ -449,6 +450,34 @@ class VoiceManager(EngineScoped):
         return ListVoicesResultSuccess(
             provider=provider.value, voices=voices, result_details=f"Found {len(voices)} ElevenLabs voices."
         )
+
+    def _build_model(self, provider: RealtimeProviderID, sensitivity: str) -> Any:
+        """Build the realtime model for ``provider`` from the saved settings and secrets.
+
+        Raises ``_VoiceStartError`` with a reason the user can act on when the provider cannot be set up.
+        """
+        label = _PROVIDER_LABELS[provider]
+        secret_name = _PROVIDER_SECRET_NAMES.get(provider)
+        config = self.engine.config_manager
+        model_name = config.get_config_value(f"{VOICE_MODELS_CONFIG_KEY}.{provider.value}", default="") or None
+        voice = config.get_config_value(f"{VOICE_NAMES_CONFIG_KEY}.{provider.value}", default="").strip() or None
+
+        if secret_name is None:
+            project = config.get_config_value(VOICE_GOOGLE_PROJECT_CONFIG_KEY, default="").strip() or None
+            location = config.get_config_value(VOICE_GOOGLE_LOCATION_CONFIG_KEY, default="").strip() or None
+            try:
+                return build_google_cloud_realtime_model(model_name, voice, sensitivity, project, location)
+            except (ValueError, DefaultCredentialsError) as e:
+                raise _VoiceStartError(self._explain_failure(e, label, secret_name)) from e
+
+        api_key = self.engine.secrets_manager.get_secret(secret_name, should_error_on_not_found=False)
+        if not api_key:
+            msg = (
+                f"no {label} API key was found. Add your {label} API key as a secret named "
+                f"{secret_name} in Settings, then try again."
+            )
+            raise _VoiceStartError(msg)
+        return build_realtime_model(provider, api_key, model_name, voice, sensitivity)
 
     async def _run_session(self, live: _LiveVoiceSession, model: Any) -> None:
         """Hold the provider connection open until the user hangs up or the connection fails."""
@@ -747,8 +776,10 @@ class VoiceManager(EngineScoped):
         )
 
     @staticmethod
-    def _explain_failure(error: Exception, provider_label: str, secret_name: str) -> str:
+    def _explain_failure(error: Exception, provider_label: str, secret_name: str | None) -> str:
         text = str(error) or type(error).__name__
+        if secret_name is None:
+            return _explain_google_cloud_failure(error, text)
         if _AUTH_FAILURE.search(text):
             return (
                 f"{provider_label} refused the API key. Check that the secret {secret_name} holds a valid "
@@ -765,7 +796,40 @@ def _fixed_voice_names(provider: RealtimeProviderID) -> list[str] | None:
         return sorted(typing.get_args(KnownOpenAIRealtimeVoiceName.__value__))
     if provider == RealtimeProviderID.XAI:
         return list(_XAI_VOICES)
+    if provider == RealtimeProviderID.GOOGLE_CLOUD:
+        return list(_GOOGLE_VOICES)
     return None
+
+
+def _explain_google_cloud_failure(error: Exception, text: str) -> str:
+    """Say why a call through Google Cloud did not start, in steps a user can follow."""
+    lowered = text.lower()
+    login_command = "gcloud auth application-default login"
+    # Checked first: its text also says "application default credentials".
+    if "could not resolve project" in lowered:
+        reason = (
+            "Google Cloud does not know which project to use. "
+            "Set agent.voice_google_project in your settings to your Google Cloud project ID."
+        )
+    elif isinstance(error, DefaultCredentialsError) or "default credentials" in lowered:
+        reason = f"Google Cloud could not find a Google login on this computer. Run '{login_command}' in a terminal."
+    elif isinstance(error, RefreshError) or "reauthentication" in lowered or "invalid_grant" in lowered:
+        reason = f"Google Cloud no longer accepts the saved Google login. Run '{login_command}' in a terminal."
+    elif "permission_denied" in lowered or re.search(r"\b403\b", lowered):
+        reason = (
+            "Google Cloud refused the call. Check that the Vertex AI API is turned on for your project, "
+            "that your Google login may use it, and that billing is enabled."
+        )
+    elif "not_found" in lowered or re.search(r"\b404\b", lowered):
+        reason = (
+            "Google Cloud does not offer this voice model in this region. Set agent.voice_google_location to a "
+            "region that has Gemini Live, such as us-central1, or choose another model."
+        )
+    elif isinstance(error, OSError):
+        reason = "Google Cloud could not be reached. Check your internet connection and try again."
+    else:
+        return f"Google Cloud could not start the call. ({text})"
+    return f"{reason} ({text})"
 
 
 async def _fetch_elevenlabs_voices(api_key: str) -> list[dict[str, str]]:

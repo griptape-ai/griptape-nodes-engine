@@ -550,9 +550,17 @@ class AgentSettings(BaseModel):
         default=False,
         description="Show the microphone button in the chat panel so you can talk to the agent. Needs the Voice chat beta feature.",
     )
-    voice_provider: Literal["elevenlabs", "openai", "xai"] = Field(
+    voice_provider: Literal["elevenlabs", "openai", "xai", "google_cloud"] = Field(
         default="elevenlabs",
-        description="Which service provides the agent's voice. ElevenLabs needs a secret named ELEVEN_LABS_API_KEY, OpenAI needs OPENAI_API_KEY and xAI needs GROK_API_KEY.",
+        description="Which service provides the agent's voice. ElevenLabs needs a secret named ELEVEN_LABS_API_KEY, OpenAI needs OPENAI_API_KEY and xAI needs GROK_API_KEY. Google Cloud needs no key. It uses the Google login on this computer, which you create with 'gcloud auth application-default login'.",
+    )
+    voice_google_project: str = Field(
+        default="",
+        description="Google Cloud project that pays for voice chat when the voice provider is google_cloud. When empty, the GOOGLE_CLOUD_PROJECT environment variable is used, then the project of your Google login.",
+    )
+    voice_google_location: str = Field(
+        default="",
+        description="Google Cloud region that hosts voice chat when the voice provider is google_cloud, for example us-central1. When empty, the GOOGLE_CLOUD_LOCATION environment variable is used, then us-central1.",
     )
     voice_interrupt_sensitivity: Literal["low", "medium", "high"] = Field(
         default="medium",
@@ -560,11 +568,11 @@ class AgentSettings(BaseModel):
     )
     voice_names: dict[str, str] = Field(
         default_factory=dict,
-        description="Voice the agent speaks with, by provider: elevenlabs, openai or xai. For ElevenLabs, a voice name or the ID of a voice in your account. For OpenAI, a voice name such as alloy. For xAI, a voice name such as eve, or the ID of a custom voice. A provider with no entry uses its default voice.",
+        description="Voice the agent speaks with, by provider: elevenlabs, openai, xai or google_cloud. For ElevenLabs, a voice name or the ID of a voice in your account. For OpenAI, a voice name such as alloy. For xAI, a voice name such as eve, or the ID of a custom voice. For Google Cloud, a Gemini voice name such as Puck. A provider with no entry uses its default voice.",
     )
     voice_models: dict[str, str] = Field(
         default_factory=dict,
-        description="Realtime voice model to use, by provider: elevenlabs, openai or xai. A provider with no entry uses its default.",
+        description="Realtime voice model to use, by provider: elevenlabs, openai, xai or google_cloud. A provider with no entry uses its default.",
     )
 
 

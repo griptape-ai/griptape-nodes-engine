@@ -5,13 +5,14 @@ Voice chat lets you talk to the agent with your microphone and hear it answer ou
 ## What you need
 
 - A microphone and headphones. Use headphones, or the agent hears its own voice and interrupts itself.
-- An API key from a voice provider. Voice chat connects to the provider directly with your own key, so it is billed to your account with them and not to Griptape Cloud.
+- An API key from a voice provider, or a Google Cloud login. Voice chat connects to the provider directly, so it is billed to your account with them and not to Griptape Cloud.
 
-| Provider   | Secret name           | Where to get a key                                                          |
-| ---------- | --------------------- | --------------------------------------------------------------------------- |
-| ElevenLabs | `ELEVEN_LABS_API_KEY` | Your ElevenLabs profile, under **API Keys**                                 |
-| OpenAI     | `OPENAI_API_KEY`      | The API keys page of your OpenAI platform account                           |
-| xAI (Grok) | `GROK_API_KEY`        | The [xAI console](https://console.x.ai), as described in the Grok key guide |
+| Provider     | Secret name           | Where to get a key                                                          |
+| ------------ | --------------------- | --------------------------------------------------------------------------- |
+| ElevenLabs   | `ELEVEN_LABS_API_KEY` | Your ElevenLabs profile, under **API Keys**                                 |
+| OpenAI       | `OPENAI_API_KEY`      | The API keys page of your OpenAI platform account                           |
+| xAI (Grok)   | `GROK_API_KEY`        | The [xAI console](https://console.x.ai), as described in the Grok key guide |
+| Google Cloud | None                  | Your Google login, as described in [Use Google Cloud](#use-google-cloud)    |
 
 An ElevenLabs key must be unrestricted or allowed to use realtime voice. The ElevenLabs and xAI secrets have the same names the ElevenLabs and Grok nodes use, so a key you already saved for them works here. See [How to get and use an xAI Grok API key](../integrations/grok.md) for the xAI steps.
 
@@ -20,11 +21,24 @@ An ElevenLabs key must be unrestricted or allowed to use realtime voice. The Ele
 1. Open **Settings → Beta** and turn on **Voice chat**.
 1. Open **Settings → Secrets** and save your provider's key under the secret name in the table above.
 1. In the chat settings, turn on **Voice chat** and choose your provider.
+1. For Google Cloud, follow [Use Google Cloud](#use-google-cloud) instead of saving a key.
 1. For ElevenLabs, optionally choose a **Voice model**. **Mini** answers faster and costs less. **Max** thinks before it answers, which helps with multi-step requests and tools, and costs more per minute. The default is Mini.
 1. Optionally, choose **Interruption sensitivity**. It sets how easily your voice stops the agent mid-sentence. **Low** waits for about half a second of clear speech, which helps if the microphone picks up typing. **High** stops the agent at the first sound.
-1. Optionally, pick a **Voice**. For ElevenLabs, search your voices or use a voice name or the ID of any voice in your account, including a cloned voice. For OpenAI, use a voice name such as `alloy`. For xAI, the default voice is `eve`, and you can type the ID of a custom voice you created with xAI. Leave it empty for the provider's default voice. Each provider remembers its own voice and model, so switching providers doesn't lose your choices.
+1. Optionally, pick a **Voice**. For ElevenLabs, search your voices or use a voice name or the ID of any voice in your account, including a cloned voice. For OpenAI, use a voice name such as `alloy`. For xAI, the default voice is `eve`, and you can type the ID of a custom voice you created with xAI. For Google Cloud, use a Gemini voice name such as `Puck`. Leave it empty for the provider's default voice. Each provider remembers its own voice and model, so switching providers doesn't lose your choices.
 
 A microphone button now appears next to the message box in the chat panel.
+
+## Use Google Cloud
+
+Google Cloud runs Gemini Live on Vertex AI. It needs no API key. It signs in with the Google login on your computer, so a computer already set up for Google Cloud works as it is.
+
+1. Install the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) and run `gcloud auth application-default login` in a terminal. Sign in with the Google account that can use your project.
+1. In the Google Cloud console, check that the **Vertex AI API** is turned on for your project and that billing is enabled.
+1. In the chat settings, choose **Google Cloud** as the provider.
+1. If the project is not the one your login or the `GOOGLE_CLOUD_PROJECT` environment variable names, add `voice_google_project` with your project ID to the `agent` section of `~/.config/griptape_nodes/griptape_nodes_config.json`. Add `voice_google_location` there too if you want a region other than `us-central1`.
+1. Restart the engine so it reads the change.
+
+The default model is `gemini-3.8-live`. Choose another Gemini Live model in the voice model setting if your project has access to one.
 
 ## Talk to the agent
 
@@ -47,6 +61,9 @@ The agent also hears the conversation so far, in text, when a call starts. It do
 | ----------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | "no API key was found"                    | Save your provider's key under **Settings → Secrets** with the exact secret name above.                                                                  |
 | "refused the API key"                     | The key is wrong or restricted. Create a new unrestricted key and save it again.                                                                         |
+| "could not find a Google login"           | Run `gcloud auth application-default login` in a terminal, then try again. Run it again if Google Cloud says it no longer accepts your login.            |
+| "does not know which project to use"      | Add `voice_google_project` to the `agent` section of your config file, with your Google Cloud project ID.                                                |
+| "refused the call" from Google Cloud      | Turn on the Vertex AI API and billing for the project, and check that your Google login may use it.                                                      |
 | "already replying or talking"             | Wait for the agent to finish its reply, or stop it, then press the microphone again. After a page reload, wait about 15 seconds for the old call to end. |
 | The agent says it is waiting for approval | Look in the chat for the approval card and answer it. The agent continues once you do.                                                                   |
 | The agent never hears you                 | Allow microphone access for the editor in your browser or system privacy settings.                                                                       |

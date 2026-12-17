@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Any, Self
 
 import httpx2
 import pytest
+from google.auth.exceptions import DefaultCredentialsError, RefreshError
 from pydantic_ai.messages import (
     ImageUrl,
     ModelMessage,
@@ -23,11 +24,16 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.realtime.elevenlabs import ElevenLabsRealtimeModel
+from pydantic_ai.realtime.google import GoogleRealtimeModel
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel
 from pydantic_ai.realtime.xai import XaiRealtimeModel
 from pydantic_ai.tools import DeferredToolRequests, ToolApproved, ToolDenied
 
-from griptape_nodes.agents.pydantic_ai.realtime import RealtimeProviderID, build_realtime_model
+from griptape_nodes.agents.pydantic_ai.realtime import (
+    RealtimeProviderID,
+    build_google_cloud_realtime_model,
+    build_realtime_model,
+)
 from griptape_nodes.retained_mode.events.agent_events import ToolApprovalDecision
 from griptape_nodes.retained_mode.events.voice_events import (
     ListVoicesRequest,
@@ -132,6 +138,45 @@ class TestStartChecks:
         assert "GROK_API_KEY" in str(result.result_details)
 
     @pytest.mark.asyncio
+    async def test_google_cloud_asks_for_no_key(self) -> None:
+        config = {
+            "beta_features.realtime_voice": True,
+            "agent.voice_provider": "google_cloud",
+            "agent.voice_google_project": "my-project",
+        }
+
+        result = await _start(_manager(config, {}))
+
+        assert "API key" not in str(result.result_details)
+        assert "already replying or talking" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_google_cloud_says_when_no_project_can_be_found(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def no_project(*_: Any) -> object:
+            msg = "Could not resolve project using application default credentials."
+            raise ValueError(msg)
+
+        monkeypatch.setattr(voice_manager, "build_google_cloud_realtime_model", no_project)
+        config = {"beta_features.realtime_voice": True, "agent.voice_provider": "google_cloud"}
+
+        result = await _start(_manager(config, {}))
+
+        assert "agent.voice_google_project" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_google_cloud_says_when_there_is_no_google_login(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def no_login(*_: Any) -> object:
+            msg = "Your default credentials were not found."
+            raise DefaultCredentialsError(msg)
+
+        monkeypatch.setattr(voice_manager, "build_google_cloud_realtime_model", no_login)
+        config = {"beta_features.realtime_voice": True, "agent.voice_provider": "google_cloud"}
+
+        result = await _start(_manager(config, {}))
+
+        assert "gcloud auth application-default login" in str(result.result_details)
+
+    @pytest.mark.asyncio
     async def test_rejects_an_unknown_provider(self) -> None:
         config = {"beta_features.realtime_voice": True, "agent.voice_provider": "nope"}
 
@@ -190,6 +235,32 @@ class TestVoiceAndModelPerProvider:
         assert voice_name == expected_voice
 
     @pytest.mark.asyncio
+    async def test_google_cloud_gets_its_voice_model_project_and_location(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        built: dict[str, Any] = {}
+
+        def fake_build(*args: Any) -> object:
+            built["args"] = args
+            return object()
+
+        monkeypatch.setattr(voice_manager, "build_google_cloud_realtime_model", fake_build)
+        config = {
+            "beta_features.realtime_voice": True,
+            "agent.voice_provider": "google_cloud",
+            "agent.voice_names.google_cloud": "Puck",
+            "agent.voice_models.google_cloud": "gemini-3.8-live",
+            "agent.voice_google_project": " my-project ",
+            "agent.voice_google_location": "europe-west4",
+            "agent.voice_names.openai": "alloy",
+        }
+
+        await _start(_manager(config, {}))
+
+        model_name, voice_name, _, project, location = built["args"]
+        assert (model_name, voice_name, project, location) == ("gemini-3.8-live", "Puck", "my-project", "europe-west4")
+
+    @pytest.mark.asyncio
     async def test_a_provider_with_no_entry_uses_its_defaults(self, monkeypatch: pytest.MonkeyPatch) -> None:
         built: dict[str, Any] = {}
 
@@ -242,6 +313,50 @@ class TestExplainFailure:
         text = VoiceManager._explain_failure(RuntimeError("could not reach port 14015"), "ElevenLabs", "K")
 
         assert "refused the API key" not in text
+
+
+class TestExplainGoogleCloudFailure:
+    @staticmethod
+    def _explain(error: Exception) -> str:
+        return VoiceManager._explain_failure(error, "Google Cloud", None)
+
+    def test_tells_the_user_to_sign_in_when_there_is_no_google_login(self) -> None:
+        text = self._explain(DefaultCredentialsError("Your default credentials were not found."))
+
+        assert "gcloud auth application-default login" in text
+        assert "API key" not in text
+
+    def test_tells_the_user_to_sign_in_again_when_the_login_expired(self) -> None:
+        text = self._explain(RefreshError("Reauthentication is needed."))
+
+        assert "no longer accepts" in text
+        assert "gcloud auth application-default login" in text
+
+    def test_points_to_the_project_setting_when_no_project_is_found(self) -> None:
+        text = self._explain(ValueError("Could not resolve project using application default credentials."))
+
+        assert "agent.voice_google_project" in text
+
+    def test_points_to_the_vertex_ai_api_when_google_denies_permission(self) -> None:
+        text = self._explain(RuntimeError("received 1008 (policy violation) PERMISSION_DENIED"))
+
+        assert "Vertex AI API" in text
+
+    def test_points_to_the_location_setting_when_the_model_is_not_found(self) -> None:
+        text = self._explain(RuntimeError("404 NOT_FOUND model not available"))
+
+        assert "agent.voice_google_location" in text
+
+    def test_a_status_number_inside_other_text_is_not_a_permission_failure(self) -> None:
+        text = self._explain(RuntimeError("could not reach port 14030"))
+
+        assert "refused the call" not in text
+
+    def test_keeps_the_detail_for_other_errors(self) -> None:
+        text = self._explain(RuntimeError("socket closed"))
+
+        assert "could not start the call" in text
+        assert "(socket closed)" in text
 
 
 class TestErrorWithoutAMessage:
@@ -485,6 +600,12 @@ class TestBuildRealtimeModel:
     def test_builds_an_xai_model(self) -> None:
         assert isinstance(build_realtime_model(RealtimeProviderID.XAI, "k"), XaiRealtimeModel)
 
+    def test_builds_a_google_cloud_model(self) -> None:
+        model = build_google_cloud_realtime_model(project="p", location="us-central1")
+
+        assert isinstance(model, GoogleRealtimeModel)
+        assert model.model_name == "gemini-3.8-live"
+
     @pytest.mark.parametrize(
         ("provider", "expected"),
         [
@@ -540,6 +661,45 @@ class TestXaiModel:
         assert "turn_detection" in model.settings
 
 
+class TestGoogleCloudModel:
+    def test_passes_the_chosen_voice_to_the_session(self) -> None:
+        model = build_google_cloud_realtime_model(voice="Puck", project="p")
+
+        assert model.settings is not None
+        assert model.settings["google_voice"] == "Puck"  # type: ignore[typeddict-item]
+
+    def test_sets_no_voice_when_none_is_chosen(self) -> None:
+        model = build_google_cloud_realtime_model(voice="", project="p")
+
+        assert not model.settings or "google_voice" not in model.settings
+
+    def test_passes_the_interruption_sensitivity_to_the_session(self) -> None:
+        model = build_google_cloud_realtime_model(sensitivity="low", project="p")
+
+        assert model.settings is not None
+        assert "turn_detection" in model.settings
+
+    def test_uses_the_chosen_model(self) -> None:
+        model = build_google_cloud_realtime_model("gemini-3.1-flash-live-preview", project="p")
+
+        assert model.model_name == "gemini-3.1-flash-live-preview"
+
+    def test_reads_the_location_from_the_environment_when_none_is_given(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("GOOGLE_CLOUD_LOCATION", "europe-west4")
+
+        model = build_google_cloud_realtime_model(project="p")
+
+        assert model._provider.client._api_client.location == "europe-west4"  # type: ignore[attr-defined]
+
+    def test_reports_a_missing_project_instead_of_guessing(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("GOOGLE_CLOUD_PROJECT", raising=False)
+        monkeypatch.delenv("GOOGLE_APPLICATION_CREDENTIALS", raising=False)
+        monkeypatch.setattr("google.auth.default", lambda *_, **__: (None, None))
+
+        with pytest.raises(ValueError, match="project"):
+            build_google_cloud_realtime_model()
+
+
 class TestOpenAIModel:
     def test_passes_the_chosen_voice_to_the_session(self) -> None:
         model = build_realtime_model(RealtimeProviderID.OPENAI, "k", voice="alloy")
@@ -572,6 +732,15 @@ class TestListVoices:
 
         assert isinstance(result, ListVoicesResultSuccess)
         assert [voice["id"] for voice in result.voices] == ["eve"]
+
+    @pytest.mark.asyncio
+    async def test_lists_the_google_voices_without_a_key(self) -> None:
+        manager = _manager({"agent.voice_provider": "google_cloud"}, {})
+
+        result = await manager.on_handle_list_voices_request(ListVoicesRequest())
+
+        assert isinstance(result, ListVoicesResultSuccess)
+        assert "Puck" in [voice["id"] for voice in result.voices]
 
     @pytest.mark.asyncio
     async def test_asks_for_the_elevenlabs_key_when_it_is_missing(self) -> None:
