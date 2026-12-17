@@ -93,12 +93,14 @@ from griptape_nodes.retained_mode.events.library_events import (
     RegisterSandboxNodeFromSourceRequest,
 )
 from griptape_nodes.retained_mode.events.node_events import (
+    AddNodesToNodeGroupRequest,
     CreateNodeRequest,
     DeleteNodeRequest,
     GetAllNodeInfoRequest,
     GetNodeMetadataRequest,
     GetNodeResolutionStateRequest,
     ListParametersOnNodeRequest,
+    RemoveNodeFromNodeGroupRequest,
     ResetNodeToDefaultsRequest,
     SetLockNodeStateRequest,
     SetNodeMetadataRequest,
@@ -182,6 +184,9 @@ SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     "SetNodeMetadataRequest": SetNodeMetadataRequest,
     "ResetNodeToDefaultsRequest": ResetNodeToDefaultsRequest,
     "SetLockNodeStateRequest": SetLockNodeStateRequest,
+    # Groups: the engine sizes the group around its nodes and keeps their positions relative to it
+    "AddNodesToNodeGroupRequest": AddNodesToNodeGroupRequest,
+    "RemoveNodeFromNodeGroupRequest": RemoveNodeFromNodeGroupRequest,
     # Objects
     "RenameObjectRequest": RenameObjectRequest,
     "ClearAllObjectStateRequest": ClearAllObjectStateRequest,

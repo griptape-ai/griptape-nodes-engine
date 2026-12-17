@@ -24,7 +24,7 @@ from griptape_nodes.common.strict_mode import (
 from griptape_nodes.exe_types.local_objects import cache_outputs_for_egress
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from griptape_nodes.node_library.library_declarations import LibraryDeclaration, NodeDeclaration
     from griptape_nodes.node_library.library_registry import LibrarySchema
@@ -287,6 +287,25 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointSubjectType,
 )
 from griptape_nodes.retained_mode.managers.context_manager import ContextManager
+from griptape_nodes.retained_mode.managers.flow_layout import (
+    CanvasPoint,
+    GroupInsets,
+    NodeBox,
+    PlacedBox,
+    fit_group_box,
+    group_content_origin,
+    group_size_from_metadata,
+    grow_group_box,
+    stack_below,
+    to_absolute,
+    to_relative,
+)
+from griptape_nodes.retained_mode.managers.group_geometry import (
+    group_insets,
+    node_absolute_position,
+    node_canvas_size,
+    node_position,
+)
 from griptape_nodes.retained_mode.managers.library_manager import LibraryManager
 from griptape_nodes.retained_mode.managers.run_queue import RunSpec
 from griptape_nodes.retained_mode.request_handlers import handles
@@ -993,6 +1012,7 @@ class NodeManager(EngineScoped):
                 # may take in more than it was handed (tethered companions, nodes detached from a
                 # previous owner), and the raise denies us its return value.
                 members_before_add = set(parent_group.nodes)
+                joined_at = self._canvas_positions([node])
                 try:
                     parent_group.add_nodes_to_group([node])
                 except Exception as err:
@@ -1020,6 +1040,13 @@ class NodeManager(EngineScoped):
                         )
                     details = f"{details}. {group_failure}"
                     log_level = logging.WARNING
+                else:
+                    # A saved workflow already holds the group's geometry; only live additions are fitted.
+                    # The node's own position is already relative to the group, so it is not a joined
+                    # canvas position; one without a position goes below the other members.
+                    joined_at.pop(node.name, None)
+                    if not request.initial_setup:
+                        self.fit_group(workflow, parent_group, refit=not members_before_add)
 
         # Special handling for paired classes (e.g., create a Start node and it automatically creates a corresponding End node already connected).
         paired_node_name = None
@@ -1114,12 +1141,29 @@ class NodeManager(EngineScoped):
                             f"Failed because node was not found."
                         )
                         logger.warning(warning_details)
-                if nodes_to_add:
+                if nodes_to_add and self._create_brings_group_geometry(request):
+                    # The caller drew the group: a saved workflow being loaded, whose members already hold
+                    # positions relative to the group, or the editor, which places the members itself.
+                    # Add them as they are; fitting would read relative positions as canvas positions.
                     try:
                         node.add_nodes_to_group(nodes_to_add)
                     except Exception as err:
                         warning_msg = f"Failed to add nodes to NodeGroup '{node.name}': {err}"
                         logger.warning(warning_msg)
+                elif nodes_to_add:
+                    # Live: go through AddNodesToNodeGroupRequest so the group is fitted around its members and
+                    # the editor hears AddNodesToNodeGroupResultSuccess, the event it reparents members on.
+                    add_result = workflow.handle_request(
+                        AddNodesToNodeGroupRequest(
+                            node_names=[member.name for member in nodes_to_add],
+                            node_group_name=node.name,
+                            flow_name=parent_flow_name,
+                        )
+                    )
+                    if add_result.failed():
+                        logger.warning(
+                            "Failed to add nodes to NodeGroup '%s': %s", node.name, add_result.result_details
+                        )
             else:
                 warning_details = (
                     f"Attempted to add nodes '{request.node_names_to_add}' to Node '{node.name}'. "
@@ -1227,11 +1271,24 @@ class NodeManager(EngineScoped):
             return node_group_result
         node_group = node_group_result
 
+        # Canvas positions from before the add: a joining node's stored position is absolute, or relative to
+        # the group it is leaving, and the add can also pull in tethered companions or nodes a previous
+        # owner releases, so every node's position is read now.
+        members_before_add = set(node_group.nodes)
+        canvas_positions = self._canvas_positions(self._all_nodes(workflow))
         try:
             nodes_added = node_group.add_nodes_to_group(nodes)
         except Exception as err:
             details = f"Attempted to add nodes '{request.node_names}' to NodeGroup '{request.node_group_name}'. Failed with error: {err}"
             return AddNodesToNodeGroupResultFailure(result_details=details)
+
+        # The editor re-sends every member after creating a group or loading a workflow. Those confirm
+        # membership and change nothing, so the group is only fitted when a node actually joined.
+        joined_names = [n.name for n in nodes_added if n.name not in members_before_add]
+        if joined_names:
+            joined_at = {name: canvas_positions[name] for name in joined_names if name in canvas_positions}
+            # An empty group's box surrounds nothing, so it is fitted to its first nodes rather than grown.
+            self.fit_group(workflow, node_group, joined_at, refit=not members_before_add)
 
         node_names_added = [n.name for n in nodes_added]
         details = f"Successfully added nodes '{node_names_added}' to NodeGroup '{request.node_group_name}'"
@@ -1325,6 +1382,8 @@ class NodeManager(EngineScoped):
             return node_group_result
         node_group = node_group_result
 
+        # Removal can take tethered companions along, so every node's canvas position is read first.
+        canvas_positions = self._canvas_positions(self._all_nodes(workflow))
         try:
             nodes_removed = node_group.remove_nodes_from_group(nodes)
         except (ValueError, RuntimeError, NodeGroupMembershipError) as err:
@@ -1335,6 +1394,9 @@ class NodeManager(EngineScoped):
             details = f"Attempted to remove nodes '{request.node_names}' from NodeGroup '{request.node_group_name}'. Failed with error: {err}"
             return RemoveNodeFromNodeGroupResultFailure(result_details=details)
 
+        # A removed node keeps its place on the canvas. The group keeps its box: groups never shrink.
+        self._keep_canvas_positions(workflow, nodes_removed, canvas_positions)
+
         node_names_removed = [n.name for n in nodes_removed]
         details = f"Successfully removed nodes '{node_names_removed}' from NodeGroup '{request.node_group_name}'"
         return RemoveNodeFromNodeGroupResultSuccess(
@@ -1342,6 +1404,160 @@ class NodeManager(EngineScoped):
             node_names_removed=node_names_removed,
             node_group_name=request.node_group_name,
         )
+
+    def fit_group(
+        self,
+        workflow: WorkflowRuntime,
+        group: BaseNodeGroup,
+        joined_at: Mapping[str, CanvasPoint] | None = None,
+        *,
+        refit: bool = False,
+    ) -> None:
+        """Size `group` around its members and store each member's position relative to the group.
+
+        A group with no size is fitted around its members. A group with a size only grows, so a group the
+        user sized is never shrunk; `refit` fits it anyway, for a group that was empty before these nodes
+        joined or whose members were all just re-arranged.
+        Members with no position go in a column below the others. When the group's box changes, the
+        group it sits in grows to hold it.
+
+        The group's position, size and expanded dimensions are broadcast so the editor redraws the box.
+        Member positions are stored without broadcasting: the editor works them out itself when it
+        reparents the members on AddNodesToNodeGroupResultSuccess, and they make a reload correct.
+
+        Args:
+            workflow: The workflow holding the group.
+            group: The group to fit.
+            joined_at: Canvas positions of members that just joined, read before they joined. Their stored
+                positions are still absolute, or relative to the group they left.
+            refit: Fit the box to the members even when the group already has a size.
+        """
+        if not group.nodes:
+            return
+
+        group_origin = node_absolute_position(group)
+        insets = group_insets(group)
+        member_boxes = self._member_canvas_boxes(group, group_origin, joined_at or {}, insets)
+        current_size = group_size_from_metadata(group.metadata.get("expanded_dimensions"), group.metadata.get("size"))
+        current_box = None
+        if current_size is not None:
+            current_box = PlacedBox(
+                name=group.name,
+                x=group_origin.x,
+                y=group_origin.y,
+                width=current_size.width,
+                height=current_size.height,
+            )
+
+        if current_box is None or refit:
+            new_box = fit_group_box(group.name, member_boxes, insets)
+        else:
+            new_box = grow_group_box(current_box, member_boxes, insets)
+        if new_box is None:
+            return
+
+        box_changed = new_box != current_box
+        if box_changed:
+            self._write_group_box(workflow, group, new_box)
+
+        new_origin = CanvasPoint(x=new_box.x, y=new_box.y)
+        for box in member_boxes:
+            member = group.nodes[box.name]
+            relative = to_relative(CanvasPoint(x=box.x, y=box.y), new_origin)
+            if node_position(member) == relative:
+                continue
+            workflow.handle_request(
+                SetNodeMetadataRequest(
+                    node_name=member.name,
+                    metadata={"position": {"x": relative.x, "y": relative.y}},
+                    broadcast_result=False,
+                )
+            )
+
+        if box_changed and isinstance(group.parent_group, BaseNodeGroup):
+            self.fit_group(workflow, group.parent_group)
+
+    def _member_canvas_boxes(
+        self,
+        group: BaseNodeGroup,
+        group_origin: CanvasPoint,
+        joined_at: Mapping[str, CanvasPoint],
+        insets: GroupInsets,
+    ) -> list[PlacedBox]:
+        """Each member's box on the canvas, with members that have no position stacked below the rest."""
+        placed: list[PlacedBox] = []
+        unplaced: list[NodeBox] = []
+        for member in group.nodes.values():
+            size = node_canvas_size(member)
+            absolute = joined_at.get(member.name)
+            if absolute is None:
+                relative = node_position(member)
+                if relative is not None:
+                    absolute = to_absolute(relative, group_origin)
+            if absolute is None:
+                unplaced.append(NodeBox(name=member.name, width=size.width, height=size.height))
+                continue
+            placed.append(PlacedBox(name=member.name, x=absolute.x, y=absolute.y, width=size.width, height=size.height))
+        stacked = stack_below(placed, unplaced, to_absolute(group_content_origin(insets), group_origin))
+        return placed + stacked
+
+    def _write_group_box(self, workflow: WorkflowRuntime, group: BaseNodeGroup, box: PlacedBox) -> None:
+        """Store the group's canvas box, with its position relative to the group it sits in, if any."""
+        parent_origin = CanvasPoint(x=0.0, y=0.0)
+        if group.parent_group is not None:
+            parent_origin = node_absolute_position(group.parent_group)
+        position = to_relative(CanvasPoint(x=box.x, y=box.y), parent_origin)
+        size = {"width": box.width, "height": box.height}
+        metadata: dict[str, Any] = {"position": {"x": position.x, "y": position.y}, "size": size}
+        # Like the editor, leave a collapsed group's expanded size for when it is expanded again.
+        if group.metadata.get("collapsed") is not True:
+            metadata["expanded_dimensions"] = dict(size)
+        result = workflow.handle_request(SetNodeMetadataRequest(node_name=group.name, metadata=metadata))
+        if result.failed():
+            logger.warning(
+                "Attempted to resize group '%s' around its nodes. Failed because: %s",
+                group.name,
+                result.result_details,
+            )
+
+    def _keep_canvas_positions(
+        self, workflow: WorkflowRuntime, nodes: Sequence[BaseNode], canvas_positions: Mapping[str, CanvasPoint]
+    ) -> None:
+        """Store each node's position so it stays at its canvas position from `canvas_positions` in its new parent."""
+        for node in nodes:
+            absolute = canvas_positions.get(node.name)
+            if absolute is None:
+                continue
+            parent_origin = CanvasPoint(x=0.0, y=0.0)
+            if node.parent_group is not None:
+                parent_origin = node_absolute_position(node.parent_group)
+            position = to_relative(absolute, parent_origin)
+            workflow.handle_request(
+                SetNodeMetadataRequest(
+                    node_name=node.name,
+                    metadata={"position": {"x": position.x, "y": position.y}},
+                    broadcast_result=False,
+                )
+            )
+
+    def _create_brings_group_geometry(self, request: CreateNodeRequest) -> bool:
+        """Whether a group's CreateNodeRequest already says where its box is, so its members are not fitted.
+
+        Saved workflows and the editor both create a group with its size in the metadata. Saved
+        workflows do not mark the group's request with initial_setup, so the size is what tells.
+        """
+        if request.initial_setup:
+            return True
+        metadata = request.metadata or {}
+        size = group_size_from_metadata(metadata.get("expanded_dimensions"), metadata.get("size"))
+        return size is not None
+
+    def _all_nodes(self, workflow: WorkflowRuntime) -> list[BaseNode]:
+        return list(workflow.objects.get_filtered_subset(type=BaseNode).values())
+
+    def _canvas_positions(self, nodes: Sequence[BaseNode]) -> dict[str, CanvasPoint]:
+        """Where each node with a stored position is on the canvas, by name. Nodes without one are left out."""
+        return {node.name: node_absolute_position(node) for node in nodes if node_position(node) is not None}
 
     async def cancel_conditionally(
         self, workflow: WorkflowRuntime, parent_flow: ControlFlow, parent_flow_name: str, node: BaseNode

@@ -14,6 +14,10 @@ The layout is a small layered (Sugiyama-style) drawing:
 
 When only some nodes are laid out, `anchor_block` moves the laid-out block next to the fixed nodes
 it connects to, and below any fixed node that would sit in the way.
+
+Group boxes are fitted here too. A group member's position is relative to the group's top-left
+corner, so `fit_group_box` and `grow_group_box` work on members' absolute boxes and
+`to_relative` / `to_absolute` convert between the two.
 """
 
 from __future__ import annotations
@@ -27,6 +31,10 @@ from typing import TYPE_CHECKING, TypeGuard
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
+# Width the editor draws a node at, at least, before and after it measures it: the editor floors every
+# regular node's width at its NODE_MIN_WIDTH (griptape-vsl-gui src/constants/nodeLayout.ts). Estimating
+# narrower packed nodes and group walls closer than the editor then draws them.
+NODE_CANVAS_MIN_WIDTH = 600.0
 # Height of a node's title bar and padding, used when the editor has not measured the node yet.
 HEADER_HEIGHT = 80.0
 # Height of one visible parameter row, used when the editor has not measured the node yet.
@@ -36,6 +44,75 @@ PARAMETER_ROW_HEIGHT = 50.0
 MAX_ESTIMATED_HEIGHT = 1200.0
 # Each round is one sweep down the columns and one sweep back up.
 ORDERING_ROUNDS = 4
+# Space a group leaves around its members, matching the editor's group creation
+# (griptape-vsl-gui src/hooks/useGroupCreation.ts, resolveGroupGeometry): 50 on the left and
+# right, 50 above and below, and a 44 header above the members.
+GROUP_PADDING_X = 50.0
+GROUP_PADDING_Y = 50.0
+GROUP_HEADER_HEIGHT = 44.0
+# Gap between members the engine stacks below the others because they had no position.
+GROUP_MEMBER_GAP = 50.0
+# A subflow or loop group draws its own parameters as rows down its left and right walls, under the
+# header, matching the editor's group node (griptape-vsl-gui src/components/GroupNode.tsx and
+# GroupNodeWallParameter.tsx: wall rows of 32, starting 16 below the header and ending 8 above the
+# bottom edge, 12 in from the edge, at most 240 wide). A row is a 20 wide handle cell, the label, and
+# another 20 wide handle cell, 4 apart; the inner handle is the one the members' wires attach to.
+GROUP_WALL_TOP = 16.0
+GROUP_WALL_BOTTOM = 8.0
+GROUP_WALL_ROW_HEIGHT = 32.0
+GROUP_WALL_INSET = 12.0
+GROUP_WALL_MAX_WIDTH = 240.0
+GROUP_WALL_HANDLE_CELLS_WIDTH = 2 * 20.0 + 2 * 4.0
+# Width of one label character in the editor's 14 px wall font, rounded up so the estimate is not short.
+GROUP_WALL_LABEL_CHAR_WIDTH = 8.0
+# Space between a wall and the members beside it. Narrower than the layout's column gap, which
+# spaces whole nodes: this only has to let a wire leave a wall handle and reach a member's input.
+GROUP_WALL_GAP = 120.0
+
+
+@dataclass(frozen=True)
+class GroupInsets:
+    """Space a group leaves between its edges and its members, and the least height its walls need."""
+
+    left: float
+    top: float
+    right: float
+    bottom: float
+    min_height: float = 0.0
+
+
+@dataclass(frozen=True)
+class GroupWall:
+    """The parameter rows down one wall of a group: how many, and how wide the widest is."""
+
+    rows: int
+    width: float
+
+
+@dataclass(frozen=True)
+class GroupWalls:
+    """A group's left wall (its inputs) and right wall (its outputs)."""
+
+    left: GroupWall
+    right: GroupWall
+
+    @property
+    def rows(self) -> int:
+        """Rows on the taller wall."""
+        return max(self.left.rows, self.right.rows)
+
+
+NO_WALL = GroupWall(rows=0, width=0.0)
+NO_WALLS = GroupWalls(left=NO_WALL, right=NO_WALL)
+
+
+# A group that draws no parameters: the padding and the header.
+DEFAULT_GROUP_INSETS = GroupInsets(
+    left=GROUP_PADDING_X,
+    top=GROUP_PADDING_Y + GROUP_HEADER_HEIGHT,
+    right=GROUP_PADDING_X,
+    bottom=GROUP_PADDING_Y,
+)
 
 
 @dataclass(frozen=True)
@@ -105,6 +182,14 @@ class PlacedBox:
 
 
 @dataclass(frozen=True)
+class CanvasPoint:
+    """A position on the canvas, or relative to a group's top-left corner."""
+
+    x: float
+    y: float
+
+
+@dataclass(frozen=True)
 class LayoutSpacing:
     """Where the layout starts and the gaps it leaves between node edges."""
 
@@ -123,6 +208,21 @@ class LayerAssignment:
 
 
 @dataclass(frozen=True)
+class LayoutBoundary:
+    """The members of a group wired to the group's own ports, for laying the members out inside it.
+
+    The group's inputs are drawn on its left wall and its outputs on its right wall, so a member fed by
+    an input heads the first column, in the order of the inputs, and a member feeding an output goes in
+    the last column.
+    """
+
+    # Member name to the index of the first group input feeding it.
+    fed_by_inputs: dict[str, int]
+    # Members feeding one of the group's outputs.
+    feeding_outputs: frozenset[str]
+
+
+@dataclass(frozen=True)
 class LayoutResult:
     """Positions for the laid-out nodes, ordered by column and then by row."""
 
@@ -136,12 +236,14 @@ def layout_nodes(
     edges: Iterable[LayoutEdge],
     spacing: LayoutSpacing,
     fixed: Sequence[PlacedBox] = (),
+    boundary: LayoutBoundary | None = None,
 ) -> LayoutResult:
     """Lay out `boxes`, keeping clear of the `fixed` boxes.
 
     With no fixed boxes the layout starts at the spacing's origin. With fixed boxes the block is
     moved by `anchor_block` and the origin is ignored. `edges` may include wires between the boxes
-    and fixed nodes; those anchor the block and seed the order of its first column.
+    and fixed nodes; those anchor the block and seed the order of its first column. A `boundary`
+    names the boxes wired to the enclosing group's own ports, for a layout inside a group.
     """
     if not boxes:
         return LayoutResult(placed=[], layer_count=0, unordered=[])
@@ -156,6 +258,8 @@ def layout_nodes(
 
     assignment = assign_layers(sorted(boxes_by_name), internal_edges)
     seed_keys = _seed_keys_from_fixed(boxes_by_name, fixed, all_edges)
+    if boundary is not None:
+        _apply_boundary(assignment.layer_of, internal_edges, seed_keys, boundary)
     columns = order_layers(assignment.layer_of, internal_edges, seed_keys)
     placed = place_columns(columns, boxes_by_name, internal_edges, spacing)
 
@@ -382,6 +486,133 @@ def estimate_size(metadata_size: object, parameters_hidden: Iterable[bool], defa
     return BoxSize(width=default_width, height=min(estimated_height, MAX_ESTIMATED_HEIGHT))
 
 
+def group_size_from_metadata(expanded_dimensions: object, metadata_size: object) -> BoxSize | None:
+    """A group's size as the editor draws it: `expanded_dimensions` first, then `size`; None when neither is set."""
+    expanded = _size_from_metadata(expanded_dimensions)
+    if expanded is not None:
+        return expanded
+    return _size_from_metadata(metadata_size)
+
+
+def point_from_metadata(metadata_position: object) -> CanvasPoint | None:
+    """The `metadata["position"]` value as a point; None when it is missing or not two finite numbers."""
+    if not isinstance(metadata_position, dict):
+        return None
+    x = metadata_position.get("x")
+    y = metadata_position.get("y")
+    if not _is_finite_number(x) or not _is_finite_number(y):
+        return None
+    return CanvasPoint(x=float(x), y=float(y))
+
+
+def group_insets_for_walls(walls: GroupWalls) -> GroupInsets:
+    """A group's insets with `walls`: its members sit beside the walls, one gap clear of the inner handles.
+
+    The walls are columns, so the members start at the top, under the header, and the group is at least
+    as tall as its taller wall so every row shows.
+    """
+    if walls.rows <= 0:
+        return DEFAULT_GROUP_INSETS
+    return GroupInsets(
+        left=_beside_wall(walls.left),
+        top=DEFAULT_GROUP_INSETS.top,
+        right=_beside_wall(walls.right),
+        bottom=DEFAULT_GROUP_INSETS.bottom,
+        min_height=group_wall_area_height(walls.rows) + GROUP_WALL_BOTTOM,
+    )
+
+
+def group_wall_width(label_chars: int) -> float:
+    """How wide a wall is whose longest label has `label_chars` characters, as the editor draws it."""
+    return min(GROUP_WALL_MAX_WIDTH, GROUP_WALL_HANDLE_CELLS_WIDTH + label_chars * GROUP_WALL_LABEL_CHAR_WIDTH)
+
+
+def _beside_wall(wall: GroupWall) -> float:
+    """Inset from a group edge for members beside `wall`: the padding alone when the wall has no rows."""
+    if wall.rows <= 0:
+        return GROUP_PADDING_X
+    return max(GROUP_PADDING_X, GROUP_WALL_INSET + wall.width + GROUP_WALL_GAP)
+
+
+def group_wall_area_height(wall_rows: int) -> float:
+    """How far below the group's top edge its parameter rows reach; 0 with no rows."""
+    if wall_rows <= 0:
+        return 0.0
+    return GROUP_HEADER_HEIGHT + GROUP_WALL_TOP + wall_rows * GROUP_WALL_ROW_HEIGHT
+
+
+def fit_group_box(
+    name: str, member_boxes: Sequence[PlacedBox], insets: GroupInsets = DEFAULT_GROUP_INSETS
+) -> PlacedBox | None:
+    """The box a group needs to surround `member_boxes` with `insets` (the editor's padding and header by default).
+
+    Member boxes are absolute; so is the returned box. None when there are no members.
+    """
+    if not member_boxes:
+        return None
+    left = min(box.x for box in member_boxes)
+    top = min(box.y for box in member_boxes)
+    right = max(box.right for box in member_boxes)
+    bottom = max(box.bottom for box in member_boxes)
+    return PlacedBox(
+        name=name,
+        x=left - insets.left,
+        y=top - insets.top,
+        width=right - left + insets.left + insets.right,
+        height=max(insets.min_height, bottom - top + insets.top + insets.bottom),
+    )
+
+
+def grow_group_box(
+    current: PlacedBox, member_boxes: Sequence[PlacedBox], insets: GroupInsets = DEFAULT_GROUP_INSETS
+) -> PlacedBox:
+    """`current` grown just enough to also hold the fitted box of `member_boxes`. Never smaller than `current`."""
+    fitted = fit_group_box(current.name, member_boxes, insets)
+    if fitted is None:
+        return current
+    left = min(current.x, fitted.x)
+    top = min(current.y, fitted.y)
+    right = max(current.right, fitted.right)
+    bottom = max(current.bottom, fitted.bottom)
+    return PlacedBox(name=current.name, x=left, y=top, width=right - left, height=bottom - top)
+
+
+def stack_below(
+    placed: Sequence[PlacedBox], unplaced: Sequence[NodeBox], default_origin: CanvasPoint
+) -> list[PlacedBox]:
+    """Put `unplaced` boxes in a column under the `placed` ones, `GROUP_MEMBER_GAP` apart.
+
+    The column lines up with the leftmost placed box and starts one gap below the lowest one.
+    With nothing placed it starts at `default_origin`.
+    """
+    if placed:
+        x = min(box.x for box in placed)
+        y = max(box.bottom for box in placed) + GROUP_MEMBER_GAP
+    else:
+        x = default_origin.x
+        y = default_origin.y
+    stacked: list[PlacedBox] = []
+    for box in unplaced:
+        stacked.append(PlacedBox(name=box.name, x=x, y=y, width=box.width, height=box.height))
+        y += box.height + GROUP_MEMBER_GAP
+    return stacked
+
+
+def group_content_origin(insets: GroupInsets = DEFAULT_GROUP_INSETS) -> CanvasPoint:
+    """Where a group's first member goes, relative to the group's top-left: inside the padding, under the header."""
+    return CanvasPoint(x=insets.left, y=insets.top)
+
+
+def to_relative(point: CanvasPoint, origin: CanvasPoint) -> CanvasPoint:
+    """`point` measured from `origin` instead of the canvas origin."""
+    return CanvasPoint(x=point.x - origin.x, y=point.y - origin.y)
+
+
+def to_absolute(point: CanvasPoint, origin: CanvasPoint) -> CanvasPoint:
+    """A `point` measured from `origin`, back on the canvas."""
+    return CanvasPoint(x=point.x + origin.x, y=point.y + origin.y)
+
+
 def _size_from_metadata(metadata_size: object) -> BoxSize | None:
     if not isinstance(metadata_size, dict):
         return None
@@ -392,12 +623,42 @@ def _size_from_metadata(metadata_size: object) -> BoxSize | None:
     return BoxSize(width=float(width), height=float(height))
 
 
+def _is_finite_number(value: object) -> TypeGuard[int | float]:
+    if isinstance(value, bool):
+        return False
+    if not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value)
+
+
 def _is_positive_number(value: object) -> TypeGuard[int | float]:
     if isinstance(value, bool):
         return False
     if not isinstance(value, (int, float)):
         return False
     return math.isfinite(value) and value > 0
+
+
+def _apply_boundary(
+    layer_of: dict[str, int],
+    edges: Sequence[LayoutEdge],
+    seed_keys: dict[str, float],
+    boundary: LayoutBoundary,
+) -> None:
+    """Order the first column by the group inputs feeding it, and move members feeding the outputs to the last column.
+
+    A member that also feeds another member stays where it is, so wires inside the group still run left to right.
+    """
+    for name, port in boundary.fed_by_inputs.items():
+        if name in layer_of and name not in seed_keys:
+            seed_keys[name] = float(port)
+    if not layer_of:
+        return
+    last_layer = max(layer_of.values())
+    has_downstream = {edge.source for edge in edges}
+    for name in boundary.feeding_outputs:
+        if name in layer_of and name not in has_downstream:
+            layer_of[name] = last_layer
 
 
 def _seed_keys_from_fixed(

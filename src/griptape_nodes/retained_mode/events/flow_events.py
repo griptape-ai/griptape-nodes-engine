@@ -312,9 +312,12 @@ class AutoLayoutFlowRequest(RequestPayload, GraphAccessMixin):
 
     Each node goes in a column after the nodes that feed it, and nodes in a column are ordered to
     keep wires from crossing. Spacing uses each node's real size (`metadata["size"]`), or an
-    estimate from its visible parameters when the editor hasn't measured it yet. Nodes inside a
-    group keep their place in the group and are not moved. Writes `metadata["position"] = {"x", "y"}`
-    for each moved node and leaves other metadata keys alone.
+    estimate from its visible parameters when the editor hasn't measured it yet. A group is one box
+    at its drawn size, and its nodes move with it. A whole-flow layout also arranges the nodes inside
+    each group. Nodes inside a group that you name in `node_names` are arranged inside their group,
+    and the group grows to hold them; their positions are relative to the group. Nodes in a
+    subflow group (such as a loop group) live in the group's subflow: pass that flow as `flow_name`.
+    Writes `metadata["position"] = {"x", "y"}` for each moved node and leaves other metadata keys alone.
 
     Args:
         flow_name: Flow to lay out. Defaults to the current-context flow.
