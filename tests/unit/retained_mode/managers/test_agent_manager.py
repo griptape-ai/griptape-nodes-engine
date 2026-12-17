@@ -2520,7 +2520,8 @@ class _WiredNode(DataNode):
             Parameter(name="out", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.OUTPUT})
         )
 
-    def process(self) -> None: ...
+    def process(self) -> None:
+        pass
 
 
 _AGENT_FLOW = "agent_flow"
