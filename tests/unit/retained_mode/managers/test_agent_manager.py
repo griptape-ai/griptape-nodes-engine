@@ -251,6 +251,23 @@ class TestBuildAgentInstructions:
         assert "#10b981 emerald" in result
         assert "GriptapeNodes_SetNodeMetadataRequest" in result
 
+    def test_whole_flow_layout_only_when_the_user_asks(self) -> None:
+        result = _build_agent_instructions(include_image_tool=False)
+        assert "never call GriptapeNodes_AutoLayoutFlowRequest for your new nodes or after grouping" in result
+        assert "only when the user explicitly asks to re-arrange, reorganize, or lay out the whole workflow" in result
+        assert '"clean up" or "tidy", ask first' in result
+        assert "right after you group existing nodes" not in result
+
+    def test_never_move_the_users_nodes_to_make_room(self) -> None:
+        result = _build_agent_instructions(include_image_tool=False)
+        assert "Never move nodes or groups the user placed to make room or to fix an overlap you caused" in result
+
+    def test_check_inputs_before_deleting_to_rewire(self) -> None:
+        result = _build_agent_instructions(include_image_tool=False)
+        assert (
+            "Before you delete a node to rewire around it, check with GriptapeNodes_DescribeNodeTypeRequest" in result
+        )
+
     def test_image_tool_included_when_requested(self) -> None:
         result = _build_agent_instructions(include_image_tool=True)
         assert "generate_image" in result

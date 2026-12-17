@@ -363,7 +363,16 @@ against stale state.
 - **Arrange only the nodes you created.** In an existing workflow, pass `node_names`
     with just your new nodes. They land next to the nodes that feed them, and the
     user's nodes stay where they are. Omit `node_names`, which re-arranges every
-    node, only for a new workflow or when the user asks for it.
+    node, only for a new workflow or when the user asks to re-arrange, reorganize,
+    or lay out the whole workflow. For softer wording such as "clean up" or
+    "tidy", ask first, or arrange only the nodes you created or the part the user
+    named.
+- **Never move the user's nodes to make room.** Don't move nodes or groups the
+    user placed to fit yours in or to fix an overlap you caused. Move your own
+    new nodes, or ask the user first.
+- **Check before you delete to rewire.** Before deleting a node to connect
+    around it, call `DescribeNodeType` on the nodes you will connect and confirm
+    the inputs exist. If they don't, ask instead of deleting.
 - **Create each group with its nodes.** Use `CreateNodeRequest(node_type="Group",   node_names_to_add=[...])` with no size and no position. To add nodes to an
     existing group, use `AddNodesToNodeGroupRequest`. The engine sizes the group
     around its nodes. Don't create empty groups to fill later, and don't set the

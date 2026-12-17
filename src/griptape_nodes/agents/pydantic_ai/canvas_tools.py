@@ -100,6 +100,8 @@ class CanvasViewer:
     ) -> str | list[str | BinaryContent]:
         """Look at a schematic picture of the current flow's canvas, to check how a layout reads.
 
+        The picture is your own drawing of the canvas, made by the engine when you call this. The user
+        did not share it and does not see it, so never call it a screenshot or an image from the user.
         Call it after you move, group, or add nodes, when you want to see the result. It is never
         needed to build or run a workflow. With no arguments you get an overview. When the canvas is
         too big to read in one picture, the overview is split into tiles (A1, B2, ...) and the text

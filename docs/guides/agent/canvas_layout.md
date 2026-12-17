@@ -4,6 +4,16 @@ When the agent moves nodes, groups them, or adds notes, it can check how the can
 
 You don't need to do anything to turn this on. The agent checks on its own after it organizes a workflow. You can also ask it: "check the layout and fix anything that overlaps".
 
+## Where the agent puts new nodes
+
+The engine arranges each node the agent adds right after the agent adds it. New nodes go next to the nodes they connect to. The nodes you placed stay where they are.
+
+When the agent replaces a node, the new one takes the old one's spot. If it's too big to fit there without covering a neighbour, it's placed like any other new node.
+
+The agent re-arranges your whole workflow only when you ask for that, for example "re-arrange the workflow". If you ask it to "clean up" or "tidy", it asks first, or tidies only the nodes it added or the part you named. It never moves your nodes or groups to make room.
+
+If a node the agent added still overlaps something when it's done, the agent's reply ends with a sentence that names it.
+
 ## What the check finds
 
 The check reports three kinds of problems:
@@ -30,7 +40,7 @@ The agent only calls `view_canvas` when it decides to. It never runs on its own.
 
 A node inside a group stores its position relative to the group's top-left corner, the way the editor does. The check adds the group's position, so its boxes are where you see them on the canvas.
 
-When the agent groups nodes, it creates the group together with its nodes and the engine sizes the group around them. Then it arranges the new groups so each one moves as a single box. The agent doesn't size groups or place grouped nodes by hand.
+When the agent groups nodes, it creates the group together with its nodes and the engine sizes the group around them. Then the engine arranges the new groups so each one moves as a single box. The agent doesn't size groups or place grouped nodes by hand.
 
 The agent can also color a group, with any of the colors in the group's color menu. Ask for it, for example "make the input group green".
 

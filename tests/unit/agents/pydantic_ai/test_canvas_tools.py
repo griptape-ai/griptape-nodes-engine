@@ -85,6 +85,12 @@ class TestBuildCanvasToolset:
 
 
 class TestViewCanvas:
+    def test_description_says_the_picture_is_the_agents_own_drawing(self) -> None:
+        description = CanvasViewer.view_canvas.__doc__ or ""
+
+        assert "your own drawing of the canvas" in description
+        assert "did not share it" in description
+
     @pytest.mark.asyncio
     async def test_vision_model_gets_the_description_and_a_png(self) -> None:
         result = await CanvasViewer(_scene, include_image=True).view_canvas()

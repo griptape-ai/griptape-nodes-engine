@@ -96,7 +96,7 @@ class TestAgentInstructions:
         assert "position is relative to its group's top-left corner" in instructions
         assert "Create each group together with its nodes" in instructions
         assert "node_names_to_add listing them, with no size and no position" in instructions
-        assert "pass node_names with only the groups you created" in instructions
+        assert "never call GriptapeNodes_AutoLayoutFlowRequest for your new nodes or after grouping" in instructions
         assert "A note or comment on the canvas is a Note node" in instructions
         assert "GriptapeNodes_GetCanvasLayoutRequest" in instructions
 
