@@ -117,6 +117,7 @@ def _manager_on(
     manager = AgentManager.__new__(AgentManager)
     manager._mcp_server_boot_token = "boot-token"  # noqa: S105
     manager._active_runs = {}
+    manager._size_listeners = {}
     manager._mcp_toolsets = MCPToolsetCache()
     manager._thread_storage = storage
     manager._providers = []
@@ -126,7 +127,11 @@ def _manager_on(
     monkeypatch.setattr(manager, "_engine_mcp_toolset", lambda _workflow: FunctionToolset())
     monkeypatch.setattr(_AGENT_MANAGER_MODULE + "._compose_prompt", _plain_prompt)
     manager._engine = SimpleNamespace(  # type: ignore[assignment]
-        event_manager=SimpleNamespace(put_event=lambda _e: None),
+        event_manager=SimpleNamespace(
+            put_event=lambda _e: None,
+            add_post_dispatch_hook=lambda _t, _c: None,
+            remove_post_dispatch_hook=lambda _t, _c: None,
+        ),
         handle_request=lambda _r: GetEnabledMCPServersResultSuccess(servers={}, result_details="none"),
         ahandle_request=_no_attribution,
         # Libraries still loading and no flow open, so the run's instructions carry

@@ -2538,6 +2538,15 @@ class _RecordingTurnLayout:
     async def rearrange_new_nodes_with_problems(self) -> None:
         self.passes.append("rearrange")
 
+    def start_listening(self) -> None:
+        self.passes.append("listen")
+
+    def end_turn(self) -> None:
+        self.passes.append("end")
+
+    def stop_listening(self) -> None:
+        self.passes.append("stop")
+
     def layout_problems_note(self) -> str | None:
         return self.note
 
@@ -2583,6 +2592,7 @@ class TestRunTurnLaysOutNewNodes:
         manager._mcp_server_boot_token = "boot-token"  # noqa: S105
         manager._mcp_toolsets = MCPToolsetCache()
         manager._mcp_server_port = 1234
+        manager._size_listeners = {}
         manager._active_provider_name = "griptape_cloud"
         manager._providers = [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="gpt-4o")]
         monkeypatch.setattr(manager, "_build_runner", lambda *_a, **_k: SimpleNamespace(run=recording_run))
@@ -2636,8 +2646,24 @@ class TestRunTurnLaysOutNewNodes:
 
         # The turn-end pass arranges what's left, then arranges again the new nodes that overlap something.
         assert [(layout.workflow, layout.start, layout.passes) for layout in harness.began] == [
-            (harness.workflow, frozenset({"Placed"}), ["arrange", "rearrange"])
+            (harness.workflow, frozenset({"Placed"}), ["listen", "end", "arrange", "rearrange"])
         ]
+
+    @pytest.mark.asyncio
+    async def test_next_turn_on_the_workflow_stops_the_last_turns_size_watch(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        async def run(*_args: object, **_kwargs: object) -> AgentRunResult:
+            return AgentRunResult(thread_id="t1", output="Done.", message_count=2)
+
+        harness = self._harness(monkeypatch, run)
+
+        await self._run(harness)
+        await self._run(harness)
+
+        first, second = harness.began
+        assert first.passes == ["listen", "end", "arrange", "rearrange", "stop"]
+        assert second.passes == ["listen", "end", "arrange", "rearrange"]
 
     @pytest.mark.asyncio
     async def test_engine_tools_arrange_after_each_call(self, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, NamedTuple
@@ -38,7 +39,11 @@ from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
     CreateFlowResultSuccess,
 )
-from griptape_nodes.retained_mode.events.node_events import DeleteNodeRequest, DeleteNodeResultSuccess
+from griptape_nodes.retained_mode.events.node_events import (
+    DeleteNodeRequest,
+    DeleteNodeResultSuccess,
+    SetNodeMetadataRequest,
+)
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.managers.flow_layout import (
     GROUP_HEADER_HEIGHT,
@@ -913,6 +918,103 @@ class TestArrangeNewNodes:
         await layout.arrange_new_nodes()
 
         assert flow.nodes["New"].metadata["position"] == {"x": -900.0, "y": 1234.0}
+
+    @staticmethod
+    def _signal_after(
+        monkeypatch: pytest.MonkeyPatch, workflow: WorkflowRuntime, matches: Callable[[RequestPayload], bool]
+    ) -> asyncio.Event:
+        """An event set once a request `matches` accepts has been handled."""
+        handled = asyncio.Event()
+        original = workflow.ahandle_request
+
+        async def signalling(request: RequestPayload) -> Any:
+            result = await original(request)
+            if matches(request):
+                handled.set()
+            return result
+
+        monkeypatch.setattr(workflow, "ahandle_request", signalling)
+        return handled
+
+    @pytest.mark.asyncio
+    async def test_size_measured_after_the_turn_rearranges_the_node_it_makes_overlap(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        # A live engine loop, so post-dispatch hooks run as they do in the app.
+        engine.event_manager.initialize_queue(asyncio.Queue())
+        self._create_flow(engine)
+        self._hand_place(engine, workflow, {"Feeder": (0.0, 0.0, 400, 200), "Other": (650.0, 400.0, 400, 200)})
+        before = self._metadata(engine, workflow, ["Feeder", "Other"])
+        layout = _begin(engine, workflow)
+        layout.start_listening()
+        try:
+            self._add_node(engine, workflow, "Upscale")
+            self._add_node(engine, workflow, "Save")
+            flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+            # Not drawn yet, so placed by an estimated size.
+            flow.nodes["Upscale"].metadata.pop("size")
+            flow.nodes["Save"].metadata.pop("size")
+            self._connect(engine, "Feeder", "Upscale")
+            self._connect(engine, "Upscale", "Save")
+            await layout.arrange_new_nodes()
+            layout.end_turn()
+            await layout.arrange_new_nodes()
+            await layout.rearrange_new_nodes_with_problems()
+            assert layout.layout_problems_note() is None
+            placed = dict(flow.nodes["Upscale"].metadata["position"])
+            arranged = self._signal_after(
+                monkeypatch, workflow, lambda request: isinstance(request, AutoLayoutFlowRequest)
+            )
+
+            # The editor's first measurement arrives after the turn: much taller than the estimate.
+            await workflow.ahandle_request(
+                SetNodeMetadataRequest(
+                    node_name="Upscale", metadata={"position": placed, "size": {"width": 600, "height": 1400}}
+                )
+            )
+            await asyncio.wait_for(arranged.wait(), 5)
+
+            assert layout.layout_problems_note() is None
+            assert self._metadata(engine, workflow, ["Feeder", "Other"]) == before
+        finally:
+            layout.stop_listening()
+
+    @pytest.mark.asyncio
+    async def test_size_write_with_the_position_from_before_the_move_keeps_the_engines_position(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        engine.event_manager.initialize_queue(asyncio.Queue())
+        self._create_flow(engine)
+        self._hand_place(engine, workflow, {"Feeder": (0.0, 0.0, 400, 200)})
+        layout = _begin(engine, workflow)
+        layout.start_listening()
+        try:
+            self._add_node(engine, workflow, "New")
+            flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
+            flow.nodes["New"].metadata.pop("size")
+            flow.nodes["New"].metadata["position"] = {"x": 0.0, "y": 0.0}
+            self._connect(engine, "Feeder", "New")
+            await layout.arrange_new_nodes()
+            placed = dict(flow.nodes["New"].metadata["position"])
+            assert placed != {"x": 0.0, "y": 0.0}
+            restored = self._signal_after(
+                monkeypatch,
+                workflow,
+                lambda request: isinstance(request, SetNodeMetadataRequest) and "size" not in request.metadata,
+            )
+
+            # The editor measured the node before the engine's move reached it, and sends where it drew it.
+            await workflow.ahandle_request(
+                SetNodeMetadataRequest(
+                    node_name="New", metadata={"position": {"x": 0.0, "y": 0.0}, "size": {"width": 600, "height": 200}}
+                )
+            )
+            await asyncio.wait_for(restored.wait(), 5)
+
+            assert flow.nodes["New"].metadata["position"] == placed
+            assert flow.nodes["New"].metadata["size"] == {"width": 600, "height": 200}
+        finally:
+            layout.stop_listening()
 
     def test_no_workflow_is_skipped(self, engine: Engine) -> None:
         assert TurnLayout.begin(engine, None) is None

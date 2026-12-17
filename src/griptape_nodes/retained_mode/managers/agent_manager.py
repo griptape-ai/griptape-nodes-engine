@@ -808,6 +808,10 @@ class AgentManager(EngineScoped):
         # Cancel handles for in-flight runs, keyed by thread_id.
         self._active_runs: dict[str, _ActiveRun] = {}
 
+        # The latest turn's layout per workflow, by `id(workflow)`, while it watches the editor's size
+        # writes. It holds the workflow, so the id stays unique while it is here.
+        self._size_listeners: dict[int, TurnLayout] = {}
+
         if event_manager is not None:
             event_manager.register_request_handlers(self)
             event_manager.add_listener_to_app_event(
@@ -1249,6 +1253,7 @@ class AgentManager(EngineScoped):
 
         library_toolsets = self._library_toolsets(library_mcp_server_names, workflow)
         turn_layout = TurnLayout.begin(self.engine, workflow)
+        self._listen_for_sizes(workflow, turn_layout)
         engine_toolset = self._engine_mcp_toolset(workflow)
         if turn_layout is not None:
             engine_toolset = ArrangeAfterCallsToolset(wrapped=engine_toolset, turn_layout=turn_layout)
@@ -1279,11 +1284,24 @@ class AgentManager(EngineScoped):
             # Nodes are arranged after each engine call. This catches the rest, such as nodes a library's
             # tools made, and runs after a cancel, an error, or a pause for approval too. The editor may
             # have measured the new nodes since they were placed by an estimated size, so the ones that now
-            # overlap something are arranged again.
+            # overlap something are arranged again. Sizes that arrive later are handled as they arrive.
             if turn_layout is not None:
+                turn_layout.end_turn()
                 await turn_layout.arrange_new_nodes()
                 await turn_layout.rearrange_new_nodes_with_problems()
         return _with_layout_note(result, turn_layout, emit)
+
+    def _listen_for_sizes(self, workflow: WorkflowRuntime | None, turn_layout: TurnLayout | None) -> None:
+        """Have `turn_layout` watch the editor's size writes, and stop the previous turn's on `workflow`."""
+        if workflow is None:
+            return
+        previous = self._size_listeners.pop(id(workflow), None)
+        if previous is not None:
+            previous.stop_listening()
+        if turn_layout is None:
+            return
+        turn_layout.start_listening()
+        self._size_listeners[id(workflow)] = turn_layout
 
     def _invoke_denial(self, provider: ProviderConfig, model_name: str | None) -> str | None:
         """Why policy refuses running `model_name`, or else `provider`'s own model, on `provider`; None when it is allowed.

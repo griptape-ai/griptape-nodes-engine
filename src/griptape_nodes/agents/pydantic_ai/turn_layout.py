@@ -14,27 +14,32 @@ turn changed, and keeping it here leaves the manager to run turns.
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic_ai.toolsets import WrapperToolset
 
 from griptape_nodes.exe_types.node_groups import BaseNodeGroup
+from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.retained_mode.events.flow_events import AutoLayoutFlowRequest
 from griptape_nodes.retained_mode.events.node_events import SetNodeMetadataRequest
 from griptape_nodes.retained_mode.managers.flow.canvas_layout import find_layout_problems, read_canvas_scene
 from griptape_nodes.retained_mode.managers.flow_layout import (
     CanvasPoint,
     PlacedBox,
+    measured_size,
     nearest_clear_spot,
+    point_from_metadata,
 )
 from griptape_nodes.retained_mode.managers.group_geometry import (
     group_depth,
     node_absolute_position,
     node_canvas_size,
     node_position,
+    node_size_is_estimated,
 )
 
 if TYPE_CHECKING:
@@ -45,8 +50,8 @@ if TYPE_CHECKING:
 
     from griptape_nodes.exe_types.connections import Connections
     from griptape_nodes.exe_types.flow import ControlFlow
-    from griptape_nodes.exe_types.node_types import BaseNode
     from griptape_nodes.retained_mode.engine import Engine
+    from griptape_nodes.retained_mode.events.base_events import ResultPayload
     from griptape_nodes.retained_mode.managers.flow_layout import BoxSize
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
@@ -58,6 +63,9 @@ MAX_NAMED_NODES = 5
 # PLACEMENT_CLEARANCE new nodes get: the replacement goes back into its own spot, and the neighbours
 # were already that close to the node it replaces.
 REPLACEMENT_CLEARANCE = 24.0
+# How long a finished turn keeps watching for the editor's first measurement of the nodes it placed,
+# unless the next turn on the workflow starts first.
+LISTEN_AFTER_TURN_SECONDS = 30.0
 
 
 class Endpoint(NamedTuple):
@@ -136,10 +144,24 @@ class _Placement:
         state: The node where the engine put it, with the wires it had then.
         anchored: Whether it was wired to a node the turn didn't make. One that wasn't went where nothing
             ties it to, so it is placed again once it is wired.
+        size_estimated: Whether it was placed by an estimated size, because the editor hadn't measured it.
+        earlier_positions: The positions the node had before the engine moved it this turn.
+        unpositioned: Whether it had no position before the engine first placed it.
     """
 
     state: NodeState
     anchored: bool
+    size_estimated: bool = False
+    earlier_positions: frozenset[CanvasPoint] = field(default_factory=frozenset)
+    unpositioned: bool = False
+
+
+@dataclass(frozen=True)
+class _SizeWrite:
+    """A metadata write that gave a node the engine placed its first measured size."""
+
+    node: BaseNode
+    position: CanvasPoint | None
 
 
 def take_snapshot(flow: ControlFlow, connections: Connections) -> FlowSnapshot:
@@ -425,6 +447,16 @@ class TurnLayout:
         self._replaced: dict[int, Replacement] = {}
         # Tool calls can run in parallel; each pass must see the snapshot the previous one left.
         self._lock = asyncio.Lock()
+        # Watching the editor's size writes. One bound method, so removing the hook finds the object added.
+        self._hook = self._on_set_node_metadata
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._listening = False
+        self._stop_timer: asyncio.TimerHandle | None = None
+        self._turn_over = False
+        # Nodes whose first measured size has been seen, by id.
+        self._measured: set[int] = set()
+        self._size_writes: list[_SizeWrite] = []
+        self._size_worker: asyncio.Task | None = None
 
     @property
     def start(self) -> FlowSnapshot:
@@ -455,6 +487,36 @@ class TurnLayout:
         """
         await self._never_raise(self._rearrange_problems, "Attempted to re-arrange the nodes the chat added.")
 
+    def start_listening(self) -> None:
+        """Watch the editor's metadata writes for the first measured size of the nodes this turn places.
+
+        Call from the turn's event loop at its start. A first size write can carry the position the editor
+        drew the node at before the engine's move reached it; that position is put back to the engine's. Once
+        `end_turn` is called, a node that gets its first size and then overlaps something is arranged again.
+        """
+        if self._listening:
+            return
+        self._loop = asyncio.get_running_loop()
+        self._engine.event_manager.add_post_dispatch_hook(SetNodeMetadataRequest, self._hook)
+        self._listening = True
+
+    def end_turn(self) -> None:
+        """Mark the turn finished, and stop listening LISTEN_AFTER_TURN_SECONDS from now."""
+        self._turn_over = True
+        if not self._listening or self._loop is None:
+            return
+        self._stop_timer = self._loop.call_later(LISTEN_AFTER_TURN_SECONDS, self.stop_listening)
+
+    def stop_listening(self) -> None:
+        """Stop watching size writes. A size write already noted is still handled."""
+        if not self._listening:
+            return
+        self._engine.event_manager.remove_post_dispatch_hook(SetNodeMetadataRequest, self._hook)
+        self._listening = False
+        if self._stop_timer is not None:
+            self._stop_timer.cancel()
+            self._stop_timer = None
+
     def layout_problems_note(self) -> str | None:
         """One sentence for the end of the agent's reply when nodes added this turn overlap others or leave their group.
 
@@ -479,6 +541,93 @@ class TurnLayout:
             except Exception:
                 logger.exception("%s Failed; the nodes stay where they are.", attempt)
 
+    async def _on_set_node_metadata(self, request: SetNodeMetadataRequest, result: ResultPayload) -> None:
+        """Post-dispatch hook: hand a write carrying a measured size to the turn's loop.
+
+        Runs on whichever loop dispatched the request, so it only reads the request and passes on what it
+        needs; the turn's state is touched only on the turn's loop.
+        """
+        if result.failed() or request.node_name is None:
+            return
+        if measured_size(request.metadata.get("size")) is None:
+            return
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        position = point_from_metadata(request.metadata.get("position"))
+        loop.call_soon_threadsafe(self._note_size_write, request.node_name, position)
+
+    def _note_size_write(self, node_name: str, position: CanvasPoint | None) -> None:
+        """Queue a node's first measured size, if the engine placed it by an estimate, and start handling the queue."""
+        placement = self._placement_named(node_name)
+        if placement is None or not placement.size_estimated:
+            return
+        node = placement.state.node
+        if id(node) in self._measured:
+            return
+        self._measured.add(id(node))
+        self._size_writes.append(_SizeWrite(node=node, position=position))
+        if self._loop is None:
+            return
+        # Writes that arrive while a batch is handled wait for the next round, so a burst is one pass.
+        if self._size_worker is None or self._size_worker.done():
+            self._size_worker = self._loop.create_task(self._handle_size_writes())
+
+    async def _handle_size_writes(self) -> None:
+        while self._size_writes:
+            writes = self._size_writes
+            self._size_writes = []
+            await self._never_raise(
+                functools.partial(self._after_size_writes, writes),
+                "Attempted to re-arrange the nodes the chat added after the editor measured them.",
+            )
+
+    async def _after_size_writes(self, writes: Sequence[_SizeWrite]) -> None:
+        for write in writes:
+            await self._keep_engine_position(write)
+        if not self._turn_over:
+            # The turn's own end pass re-arranges whatever then overlaps.
+            return
+        await self._rearrange_problems(only={id(write.node) for write in writes})
+
+    async def _keep_engine_position(self, write: _SizeWrite) -> None:
+        """Put the node back where the engine placed it when the size write carried a stale position.
+
+        The editor sends a node's first size together with the position it drew the node at. If it measured
+        the node before the engine's move reached it, that is the position from before the move: one the
+        node had before the engine placed it this turn, or, for a node that had none, the editor's own pick.
+        """
+        placement = self._placed.get(id(write.node))
+        if placement is None or write.position is None:
+            return
+        placed = placement.state.position
+        if placed is None or write.position == placed:
+            return
+        if write.position not in placement.earlier_positions and not placement.unpositioned:
+            return
+        if node_position(write.node) != write.position:
+            # Moved again since the write; that move wins.
+            return
+        result = await self._workflow.ahandle_request(
+            SetNodeMetadataRequest(node_name=write.node.name, metadata={"position": {"x": placed.x, "y": placed.y}})
+        )
+        if result.failed():
+            logger.warning(
+                "Attempted to put Node '%s' back where the engine placed it. Failed because: %s",
+                write.node.name,
+                result.result_details,
+            )
+
+    def _placement_named(self, node_name: str) -> _Placement | None:
+        """What a pass recorded for the node named `node_name`, if this turn placed that very node."""
+        node = self._workflow.objects.get_as_type(node_name, BaseNode)
+        if node is None:
+            return None
+        placement = self._placed.get(id(node))
+        if placement is None or placement.state.node is not node:
+            return None
+        return placement
+
     async def _arrange(self) -> None:
         flow = self._flow()
         if flow is None:
@@ -500,7 +649,8 @@ class TurnLayout:
         self._last = take_snapshot(flow, connections)
         self._remember(to_place)
 
-    async def _rearrange_problems(self) -> None:
+    async def _rearrange_problems(self, only: set[int] | None = None) -> None:
+        """Arrange again this turn's new nodes with layout problems that are still where placed; `only` limits them by id."""
         flow = self._flow()
         if flow is None:
             return
@@ -509,7 +659,11 @@ class TurnLayout:
             return
         connections = self._workflow.flows.connections
         after = take_snapshot(flow, connections)
-        to_place = [state for state in after.nodes if state.node.name in names and self._where_placed(state)]
+        to_place = [
+            state
+            for state in after.nodes
+            if state.node.name in names and self._where_placed(state) and (only is None or id(state.node) in only)
+        ]
         if not to_place:
             return
         removed = dict(self._removed)
@@ -591,7 +745,21 @@ class TurnLayout:
             state = by_id.get(id(earlier.node))
             if state is None:
                 continue
-            self._placed[id(state.node)] = _Placement(state=state, anchored=_wired_outside(state, turn_ids))
+            previous = self._placed.get(id(state.node))
+            earlier_positions: frozenset[CanvasPoint] = frozenset()
+            unpositioned = earlier.position is None
+            if previous is not None:
+                earlier_positions = previous.earlier_positions
+                unpositioned = previous.unpositioned
+            if earlier.position is not None:
+                earlier_positions = earlier_positions | {earlier.position}
+            self._placed[id(state.node)] = _Placement(
+                state=state,
+                anchored=_wired_outside(state, turn_ids),
+                size_estimated=not isinstance(state.node, BaseNodeGroup) and node_size_is_estimated(state.node),
+                earlier_positions=earlier_positions,
+                unpositioned=unpositioned,
+            )
 
     def _new_nodes_with_problems(self) -> list[str]:
         """Names of the nodes added this turn that the canvas layout check finds a problem with."""
