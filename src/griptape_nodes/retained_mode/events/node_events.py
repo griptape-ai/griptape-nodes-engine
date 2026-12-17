@@ -1029,17 +1029,14 @@ class ResetNodeToDefaultsResultFailure(ResultPayloadFailure):
 @dataclass
 @PayloadRegistry.register
 class AddNodesToNodeGroupRequest(RequestPayload, GraphAccessMixin):
-    """Adds nodes to a NodeGroup.
-
-    Use when: Need to add nodes to an existing NodeGroup, building node groups programmatically,
-    organizing nodes into logical groups.
+    """Add nodes to an existing group. The group grows to hold them.
 
     Args:
-        node_name: Name of the node to add to the group
-        node_group_name: Name of the NodeGroup to add the node to
-        flow_name: Optional flow name to search in (None for current context flow)
+        node_names: Nodes to add
+        node_group_name: The group
+        flow_name: Flow to search (None for the current context flow)
 
-    Results: AddNodesToNodeGroupResultSuccess | AddNodeToNodeGroupResultFailure (node not found, group not found, add failed)
+    Results: AddNodesToNodeGroupResultSuccess | AddNodeToNodeGroupResultFailure
     """
 
     node_names: list[str]
@@ -1076,17 +1073,14 @@ class AddNodesToNodeGroupResultFailure(ResultPayloadFailure):
 @dataclass
 @PayloadRegistry.register
 class RemoveNodeFromNodeGroupRequest(RequestPayload, GraphAccessMixin):
-    """Remove nodes from a NodeGroup.
-
-    Use when: Need to remove nodes from a NodeGroup, reorganizing workflow structure,
-    implementing undo operations.
+    """Take nodes out of a group, keeping them where they are on the canvas.
 
     Args:
-        node_names: Names of the nodes to remove from the group
-        node_group_name: Name of the NodeGroup to remove the nodes from
-        flow_name: Optional flow name to search in (None for current context flow)
+        node_names: Nodes to remove
+        node_group_name: The group
+        flow_name: Flow to search (None for the current context flow)
 
-    Results: RemoveNodeFromNodeGroupResultSuccess | RemoveNodeFromNodeGroupResultFailure (node not found, group not found, node not in group)
+    Results: RemoveNodeFromNodeGroupResultSuccess | RemoveNodeFromNodeGroupResultFailure
     """
 
     node_names: list[str]

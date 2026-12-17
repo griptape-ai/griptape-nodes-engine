@@ -367,19 +367,15 @@ class CanvasLayoutProblem:
 @dataclass
 @PayloadRegistry.register
 class GetCanvasLayoutRequest(RequestPayload, GraphAccessMixin):
-    """Check how a flow looks on the canvas: every node's box in canvas coordinates, and the layout problems.
+    """Check a flow's canvas layout. Read-only.
 
-    Use when: you have moved, grouped, or added nodes and want to confirm the result reads well
-    before you finish. Reports boxes that overlap at the same level, and nodes in a group that
-    reach past the group's box. Fix what it reports, then check again. Read-only.
-
-    Boxes use the editor's measured sizes, or estimates for nodes it has not drawn yet. Group
-    members are reported at their canvas position, with their group's position added in.
+    Returns each node's box in canvas coordinates and the problems: boxes overlapping at the same level,
+    and grouped nodes reaching past their group or covering its parameter rows. Use after moving nodes.
 
     Args:
-        flow_name: Name of the flow to check (None for the current context flow)
+        flow_name: Flow to check (None for the current context flow)
 
-    Results: GetCanvasLayoutResultSuccess (boxes and problems) | GetCanvasLayoutResultFailure (flow not found, no current context)
+    Results: GetCanvasLayoutResultSuccess (boxes and problems) | GetCanvasLayoutResultFailure
     """
 
     flow_name: str | None = None
@@ -442,42 +438,22 @@ class NodePosition:
 @dataclass
 @PayloadRegistry.register
 class AutoLayoutFlowRequest(RequestPayload, GraphAccessMixin):
-    """Arrange nodes in a flow so data reads left to right without overlaps.
+    """Arrange nodes in a flow so data reads left to right without overlaps, using each node's size.
 
-    Use when: you have built or changed a graph (nodes and connections) and want it readable in
-    the editor without computing pixel positions yourself.
-
-    - Building a workflow from scratch, or the user asks to re-arrange everything: omit
-      `node_names` and the whole flow is laid out.
-    - Adding nodes to an existing workflow: pass `node_names` with only the nodes you created.
-      Every other node stays exactly where it is. Each group of new nodes wired to each other goes
-      after the existing nodes that feed it and before the ones it feeds, reading left to right or
-      top to bottom like the nodes around it, in the nearest free spot. Never re-arrange a
-      workflow the user arranged by hand unless they ask.
-
-    Each node goes in a column after the nodes that feed it, and nodes in a column are ordered to
-    keep wires from crossing. Spacing uses each node's real size (`metadata["size"]`), or an
-    estimate from its visible parameters when the editor hasn't measured it yet. A group is one box
-    at its drawn size, and its nodes move with it. A whole-flow layout also arranges the nodes inside
-    each group. Nodes inside a group that you name in `node_names` are arranged inside their group,
-    and the group grows to hold them; their positions are relative to the group. Nodes in a
-    subflow group (such as a loop group) live in the group's subflow: pass that flow as `flow_name`.
-    Writes `metadata["position"] = {"x", "y"}` for each moved node and leaves other metadata keys alone.
+    Omit `node_names` to lay out the whole flow, group members included. Pass `node_names` to place
+    only those nodes beside what they connect to; every other node stays put. Don't re-arrange a flow
+    the user arranged unless asked. Named nodes in a group are arranged inside it and the group grows.
+    For a subflow group (such as a loop group), pass its subflow as `flow_name`.
 
     Args:
         flow_name: Flow to lay out. Defaults to the current-context flow.
-        node_names: Only move these nodes. None (the default) lays out every node in the flow.
-            If any name isn't a node in the flow, the request fails and nothing moves.
-        origin_x: X coordinate of the left edge of the first column for a whole-flow layout.
-            Ignored when `node_names` is set and the flow has other nodes.
-        origin_y: Y coordinate of the top of the first row for a whole-flow layout. Ignored when
-            `node_names` is set and the flow has other nodes.
-        layer_spacing: Gap in editor pixels between the right edge of one column's widest node
-            and the left edge of the next column.
-        row_spacing: Gap in editor pixels between the bottom of one node and the top of the node
-            below it.
+        node_names: Only move these nodes; None moves all. An unknown name fails and nothing moves.
+        origin_x: Left edge of a whole-flow layout.
+        origin_y: Top edge of a whole-flow layout.
+        layer_spacing: Pixel gap between columns.
+        row_spacing: Pixel gap between stacked nodes.
 
-    Results: AutoLayoutFlowResultSuccess (with the moved nodes' final positions) | AutoLayoutFlowResultFailure
+    Results: AutoLayoutFlowResultSuccess (final positions) | AutoLayoutFlowResultFailure
     """
 
     flow_name: str | None = None

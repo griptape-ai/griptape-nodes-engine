@@ -2,7 +2,7 @@
 
 When the agent moves nodes, groups them, or adds notes, it can check how the canvas looks before it tells you it's done. It finds nodes that cover each other and nodes that stick out of their group, then fixes them.
 
-You don't need to do anything to turn this on. The agent checks on its own after it organizes a workflow. You can also ask it: "check the layout and fix anything that overlaps".
+You don't need to do anything to turn this on. The agent checks on its own after it moves nodes itself. It skips the check after just adding nodes, because the engine already placed them. You can also ask it: "check the layout and fix anything that overlaps".
 
 ## Where the agent puts new nodes
 
