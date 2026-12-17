@@ -1074,7 +1074,6 @@ class NodeManager(EngineScoped):
                 # may take in more than it was handed (tethered companions, nodes detached from a
                 # previous owner), and the raise denies us its return value.
                 members_before_add = set(parent_group.nodes)
-                joined_at = self._canvas_positions([node])
                 try:
                     parent_group.add_nodes_to_group([node])
                 except Exception as err:
@@ -1104,9 +1103,8 @@ class NodeManager(EngineScoped):
                     log_level = logging.WARNING
                 else:
                     # A saved workflow already holds the group's geometry; only live additions are fitted.
-                    # The node's own position is already relative to the group, so it is not a joined
-                    # canvas position; one without a position goes below the other members.
-                    joined_at.pop(node.name, None)
+                    # The node's own position is already relative to the group; one without a position
+                    # goes below the other members.
                     if not request.initial_setup:
                         self.fit_group(workflow, parent_group, refit=not members_before_add)
 
