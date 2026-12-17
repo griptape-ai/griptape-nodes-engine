@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
 from uuid import uuid4
 
 from griptape_nodes.common import failure_trees
+from griptape_nodes.common.node_execution_origin import NodeExecutionOrigin, current_node_execution_origin
 from griptape_nodes.common.node_executor import current_executing_node_name
 from griptape_nodes.common.parameter_hydration import hydrate_parameter_values
 from griptape_nodes.common.strict_mode import (
@@ -279,6 +280,7 @@ from griptape_nodes.retained_mode.events.validation_events import (
     ValidateNodeDependenciesResultSuccess,
 )
 from griptape_nodes.retained_mode.events.worker_events import WorkerGoneError
+from griptape_nodes.retained_mode.file_metadata.workflow_metadata import png_workflow_canvas
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     AuthorizationCheckpoint,
     CheckpointAction,
@@ -463,9 +465,10 @@ class ResolveNodeSpec(RunSpec):
         flow = self.workflow.objects.get_as_type(self.flow_name, ControlFlow)
         if flow is None:
             return self.failure(f'Failed to fetch parent flow for "{self.node_name}"')
-        return await engine.node_manager.execute_resolve_node(
-            self.workflow, node, flow, debug_mode=self.request.debug_mode
-        )
+        with self.workflow.context.execution_flow(flow):
+            return await engine.node_manager.execute_resolve_node(
+                self.workflow, node, flow, debug_mode=self.request.debug_mode
+            )
 
     def failure(self, details: str) -> ResultPayload:
         return ResolveNodeResultFailure(validation_exceptions=[], result_details=details)
@@ -3999,11 +4002,15 @@ class NodeManager(EngineScoped):
             if isinstance(copy, ExecuteNodeResultFailure):
                 return copy
             # Names the node on what it logs, as the orchestrator's NodeExecutor does for a node it runs itself.
-            token = current_executing_node_name.set(request.node_name)
+            name_token = current_executing_node_name.set(request.node_name)
+            origin = NodeExecutionOrigin(workflow.workflow_id, request.originating_flow_name)
+            origin_token = current_node_execution_origin.set(origin)
             try:
                 return await self._hydrate_and_run_node(copy, request)
             finally:
-                current_executing_node_name.reset(token)
+                origin.finish()
+                current_node_execution_origin.reset(origin_token)
+                current_executing_node_name.reset(name_token)
         finally:
             with event_manager.rebuild_scope(request.node_name):
                 self._discard_worker_copy(workflow, flow_name)
@@ -4297,6 +4304,8 @@ class NodeManager(EngineScoped):
         # cancel_worker_execution_in dispatches as CancelExecuteNodeRequest.target_request_id.
         if not request.request_id:
             request.request_id = str(uuid4())
+        origin_flow = png_workflow_canvas(workflow)
+        request.originating_flow_name = origin_flow.name if origin_flow is not None else None
         target_request_id = request.request_id
         # The same dict is cleared below even if the workflow closes while the node runs.
         orch_worker_requests = workflow.nodes.orch_worker_requests
@@ -4398,11 +4407,8 @@ class NodeManager(EngineScoped):
         asks about. Everywhere it also marks the window in which a held object must not be freed, which
         is why it is opened on the orchestrator too.
         """
-        # Register this aprocess task under its request_id so
-        # CancelExecuteNodeRequest can locate it. Only populated when the caller
-        # supplied a request_id (set by _execute_node_via_worker on the
-        # orchestrator; absent on the orchestrator-local path where the
-        # resolution machine already owns the task).
+        # Track the running task so CancelExecuteNodeRequest can find it. Worker dispatch assigns
+        # a request ID; in-process resolution already owns the task it would cancel.
         current_task = asyncio.current_task()
         tracked_request_id = request.request_id if current_task is not None else None
         if tracked_request_id and current_task is not None:
@@ -4975,7 +4981,10 @@ class NodeManager(EngineScoped):
 
             # ErrorProxyNode uses normal parameter serialization now since we create real parameters
             # Only AlterParameterDetailsRequest commands are recorded and replayed
-            # Normal node - use current parameter values
+            # Normal node - use current parameter values.
+            connected_inputs = {}
+            if not request.include_connected_input_values:
+                connected_inputs = workflow.flows.connections.incoming_index.get(node.name, {})
             for parameter in node.parameters:
                 # No parameter to receive the value: it was left out of the commands above.
                 if parameter.name in omitted_parameter_names:
@@ -4989,6 +4998,7 @@ class NodeManager(EngineScoped):
                     create_node_request=create_node_request,
                     serialize_all_parameter_values=request.serialize_all_parameter_values,
                     include_run_results=request.include_run_results,
+                    include_input_value=parameter.name not in connected_inputs,
                 )
                 if set_param_value_requests is not None:
                     set_value_commands.extend(set_param_value_requests)
@@ -5966,6 +5976,7 @@ class NodeManager(EngineScoped):
         *,
         serialize_all_parameter_values: bool = False,
         include_run_results: bool = True,
+        include_input_value: bool = True,
     ) -> list[SerializedNodeCommands.IndirectSetParameterValueCommand] | None:
         """Generates code to save a parameter value for a node in a Griptape workflow.
 
@@ -5985,6 +5996,7 @@ class NodeManager(EngineScoped):
             create_node_request (CreateNodeRequest): The node creation request that will be modified if serialization fails
             serialize_all_parameter_values (bool): If True, save all parameter values regardless of whether they were explicitly set or match defaults
             include_run_results (bool): If False, leave out the output value
+            include_input_value (bool): If False, leave out the stored input value
 
         Returns:
             None (if no value to be serialized) or an IndirectSetParameterValueCommand linking the value to the unique value map
@@ -6008,7 +6020,7 @@ class NodeManager(EngineScoped):
         # The latter ensures the default is preserved when loading workflows,
         # even if the code's default value changes later.
         # If serialize_all_parameter_values is True, save all parameter values regardless.
-        if (
+        if include_input_value and (
             serialize_all_parameter_values
             or parameter.name in node.parameter_values
             or (parameter.default_value is not None and effective_value == parameter.default_value)

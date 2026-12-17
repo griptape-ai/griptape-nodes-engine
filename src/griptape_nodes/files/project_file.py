@@ -102,7 +102,7 @@ class ProjectFileDestination(FileDestination):
         """
         mapped = _attempt_map_to_project(Path(result_file.resolve()), self.workflow)
         if mapped is not None:
-            return File(mapped, workflow=self.workflow)
+            return result_file._at_location(mapped)
         return result_file
 
     @classmethod

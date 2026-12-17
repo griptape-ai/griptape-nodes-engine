@@ -500,12 +500,14 @@ class SerializeFlowToCommandsRequest(RequestPayload, GraphAccessMixin):
             Copy/paste can make use of this.
         include_run_results (bool): If set to False, leaves out what a run produced: every node is written as
             unresolved, without its output values.
+        include_connected_input_values: If False, leaves out inputs supplied by connections.
     """
 
     broadcast_result: bool = False
     flow_name: str | None = None
     include_create_flow_command: bool = True
     include_run_results: bool = True
+    include_connected_input_values: bool = True
 
 
 @dataclass

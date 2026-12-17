@@ -518,6 +518,7 @@ class FlowSerialization(EngineScoped):
                         serialized_parameter_value_tracker=serialized_parameter_value_tracker,  # Mapping values to UUIDs,
                         include_existing_subflow_in_group=True,
                         include_run_results=request.include_run_results,
+                        include_connected_input_values=request.include_connected_input_values,
                     )
                     serialize_node_result = workflow.handle_request(serialize_node_request)
                     if not isinstance(serialize_node_result, SerializeNodeToCommandsResultSuccess):
@@ -600,7 +601,8 @@ class FlowSerialization(EngineScoped):
                     # For standalone sub-flows, use the existing recursive serialization.
                     with workflow.context.flow(child_flow_obj):
                         child_flow_request = SerializeFlowToCommandsRequest(
-                            include_run_results=request.include_run_results
+                            include_run_results=request.include_run_results,
+                            include_connected_input_values=request.include_connected_input_values,
                         )
                         child_flow_result = workflow.handle_request(child_flow_request)
                         if not isinstance(child_flow_result, SerializeFlowToCommandsResultSuccess):

@@ -170,6 +170,15 @@
       }
     },
     {
+      "class_name": "WriteWorkflowPngNode",
+      "file_path": "worker_behavior_nodes.py",
+      "metadata": {
+        "category": "test",
+        "description": "Saves a PNG with embedded workflow metadata",
+        "display_name": "WriteWorkflowPngNode"
+      }
+    },
+    {
       "class_name": "WriteProjectFileNode",
       "file_path": "worker_behavior_nodes.py",
       "metadata": {

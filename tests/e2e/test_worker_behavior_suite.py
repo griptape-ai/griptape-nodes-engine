@@ -19,30 +19,57 @@ it runs are forwarded back.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from io import BytesIO
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from PIL import Image, PngImagePlugin
 
+from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.exe_types.local_objects import is_reference
+from griptape_nodes.files.file import File
+from griptape_nodes.files.file_sequence import FileSequenceDestination
 from griptape_nodes.node_library.library_registry import LibraryRegistry
 from griptape_nodes.retained_mode.engine import current_engine
 from griptape_nodes.retained_mode.events import converters
 from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
-from griptape_nodes.retained_mode.events.base_events import ResultPayloadFailure
-from griptape_nodes.retained_mode.events.config_events import GetConfigValueRequest
+from griptape_nodes.retained_mode.events.artifact_events import (
+    RegisterArtifactProviderRequest,
+    RegisterArtifactProviderResultSuccess,
+)
+from griptape_nodes.retained_mode.events.base_events import EventRequest, ResultPayloadFailure
+from griptape_nodes.retained_mode.events.config_events import GetConfigValueRequest, GetConfigValueResultSuccess
 from griptape_nodes.retained_mode.events.connection_events import (
     CreateConnectionRequest,
     CreateConnectionResultSuccess,
 )
 from griptape_nodes.retained_mode.events.execution_events import (
+    ContinueExecutionStepRequest,
+    ContinueExecutionStepResultSuccess,
     ExecuteNodeRequest,
     ExecuteNodeResultSuccess,
+    ResolveNodeRequest,
+    ResolveNodeResultSuccess,
+    StartFlowFromNodeRequest,
+    StartFlowFromNodeResultSuccess,
     StartFlowRequest,
     StartFlowResultSuccess,
 )
-from griptape_nodes.retained_mode.events.flow_events import CreateFlowRequest, CreateFlowResultSuccess
+from griptape_nodes.retained_mode.events.flow_events import (
+    CreateFlowRequest,
+    CreateFlowResultSuccess,
+    ExtractFlowCommandsFromImageMetadataRequest,
+    ExtractFlowCommandsFromImageMetadataResultSuccess,
+    SerializedFlowCommands,
+    SerializeFlowToCommandsRequest,
+)
 from griptape_nodes.retained_mode.events.library_events import (
     RegisterLibraryFromFileRequest,
     RegisterLibraryFromFileResultSuccess,
@@ -54,15 +81,18 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     AddParameterToNodeResultSuccess,
     RemoveParameterFromNodeRequest,
     SetParameterValueRequest,
+    SetParameterValueResultSuccess,
 )
-from griptape_nodes.retained_mode.events.project_events import ActivateWorkspaceProjectRequest
+from griptape_nodes.retained_mode.events.project_events import ActivateWorkspaceProjectRequest, MacroPath
+from griptape_nodes.retained_mode.file_metadata.workflow_metadata import collect_workflow_metadata
+from griptape_nodes.retained_mode.managers.artifact_providers.image import ImageArtifactProvider
+from griptape_nodes.retained_mode.managers.event_manager import WorkerRequestGateDecision
 from griptape_nodes.servers.static import ORCHESTRATOR_STATIC_SERVER_BASE_URL_ENV
 from griptape_nodes.testing.libraries import WORKER_BEHAVIOR_LIBRARY_NAME, materialize_worker_behavior_library
 from tests.simulated_worker import SimulatedWorker, sent_from_open_workflow, simulated_worker
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-    from pathlib import Path
+    from collections.abc import Callable, Iterator
 
     from griptape_nodes.exe_types.node_types import BaseNode
     from griptape_nodes.retained_mode.engine import Engine
@@ -120,6 +150,21 @@ def _make_in_flow(node_type: str, name: str) -> BaseNode:
     )
     assert isinstance(create_result, CreateNodeResultSuccess), getattr(create_result, "result_details", create_result)
     return engine.node_manager.get_node_by_name(create_result.node_name)
+
+
+def _make_nested_writer(engine: Engine) -> str:
+    flow = engine.handle_request(CreateFlowRequest(parent_flow_name=_CANVAS_FLOW_NAME, flow_name="Nested"))
+    assert isinstance(flow, CreateFlowResultSuccess), flow.result_details
+    created = engine.handle_request(
+        CreateNodeRequest(
+            node_type="WriteWorkflowPngNode",
+            specific_library_name=WORKER_BEHAVIOR_LIBRARY_NAME,
+            node_name="NestedWriter",
+            override_parent_flow_name=flow.flow_name,
+        )
+    )
+    assert isinstance(created, CreateNodeResultSuccess), created.result_details
+    return flow.flow_name
 
 
 async def _execute(node_type: str, name: str, **parameter_values: object) -> ExecuteNodeResultSuccess:
@@ -668,6 +713,551 @@ class TestProjectReadsStayLocalInAWorker:
         from griptape_nodes.retained_mode.events.project_events import GetCurrentProjectRequest
 
         assert GetCurrentProjectRequest in LOCAL_ONLY_REQUEST_TYPES
+
+
+def _register_png_provider(engine: Engine) -> None:
+    result = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+    assert isinstance(result, RegisterArtifactProviderResultSuccess), result.result_details
+
+
+def _red_png(text: PngImagePlugin.PngInfo | None = None) -> bytes:
+    with BytesIO() as buffer, Image.new("RGB", (4, 4), "red") as image:
+        image.save(buffer, format="PNG", pnginfo=text)
+        return buffer.getvalue()
+
+
+def _check_workflow_png(engine: Engine, path: Path, flow_name: str, node_names: set[str]) -> SerializedFlowCommands:
+    with Image.open(path) as image:
+        pixels = image.tobytes()
+        assert image.format == "PNG"
+        assert image.mode == "RGB"
+        assert image.size == (4, 4)
+        assert pixels == bytes((255, 0, 0)) * 16
+        assert image.info.get("gtn_flow_name") == flow_name
+
+    extracted = engine.handle_request(ExtractFlowCommandsFromImageMetadataRequest(file_url_or_path=str(path)))
+    assert isinstance(extracted, ExtractFlowCommandsFromImageMetadataResultSuccess), extracted.result_details
+    commands = extracted.serialized_flow_commands
+    assert commands is not None, extracted.result_details
+    assert {item.create_node_command.node_name for item in commands.serialized_node_commands} == node_names
+    return commands
+
+
+@pytest.mark.parametrize("route", ["in_process", "worker"])
+@pytest.mark.parametrize("nested", [False, True], ids=["top_level", "nested"])
+@pytest.mark.asyncio
+async def test_png_embeds_the_active_flow(
+    engine: Engine, request: pytest.FixtureRequest, route: str, *, nested: bool
+) -> None:
+    """Embedding uses the active nested flow or the top-level fallback on either route."""
+    # Given a writer and, for the nested case, a distinct node on the main canvas.
+    top_node = _make_in_flow("WriteWorkflowPngNode", "TopWriter")
+    flow_name = _CANVAS_FLOW_NAME
+    node_name = top_node.name
+    if nested:
+        flow_name = _make_nested_writer(engine)
+        node_name = "NestedWriter"
+
+    simulated = None
+    if route == "worker":
+        simulated = request.getfixturevalue("worker")
+        _register_png_provider(simulated.engine)
+    else:
+        _register_png_provider(engine)
+
+    # When the writer runs with this flow active.
+    with engine.context_manager.flow(flow_name) if nested else nullcontext():
+        result = await _execute("WriteWorkflowPngNode", node_name)
+
+    # Then the PNG can recover that flow and the worker has kept the write local.
+    path = Path(result.parameter_output_values["path"])
+    _check_workflow_png(engine, path, flow_name, {node_name})
+    if simulated is not None:
+        assert not any(isinstance(forwarded, WriteFileRequest) for forwarded in simulated.forwarded)
+        assert [
+            forwarded.flow_name
+            for forwarded in simulated.forwarded
+            if isinstance(forwarded, SerializeFlowToCommandsRequest)
+        ] == [flow_name]
+
+
+@pytest.mark.parametrize("route", ["in_process", "worker"])
+@pytest.mark.parametrize("entry", ["start_flow", "start_from_node", "resolve", "join_resolve", "debug_continue"])
+@pytest.mark.asyncio
+async def test_run_request_embeds_the_nested_canvas(
+    engine: Engine, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, route: str, entry: str
+) -> None:
+    """Public run requests select the nested canvas on either route."""
+    # Given distinct canvases with a writer in each.
+    top = _make_in_flow("WriteWorkflowPngNode", "TopWriter")
+    nested = _make_nested_writer(engine)
+    writer_engine = engine if route == "in_process" else request.getfixturevalue("worker").engine
+    _register_png_provider(writer_engine)
+
+    # When the client runs the nested writer without a Python flow block.
+    if entry == "start_flow":
+        result = await engine.ahandle_request(StartFlowRequest(flow_name=nested, flow_node_name="NestedWriter"))
+        assert isinstance(result, StartFlowResultSuccess), result.result_details
+    elif entry == "start_from_node":
+        result = await engine.ahandle_request(StartFlowFromNodeRequest(flow_name=nested, node_name="NestedWriter"))
+        assert isinstance(result, StartFlowFromNodeResultSuccess), result.result_details
+    elif entry == "debug_continue":
+        paused = await engine.ahandle_request(
+            StartFlowFromNodeRequest(flow_name=nested, node_name="NestedWriter", debug_mode=True)
+        )
+        assert isinstance(paused, StartFlowFromNodeResultSuccess), paused.result_details
+        result = await engine.ahandle_request(ContinueExecutionStepRequest(flow_name=nested))
+        assert isinstance(result, ContinueExecutionStepResultSuccess), result.result_details
+    elif entry == "resolve":
+        result = await engine.ahandle_request(ResolveNodeRequest(node_name="NestedWriter"))
+        assert isinstance(result, ResolveNodeResultSuccess), result.result_details
+    else:
+        await _resolve_writer_while_another_is_running(engine, monkeypatch, top, "NestedWriter")
+
+    # Then the image contains the nested graph, with no node from the other canvas.
+    node = engine.node_manager.get_node_by_name("NestedWriter")
+    _check_workflow_png(engine, Path(node.parameter_output_values["path"]), nested, {"NestedWriter"})
+
+
+@pytest.mark.asyncio
+async def test_worker_png_handle_carries_only_its_live_origin(
+    engine: Engine, worker: SimulatedWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plain thread inherits only the origin carried by the active write handle."""
+    top = _make_in_flow("WriteWorkflowPngNode", "TopWriter")
+    nested = _make_nested_writer(engine)
+    _register_png_provider(worker.engine)
+    top_started = asyncio.Event()
+    nested_saved = asyncio.Event()
+    content = _red_png()
+
+    paths: dict[str, Path] = {}
+    captured: File | None = None
+    with ThreadPoolExecutor(max_workers=1) as pool:
+
+        async def save(node: BaseNode) -> None:
+            nonlocal captured
+            loop = asyncio.get_running_loop()
+            if node.name == top.name:
+                captured = File("captured.png")
+                top_started.set()
+                if not nested_saved.is_set():
+                    await nested_saved.wait()
+                paths["top"] = await loop.run_in_executor(pool, captured.write_bytes, content)
+            else:
+                sequence = FileSequenceDestination(MacroPath(ParsedMacro("{workspace_dir}/sequence/####.png"), {}))
+                assert captured is not None
+                paths["sequence"] = await loop.run_in_executor(
+                    pool, lambda: Path(sequence.entry(1).write_bytes(content).resolve())
+                )
+                workflow = worker.engine.current_workflow()
+                paths["prepared"] = await loop.run_in_executor(
+                    pool, lambda: File("prepared.png", workflow=workflow).write_bytes(content)
+                )
+                if nested_saved.is_set():
+                    paths["reused"] = await captured.awrite_bytes(content)
+                nested_saved.set()
+
+        monkeypatch.setattr(type(top), "aprocess", save)
+        top_run = asyncio.create_task(_execute("WriteWorkflowPngNode", top.name))
+        try:
+            await asyncio.wait_for(top_started.wait(), timeout=10)
+            with engine.context_manager.flow(nested):
+                await asyncio.wait_for(_execute("WriteWorkflowPngNode", "NestedWriter"), timeout=10)
+        finally:
+            nested_saved.set()
+            await asyncio.wait_for(top_run, timeout=10)
+
+        _check_workflow_png(engine, paths["top"], _CANVAS_FLOW_NAME, {top.name})
+        _check_workflow_png(engine, paths["sequence"], nested, {"NestedWriter"})
+        with Image.open(paths["prepared"]) as image:
+            assert "gtn_flow_commands" not in image.info
+        assert captured is not None
+        stale_path = await asyncio.get_running_loop().run_in_executor(pool, captured.write_bytes, content)
+        with Image.open(stale_path) as image:
+            assert "gtn_flow_commands" not in image.info
+
+        with engine.context_manager.flow(nested):
+            await _execute("WriteWorkflowPngNode", "NestedWriter")
+    _check_workflow_png(engine, paths["reused"], nested, {"NestedWriter"})
+
+
+@pytest.mark.asyncio
+async def test_async_worker_save_yields_and_cancels_while_waiting_for_graph(
+    engine: Engine, worker: SimulatedWorker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Another request can finish while a graph reply is pending, and the save can cancel."""
+    node = _make_in_flow("WriteWorkflowPngNode", "Writer")
+    _register_png_provider(worker.engine)
+    worker_loop = asyncio.get_running_loop()
+    requested = asyncio.Event()
+    reply_finished = asyncio.Event()
+    reply_pending = threading.Event()
+    request_from_worker = worker.request_from_worker
+    target = engine.config_manager.workspace_path / "cancelled.png"
+
+    async def hold_graph_reply(event: EventRequest) -> dict:
+        if not isinstance(event.request, SerializeFlowToCommandsRequest):
+            return await request_from_worker(event)
+        reply_pending.set()
+        worker_loop.call_soon_threadsafe(requested.set)
+        try:
+            # Bound the reply so a blocking sync call fails the test instead of hanging it.
+            await asyncio.wait_for(asyncio.Future(), timeout=2)
+        finally:
+            reply_pending.clear()
+            worker_loop.call_soon_threadsafe(reply_finished.set)
+        return await request_from_worker(event)
+
+    async def save(_node: BaseNode) -> None:
+        await File(str(target)).awrite_bytes(_red_png())
+
+    monkeypatch.setattr(worker, "request_from_worker", hold_graph_reply)
+    monkeypatch.setattr(type(node), "aprocess", save)
+    saving = asyncio.create_task(_execute("WriteWorkflowPngNode", node.name))
+    try:
+        await asyncio.wait_for(requested.wait(), timeout=10)
+        answered = await worker.engine.ahandle_request(GetConfigValueRequest(category_and_key="log_level"))
+        was_pending = reply_pending.is_set()
+        assert isinstance(answered, GetConfigValueResultSuccess), answered.result_details
+    finally:
+        saving.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await saving
+    await asyncio.wait_for(reply_finished.wait(), timeout=10)
+    assert was_pending
+    assert not reply_pending.is_set()
+    assert not target.exists()
+
+
+@pytest.mark.parametrize("refresh", ["denied_tagged", "denied_fresh", "successful"])
+@pytest.mark.asyncio
+async def test_worker_png_refresh_keeps_workflow_fields_together(
+    engine: Engine, worker: SimulatedWorker, monkeypatch: pytest.MonkeyPatch, refresh: str
+) -> None:
+    """A refresh replaces the workflow fields together or leaves the source block intact."""
+    source = _make_in_flow("WriteWorkflowPngNode", "OriginalWriter")
+    destination = _make_nested_writer(engine)
+    _register_png_provider(worker.engine)
+    original = {}
+    if refresh != "denied_fresh":
+        original = collect_workflow_metadata(engine, engine.current_workflow())
+        original.update(gtn_node_name=source.name, gtn_param_old="old", gtn_workflow_description="old description")
+    text = PngImagePlugin.PngInfo()
+    for key, value in {**original, "Comment": "keep this"}.items():
+        text.add_text(key, value)
+    content = _red_png(text)
+
+    def evaluate(envelope: dict) -> WorkerRequestGateDecision:
+        if refresh.startswith("denied") and envelope["payload"]["request_type"] == "SerializeFlowToCommandsRequest":
+            return WorkerRequestGateDecision(forward=None, denials=["Test denied the graph request"])
+        return WorkerRequestGateDecision(forward=envelope, denials=[])
+
+    def save(node: BaseNode) -> None:
+        node.parameter_output_values["path"] = str(File("refreshed.png").write_bytes(content))
+
+    engine.event_manager.add_worker_request_gate(evaluate)
+    monkeypatch.setattr(type(source), "process", save)
+    with engine.context_manager.flow(destination):
+        result = await _execute("WriteWorkflowPngNode", "NestedWriter")
+    path = Path(result.parameter_output_values["path"])
+
+    if refresh.startswith("denied"):
+        written = await asyncio.to_thread(path.read_bytes)
+        assert written == content
+    with Image.open(path) as image:
+        pixels = image.tobytes()
+        assert pixels == bytes((255, 0, 0)) * 16
+        assert image.info["Comment"] == "keep this"
+        if refresh.startswith("denied"):
+            assert {
+                key: value for key, value in image.info.items() if isinstance(key, str) and key.startswith("gtn_")
+            } == original
+        else:
+            assert "gtn_node_name" not in image.info
+            assert "gtn_param_old" not in image.info
+            assert "gtn_workflow_description" not in image.info
+
+    if refresh == "successful":
+        _check_workflow_png(engine, path, destination, {"NestedWriter"})
+    elif refresh == "denied_tagged":
+        _check_workflow_png(engine, path, _CANVAS_FLOW_NAME, {source.name})
+    else:
+        extracted = engine.handle_request(ExtractFlowCommandsFromImageMetadataRequest(file_url_or_path=str(path)))
+        assert isinstance(extracted, ExtractFlowCommandsFromImageMetadataResultSuccess), extracted.result_details
+        assert extracted.serialized_flow_commands is None
+
+
+@pytest.mark.parametrize("route", ["in_process", "worker"])
+@pytest.mark.asyncio
+async def test_png_recovers_inputs_and_connections_without_previous_outputs(
+    engine: Engine, request: pytest.FixtureRequest, route: str
+) -> None:
+    """Restored nodes can run with their saved inputs and connections."""
+    writer = _make_in_flow("WriteWorkflowPngNode", "Writer")
+    producer = _make_in_flow("ChainMiddleNode", "Producer")
+    consumer = _make_in_flow("ChainEndNode", "Consumer")
+    writer_engine = engine if route == "in_process" else request.getfixturevalue("worker").engine
+    _register_png_provider(writer_engine)
+    connected = engine.handle_request(
+        CreateConnectionRequest(
+            source_node_name=producer.name,
+            source_parameter_name="out",
+            target_node_name=consumer.name,
+            target_parameter_name="in_value",
+        )
+    )
+    assert isinstance(connected, CreateConnectionResultSuccess), connected.result_details
+    updated = engine.handle_request(
+        SetParameterValueRequest(node_name=producer.name, parameter_name="in_value", value="saved input")
+    )
+    assert isinstance(updated, SetParameterValueResultSuccess), updated.result_details
+    generated = await engine.ahandle_request(ResolveNodeRequest(node_name=consumer.name))
+    assert isinstance(generated, ResolveNodeResultSuccess), generated.result_details
+    producer.parameter_output_values["out"] = "x" * (8 * 1024 * 1024)
+    propagated = engine.handle_request(
+        SetParameterValueRequest(
+            node_name=consumer.name,
+            parameter_name="in_value",
+            value=producer.parameter_output_values["out"],
+            incoming_connection_source_node_name=producer.name,
+            incoming_connection_source_parameter_name="out",
+        )
+    )
+    assert isinstance(propagated, SetParameterValueResultSuccess), propagated.result_details
+
+    saved = await _execute("WriteWorkflowPngNode", writer.name)
+    path = Path(saved.parameter_output_values["path"])
+    with Image.open(path) as image:
+        assert len(image.info["gtn_flow_commands"]) < 1024 * 1024
+
+    engine.context_manager.pop_workflow()
+    engine.context_manager.push_workflow(workflow_name="Recovered workflow")
+    created = engine.handle_request(CreateFlowRequest(flow_name="Recovered", parent_flow_name=None))
+    assert isinstance(created, CreateFlowResultSuccess), created.result_details
+    recovered = engine.handle_request(
+        ExtractFlowCommandsFromImageMetadataRequest(file_url_or_path=str(path), deserialize=True)
+    )
+    assert isinstance(recovered, ExtractFlowCommandsFromImageMetadataResultSuccess), recovered.result_details
+    assert recovered.node_name_mappings is not None
+    restored_producer = engine.node_manager.get_node_by_name(recovered.node_name_mappings[producer.name])
+    restored_consumer = engine.node_manager.get_node_by_name(recovered.node_name_mappings[consumer.name])
+    assert restored_producer.get_parameter_value("in_value") == "saved input"
+    assert "out" not in restored_producer.parameter_output_values
+
+    ran = await engine.ahandle_request(ResolveNodeRequest(node_name=restored_consumer.name))
+    assert isinstance(ran, ResolveNodeResultSuccess), ran.result_details
+    assert restored_consumer.parameter_output_values["final"] == "saved input->middle->end"
+
+
+async def _resolve_writer_while_another_is_running(
+    engine: Engine, monkeypatch: pytest.MonkeyPatch, top: BaseNode, writer_name: str
+) -> None:
+    engine.config_manager.set_config_value("workflow_execution_mode", "parallel")
+    engine.config_manager.set_config_value("max_nodes_in_parallel", 2)
+    top_started = asyncio.Event()
+    nested_saved = asyncio.Event()
+    release_top = asyncio.Event()
+    aprocess = type(top).aprocess
+
+    async def save(node: BaseNode) -> None:
+        if node.name == top.name:
+            top_started.set()
+            await release_top.wait()
+        await aprocess(node)
+        if node.name == writer_name:
+            nested_saved.set()
+
+    monkeypatch.setattr(type(top), "aprocess", save)
+    top_run = asyncio.create_task(engine.ahandle_request(ResolveNodeRequest(node_name=top.name)))
+    try:
+        await asyncio.wait_for(top_started.wait(), timeout=10)
+        joined = await asyncio.wait_for(engine.ahandle_request(ResolveNodeRequest(node_name=writer_name)), timeout=10)
+        assert isinstance(joined, ResolveNodeResultSuccess), joined.result_details
+        await asyncio.wait_for(nested_saved.wait(), timeout=10)
+    finally:
+        release_top.set()
+        finished = await asyncio.wait_for(top_run, timeout=10)
+    assert isinstance(finished, ResolveNodeResultSuccess), finished.result_details
+    assert finished.run_id is not None
+    assert joined.run_id == finished.run_id
+
+
+@pytest.fixture(params=["in_process", "worker"])
+def png_worker(engine: Engine, request: pytest.FixtureRequest) -> SimulatedWorker | None:
+    """Register the provider in the engine that will write the PNG."""
+    if request.param == "in_process":
+        _register_png_provider(engine)
+        return None
+    simulated = request.getfixturevalue("worker")
+    _register_png_provider(simulated.engine)
+    return simulated
+
+
+@pytest.fixture
+def make_png_loop(
+    engine: Engine, tmp_path: Path, materialize_library: Callable[..., Path]
+) -> Callable[[str], BaseNode]:
+    """Build the same loop and body writer on either canvas."""
+    fixture_dir = Path(__file__).parent / "fixtures" / "iterative_group_library"
+    loop_library = "Griptape Nodes Library"
+    library_json = materialize_library(
+        tmp_path / "loop_library",
+        template=fixture_dir / "griptape_nodes_library.json",
+        node_file=fixture_dir / "iterative_group_nodes.py",
+        name=loop_library,
+    )
+    registered = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
+    assert isinstance(registered, RegisterLibraryFromFileResultSuccess), registered.result_details
+
+    def make(canvas: str) -> BaseNode:
+        group = engine.handle_request(
+            CreateNodeRequest(
+                node_type="ProbeForEachGroupNode",
+                node_name="Loop",
+                specific_library_name=loop_library,
+                override_parent_flow_name=canvas,
+            )
+        )
+        assert isinstance(group, CreateNodeResultSuccess), group.result_details
+        with engine.context_manager.flow(canvas):
+            body = engine.handle_request(
+                CreateNodeRequest(
+                    node_type="WriteWorkflowPngNode",
+                    node_name="BodyWriter",
+                    specific_library_name=WORKER_BEHAVIOR_LIBRARY_NAME,
+                    parent_group_name=group.node_name,
+                )
+            )
+        assert isinstance(body, CreateNodeResultSuccess), body.result_details
+        for source, output, target, input_name in (
+            (group.node_name, "on_each", body.node_name, "exec_in"),
+            (body.node_name, "exec_out", group.node_name, "loop_complete"),
+        ):
+            connected = engine.handle_request(
+                CreateConnectionRequest(
+                    source_node_name=source,
+                    source_parameter_name=output,
+                    target_node_name=target,
+                    target_parameter_name=input_name,
+                )
+            )
+            assert isinstance(connected, CreateConnectionResultSuccess), connected.result_details
+        return engine.node_manager.get_node_by_name(body.node_name)
+
+    return make
+
+
+def _check_loop_workflow_png(engine: Engine, path: Path, canvas: str, marker_name: str, body: BaseNode) -> None:
+    group = body.parent_group
+    assert group is not None
+    graph = _check_workflow_png(engine, path, canvas, {marker_name, group.name})
+    assert len(graph.sub_flows_commands) == 1
+    subflow = graph.sub_flows_commands[0]
+    assert subflow.flow_name == engine.current_workflow().nodes.parent_flow_name(body.name)
+    assert {node.create_node_command.node_name for node in subflow.serialized_node_commands} == {body.name}
+    assert not subflow.sub_flows_commands
+    node_names = {
+        node.node_uuid: node.create_node_command.node_name
+        for node in graph.serialized_node_commands + subflow.serialized_node_commands
+    }
+    connections = {
+        (
+            node_names[edge.source_node_uuid],
+            edge.source_parameter_name,
+            node_names[edge.target_node_uuid],
+            edge.target_parameter_name,
+        )
+        for edge in graph.serialized_connections + subflow.serialized_connections
+    }
+    assert (group.name, "on_each", body.name, "exec_in") in connections
+    assert (body.name, "exec_out", group.name, "loop_complete") in connections
+
+
+@pytest.mark.parametrize("entry", ["resolve", "join_resolve", "start_inferred", "start_explicit", "debug_continue"])
+@pytest.mark.asyncio
+async def test_direct_run_of_a_loop_body_embeds_the_nested_canvas(
+    engine: Engine,
+    monkeypatch: pytest.MonkeyPatch,
+    make_png_loop: Callable[[str], BaseNode],
+    png_worker: SimulatedWorker | None,
+    entry: str,
+) -> None:
+    """A group member runs in its physical body but saves the enclosing artist canvas."""
+    top = _make_in_flow("WriteWorkflowPngNode", "TopWriter")
+    nested = _make_nested_writer(engine)
+    body = make_png_loop(nested)
+    workflow = engine.current_workflow()
+    body_flow = workflow.nodes.parent_flow_name(body.name)
+    assert body_flow not in {_CANVAS_FLOW_NAME, nested}
+
+    execution_flows: dict[str, str] = {}
+    executor = engine.flow_manager.node_executor
+    execute = executor.execute
+
+    async def record_execution_flow(node: BaseNode) -> None:
+        flow = workflow.context.execution_flow_or_none()
+        assert flow is not None
+        execution_flows[node.name] = flow.name
+        await execute(node)
+
+    monkeypatch.setattr(executor, "execute", record_execution_flow)
+    if entry == "join_resolve":
+        await _resolve_writer_while_another_is_running(engine, monkeypatch, top, body.name)
+        assert execution_flows[top.name] == _CANVAS_FLOW_NAME
+    elif entry == "resolve":
+        resolved = await engine.ahandle_request(ResolveNodeRequest(node_name=body.name))
+        assert isinstance(resolved, ResolveNodeResultSuccess), resolved.result_details
+    else:
+        flow_name = None if entry == "start_inferred" else body_flow
+        started = await engine.ahandle_request(
+            StartFlowFromNodeRequest(flow_name=flow_name, node_name=body.name, debug_mode=entry == "debug_continue")
+        )
+        assert isinstance(started, StartFlowFromNodeResultSuccess), started.result_details
+        if entry == "debug_continue":
+            run = workflow.flows.run_in_progress
+            assert run is not None
+            assert run.run_id == started.run_id
+            assert run.flow_name == body_flow
+            assert run.state == "paused"
+            assert body.name not in execution_flows
+            continued = await engine.ahandle_request(ContinueExecutionStepRequest(flow_name=body_flow))
+            assert isinstance(continued, ContinueExecutionStepResultSuccess), continued.result_details
+
+    assert execution_flows[body.name] == body_flow
+    assert "path" in body.parameter_output_values, "Body writer did not save a PNG"
+    if png_worker is not None:
+        assert not any(isinstance(forwarded, WriteFileRequest) for forwarded in png_worker.forwarded)
+        expected_flows = [nested]
+        if entry == "join_resolve":
+            expected_flows.append(_CANVAS_FLOW_NAME)
+        assert [
+            forwarded.flow_name
+            for forwarded in png_worker.forwarded
+            if isinstance(forwarded, SerializeFlowToCommandsRequest)
+        ] == expected_flows
+    _check_loop_workflow_png(engine, Path(body.parameter_output_values["path"]), nested, "NestedWriter", body)
+
+
+@pytest.mark.usefixtures("png_worker")
+@pytest.mark.asyncio
+async def test_png_from_a_loop_body_embeds_the_enclosing_flow(
+    engine: Engine, make_png_loop: Callable[[str], BaseNode]
+) -> None:
+    """A packaged loop iteration still embeds the artist's enclosing graph."""
+    marker = _make_in_flow("WriteWorkflowPngNode", "CanvasWriter")
+    body = make_png_loop(_CANVAS_FLOW_NAME)
+    group = body.parent_group
+    assert group is not None
+
+    with engine.context_manager.flow(_CANVAS_FLOW_NAME):
+        ran = await engine.ahandle_request(StartFlowRequest(flow_name=_CANVAS_FLOW_NAME, flow_node_name=group.name))
+    assert isinstance(ran, StartFlowResultSuccess), ran.result_details
+
+    paths = sorted(engine.config_manager.workspace_path.rglob("*BodyWriter*-workflow.png"))
+    assert paths
+    for path in paths:
+        _check_loop_workflow_png(engine, path, _CANVAS_FLOW_NAME, marker.name, body)
 
 
 class TestBinaryFileWritesFromAWorker:

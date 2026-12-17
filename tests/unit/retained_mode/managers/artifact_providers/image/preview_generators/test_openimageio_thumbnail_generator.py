@@ -149,7 +149,7 @@ async def test_thumbnail_byte_write_preserves_unicode_workflow_metadata(
 
 def _fake_png_provider(mocker: MockerFixture, engine: Engine, metadata: dict[str, str]) -> None:
     provider = ImageArtifactProvider(ProviderRegistry(engine=engine), engine=engine)
-    mocker.patch.object(provider, "collect_metadata_for_write", return_value=metadata)
+    mocker.patch.object(provider, "acollect_metadata_for_write", return_value=metadata)
     mocker.patch.object(engine.artifact_manager, "provider_for_write", return_value=provider)
     engine.config_manager.set_config_value("auto_inject_workflow_metadata", True)
 

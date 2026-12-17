@@ -7,7 +7,7 @@ from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 from asyncio_thread_runner import ThreadRunner
@@ -39,10 +39,17 @@ from griptape_nodes.retained_mode.events.execution_events import (
     CancelRunRequest,
     CancelRunResultFailure,
     CancelRunResultSuccess,
+    ContinueExecutionStepRequest,
+    ContinueExecutionStepResultSuccess,
     ListRunsRequest,
     ListRunsResultSuccess,
     ResolveNodeRequest,
     ResolveNodeResultFailure,
+    ResolveNodeResultSuccess,
+    SingleExecutionStepRequest,
+    SingleExecutionStepResultSuccess,
+    SingleNodeStepRequest,
+    SingleNodeStepResultSuccess,
     StartFlowFromNodeRequest,
     StartFlowFromNodeResultFailure,
     StartFlowFromNodeResultSuccess,
@@ -79,9 +86,9 @@ from griptape_nodes.retained_mode.events.validation_events import (
     ValidateFlowDependenciesResultSuccess,
 )
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import FLOW_COMMANDS_KEY
-from griptape_nodes.retained_mode.managers.flow_manager import StartFlowFromNodeSpec, StartFlowSpec
+from griptape_nodes.retained_mode.managers.flow_manager import StartFlowFromNodeSpec, StartFlowSpec, current_run_id
 from griptape_nodes.retained_mode.managers.node_manager import ResolveNodeSpec
-from griptape_nodes.retained_mode.managers.run_queue import Run, RunSpec
+from griptape_nodes.retained_mode.managers.run_queue import Run, RunSpec, RunState
 from griptape_nodes.retained_mode.runtime.flows import WorkflowFlows
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from griptape_nodes.serialization.commands import encode_commands
@@ -2071,6 +2078,104 @@ class TestRunRequests:
 
         assert isinstance(result, CancelRunResultFailure)
         assert "no run with that id" in str(result.result_details)
+
+
+class TestExecutionFlowSelection:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("request_type", "result_type", "driver_method"),
+        [
+            (SingleNodeStepRequest, SingleNodeStepResultSuccess, "node_step"),
+            (SingleExecutionStepRequest, SingleExecutionStepResultSuccess, "granular_step"),
+            (ContinueExecutionStepRequest, ContinueExecutionStepResultSuccess, "node_step"),
+        ],
+        ids=["step-over", "step-in", "continue"],
+    )
+    async def test_debug_request_restores_the_paused_runs_context(
+        self,
+        open_workflow: WorkflowRuntime,
+        monkeypatch: pytest.MonkeyPatch,
+        request_type: type[SingleNodeStepRequest | SingleExecutionStepRequest | ContinueExecutionStepRequest],
+        result_type: type[
+            SingleNodeStepResultSuccess | SingleExecutionStepResultSuccess | ContinueExecutionStepResultSuccess
+        ],
+        driver_method: str,
+    ) -> None:
+        caller_flow = self._make_flow(open_workflow, "caller", DataNode("caller_node"))
+        start = _ClassifyStartNode("start")
+        run_flow = self._make_flow(open_workflow, "run", start)
+        started = await open_workflow.ahandle_request(StartFlowFromNodeRequest(node_name=start.name, debug_mode=True))
+        assert isinstance(started, StartFlowFromNodeResultSuccess), started.result_details
+        run = open_workflow.flows.run_in_progress
+        assert run is not None
+        assert run.state is RunState.PAUSED
+        assert run.flow_name == run_flow.name
+        machine = open_workflow.flows.global_control_flow_machine
+        assert machine is not None
+        context = open_workflow.context
+
+        async def observe_context() -> None:
+            await asyncio.sleep(0)
+            assert current_run_id() == run.run_id
+            assert context.execution_flow_or_none() is run_flow
+
+        drive = AsyncMock(side_effect=observe_context)
+        monkeypatch.setattr(machine, driver_method, drive)
+        # The requested flow exists, but the paused run's recorded flow owns execution.
+        with context.execution_flow(caller_flow):
+            assert current_run_id() is None
+            result = await open_workflow.ahandle_request(request_type(flow_name=caller_flow.name))
+            assert current_run_id() is None
+            assert context.execution_flow_or_none() is caller_flow
+
+        assert isinstance(result, result_type), result.result_details
+        drive.assert_awaited_once_with()
+
+    @pytest.mark.asyncio
+    async def test_joined_resolve_injects_the_nodes_flow(
+        self, open_workflow: WorkflowRuntime, engine: Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        running = DataNode("running")
+        active_flow = self._make_flow(open_workflow, "active", running)
+        injected = DataNode("injected")
+        injected_flow = self._make_flow(open_workflow, "nested", injected)
+        running_started = asyncio.Event()
+        release_running = asyncio.Event()
+
+        async def execute(node: BaseNode) -> None:
+            if node is running:
+                running_started.set()
+                await release_running.wait()
+
+        monkeypatch.setattr(engine.flow_manager.node_executor, "execute", execute)
+        with open_workflow.context.execution_flow(active_flow):
+            async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+                first = tasks.create_task(open_workflow.ahandle_request(ResolveNodeRequest(node_name=running.name)))
+                try:
+                    await running_started.wait()
+                    run = open_workflow.flows.run_in_progress
+                    assert run is not None
+                    result = await open_workflow.ahandle_request(ResolveNodeRequest(node_name=injected.name))
+                    assert isinstance(result, ResolveNodeResultSuccess), result.result_details
+                    assert result.run_id == run.run_id
+                    dag = open_workflow.flows.global_dag_builder
+                    assert dag.node_to_reference[injected.name].execution_flow is injected_flow
+                    assert open_workflow.context.execution_flow_or_none() is active_flow
+                finally:
+                    release_running.set()
+
+        first_result = first.result()
+        assert isinstance(first_result, ResolveNodeResultSuccess), first_result.result_details
+
+    @staticmethod
+    def _make_flow(workflow: WorkflowRuntime, name: str, node: BaseNode) -> ControlFlow:
+        result = workflow.handle_request(CreateFlowRequest(flow_name=name, parent_flow_name=None))
+        assert isinstance(result, CreateFlowResultSuccess), result.result_details
+        flow = workflow.engine.flow_manager.get_flow_by_name_in(workflow, result.flow_name)
+        flow.add_node(node)
+        workflow.engine.object_manager.add_object_by_name_in(workflow, node.name, node)
+        workflow.nodes.name_to_parent_flow_name[node.name] = flow.name
+        return flow
 
 
 @pytest.mark.usefixtures("open_workflow")

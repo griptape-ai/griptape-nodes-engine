@@ -48,9 +48,24 @@ class WorkflowContextStack:
             top_level_flow: Finds the workflow's top-level flow, the current flow outside every block.
         """
         self._top_level_flow = top_level_flow
+        self._execution_flow: contextvars.ContextVar[ControlFlow | None] = contextvars.ContextVar(
+            "workflow_execution_flow", default=None
+        )
         self._frames: contextvars.ContextVar[tuple[_Frame, ...]] = contextvars.ContextVar(
             "workflow_context_frames", default=()
         )
+
+    @contextmanager
+    def execution_flow(self, flow: ControlFlow) -> Iterator[None]:
+        """Select the canvas to embed for this run and its internal subflows."""
+        token = self._execution_flow.set(flow)
+        try:
+            yield
+        finally:
+            self._execution_flow.reset(token)
+
+    def execution_flow_or_none(self) -> ControlFlow | None:
+        return self._execution_flow.get() or self._current_flow_or_none()
 
     @contextmanager
     def flow(self, flow: ControlFlow) -> Iterator[ControlFlow]:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -9,12 +10,14 @@ import pytest
 from griptape.artifacts import ImageUrlArtifact
 
 from griptape_nodes.common.isolated_execution_scope import isolated_execution_scope
+from griptape_nodes.common.node_execution_origin import NodeExecutionOrigin, current_node_execution_origin
 from griptape_nodes.exe_types import node_types
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
 from griptape_nodes.exe_types.node_types import BaseNode, DataNode, EndNode, StartNode
 from griptape_nodes.node_library.library_registry import LibraryMetadata, LibraryRegistry, LibrarySchema, NodeMetadata
 from griptape_nodes.node_library.workflow_registry import new_workflow_id
+from griptape_nodes.retained_mode.events.base_events import EventRequest, ResultPayload
 from griptape_nodes.retained_mode.events.connection_events import DeleteConnectionRequest
 from griptape_nodes.retained_mode.events.execution_events import (
     ExecuteNodeRequest,
@@ -43,6 +46,7 @@ from griptape_nodes.retained_mode.managers.worker_manager import EngineLease
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from griptape_nodes.serialization.values import UndecodedValue, encode_value
 from griptape_nodes.worker.runtime import _EditorLogHandler
+from griptape_nodes.worker.wire import event_request_envelope, read_event_request
 from tests.simulated_worker import simulated_worker
 
 if TYPE_CHECKING:
@@ -214,9 +218,13 @@ class TestExecuteNodeOrchestratorPath:
         event_manager = EventManager()
         mock_node = _make_mock_node()
         scope_open_during_run: list[bool] = []
-        mock_node.aprocess = AsyncMock(
-            side_effect=lambda: scope_open_during_run.append(event_manager.in_node_execution())
-        )
+        origins_during_run: list[NodeExecutionOrigin | None] = []
+
+        async def observe_execution_scope() -> None:
+            scope_open_during_run.append(event_manager.in_node_execution())
+            origins_during_run.append(current_node_execution_origin.get())
+
+        mock_node.aprocess = AsyncMock(side_effect=observe_execution_scope)
         workflow = _make_workflow(existing_node=mock_node)
         node_manager = _make_node_manager(
             library_manager=_make_mock_library_manager(is_worker=False),
@@ -230,6 +238,7 @@ class TestExecuteNodeOrchestratorPath:
 
         assert isinstance(result, ExecuteNodeResultSuccess)
         assert scope_open_during_run == [True]
+        assert origins_during_run == [None]
         assert event_manager.in_node_execution() is False
 
     @pytest.mark.asyncio
@@ -610,6 +619,21 @@ def _what_the_worker_holds(engine: Engine) -> set[str]:
 _WORKER_COPIES_FLOW = "__worker_node_copies__"
 
 
+@pytest.mark.parametrize("flow_name", [None, "Canvas"], ids=["older_sender", "with_origin"])
+def test_execution_origin_crosses_the_worker_wire(flow_name: str | None) -> None:
+    """An older sender still supplies the workflow ID even without the flow name."""
+    request = _request_for("_EchoNode", originating_flow_name=flow_name)
+    envelope = event_request_envelope(EventRequest(request=request))
+    if flow_name is None:
+        del envelope["payload"]["request"]["originating_flow_name"]
+
+    received = read_event_request(json.loads(json.dumps(envelope))).request
+
+    assert isinstance(received, ExecuteNodeRequest)
+    assert received.orchestrator_workflow_id == _ORCHESTRATOR_WORKFLOW_ID
+    assert received.originating_flow_name == flow_name
+
+
 class TestTheWorkerLoadsACopy:
     """Worker side of ExecuteNodeRequest: a copy loaded from the request into the worker's own graph, run, discarded.
 
@@ -627,6 +651,57 @@ class TestTheWorkerLoadsACopy:
         assert result.parameter_output_values["echo"] == "hello"
         # The copy caches under the orchestrator's identity, so a run displaces its own earlier objects.
         assert result.parameter_output_values["source"] == "Echo@abc"
+
+    @pytest.mark.asyncio
+    async def test_overlapping_origins_are_restored_when_a_run_is_cancelled(self, worker_engine: Engine) -> None:
+        # Given overlapping executions of the same node name in different workflows.
+        first_started = asyncio.Event()
+        first_finished = asyncio.Event()
+        first_origin = NodeExecutionOrigin(_ORCHESTRATOR_WORKFLOW_ID, "First Canvas")
+        second_origin = NodeExecutionOrigin(new_workflow_id(), "Second Canvas")
+        outer_origin = NodeExecutionOrigin(new_workflow_id(), "Caller Canvas")
+        seen: list[NodeExecutionOrigin | None] = []
+        first = _request_for("_EchoNode", originating_flow_name=first_origin.flow_name)
+        second = _request_for(
+            "_EchoNode",
+            orchestrator_workflow_id=second_origin.workflow_id,
+            originating_flow_name=second_origin.flow_name,
+        )
+
+        async def run_first() -> ResultPayload:
+            token = current_node_execution_origin.set(outer_origin)
+            try:
+                return await worker_engine.ahandle_request(first)
+            finally:
+                seen.append(current_node_execution_origin.get())
+                current_node_execution_origin.reset(token)
+                first_finished.set()
+
+        async def observe_origin(_node: _EchoNode) -> None:
+            seen.append(current_node_execution_origin.get())
+            if not first_started.is_set():
+                first_started.set()
+                await asyncio.Future()
+            first_task.cancel()
+            await first_finished.wait()
+            seen.append(current_node_execution_origin.get())
+
+        # When the first execution is cancelled while the second is still active.
+        with patch.object(_EchoNode, "aprocess", observe_origin):
+            first_task = asyncio.create_task(run_first())
+            try:
+                await asyncio.wait_for(first_started.wait(), timeout=10)
+                result = await asyncio.wait_for(worker_engine.ahandle_request(second), timeout=10)
+            finally:
+                if not first_task.done():
+                    first_task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await first_task
+
+        # Then the first restores its caller's origin and the second keeps its own.
+        assert isinstance(result, ExecuteNodeResultSuccess), result.result_details
+        assert current_node_execution_origin.get() is None
+        assert seen == [first_origin, second_origin, outer_origin, second_origin]
 
     @pytest.mark.asyncio
     async def test_what_the_copy_logs_names_its_node(self, worker_engine: Engine) -> None:
@@ -1093,6 +1168,7 @@ class TestExecuteNodeWorkerRoute:
     async def test_routes_to_worker_and_returns_worker_result(self) -> None:
         node = _make_routed_node()
         workflow = _make_workflow(existing_node=node)
+        workflow.context.execution_flow_or_none.return_value.name = "Active Canvas"
 
         wm = MagicMock()
         wm.route_to_worker = AsyncMock(
@@ -1111,12 +1187,14 @@ class TestExecuteNodeWorkerRoute:
         request = ExecuteNodeRequest(
             node_name="worker_node",
             node_metadata=cast("ExecutionNodeMetadata", {"node_type": "WorkerNode", "library": "worker_library"}),
+            originating_flow_name="Caller Canvas",
         )
         result = await node_manager.on_execute_node_request(request, workflow)
 
         assert isinstance(result, ExecuteNodeResultSuccess)
         assert result.parameter_output_values == {"out": 42}
         wm.route_to_worker.assert_awaited_once()
+        assert wm.route_to_worker.call_args.args[0].request.originating_flow_name == "Active Canvas"
         # The orchestrator stub must not have run aprocess; the worker did.
         node.aprocess.assert_not_awaited()
 

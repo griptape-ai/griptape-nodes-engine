@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -14,13 +15,24 @@ from griptape_nodes.retained_mode.events.os_events import (
     WriteFileResultSuccess,
 )
 from griptape_nodes.retained_mode.events.project_events import GetPathForMacroRequest, GetPathForMacroResultSuccess
+from griptape_nodes.retained_mode.file_metadata.workflow_metadata import writing_image_preview
 from griptape_nodes.retained_mode.managers.artifact_providers.base_artifact_preview_generator import (
     BaseArtifactPreviewGenerator,
 )
 from griptape_nodes.utils.async_utils import to_thread
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
+
+
+@contextmanager
+def image_preview_write() -> Iterator[None]:
+    """Keep preview publication on its existing metadata merge policy."""
+    token = writing_image_preview.set(True)
+    try:
+        yield
+    finally:
+        writing_image_preview.reset(token)
 
 
 class BaseImagePreviewGenerator(BaseArtifactPreviewGenerator):
@@ -50,7 +62,8 @@ class BaseImagePreviewGenerator(BaseArtifactPreviewGenerator):
         encode_preview = self._build_preview_encoder(max_source_pixels=max_source_pixels)
         content = await to_thread(encode_preview, read.content, temp_result.absolute_path)
         destination = str(Path(self.destination_preview_directory) / self.destination_preview_file_name)
-        result = await self.engine.ahandle_request(WriteFileRequest(file_path=destination, content=content))
+        with image_preview_write():
+            result = await self.engine.ahandle_request(WriteFileRequest(file_path=destination, content=content))
         if not isinstance(result, WriteFileResultSuccess):
             msg = f"Attempted to write preview '{destination}' for '{self.source_file_location}'. Failed due to {result.result_details}."
             raise OSError(msg)

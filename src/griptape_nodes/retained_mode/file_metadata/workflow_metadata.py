@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import logging
 import math
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
 
 from griptape.artifacts import BaseArtifact
 
+from griptape_nodes.common.node_execution_origin import current_node_execution_origin
 from griptape_nodes.exe_types.core_types import ParameterMode
-from griptape_nodes.exe_types.node_types import BaseNode
+from griptape_nodes.exe_types.flow import ControlFlow
+from griptape_nodes.exe_types.node_types import NODE_GROUP_FLOW, BaseNode
 from griptape_nodes.retained_mode.events.flow_events import (
     SerializeFlowToCommandsRequest,
     SerializeFlowToCommandsResultSuccess,
@@ -28,6 +31,7 @@ from griptape_nodes.serialization.values import (
 
 if TYPE_CHECKING:
     from griptape_nodes.retained_mode.engine import Engine
+    from griptape_nodes.retained_mode.events.base_events import ResultPayload
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 logger = logging.getLogger("griptape_nodes")
@@ -43,6 +47,8 @@ _BYTES_PER_MB = 1024 * 1024
 # Long enough for a file name or a path, short enough to read at a glance.
 _SUMMARY_NAME_CHARS = 200
 
+writing_image_preview: ContextVar[bool] = ContextVar("writing_image_preview", default=False)
+
 
 class ParameterValueCollection(NamedTuple):
     """A node's parameter values as embedded in file metadata, and the names left out of them."""
@@ -51,27 +57,34 @@ class ParameterValueCollection(NamedTuple):
     omitted: list[str]
 
 
-def _serialize_flow(workflow: WorkflowRuntime, flow_name: str | None = None) -> str | None:
-    """Serialize a flow of `workflow` to JSON commands for image metadata.
+def png_workflow_canvas(workflow: WorkflowRuntime) -> ControlFlow | None:
+    """Find the canvas to embed, walking out of any internal group bodies."""
+    flow = workflow.context.execution_flow_or_none()
+    while flow is not None and flow.metadata.get("flow_type") == NODE_GROUP_FLOW:
+        parent_name = workflow.flows.name_to_parent_name.get(flow.name)
+        if parent_name is None:
+            return None
+        flow = workflow.objects.get_as_type(parent_name, ControlFlow)
+    return flow
 
-    Args:
-        workflow: The workflow the flow is in
-        flow_name: Name of the flow to serialize (None for the workflow's current flow)
 
-    Returns:
-        The flow's commands as JSON text, or None if serialization fails
-    """
-    if flow_name is None and not workflow.context.has_current_flow():
-        logger.warning("Cannot serialize flow: no current flow context available")
-        return None
-
-    serialize_request = SerializeFlowToCommandsRequest(
+def _flow_serialization_request(flow_name: str) -> SerializeFlowToCommandsRequest:
+    is_preview = writing_image_preview.get()
+    return SerializeFlowToCommandsRequest(
         flow_name=flow_name,
         include_create_flow_command=False,
+        include_run_results=is_preview,
+        include_connected_input_values=is_preview,
     )
-    serialize_result = workflow.handle_request(serialize_request)
+
+
+def _serialize_flow(workflow: WorkflowRuntime, flow_name: str) -> str | None:
+    return _encode_flow_result(flow_name, workflow.handle_request(_flow_serialization_request(flow_name)))
+
+
+def _encode_flow_result(flow_name: str, serialize_result: ResultPayload) -> str | None:
     if not isinstance(serialize_result, SerializeFlowToCommandsResultSuccess):
-        logger.warning("Failed to serialize flow '%s' to commands", flow_name or "current")
+        logger.warning("Failed to serialize flow '%s' to commands", flow_name)
         return None
     for value_left_out in serialize_result.values_left_out:
         logger.warning(value_left_out.save_warning())
@@ -79,9 +92,7 @@ def _serialize_flow(workflow: WorkflowRuntime, flow_name: str | None = None) -> 
     try:
         text = dump_json(encode_commands(serialize_result.serialized_flow_commands), separators=(",", ":"))
     except ValueEncodeError as error:
-        logger.warning(
-            "Attempted to embed flow '%s' in image metadata. Failed because %s", flow_name or "current", error
-        )
+        logger.warning("Attempted to embed flow '%s' in image metadata. Failed because %s", flow_name, error)
         return None
     return text
 
@@ -293,11 +304,16 @@ def _collect_workflow_info(engine: Engine, workflow_name: str) -> dict[str, Any]
     return info
 
 
-def _collect_raw_provenance_in(engine: Engine, workflow: WorkflowRuntime) -> dict[str, Any]:
+def _collect_raw_provenance_in(
+    engine: Engine, workflow: WorkflowRuntime, *, include_flow: bool = True, for_png: bool = False
+) -> dict[str, Any]:
     """Collect structured provenance for `workflow` without any output formatting.
 
     collect_workflow_metadata() flattens the result into PNG text-chunk strings, and
     collect_sidecar_provenance() formats it as JSON.
+
+    Collect workflow identity on every path. A worker embedding PNG metadata supplies its
+    originating flow separately because its local graph only holds node copies.
 
     Returns:
         Dict with 'workflow' and optional 'flow', 'parameters', and 'parameters_omitted' keys.
@@ -309,11 +325,18 @@ def _collect_raw_provenance_in(engine: Engine, workflow: WorkflowRuntime) -> dic
         "workflow": _collect_workflow_info(engine, engine.workflow_registry.get(workflow.workflow_id).name)
     }
 
-    if not workflow.context.has_current_flow():
+    if not include_flow:
         return result
 
     try:
-        flow = workflow.context.get_current_flow()
+        if for_png:
+            flow = png_workflow_canvas(workflow)
+        elif workflow.context.has_current_flow():
+            flow = workflow.context.get_current_flow()
+        else:
+            return result
+        if flow is None:
+            return result
         _, resolving_nodes, _ = engine.flow_manager.flow_state_in(workflow, flow)
         collection = None
         if resolving_nodes:
@@ -392,25 +415,47 @@ def _flatten_workflow_info(wf: dict[str, Any], metadata: dict[str, str]) -> None
 
 
 def collect_workflow_metadata(engine: Engine, workflow: WorkflowRuntime | None) -> dict[str, str]:
-    """Collect the metadata to embed in an image written for `workflow`.
+    """Collect the PNG workflow metadata from a synchronous caller."""
+    metadata = _collect_png_fields(engine, workflow)
+    flow_name = metadata.get(f"{METADATA_NAMESPACE}flow_name")
+    if workflow is None or flow_name is None:
+        return {}
+    return _complete_png_fields(metadata, _serialize_flow(workflow, flow_name))
 
-    Flattens _collect_raw_provenance_in() to a gtn_-prefixed string dict suitable for PNG
-    text-chunk injection. Also appends the serialized flow commands blob, which is only needed
-    for the embedded-metadata path.
 
-    Args:
-        engine: The engine whose flow manager and workflow registry supply the metadata.
-        workflow: The workflow the file was written for, or None, which records only the save time.
+async def acollect_workflow_metadata(engine: Engine, workflow: WorkflowRuntime | None) -> dict[str, str]:
+    """Collect the PNG workflow metadata without blocking on a forwarded request."""
+    metadata = _collect_png_fields(engine, workflow)
+    flow_name = metadata.get(f"{METADATA_NAMESPACE}flow_name")
+    if workflow is None or flow_name is None:
+        return metadata if writing_image_preview.get() else {}
+    result = await workflow.ahandle_request(_flow_serialization_request(flow_name))
+    return _complete_png_fields(metadata, _encode_flow_result(flow_name, result))
 
-    Returns:
-        Dictionary of metadata key-value pairs.
-    """
-    metadata: dict[str, str] = {}
-    metadata[f"{METADATA_NAMESPACE}saved_at"] = datetime.now(UTC).isoformat()
+
+def _complete_png_fields(metadata: dict[str, str], commands: str | None) -> dict[str, str]:
+    if commands is None:
+        return metadata if writing_image_preview.get() else {}
+    return {**metadata, FLOW_COMMANDS_KEY: commands}
+
+
+def _collect_png_fields(engine: Engine, workflow: WorkflowRuntime | None) -> dict[str, str]:
+    metadata = {f"{METADATA_NAMESPACE}saved_at": datetime.now(UTC).isoformat()}
     if workflow is None:
         return metadata
 
-    raw = _collect_raw_provenance_in(engine, workflow)
+    is_worker = engine.library_manager.is_worker
+    raw = _collect_raw_provenance_in(engine, workflow, include_flow=not is_worker, for_png=True)
+
+    if is_worker:
+        origin = current_node_execution_origin.get()
+        if (
+            origin is not None
+            and origin.active
+            and origin.workflow_id == workflow.workflow_id
+            and origin.flow_name is not None
+        ):
+            _add_flow_provenance(raw, origin.flow_name, [], None)
 
     if "workflow" in raw:
         _flatten_workflow_info(raw["workflow"], metadata)
@@ -424,12 +469,6 @@ def collect_workflow_metadata(engine: Engine, workflow: WorkflowRuntime | None) 
 
     if resolving_nodes:
         metadata[f"{METADATA_NAMESPACE}node_name"] = ", ".join(resolving_nodes)
-
-    # Serialize the entire flow to commands. Only needed for embedded image metadata,
-    # not the sidecar (the command tree is too large to be useful there).
-    flow_commands = _serialize_flow(workflow, fl["name"])
-    if flow_commands:
-        metadata[FLOW_COMMANDS_KEY] = flow_commands
 
     if "parameters" in raw:
         for param_name, param_value in raw["parameters"].items():

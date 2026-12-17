@@ -160,6 +160,11 @@ with ThreadPoolExecutor() as pool:
 
 Code on a plain thread or in a pool doesn't know which workflow it works for, so a handle built there with `ProjectFileDestination.from_situation()` or `File(...)` has no workflow of its own. Build it in `process()` or `aprocess()` and hand it to the thread, or name the workflow: call `ProjectFileDestination.from_situation_in_workflow(self.workflow, ...)`, or pass `workflow=self.workflow` to the `File`, `FileDestination`, `Directory`, or `FileSequence` constructor.
 
+A PNG written by a library worker can embed the workflow when you build the file or destination in
+node code and hand it to a thread during that run. If you first build the handle in a plain thread,
+copy the node's context into the thread to embed the workflow. Naming the workflow alone still
+resolves the path.
+
 The same applies to requests you send from such a thread yourself, such as `ResolveMacroPathRequest` or `CreateStaticFileDownloadUrlFromPathRequest`. They name no workflow there, so `{workflow_dir}` is left out and the default project's `{outputs}` resolves under the workspace instead of the workflow's folder. Send them with `self.workflow.handle_request(...)`, or start the thread in a copy of the node's context:
 
 ```python

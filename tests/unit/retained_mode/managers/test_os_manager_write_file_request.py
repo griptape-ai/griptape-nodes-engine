@@ -16,7 +16,7 @@ from collections.abc import Generator
 from io import BytesIO
 from pathlib import Path
 from typing import IO
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import portalocker
 import portalocker.utils
@@ -500,7 +500,7 @@ class TestOnDemandCandidateGeneration:
 class TestMetadataInjection:
     """Test workflow metadata injection in WriteFileRequest handler."""
 
-    INJECT_PATH = "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.collect_workflow_metadata"
+    INJECT_PATH = "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider.acollect_workflow_metadata"
 
     @pytest.fixture(autouse=True)
     def setup_workspace(self, tmp_path: Path, engine: Engine) -> Generator[None, None, None]:
@@ -521,14 +521,14 @@ class TestMetadataInjection:
 
         metadata = {"gtn_saved_at": "2024-01-01T00:00:00+00:00"}
         provider = MagicMock()
-        provider.collect_metadata_for_write.return_value = metadata
+        provider.acollect_metadata_for_write = AsyncMock(return_value=metadata)
         provider.prepare_content_for_write.return_value = injected_bytes
         with patch.object(engine.artifact_manager, "provider_for_write", return_value=provider) as mock_lookup:
             result = os_manager.engine.current_workflow().handle_request(request)
 
         assert isinstance(result, WriteFileResultSuccess)
         mock_lookup.assert_called_once_with("image.png")
-        provider.collect_metadata_for_write.assert_called_once_with("image.png", engine.current_workflow())
+        provider.acollect_metadata_for_write.assert_awaited_once_with("image.png", engine.current_workflow())
         provider.prepare_content_for_write.assert_called_once_with(original_bytes, "image.png", metadata)
 
     @pytest.mark.parametrize("named", [True, False])
@@ -544,7 +544,7 @@ class TestMetadataInjection:
             return {}
 
         provider = MagicMock()
-        provider.collect_metadata_for_write.side_effect = collect
+        provider.acollect_metadata_for_write = AsyncMock(side_effect=collect)
         request = WriteFileRequest(file_path=str(tmp_path / "image.png"), content=b"png")
         with patch.object(engine.artifact_manager, "provider_for_write", return_value=provider):
             if named:
@@ -640,7 +640,7 @@ class TestMetadataInjection:
         request = WriteFileRequest(file_path=str(file_path), content=original_bytes)
 
         provider = MagicMock()
-        provider.collect_metadata_for_write.return_value = {"k": "v"}
+        provider.acollect_metadata_for_write = AsyncMock(return_value={"k": "v"})
         provider.prepare_content_for_write.return_value = injected_bytes
         with patch.object(engine.artifact_manager, "provider_for_write", return_value=provider):
             result = os_manager.engine.handle_request(request)

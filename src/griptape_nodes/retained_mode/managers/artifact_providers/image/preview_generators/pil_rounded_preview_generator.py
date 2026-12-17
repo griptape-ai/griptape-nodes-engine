@@ -18,6 +18,9 @@ from griptape_nodes.retained_mode.events.os_events import (
 from griptape_nodes.retained_mode.managers.artifact_providers.base_artifact_preview_generator import (
     BaseArtifactPreviewGenerator,
 )
+from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators._image_preview_generator import (
+    image_preview_write,
+)
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.rounded_preview_parameters import (
     RoundedPreviewParameters,
 )
@@ -148,7 +151,8 @@ class PILRoundedPreviewGenerator(BaseArtifactPreviewGenerator):
             create_parents=True,
             existing_file_policy=ExistingFilePolicy.OVERWRITE,
         )
-        write_result = await self.engine.ahandle_request(write_request)
+        with image_preview_write():
+            write_result = await self.engine.ahandle_request(write_request)
 
         if not isinstance(write_result, WriteFileResultSuccess):
             msg = f"Failed to write preview image: {write_result.result_details}"

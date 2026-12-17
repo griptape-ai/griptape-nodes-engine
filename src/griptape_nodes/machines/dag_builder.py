@@ -16,6 +16,7 @@ if TYPE_CHECKING:
     import asyncio
 
     from griptape_nodes.exe_types.connections import Connections
+    from griptape_nodes.exe_types.flow import ControlFlow
     from griptape_nodes.exe_types.node_types import BaseNode
 
 logger = logging.getLogger("griptape_nodes")
@@ -70,6 +71,7 @@ class DagNode:
     node_reference: BaseNode
     data_dependency_only: bool = field(default=False)
     run_seconds: float | None = field(default=None)
+    execution_flow: ControlFlow | None = None
 
 
 class DagBuilder:

@@ -218,11 +218,10 @@ exits.
 
 ## Loading a workflow from an image
 
-Griptape Nodes can embed a workflow's node graph inside the PNG it
-exports as a thumbnail. Drop one of those PNG files onto the canvas, and
-if
-the editor detects embedded workflow metadata, it asks what you want
-to do with it instead of just adding an image node:
+Griptape Nodes can embed a workflow's node graph in a PNG saved as a thumbnail
+or by a node, including one that runs in a library worker. Drop a PNG onto the canvas.
+If the editor detects embedded workflow metadata, it asks what you want to do
+with it:
 
 - **Add Image** — treat it like any other image and create a regular
     image-loading node from it.
@@ -231,6 +230,10 @@ to do with it instead of just adding an image node:
     static files, and any workflows it depends on. Expand the node,
     library, and dependency lists in the dialog to preview what will be
     added before you commit.
+
+A PNG saved by a node embeds the flow you ran, including its connections and input and property
+values. If you run a node inside a group directly, the PNG includes the canvas containing the group.
+Run the recovered nodes to generate their outputs again.
 
 Drop several PNG files at once and you get a batch version of the same
 dialog: it tells you how many of the dropped images carry workflow

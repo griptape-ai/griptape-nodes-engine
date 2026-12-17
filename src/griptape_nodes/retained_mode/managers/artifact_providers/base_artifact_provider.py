@@ -290,6 +290,10 @@ class BaseArtifactProvider(EngineScoped, ABC):
         """
         return {}
 
+    async def acollect_metadata_for_write(self, file_name: str, workflow: WorkflowRuntime | None) -> dict[str, str]:
+        """Collect metadata on the event loop, with support for synchronous providers."""
+        return self.collect_metadata_for_write(file_name, workflow)
+
     def prepare_content_for_write(self, data: bytes, file_name: str, metadata: dict[str, str]) -> bytes:  # noqa: ARG002
         """Embed `metadata` from `collect_metadata_for_write` into the file's bytes.
 

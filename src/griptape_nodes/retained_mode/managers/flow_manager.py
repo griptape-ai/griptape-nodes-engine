@@ -187,7 +187,8 @@ class StartFlowSpec(RunSpec):
             return StartFlowResultFailure(
                 validation_exceptions=[err], result_details=f"Cannot start flow. Error: {err}"
             )
-        return await engine.flow_manager.execute_start_flow(self.request, self.workflow, self.flow_name, flow)
+        with self.workflow.context.execution_flow(flow):
+            return await engine.flow_manager.execute_start_flow(self.request, self.workflow, self.flow_name, flow)
 
     def failure(self, details: str) -> ResultPayload:
         return StartFlowResultFailure(validation_exceptions=[], result_details=details)
@@ -212,9 +213,10 @@ class StartFlowFromNodeSpec(RunSpec):
             return StartFlowFromNodeResultFailure(
                 validation_exceptions=[err], result_details=f"Cannot start flow. Error: {err}"
             )
-        return await engine.flow_manager.execute_start_flow_from_node(
-            self.request, self.workflow, self.flow_name, flow, start_node
-        )
+        with self.workflow.context.execution_flow(flow):
+            return await engine.flow_manager.execute_start_flow_from_node(
+                self.request, self.workflow, self.flow_name, flow, start_node
+            )
 
     def failure(self, details: str) -> ResultPayload:
         return StartFlowFromNodeResultFailure(validation_exceptions=[], result_details=details)
@@ -2007,7 +2009,7 @@ class FlowManager(EngineScoped):
             return SingleNodeStepResultFailure(validation_exceptions=[err], result_details=details)
         try:
             flow = self.get_flow_by_name_in(workflow, flow_name)
-            with self._continuing_run_in_progress(workflow.flows):
+            with self._continuing_run_in_progress(workflow, flow):
                 await self.single_node_step(workflow, flow)
         except Exception as e:
             details = f"Could not advance to the next step of a running workflow. Exception: {e}"
@@ -2035,7 +2037,7 @@ class FlowManager(EngineScoped):
             return SingleExecutionStepResultFailure(result_details=details)
         change_debug_mode = request.request_id is not None
         try:
-            with self._continuing_run_in_progress(workflow.flows):
+            with self._continuing_run_in_progress(workflow, flow):
                 await self.single_execution_step(workflow, flow, change_debug_mode)
         except Exception as e:
             # We REALLY don't want to fail here, else we'll take the whole engine down
@@ -2067,7 +2069,7 @@ class FlowManager(EngineScoped):
 
             return ContinueExecutionStepResultFailure(result_details=details)
         try:
-            with self._continuing_run_in_progress(workflow.flows):
+            with self._continuing_run_in_progress(workflow, flow):
                 await self.continue_executing(workflow, flow)
         except Exception as e:
             details = f"Failed to continue execution step. An exception occurred: {e}."
@@ -2674,15 +2676,18 @@ class FlowManager(EngineScoped):
         )
 
     @contextlib.contextmanager
-    def _continuing_run_in_progress(self, flows: WorkflowFlows) -> Iterator[None]:
-        """Count what a step or continue request executes as part of the run in progress in `flows`."""
+    def _continuing_run_in_progress(self, workflow: WorkflowRuntime, flow: ControlFlow) -> Iterator[None]:
+        """Restore the run and canvas when a debug request takes over execution."""
+        flows = workflow.flows
         run = flows.run_in_progress
         run_id = None
         if run is not None:
             run_id = run.run_id
+            flow = workflow.objects.get_as_type(run.flow_name, ControlFlow) or flow
         token = _current_run_id.set(run_id)
         try:
-            yield
+            with workflow.context.execution_flow(flow):
+                yield
         finally:
             _current_run_id.reset(token)
             self._finish_run_if_over(flows)
@@ -2873,7 +2878,7 @@ class FlowManager(EngineScoped):
             # one: otherwise an already-resolved node is treated as a duplicate completion
             # and never re-runs, and the editor keeps showing it as resolved.
             node.prepare_to_run_again()
-            machine.resolution_machine.inject_node(node)
+            machine.resolution_machine.inject_node(node, execution_flow=flow)
             # Emit involved nodes update after adding node to DAG
             involved_nodes = list(flows.global_dag_builder.node_to_reference.keys())
             self.engine.event_manager.put_event(

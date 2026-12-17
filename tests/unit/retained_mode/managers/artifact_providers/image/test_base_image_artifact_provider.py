@@ -14,6 +14,7 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifa
     ImageArtifactProvider,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.provider_registry import ProviderRegistry
+from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 _MODULE = "griptape_nodes.retained_mode.managers.artifact_providers.image.base_image_artifact_provider"
 COLLECT_PATH = f"{_MODULE}.collect_workflow_metadata"
@@ -46,6 +47,23 @@ class TestBaseImageArtifactProviderCollectMetadataForWrite:
 
         assert result == metadata
         collect.assert_called_once_with(image_provider.engine, workflow)
+
+    @pytest.mark.asyncio
+    async def test_async_collection_uses_a_sync_only_override(self, registry: ProviderRegistry) -> None:
+        metadata = {"custom_tag": "from the provider"}
+
+        class SyncOnlyProvider(ImageArtifactProvider):
+            def collect_metadata_for_write(self, file_name: str, workflow: WorkflowRuntime | None) -> dict[str, str]:
+                assert file_name == "image.png"
+                assert workflow is workflow_for_write
+                return metadata
+
+        provider = SyncOnlyProvider(registry=registry)
+        workflow_for_write = WorkflowRuntime("wf-1", provider.engine)
+
+        result = await provider.acollect_metadata_for_write("image.png", workflow_for_write)
+
+        assert result == metadata
 
     def test_skips_collecting_for_formats_without_metadata(self, image_provider: ImageArtifactProvider) -> None:
         with patch(COLLECT_PATH) as mock_collect:

@@ -68,13 +68,16 @@ from __future__ import annotations
 import logging
 import os
 import time
+from io import BytesIO
 from typing import TYPE_CHECKING, Any, ClassVar
+
+from PIL import Image
 
 from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.common.project_templates.situation import BuiltInSituation
 from griptape_nodes.exe_types.core_types import Parameter, ParameterList, ParameterMode
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
-from griptape_nodes.exe_types.node_types import AsyncResult, DataNode, SuccessFailureNode
+from griptape_nodes.exe_types.node_types import AsyncResult, ControlNode, DataNode, SuccessFailureNode
 from griptape_nodes.exe_types.param_components.project_directory_parameter import ProjectDirectoryParameter
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
 from griptape_nodes.exe_types.param_components.project_file_sequence_parameter import ProjectFileSequenceParameter
@@ -666,6 +669,20 @@ class WriteBytesNode(DataNode):
         read_back = target.read_bytes()
         self.parameter_output_values["bytes_survived"] = read_back == self.PAYLOAD
         self.parameter_output_values["byte_count"] = len(read_back)
+
+
+class WriteWorkflowPngNode(ControlNode):
+    """Saves a PNG through the file writer so tests can read its embedded workflow."""
+
+    def __init__(self, name: str, metadata: dict[Any, Any] | None = None) -> None:
+        super().__init__(name, metadata=metadata)
+        self.add_parameter(Parameter(name="path", type="str", allowed_modes={ParameterMode.OUTPUT}))
+
+    def process(self) -> None:
+        with BytesIO() as data, Image.new("RGB", (4, 4), "red") as image:
+            image.save(data, format="PNG")
+            path = File(f"{self.name}-workflow.png").write_bytes(data.getvalue())
+        self.parameter_output_values["path"] = str(path)
 
 
 class DerivedStructureNode(DataNode):

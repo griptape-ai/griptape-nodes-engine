@@ -834,6 +834,8 @@ class ExecuteNodeRequest(RequestPayload, RunControlMixin):
             worker's registry entry for the workflow answers. The worker builds its copy of the
             node in that workflow, so a request with no orchestrator_workflow_id fails rather than
             running without one.
+        originating_flow_name: The flow the orchestrator would embed in a PNG saved in this
+            execution context. The worker's temporary graph is independent of this flow.
 
     Results: ExecuteNodeResultSuccess | ExecuteNodeResultFailure
     """
@@ -851,6 +853,7 @@ class ExecuteNodeRequest(RequestPayload, RunControlMixin):
     workflow_file_path: str | None = None
     workflow_working_directory: str | None = None
     element_modification_commands: list[RequestPayload] = field(default_factory=list)
+    originating_flow_name: str | None = None
 
 
 @dataclass

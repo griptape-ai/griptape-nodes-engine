@@ -68,35 +68,11 @@ class TestSerializeFlow:
         assert decoded == direct_result.serialized_flow_commands
 
     @pytest.mark.usefixtures("clean_object_state")
-    def test_no_flow_name_and_no_current_flow_returns_none(self, engine: Engine) -> None:
-        """With nothing to serialize and no flow context to fall back to, this must not raise."""
-        engine.context_manager.push_workflow(workflow_name="wf_no_flow")
-
-        assert not engine.context_manager.has_current_flow()
-        assert _serialize_flow(engine.current_workflow(), flow_name=None) is None
-
-    @pytest.mark.usefixtures("clean_object_state")
     def test_unknown_flow_name_returns_none(self, engine: Engine) -> None:
         """A flow name that does not exist fails the underlying request; this must degrade to None, not raise."""
         engine.context_manager.push_workflow(workflow_name="wf_missing_flow")
 
         assert _serialize_flow(engine.current_workflow(), flow_name="does_not_exist") is None
-
-    @pytest.mark.usefixtures("clean_object_state")
-    def test_none_flow_name_uses_current_flow_context(self, engine: Engine) -> None:
-        """Omitting `flow_name` serializes whichever flow is active in the Current Context."""
-        engine.context_manager.push_workflow(workflow_name="wf_current_context")
-        created = engine.handle_request(
-            CreateFlowRequest(parent_flow_name=None, flow_name="flow_current_context", set_as_new_context=True)
-        )
-        assert isinstance(created, CreateFlowResultSuccess)
-        assert engine.context_manager.has_current_flow()
-
-        payload = _serialize_flow(engine.current_workflow(), flow_name=None)
-        assert payload is not None
-
-        decoded = decode_commands(json.loads(payload), SerializedFlowCommands)
-        assert decoded.flow_name is None  # SerializeFlowToCommandsResult doesn't stamp a name for the payload itself
 
 
 class TestCollectWorkflowMetadata:
@@ -117,12 +93,10 @@ class TestCollectWorkflowMetadata:
         assert all(key.startswith(METADATA_NAMESPACE) for key in metadata)
 
     @pytest.mark.usefixtures("clean_object_state")
-    def test_no_workflow_still_returns_saved_at(self, engine: Engine) -> None:
-        """Even for a file written for no workflow, a timestamp is always available."""
+    def test_no_workflow_produces_no_replacement_fields(self, engine: Engine) -> None:
         metadata = collect_workflow_metadata(engine, None)
 
-        assert f"{METADATA_NAMESPACE}saved_at" in metadata
-        assert f"{METADATA_NAMESPACE}workflow_name" not in metadata
+        assert metadata == {}
 
     @pytest.mark.usefixtures("clean_object_state")
     def test_flow_context_embeds_flow_commands_key(self, engine: Engine) -> None:

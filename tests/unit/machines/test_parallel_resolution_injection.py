@@ -15,7 +15,12 @@ import asyncio
 
 import pytest
 
+from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
+from griptape_nodes.exe_types.flow import ControlFlow
+from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.machines.dag_builder import NodeState
+from griptape_nodes.machines.parallel_resolution import ParallelResolutionMachine
+from griptape_nodes.retained_mode.engine import Engine
 from tests.unit.machines.scheduler_stubs import (
     let_the_run_finish,
     machine_running_one_node,
@@ -56,6 +61,70 @@ class TestInjectedNodeStartsImmediately:
         assert injected in added
         assert dag_builder.node_to_reference["injected"].node_state is NodeState.QUEUED
         assert machine.context.new_work_event.is_set()
+
+
+@pytest.mark.asyncio
+async def test_injected_nodes_execute_in_their_own_flow(engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The injected node and its dependency use the new selection without changing pending work."""
+    engine.context_manager.push_workflow("injection")
+    workflow = engine.current_workflow()
+    original_flow = ControlFlow("original", engine)
+    injected_flow = ControlFlow("nested", engine)
+    running = BaseNode("running")
+    pending = BaseNode("pending")
+    upstream = BaseNode("upstream")
+    injected = BaseNode("injected")
+    for flow, source, target in ((original_flow, running, pending), (injected_flow, upstream, injected)):
+        engine.object_manager.add_object_by_name_in(workflow, flow.name, flow)
+        output = Parameter(name="out", type="str", tooltip="", allowed_modes={ParameterMode.OUTPUT})
+        input_ = Parameter(name="in", type="str", tooltip="", allowed_modes={ParameterMode.INPUT})
+        source.add_parameter(output)
+        target.add_parameter(input_)
+        for node in (source, target):
+            flow.add_node(node)
+            engine.object_manager.add_object_by_name_in(workflow, node.name, node)
+            workflow.nodes.name_to_parent_flow_name[node.name] = flow.name
+        workflow.flows.connections.add_connection(source, output, target, input_)
+
+    running_started = asyncio.Event()
+    release_running = asyncio.Event()
+    injected_started = asyncio.Event()
+    seen_flows: dict[str, ControlFlow | None] = {}
+
+    async def execute(node: BaseNode) -> None:
+        await asyncio.sleep(0)
+        seen_flows[node.name] = workflow.context.execution_flow_or_none()
+        if node is running:
+            running_started.set()
+            await release_running.wait()
+        if node is injected:
+            injected_started.set()
+        if node in (running, upstream):
+            node.parameter_output_values["out"] = "value"
+
+    monkeypatch.setattr(engine.flow_manager.node_executor, "execute", execute)
+    dag = workflow.flows.global_dag_builder
+    dag.add_node_with_dependencies(pending, graph_name=pending.name)
+    machine = ParallelResolutionMachine(original_flow.name, 2, dag, workflow=workflow, engine=engine)
+
+    async with asyncio.timeout(5), asyncio.TaskGroup() as tasks:
+        with workflow.context.execution_flow(original_flow):
+            tasks.create_task(machine.resolve_node())
+        try:
+            await running_started.wait()
+            machine.inject_node(injected, execution_flow=injected_flow)
+            await injected_started.wait()
+            assert set(seen_flows) == {running.name, upstream.name, injected.name}
+        finally:
+            release_running.set()
+
+    assert machine.is_complete(), machine.get_error_message()
+    assert seen_flows == {
+        running.name: original_flow,
+        pending.name: original_flow,
+        upstream.name: injected_flow,
+        injected.name: injected_flow,
+    }
 
 
 class TestInjectionRespectsTheConcurrencyCap:

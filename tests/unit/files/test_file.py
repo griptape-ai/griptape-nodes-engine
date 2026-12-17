@@ -1,14 +1,17 @@
 """Unit tests for File and FileDestination."""
 
 import base64
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import Path
+from typing import TYPE_CHECKING
 from unittest.mock import patch
 
 import pytest
 from PIL import Image
 
 from griptape_nodes.common.macro_parser import MacroSyntaxError, ParsedMacro
+from griptape_nodes.common.node_execution_origin import NodeExecutionOrigin, current_node_execution_origin
 from griptape_nodes.files.drivers.static_server_file_driver import StaticServerFileDriver
 from griptape_nodes.files.file import (
     File,
@@ -22,6 +25,7 @@ from griptape_nodes.retained_mode.events.os_events import (
     FileIOFailureReason,
     ReadFileResultFailure,
     ReadFileResultSuccess,
+    WriteFileRequest,
     WriteFileResultFailure,
     WriteFileResultSuccess,
 )
@@ -32,6 +36,10 @@ from griptape_nodes.retained_mode.events.project_events import (
     PathResolutionFailureReason,
 )
 from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProvenanceContent
+from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
+
+if TYPE_CHECKING:
+    from griptape_nodes.retained_mode.engine import Engine
 
 HANDLE_REQUEST_PATH = "griptape_nodes.files.workflow_requests.GriptapeNodes.handle_request"
 AHANDLE_REQUEST_PATH = "griptape_nodes.files.workflow_requests.GriptapeNodes.ahandle_request"
@@ -681,6 +689,80 @@ class TestFileWrite:
         assert exc_info.value.failure_reason == FileIOFailureReason.POLICY_NO_OVERWRITE
 
 
+def _file_built_during_execution(workflow: WorkflowRuntime, origin: NodeExecutionOrigin) -> File:
+    token = current_node_execution_origin.set(origin)
+    try:
+        with workflow.engine.bind_workflow(workflow):
+            return File("output.txt")
+    finally:
+        current_node_execution_origin.reset(token)
+
+
+class TestFileWriteOrigin:
+    @pytest.mark.parametrize("dispatch_raises", [False, True], ids=["success", "exception"])
+    def test_plain_thread_uses_live_capture_and_cleans_up(self, engine: "Engine", *, dispatch_raises: bool) -> None:
+        workflow = WorkflowRuntime("wf-1", engine)
+        origin = NodeExecutionOrigin(workflow.workflow_id, "SourceFlow")
+        file = _file_built_during_execution(workflow, origin)
+
+        def dispatch(request: WriteFileRequest) -> WriteFileResultSuccess:
+            assert isinstance(request, WriteFileRequest)
+            assert engine.current_workflow() is workflow
+            assert current_node_execution_origin.get() is origin
+            if dispatch_raises:
+                msg = "write dispatch failed"
+                raise RuntimeError(msg)
+            return WriteFileResultSuccess(result_details="OK", final_file_path="output.txt", bytes_written=5)
+
+        def write_on_thread() -> Path:
+            assert current_node_execution_origin.get() is None
+            try:
+                return file.write_bytes(b"hello")
+            finally:
+                assert current_node_execution_origin.get() is None
+
+        with patch.object(engine, "handle_request", side_effect=dispatch) as handle, ThreadPoolExecutor(1) as pool:
+            write = pool.submit(write_on_thread)
+            if dispatch_raises:
+                with pytest.raises(RuntimeError, match="write dispatch failed"):
+                    write.result()
+            else:
+                written = write.result()
+                assert written == Path("output.txt")
+
+        handle.assert_called_once()
+
+    @pytest.mark.parametrize("capture_expired", [True, False], ids=["expired_capture", "live_caller"])
+    def test_write_ignores_capture_when_expired_or_caller_matches(
+        self, engine: "Engine", *, capture_expired: bool
+    ) -> None:
+        workflow = WorkflowRuntime("wf-1", engine)
+        captured = NodeExecutionOrigin(workflow.workflow_id, "SourceFlow")
+        file = _file_built_during_execution(workflow, captured)
+
+        caller = None
+        if capture_expired:
+            captured.finish()
+        else:
+            caller = NodeExecutionOrigin(workflow.workflow_id, "CallerFlow")
+
+        def dispatch(request: WriteFileRequest) -> WriteFileResultSuccess:
+            assert isinstance(request, WriteFileRequest)
+            assert current_node_execution_origin.get() is caller
+            return WriteFileResultSuccess(result_details="OK", final_file_path="output.txt", bytes_written=5)
+
+        token = current_node_execution_origin.set(caller)
+        try:
+            with patch.object(engine, "handle_request", side_effect=dispatch) as handle:
+                written = file.write_bytes(b"hello")
+            assert written == Path("output.txt")
+            assert current_node_execution_origin.get() is caller
+        finally:
+            current_node_execution_origin.reset(token)
+
+        handle.assert_called_once()
+
+
 class TestFileWriteAsync:
     """Tests for async File write methods."""
 
@@ -1038,7 +1120,6 @@ class TestFileBuildFileMetadata:
         assert request.provenance is provenance
 
     def test_macro_path_metadata_passed_through_write_bytes(self) -> None:
-        from griptape_nodes.retained_mode.events.os_events import WriteFileRequest
         from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
 
         macro_path = MacroPath(

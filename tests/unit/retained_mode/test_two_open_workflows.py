@@ -1418,13 +1418,13 @@ class TestOtherSharedState:
     ) -> None:
         _, b = two_open
         provider = MagicMock()
-        provider.collect_metadata_for_write.return_value = {}
+        provider.acollect_metadata_for_write = AsyncMock(return_value={})
 
         with patch.object(engine.artifact_manager, "provider_for_write", return_value=provider):
             result = _send(engine, WriteFileRequest(file_path=str(tmp_path / "out.png"), content=b"png"), b)
 
         assert result.succeeded(), result.result_details
-        provider.collect_metadata_for_write.assert_called_once_with("out.png", b)
+        provider.acollect_metadata_for_write.assert_awaited_once_with("out.png", b)
 
     @pytest.mark.asyncio
     async def test_a_post_dispatch_hook_sees_the_workflow_its_request_was_addressed_to(

@@ -19,16 +19,26 @@ from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock
 
 import pytest
+from PIL import Image
 
 from griptape_nodes.retained_mode.engine import current_engine
 from griptape_nodes.retained_mode.events.app_events import GetEngineVersionRequest, GetEngineVersionResultSuccess
 from griptape_nodes.retained_mode.events.base_events import EventRequest
+from griptape_nodes.retained_mode.events.execution_events import StartFlowRequest, StartFlowResultSuccess
+from griptape_nodes.retained_mode.events.flow_events import (
+    CreateFlowRequest,
+    CreateFlowResultSuccess,
+    ExtractFlowCommandsFromImageMetadataRequest,
+    ExtractFlowCommandsFromImageMetadataResultSuccess,
+)
 from griptape_nodes.retained_mode.events.library_events import (
     RegisterLibraryFromFileRequest,
     RegisterLibraryFromFileResultSuccess,
 )
+from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest, CreateNodeResultSuccess
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import AuthorizationCheckpoint, CheckpointAction
 from griptape_nodes.retained_mode.managers.event_manager import WorkerRequestGateDecision
+from griptape_nodes.testing.libraries import WORKER_BEHAVIOR_LIBRARY_NAME, materialize_worker_behavior_library
 from griptape_nodes.utils.engine_dirs import CONFIG_DIR_ENV_VAR, DATA_DIR_ENV_VAR, STATE_DIR_ENV_VAR
 
 if TYPE_CHECKING:
@@ -40,17 +50,7 @@ _LIBRARY_NAME = "Echo Library"
 _BOOT_TIMEOUT_S = 300.0
 
 
-@pytest.mark.worker_processes
-@pytest.mark.asyncio
-async def test_a_local_worker_runs_as_this_engines_child_and_asks_it_for_everything(
-    materialize_library: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The worker boots, says hello, answers a request, and asked this engine for its secrets and checkpoints."""
-    library_json = materialize_library(
-        tmp_path / "echo_library",
-        template=_FIXTURES / "griptape_nodes_library.json",
-        node_file=_FIXTURES / "echo_node.py",
-    )
+def _configure_worker(tmp_path: Path, library_json: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     # The worker inherits this process's environment, so these keep it off the developer's own
     # config, libraries, and logs.
     for variable, name in ((CONFIG_DIR_ENV_VAR, "config"), (DATA_DIR_ENV_VAR, "data"), (STATE_DIR_ENV_VAR, "state")):
@@ -66,6 +66,19 @@ async def test_a_local_worker_runs_as_this_engines_child_and_asks_it_for_everyth
         )
     )
 
+
+@pytest.mark.worker_processes
+@pytest.mark.asyncio
+async def test_a_local_worker_runs_as_this_engines_child_and_asks_it_for_everything(
+    materialize_library: Callable[..., Path], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The worker boots, says hello, answers a request, and asked this engine for its secrets and checkpoints."""
+    library_json = materialize_library(
+        tmp_path / "echo_library",
+        template=_FIXTURES / "griptape_nodes_library.json",
+        node_file=_FIXTURES / "echo_node.py",
+    )
+    _configure_worker(tmp_path, library_json, monkeypatch)
     engine = current_engine()
     registered = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
     assert isinstance(registered, RegisterLibraryFromFileResultSuccess), registered.result_details
@@ -109,3 +122,69 @@ async def test_a_local_worker_runs_as_this_engines_child_and_asks_it_for_everyth
         checkpoint.action is CheckpointAction.LOAD_LIBRARY and checkpoint.subject_id == _LIBRARY_NAME
         for checkpoint in checkpoints
     )
+
+
+@pytest.mark.worker_processes
+@pytest.mark.asyncio
+async def test_png_saved_by_a_local_worker_contains_the_workflow(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Extract the main flow's graph from a PNG written by a real library worker."""
+    # Given a library that requires its own worker, and a workflow with a PNG writer on its main flow.
+    library_json = materialize_worker_behavior_library(tmp_path, execution_dependency="fixture_png_worker")
+    _configure_worker(tmp_path, library_json, monkeypatch)
+    engine = current_engine()
+    worker_manager = engine.worker_manager
+    monkeypatch.setattr(worker_manager, "_orchestrator_static_server_base_url", AsyncMock(return_value=None))
+    worker_manager.library_load_timeout_s = _BOOT_TIMEOUT_S
+
+    try:
+        registered = await engine.ahandle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
+        assert isinstance(registered, RegisterLibraryFromFileResultSuccess), registered.result_details
+        await worker_manager.wait_until_executable(WORKER_BEHAVIOR_LIBRARY_NAME)
+        worker_id = engine.library_manager.workers.get_worker_for_library(WORKER_BEHAVIOR_LIBRARY_NAME)
+        assert worker_id is not None
+
+        workflow_name = engine.context_manager.push_workflow(workflow_name="Worker PNG Workflow")
+        flow = engine.handle_request(CreateFlowRequest(flow_name="Main", parent_flow_name=None))
+        assert isinstance(flow, CreateFlowResultSuccess), flow.result_details
+        created = engine.handle_request(
+            CreateNodeRequest(
+                node_type="WriteWorkflowPngNode",
+                node_name="SaveImage",
+                specific_library_name=WORKER_BEHAVIOR_LIBRARY_NAME,
+                override_parent_flow_name=flow.flow_name,
+            )
+        )
+        assert isinstance(created, CreateNodeResultSuccess), created.result_details
+
+        # When the main flow runs, the writer hands its saved file path back across the worker channel.
+        run = await asyncio.wait_for(
+            engine.ahandle_request(StartFlowRequest(flow_name=flow.flow_name, flow_node_name=created.node_name)),
+            _BOOT_TIMEOUT_S,
+        )
+        assert isinstance(run, StartFlowResultSuccess), run.result_details
+        node = engine.node_manager.get_node_by_name(created.node_name)
+        output_path = node.parameter_output_values.get("path")
+        assert isinstance(output_path, str)
+    finally:
+        await worker_manager.reset_workers()
+
+    # Then the file survives worker shutdown and contains the main flow's commands.
+    path = Path(output_path)
+    assert path.name == f"{created.node_name}-workflow.png"
+    with Image.open(path) as image:
+        pixel = image.getpixel((0, 0))
+        assert image.format == "PNG"
+        assert image.size == (4, 4)
+        assert pixel == (255, 0, 0)
+        assert image.info.get("gtn_workflow_name") == workflow_name
+        assert image.info.get("gtn_flow_name") == flow.flow_name
+
+    extracted = engine.handle_request(ExtractFlowCommandsFromImageMetadataRequest(file_url_or_path=output_path))
+    assert isinstance(extracted, ExtractFlowCommandsFromImageMetadataResultSuccess), extracted.result_details
+    commands = extracted.serialized_flow_commands
+    assert commands is not None, extracted.result_details
+    assert [command.create_node_command.node_name for command in commands.serialized_node_commands] == [
+        created.node_name
+    ]

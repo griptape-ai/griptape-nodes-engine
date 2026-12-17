@@ -614,6 +614,7 @@ class SerializeNodeToCommandsRequest(RequestPayload):
         serialized_parameter_value_tracker: Tracks serialization state of parameter values
         use_pickling: Deprecated and ignored. The value pool always holds encoded values.
         include_run_results: If False, writes the node as unresolved, without its output values.
+        include_connected_input_values: If False, leaves out inputs supplied by connections.
 
     Results: SerializeNodeToCommandsResultSuccess (with commands) | SerializeNodeToCommandsResultFailure (serialization error)
     """
@@ -631,6 +632,7 @@ class SerializeNodeToCommandsRequest(RequestPayload):
     # If True, keep subflow_name in group metadata for workflow file generation (defaults to False for copy/paste)
     include_existing_subflow_in_group: bool = False
     include_run_results: bool = True
+    include_connected_input_values: bool = True
 
 
 @dataclass

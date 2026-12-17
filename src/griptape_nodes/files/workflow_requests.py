@@ -12,12 +12,16 @@ workflow applies. Pinning None to "no workflow" would send those to the wrong pl
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import TYPE_CHECKING
 
+from griptape_nodes.common.node_execution_origin import NodeExecutionOrigin, current_node_execution_origin
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 from griptape_nodes.retained_mode.runtime.binding import NO_WORKFLOW, bound_workflow
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
@@ -28,6 +32,27 @@ def workflow_building_now() -> WorkflowRuntime | None:
     if binding is None or binding is NO_WORKFLOW:
         return None
     return binding
+
+
+def current_origin_for(workflow: WorkflowRuntime | None) -> NodeExecutionOrigin | None:
+    """Return the live origin a handle for this workflow can carry."""
+    origin = current_node_execution_origin.get()
+    if workflow is None or origin is None or not origin.active or origin.workflow_id != workflow.workflow_id:
+        return None
+    return origin
+
+
+@contextmanager
+def use_captured_origin(workflow: WorkflowRuntime | None, origin: NodeExecutionOrigin | None) -> Iterator[None]:
+    """Restore a handle's origin in a plain thread while its execution is still active."""
+    if workflow is None or origin is None or not origin.active or current_origin_for(workflow) is not None:
+        yield
+        return
+    token = current_node_execution_origin.set(origin)
+    try:
+        yield
+    finally:
+        current_node_execution_origin.reset(token)
 
 
 def handle_request_in(workflow: WorkflowRuntime | None, request: RequestPayload) -> ResultPayload:
