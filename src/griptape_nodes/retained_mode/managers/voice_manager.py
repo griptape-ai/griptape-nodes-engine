@@ -355,7 +355,16 @@ class VoiceManager(EngineScoped):
 
         live.audio_seen.set()
         live.gate.hear(audio, live.session.audio_input_sample_rate)
-        await live.session.send_audio(audio)
+        try:
+            await live.session.send_audio(audio)
+        except RealtimeError:
+            # The provider closed the call and the session is shutting down. The editor learns that from the
+            # session state, so each chunk it still sends gets a short answer in place of a traceback.
+            details = (
+                f"Attempted to send microphone audio to voice session {request.session_id}. "
+                "Failed because the voice provider has closed the connection."
+            )
+            return SendVoiceAudioResultFailure(result_details=details)
         if live.gate.passed():
             live.gate.candidate = False
             await self._interrupt_reply(live, live.session)
@@ -820,6 +829,11 @@ class VoiceManager(EngineScoped):
             return (
                 f"ElevenLabs ended the call because it reached the longest length allowed, {minutes} minutes. "
                 "Press the microphone to start another call."
+            )
+        if "goaway" in text.lower():
+            return (
+                "Google ended the call because a Gemini Live connection lasts about 10 minutes at most. "
+                "Press the microphone to start another call. What was said is saved to the conversation."
             )
         return (
             "the voice connection dropped. Press the microphone to start another call. "

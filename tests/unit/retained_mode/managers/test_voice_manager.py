@@ -23,6 +23,7 @@ from pydantic_ai.messages import (
     ToolReturnPart,
     UserPromptPart,
 )
+from pydantic_ai.realtime import RealtimeError
 from pydantic_ai.realtime.elevenlabs import ElevenLabsRealtimeModel
 from pydantic_ai.realtime.google import GoogleRealtimeModel
 from pydantic_ai.realtime.openai import OpenAIRealtimeModel
@@ -47,6 +48,7 @@ from griptape_nodes.retained_mode.events.voice_events import (
     ResolveVoiceToolApprovalsResultFailure,
     ResolveVoiceToolApprovalsResultSuccess,
     SendVoiceAudioRequest,
+    SendVoiceAudioResultFailure,
     SendVoiceAudioResultSuccess,
     StartVoiceSessionRequest,
     StartVoiceSessionResultFailure,
@@ -575,6 +577,25 @@ class TestAnEditorThatLeaves:
         assert live.audio_seen.is_set()
         assert len(sent) == 1
 
+    @pytest.mark.asyncio
+    async def test_audio_for_a_connection_the_provider_closed_gets_a_failure_not_a_traceback(self) -> None:
+        class _ClosedSession(_FakeRealtimeSession):
+            async def send_audio(self, _audio: bytes) -> None:
+                raise RealtimeError(
+                    model_name="gemini", message="Realtime connection failed while sending: GoAway deadline exceeded"
+                )
+
+        live, _ = _session_to_run(lambda: None)
+        live.session = _ClosedSession()  # type: ignore[assignment]
+        manager = _manager_with(live)
+
+        result = await manager.on_handle_send_voice_audio_request(
+            SendVoiceAudioRequest(session_id="s1", audio=base64.b64encode(_pcm(0, 100)).decode())
+        )
+
+        assert isinstance(result, SendVoiceAudioResultFailure)
+        assert "closed the connection" in str(result.result_details)
+
 
 class TestATeardownThatFails:
     @pytest.mark.asyncio
@@ -629,6 +650,14 @@ class TestExplainSessionFailure:
         text = VoiceManager._explain_session_failure(error)
 
         assert "reached the longest length allowed, 30 minutes" in text
+
+    def test_says_when_google_ended_the_call_for_its_length(self) -> None:
+        error = RuntimeError("Gemini Live connection closed: 1000 None. GoAway deadline exceeded")
+
+        text = VoiceManager._explain_session_failure(error)
+
+        assert "about 10 minutes" in text
+        assert "saved to the conversation" in text
 
     def test_says_the_call_dropped_and_keeps_the_detail_or_names_the_kind(self) -> None:
         text = VoiceManager._explain_session_failure(RuntimeError("socket closed"))
