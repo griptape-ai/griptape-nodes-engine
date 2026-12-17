@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
+from griptape_nodes.retained_mode.managers.flow.canvas_layout import placed_box, problem_lines
 from griptape_nodes.retained_mode.managers.flow_layout import GROUP_HEADER_HEIGHT, PlacedBox
 
 if TYPE_CHECKING:
@@ -383,7 +384,7 @@ def _describe_tiles(boxes: Sequence[CanvasLayoutBox], grid: TileGrid) -> list[st
     for row in range(grid.rows):
         for column in range(grid.columns):
             tile = grid.tile_box(column, row)
-            names = [box.name for box in boxes if _placed(box).overlaps(tile)]
+            names = [box.name for box in boxes if placed_box(box).overlaps(tile)]
             if not names:
                 continue
             shown = ", ".join(names[:MAX_NAMES_PER_TILE])
@@ -397,11 +398,8 @@ def _describe_tiles(boxes: Sequence[CanvasLayoutBox], grid: TileGrid) -> list[st
 def _describe_problems(problems: Sequence[CanvasLayoutProblem]) -> list[str]:
     if not problems:
         return ["No layout problems found: nothing overlaps and every grouped node is inside its group."]
-    return [f"Layout problems ({len(problems)}):", *(f"- {problem.description}" for problem in problems)]
-
-
-def _placed(box: CanvasLayoutBox) -> PlacedBox:
-    return PlacedBox(name=box.name, x=box.x, y=box.y, width=box.width, height=box.height)
+    more_hint = "call GriptapeNodes_GetCanvasLayoutRequest for all of them"
+    return [f"Layout problems ({len(problems)}):", *problem_lines(problems, more_hint=more_hint)]
 
 
 def _number(value: float) -> str:

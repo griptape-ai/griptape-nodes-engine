@@ -14,7 +14,7 @@ from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.openai import OpenAIChatModel
 
 from griptape_nodes.agents.pydantic_ai.model import build_model
-from griptape_nodes.drivers.cloud_models import ProviderID
+from griptape_nodes.drivers.cloud_models import MODEL_CHOICES, VISION_MODEL_CHOICES, ProviderID
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -103,3 +103,17 @@ def test_anthropic_requires_an_api_key() -> None:
     """Without a key the Anthropic SDK would fall back to ``ANTHROPIC_API_KEY`` from the environment."""
     with pytest.raises(ValueError, match="api_key is required"):
         build_model("claude-haiku-5-5", provider=ProviderID.ANTHROPIC, api_key=None)
+
+
+class TestCatalogImageInput:
+    def test_a_text_only_catalog_model_says_it_cannot_read_images(self) -> None:
+        text_only = next(name for name in MODEL_CHOICES if name not in VISION_MODEL_CHOICES)
+
+        model = build_model(text_only, api_key="test-key")
+
+        assert model.profile.get("supports_image_input", True) is False
+
+    def test_a_vision_catalog_model_still_can(self) -> None:
+        model = build_model(VISION_MODEL_CHOICES[0], api_key="test-key")
+
+        assert model.profile.get("supports_image_input", True) is True

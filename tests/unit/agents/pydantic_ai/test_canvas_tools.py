@@ -7,7 +7,15 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelRetry
-from pydantic_ai.messages import BinaryContent, ModelMessage, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
+from pydantic_ai.messages import (
+    BinaryContent,
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+)
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from griptape_nodes.agents.pydantic_ai.canvas_tools import (
@@ -15,13 +23,18 @@ from griptape_nodes.agents.pydantic_ai.canvas_tools import (
     CanvasViewer,
     ImageInputSupport,
     build_canvas_toolset,
+    drop_older_canvas_pictures,
     image_input_support,
 )
 from griptape_nodes.agents.pydantic_ai.runner import _stringify
 from griptape_nodes.drivers.cloud_models import MODEL_CHOICES_ARGS, VISION_MODEL_CHOICES, ProviderID
-from griptape_nodes.retained_mode.events.flow_events import CanvasLayoutBox
+from griptape_nodes.retained_mode.events.flow_events import CanvasLayoutBox, CanvasLayoutProblemKind
 from griptape_nodes.retained_mode.managers.agent_manager import AgentManager
-from griptape_nodes.retained_mode.managers.flow.canvas_layout import CanvasScene
+from griptape_nodes.retained_mode.managers.flow.canvas_layout import (
+    MAX_DESCRIBED_PROBLEMS,
+    CanvasScene,
+    find_layout_problems,
+)
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 _TEXT_ONLY_MODEL = next(str(model["name"]) for model in MODEL_CHOICES_ARGS if not model.get("vision"))
@@ -180,3 +193,93 @@ class TestAgentManagerCanvasToolsets:
         )
 
         assert len(toolsets) == 1
+
+
+def _box(name: str, x: float, y: float, **kwargs: object) -> CanvasLayoutBox:
+    fields: dict = {
+        "type": "T",
+        "width": 400,
+        "height": 300,
+        "group": None,
+        "is_group": False,
+        "is_note": False,
+        "size_estimated": False,
+    }
+    fields.update(kwargs)
+    return CanvasLayoutBox(name=name, x=x, y=y, **fields)
+
+
+class TestViewCanvasProblemList:
+    @pytest.mark.asyncio
+    async def test_lists_at_most_the_shared_cap_and_says_how_many_more(self) -> None:
+        # 15 boxes on one spot overlap pairwise: 105 problems.
+        boxes = [_box(f"Node{i}", 0, 0) for i in range(15)]
+        viewer = CanvasViewer(lambda: CanvasScene(flow_name="main", boxes=boxes, wires=[]), include_image=False)
+
+        result = await viewer.view_canvas()
+
+        assert isinstance(result, str)
+        problem_lines = [line for line in result.splitlines() if line.startswith("- ") and "overlap" in line]
+        assert len(problem_lines) == MAX_DESCRIBED_PROBLEMS
+        assert f"- ... and {105 - MAX_DESCRIBED_PROBLEMS} more;" in result
+
+
+class TestUnsizedGroupBox:
+    def test_members_of_a_group_with_no_stored_size_are_not_reported_outside_it(self) -> None:
+        group = _box("Group", 0, 0, width=400, height=200, is_group=True, size_estimated=True)
+        member = _box("Member", 300, 94, width=300, height=200, group="Group")
+
+        problems = find_layout_problems([group, member])
+
+        assert all(problem.kind != CanvasLayoutProblemKind.OUTSIDE_GROUP for problem in problems)
+
+    def test_members_of_a_sized_group_still_are(self) -> None:
+        group = _box("Group", 0, 0, width=400, height=200, is_group=True)
+        member = _box("Member", 300, 94, width=300, height=200, group="Group")
+
+        problems = find_layout_problems([group, member])
+
+        assert any(problem.kind == CanvasLayoutProblemKind.OUTSIDE_GROUP for problem in problems)
+
+
+def _picture_return(call_id: str) -> ModelRequest:
+    return ModelRequest(
+        parts=[
+            ToolReturnPart(
+                tool_name=VIEW_CANVAS_TOOL_NAME,
+                content=[f"description {call_id}", BinaryContent(data=_PNG_SIGNATURE, media_type="image/png")],
+                tool_call_id=call_id,
+            )
+        ]
+    )
+
+
+def _return_content(message: ModelMessage) -> list[object]:
+    assert isinstance(message, ModelRequest)
+    part = message.parts[0]
+    assert isinstance(part, ToolReturnPart)
+    content: object = part.content
+    assert isinstance(content, list)
+    return list(content)
+
+
+class TestDropOlderCanvasPictures:
+    def test_keeps_only_the_latest_picture_and_every_description(self) -> None:
+        messages: list[ModelMessage] = [
+            _picture_return("a"),
+            ModelResponse(parts=[TextPart("ok")]),
+            _picture_return("b"),
+        ]
+
+        pruned = drop_older_canvas_pictures(messages)
+
+        assert _return_content(pruned[0])[0] == "description a"
+        assert not any(isinstance(item, BinaryContent) for item in _return_content(pruned[0]))
+        assert any(isinstance(item, BinaryContent) for item in _return_content(pruned[2]))
+        # The input is left alone: the run in progress may still hold it.
+        assert any(isinstance(item, BinaryContent) for item in _return_content(messages[0]))
+
+    def test_a_single_picture_is_kept(self) -> None:
+        messages: list[ModelMessage] = [_picture_return("a")]
+
+        assert drop_older_canvas_pictures(messages) == messages

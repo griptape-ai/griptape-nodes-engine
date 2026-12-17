@@ -51,6 +51,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import DeferredToolRequests
 
+from griptape_nodes.agents.pydantic_ai.canvas_tools import drop_older_canvas_pictures
 from griptape_nodes.agents.pydantic_ai.image_tools import (
     IMAGE_TOOL_NAME,
     ImageGenerationToolset,
@@ -516,7 +517,7 @@ class PydanticAgentRunner:
         # pristine history and clobber an older user turn.
         if persist_prompt is not None:
             _apply_persist_prompt(turn_messages, persist_prompt)
-        messages_to_save = list(history) + turn_messages
+        messages_to_save = drop_older_canvas_pictures([*history, *turn_messages])
         self.storage.save_history(thread_id, messages_to_save)
         return AgentRunResult(
             thread_id=thread_id,
@@ -560,7 +561,9 @@ class PydanticAgentRunner:
         logger.warning("[run %s] usage limit exceeded: %s. Saved the turn up to the limit.", counters.run_id, exc)
         if persist_prompt is not None:
             _apply_persist_prompt(turn_messages, persist_prompt)
-        saved = [*history, *turn_messages, ModelResponse(parts=[TextPart(content=USAGE_LIMIT_NOTICE)])]
+        saved = drop_older_canvas_pictures(
+            [*history, *turn_messages, ModelResponse(parts=[TextPart(content=USAGE_LIMIT_NOTICE)])]
+        )
         self.storage.save_history(thread_id, saved)
         # Set apart from any text the turn already streamed, which ends mid-task.
         notice = USAGE_LIMIT_NOTICE
@@ -600,7 +603,7 @@ class PydanticAgentRunner:
         )
         if settled is None:
             return history
-        self.storage.save_history(thread_id, settled.messages)
+        self.storage.save_history(thread_id, drop_older_canvas_pictures(settled.messages))
         # The editor shows a call as running until it sees a result for it.
         for part in settled.added_parts:
             await _push_event(

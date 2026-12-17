@@ -137,7 +137,7 @@ def find_layout_problems(boxes: Sequence[CanvasLayoutBox]) -> list[CanvasLayoutP
     for group_name, level in siblings.items():
         for index, first in enumerate(level):
             for second in level[index + 1 :]:
-                if not _placed(first).overlaps(_placed(second)):
+                if not placed_box(first).overlaps(placed_box(second)):
                     continue
                 problems.append(_overlap_problem(first, second, group_name))
 
@@ -172,11 +172,20 @@ def describe_layout_check(
     if not problems:
         return f"{checked} No problems found: nothing overlaps and every grouped Node is inside its group."
     lines = [f"{checked} Found {len(problems)} problem(s):"]
-    lines.extend(f"- {problem.description}" for problem in problems[:MAX_DESCRIBED_PROBLEMS])
+    lines.extend(problem_lines(problems, more_hint="see `problems`"))
+    return "\n".join(lines)
+
+
+def problem_lines(problems: Sequence[CanvasLayoutProblem], *, more_hint: str) -> list[str]:
+    """One line per problem, at most `MAX_DESCRIBED_PROBLEMS`, then how many more and where to find them.
+
+    A crowded canvas can have hundreds of overlaps, and every line stays in the chat's history.
+    """
+    lines = [f"- {problem.description}" for problem in problems[:MAX_DESCRIBED_PROBLEMS]]
     hidden_count = len(problems) - MAX_DESCRIBED_PROBLEMS
     if hidden_count > 0:
-        lines.append(f"- ... and {hidden_count} more; see `problems`.")
-    return "\n".join(lines)
+        lines.append(f"- ... and {hidden_count} more; {more_hint}.")
+    return lines
 
 
 def _canvas_box(node: BaseNode) -> CanvasLayoutBox:
@@ -221,7 +230,8 @@ def _canvas_walls(group_box: PlacedBox, walls: GroupWalls) -> list[CanvasLayoutW
     return canvas_walls
 
 
-def _placed(box: CanvasLayoutBox) -> PlacedBox:
+def placed_box(box: CanvasLayoutBox) -> PlacedBox:
+    """The box as a `PlacedBox`, for overlap and containment tests."""
     return PlacedBox(name=box.name, x=box.x, y=box.y, width=box.width, height=box.height)
 
 
@@ -247,6 +257,10 @@ def _describe_box(box: CanvasLayoutBox) -> str:
 
 
 def _outside_group_problem(member: CanvasLayoutBox, group: CanvasLayoutBox) -> CanvasLayoutProblem | None:
+    # A group with no stored size is sized around its members, but its box is placed at the group's own
+    # position, not where the fit put it, so its edges say nothing about whether a member sticks out.
+    if group.size_estimated:
+        return None
     overflow = {
         "left": group.x - member.x,
         "top": group.y - member.y,
@@ -269,7 +283,7 @@ def _outside_group_problem(member: CanvasLayoutBox, group: CanvasLayoutBox) -> C
 
 
 def _covers_parameters_problem(member: CanvasLayoutBox, group: CanvasLayoutBox) -> CanvasLayoutProblem | None:
-    member_box = _placed(member)
+    member_box = placed_box(member)
     covered = [wall for wall in group.walls if _wall_box(wall).overlaps(member_box)]
     if not covered:
         return None

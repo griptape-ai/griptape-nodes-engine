@@ -15,12 +15,13 @@ The tool is built per run, because the cached agent is shared by chats about dif
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any
 
 from pydantic_ai import Tool
 from pydantic_ai.exceptions import ModelRetry
-from pydantic_ai.messages import BinaryContent
+from pydantic_ai.messages import BinaryContent, ModelRequest, ToolReturnPart
 from pydantic_ai.toolsets import FunctionToolset
 
 from griptape_nodes.drivers.cloud_models import MODEL_CHOICES_ARGS, VISION_MODEL_CHOICES, ProviderID
@@ -28,7 +29,9 @@ from griptape_nodes.retained_mode.managers.flow.canvas_layout import find_layout
 from griptape_nodes.retained_mode.managers.flow.canvas_render import CanvasViewError, render_canvas
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Sequence
+
+    from pydantic_ai.messages import ModelMessage, ModelRequestPart
 
     from griptape_nodes.retained_mode.managers.flow.canvas_layout import CanvasScene
 
@@ -43,6 +46,9 @@ _NO_FLOW_MESSAGE = "No flow is open, so there is no canvas to view. Open or crea
 _TEXT_ONLY_NOTE = (
     "The image was left out because this model may not be able to read images. Use the description above, "
     "and call GriptapeNodes_GetCanvasLayoutRequest for every node's box in canvas coordinates."
+)
+_OLDER_PICTURE_NOTE = (
+    "(An earlier canvas picture was here. Only the latest one is kept; call view_canvas to see the canvas now.)"
 )
 
 
@@ -127,3 +133,51 @@ class CanvasViewer:
         if not self._include_image:
             return f"{picture.description}\n{_TEXT_ONLY_NOTE}"
         return [picture.description, BinaryContent(data=picture.png, media_type="image/png")]
+
+
+def drop_older_canvas_pictures(messages: Sequence[ModelMessage]) -> list[ModelMessage]:
+    """The thread with only its latest canvas picture; earlier ones become a short note.
+
+    Saved history is resent on every later turn, so each picture kept would be paid for again on every
+    model request. The pictures' descriptions stay.
+    """
+    picture_parts = [
+        (message_index, part_index)
+        for message_index, message in enumerate(messages)
+        if isinstance(message, ModelRequest)
+        for part_index, part in enumerate(message.parts)
+        if _is_canvas_picture(part)
+    ]
+    older = set(picture_parts[:-1])
+    if not older:
+        return list(messages)
+    pruned: list[ModelMessage] = []
+    for message_index, message in enumerate(messages):
+        if not isinstance(message, ModelRequest):
+            pruned.append(message)
+            continue
+        parts = [
+            _without_picture(part) if (message_index, part_index) in older else part
+            for part_index, part in enumerate(message.parts)
+        ]
+        pruned.append(dataclasses.replace(message, parts=parts))
+    return pruned
+
+
+def _is_canvas_picture(part: ModelRequestPart) -> bool:
+    if not isinstance(part, ToolReturnPart) or part.tool_name != VIEW_CANVAS_TOOL_NAME:
+        return False
+    content: object = part.content
+    if not isinstance(content, list):
+        return False
+    return any(isinstance(item, BinaryContent) for item in content)
+
+
+def _without_picture(part: ModelRequestPart) -> ModelRequestPart:
+    if not isinstance(part, ToolReturnPart):
+        return part
+    content: object = part.content
+    if not isinstance(content, list):
+        return part
+    kept = [_OLDER_PICTURE_NOTE if isinstance(item, BinaryContent) else item for item in content]
+    return dataclasses.replace(part, content=kept)

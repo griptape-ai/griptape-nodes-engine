@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING, cast
 import httpx
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.profiles import merge_profile
 from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 
@@ -29,7 +30,9 @@ from griptape_nodes.drivers.cloud_credentials import (
 from griptape_nodes.drivers.cloud_models import (
     ANTHROPIC_DEFAULT_BASE_URL,
     LM_STUDIO_DEFAULT_BASE_URL,
+    MODEL_CHOICES,
     OLLAMA_DEFAULT_BASE_URL,
+    VISION_MODEL_CHOICES,
     ProviderID,
     model_settings_for,
 )
@@ -87,9 +90,17 @@ def build_griptape_cloud_model(
         # is the boundary where that guarantee becomes the static type.
         resolved_settings = cast("ModelSettings", preset) if preset is not None else None
     cloud_root = base_url or resolve_cloud_base_url()
+    provider = OpenAIProvider(base_url=join_cloud_url(cloud_root, "/api/v1"), api_key=resolved_key)
+    profile = provider.model_profile(model_name)
+    # The catalog knows which of its models read images; pydantic-ai's default profile assumes they all do.
+    # Saying so lets pydantic-ai replace images a tool returned earlier in the thread (a canvas picture from a
+    # vision model) with a note, instead of sending them to a model that can't read them.
+    if model_name in MODEL_CHOICES and model_name not in VISION_MODEL_CHOICES:
+        profile = merge_profile(profile, {"supports_image_input": False})
     return OpenAIChatModel(
         model_name,
-        provider=OpenAIProvider(base_url=join_cloud_url(cloud_root, "/api/v1"), api_key=resolved_key),
+        provider=provider,
+        profile=profile,
         settings=_with_request_timeout(resolved_settings),
     )
 
