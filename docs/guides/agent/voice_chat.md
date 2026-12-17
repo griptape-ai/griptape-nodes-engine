@@ -35,8 +35,7 @@ Google Cloud runs Gemini Live on Vertex AI. It needs no API key. It signs in wit
 1. Install the [Google Cloud CLI](https://cloud.google.com/sdk/docs/install) and run `gcloud auth application-default login` in a terminal. Sign in with the Google account that can use your project.
 1. In the Google Cloud console, check that the **Vertex AI API** is turned on for your project and that billing is enabled.
 1. In the chat settings, choose **Google Cloud** as the provider.
-1. If the project is not the one your login or the `GOOGLE_CLOUD_PROJECT` environment variable names, add `voice_google_project` with your project ID to the `agent` section of `~/.config/griptape_nodes/griptape_nodes_config.json`. Add `voice_google_location` there too if you want a region other than `us-central1`.
-1. Restart the engine so it reads the change.
+1. Enter your project ID in **Google Cloud project**, unless it is the project your login or the `GOOGLE_CLOUD_PROJECT` environment variable already names. Change **Google Cloud region** only if you want a region other than `us-central1`.
 
 The default model is `gemini-3.8-live`. Choose another Gemini Live model in the voice model setting if your project has access to one.
 
@@ -62,7 +61,7 @@ The agent also hears the conversation so far, in text, when a call starts. It do
 | "no API key was found"                    | Save your provider's key under **Settings → Secrets** with the exact secret name above.                                                                  |
 | "refused the API key"                     | The key is wrong or restricted. Create a new unrestricted key and save it again.                                                                         |
 | "could not find a Google login"           | Run `gcloud auth application-default login` in a terminal, then try again. Run it again if Google Cloud says it no longer accepts your login.            |
-| "does not know which project to use"      | Add `voice_google_project` to the `agent` section of your config file, with your Google Cloud project ID.                                                |
+| "does not know which project to use"      | Enter your project ID in **Google Cloud project** in the chat settings.                                                                                  |
 | "refused the call" from Google Cloud      | Turn on the Vertex AI API and billing for the project, and check that your Google login may use it.                                                      |
 | "already replying or talking"             | Wait for the agent to finish its reply, or stop it, then press the microphone again. After a page reload, wait about 15 seconds for the old call to end. |
 | The agent says it is waiting for approval | Look in the chat for the approval card and answer it. The agent continues once you do.                                                                   |
