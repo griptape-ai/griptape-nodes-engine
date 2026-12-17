@@ -7,10 +7,8 @@ the real config system.
 """
 
 import asyncio
-import copy
 import json
 import logging
-from collections.abc import Generator
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
@@ -46,9 +44,6 @@ from griptape_nodes.drivers.cloud_models import (
     ProviderCatalogEntry,
     provider_catalog_entries,
 )
-from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
-from griptape_nodes.exe_types.node_groups import BaseNodeGroup
-from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.node_library.advanced_node_library import MCPTool
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.agent_events import (
@@ -99,11 +94,7 @@ from griptape_nodes.retained_mode.events.budget_events import (
     GetAttributionContextResultFailure,
     GetAttributionContextResultSuccess,
 )
-from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest, CreateConnectionResultSuccess
 from griptape_nodes.retained_mode.events.flow_events import (
-    AutoLayoutFlowRequest,
-    CreateFlowRequest,
-    CreateFlowResultSuccess,
     GetFlowSummaryResultFailure,
 )
 from griptape_nodes.retained_mode.events.mcp_events import (
@@ -117,7 +108,6 @@ from griptape_nodes.retained_mode.events.mcp_events import (
     ListLibraryMCPServersResultSuccess,
     MCPServerConfig,
 )
-from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.managers import agent_manager as agent_manager_module
 from griptape_nodes.retained_mode.managers.agent_manager import (
     _PROTECTED_PROVIDER_NAME,
@@ -131,24 +121,16 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _cloud_http_status_of,
     _compose_prompt,
     _compose_server_rules,
-    _FlowSnapshot,
     _friendly_list_models_error,
     _message_has_image_url,
     _rehydrate_history,
     _run_event_to_payload,
     _RunnerCacheKey,
-    _snapshot_flow,
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     AuthorizationCheckpoint,
     CheckpointDenial,
     CheckpointFailure,
-)
-from griptape_nodes.retained_mode.managers.flow_layout import (
-    GROUP_HEADER_HEIGHT,
-    GROUP_PADDING_X,
-    GROUP_PADDING_Y,
-    PlacedBox,
 )
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -2514,280 +2496,16 @@ class TestEngineAccess:
         assert result.token_source == "environment"  # noqa: S105
 
 
-class _WiredNode(DataNode):
-    """A node with one data input and one output, so a test can wire a chain."""
+class _RecordingTurnLayout:
+    """Stands in for `TurnLayout`: records the flow's node names at the start and each arrange."""
 
-    def __init__(self, name: str, metadata: dict | None = None) -> None:
-        super().__init__(name, metadata)
-        self.add_parameter(
-            Parameter(name="first", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.INPUT})
-        )
-        self.add_parameter(
-            Parameter(name="out", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.OUTPUT})
-        )
+    def __init__(self, workflow: object, start: frozenset[str]) -> None:
+        self.workflow = workflow
+        self.start = start
+        self.arranged = 0
 
-    def process(self) -> None: ...
-
-
-_AGENT_FLOW = "agent_flow"
-
-
-class _LayoutGroup(BaseNodeGroup):
-    """A plain group; its members keep positions relative to it."""
-
-    def process(self) -> None:
-        return None
-
-
-class TestLayOutNewNodes:
-    """At the end of a run the agent's new nodes are arranged and every other node stays where it was."""
-
-    @pytest.fixture
-    def workflow(self, engine: Engine) -> Generator[WorkflowRuntime, None, None]:
-        engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
-        engine.context_manager.push_workflow("agent_layout_wf")
-        try:
-            yield engine.current_workflow()
-        finally:
-            engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
-
-    @staticmethod
-    def _create_flow(engine: Engine) -> None:
-        result = engine.handle_request(CreateFlowRequest(parent_flow_name=None, flow_name=_AGENT_FLOW))
-        assert isinstance(result, CreateFlowResultSuccess)
-        assert result.flow_name == _AGENT_FLOW
-
-    @staticmethod
-    def _add_node(engine: Engine, workflow: WorkflowRuntime, name: str) -> None:
-        node = _WiredNode(name, metadata={"size": {"width": 400, "height": 200}})
-        engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW).add_node(node)
-        engine.object_manager.add_object_by_name_in(workflow, name, node)
-        workflow.nodes.name_to_parent_flow_name[name] = _AGENT_FLOW
-
-    @staticmethod
-    def _add_group(engine: Engine, workflow: WorkflowRuntime, name: str, members: list[str]) -> _LayoutGroup:
-        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
-        group = _LayoutGroup(name, metadata={"size": {"width": 600, "height": 500}})
-        flow.add_node(group)
-        engine.object_manager.add_object_by_name_in(workflow, name, group)
-        workflow.nodes.name_to_parent_flow_name[name] = _AGENT_FLOW
-        group.add_nodes_to_group([flow.nodes[member] for member in members])
-        return group
-
-    @staticmethod
-    def _connect(engine: Engine, source: str, target: str) -> None:
-        result = engine.handle_request(
-            CreateConnectionRequest(
-                source_node_name=source,
-                source_parameter_name="out",
-                target_node_name=target,
-                target_parameter_name="first",
-            )
-        )
-        assert isinstance(result, CreateConnectionResultSuccess), result.result_details
-
-    @staticmethod
-    def _metadata(engine: Engine, workflow: WorkflowRuntime, names: list[str]) -> dict[str, dict]:
-        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
-        return {name: copy.deepcopy(flow.nodes[name].metadata) for name in names}
-
-    @staticmethod
-    def _record_requests(monkeypatch: pytest.MonkeyPatch, workflow: WorkflowRuntime) -> list[RequestPayload]:
-        sent: list[RequestPayload] = []
-        original = workflow.ahandle_request
-
-        async def recording(request: RequestPayload) -> Any:
-            sent.append(request)
-            return await original(request)
-
-        monkeypatch.setattr(workflow, "ahandle_request", recording)
-        return sent
-
-    @pytest.mark.asyncio
-    async def test_only_new_nodes_move(
-        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
-    ) -> None:
-        self._create_flow(engine)
-        self._add_node(engine, workflow, "Placed_A")
-        self._add_node(engine, workflow, "Placed_B")
-        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
-        # Hand-placed where no layout would put them.
-        flow.nodes["Placed_A"].metadata["position"] = {"x": -333.5, "y": 77.25}
-        flow.nodes["Placed_B"].metadata["position"] = {"x": 1200.0, "y": -40.0}
-        self._connect(engine, "Placed_A", "Placed_B")
-        before = self._metadata(engine, workflow, ["Placed_A", "Placed_B"])
-        snapshot = _snapshot_flow(workflow)
-
-        self._add_node(engine, workflow, "New")
-        self._connect(engine, "Placed_B", "New")
-        sent = self._record_requests(monkeypatch, workflow)
-        await agent_manager._lay_out_new_nodes(workflow, snapshot)
-
-        layouts = [request for request in sent if isinstance(request, AutoLayoutFlowRequest)]
-        assert [(request.flow_name, request.node_names) for request in layouts] == [(_AGENT_FLOW, ["New"])]
-        assert self._metadata(engine, workflow, ["Placed_A", "Placed_B"]) == before
-        new_position = flow.nodes["New"].metadata["position"]
-        # Beside what feeds it, not at the origin.
-        assert new_position["x"] > before["Placed_B"]["position"]["x"]
-
-    @pytest.mark.asyncio
-    async def test_new_group_moves_as_one_box_and_its_members_stay_relative(
-        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
-    ) -> None:
-        self._create_flow(engine)
-        self._add_node(engine, workflow, "Placed")
-        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
-        flow.nodes["Placed"].metadata["position"] = {"x": 0.0, "y": 0.0}
-        before = self._metadata(engine, workflow, ["Placed"])
-        snapshot = _snapshot_flow(workflow)
-
-        self._add_node(engine, workflow, "Member")
-        flow.nodes["Member"].metadata["position"] = {"x": 3000.0, "y": 3000.0}
-        group = self._add_group(engine, workflow, "Group", ["Member"])
-        # On top of the existing node, where the agent left it.
-        group.metadata["position"] = {"x": 10.0, "y": 10.0}
-        sent = self._record_requests(monkeypatch, workflow)
-
-        await agent_manager._lay_out_new_nodes(workflow, snapshot)
-
-        layouts = [(r.flow_name, r.node_names) for r in sent if isinstance(r, AutoLayoutFlowRequest)]
-        assert layouts == [(_AGENT_FLOW, ["Member"]), (_AGENT_FLOW, ["Group"])]
-        assert self._metadata(engine, workflow, ["Placed"]) == before
-        # The member sits just inside the group's padding, relative to the group, and the group was fitted to it.
-        assert flow.nodes["Member"].metadata["position"] == {
-            "x": GROUP_PADDING_X,
-            "y": GROUP_PADDING_Y + GROUP_HEADER_HEIGHT,
-        }
-        assert group.metadata["size"] == {
-            "width": 400 + 2 * GROUP_PADDING_X,
-            "height": 200 + 2 * GROUP_PADDING_Y + GROUP_HEADER_HEIGHT,
-        }
-        # The group moved as one box, clear of the existing node.
-        group_box = PlacedBox(
-            name="Group",
-            x=group.metadata["position"]["x"],
-            y=group.metadata["position"]["y"],
-            width=group.metadata["size"]["width"],
-            height=group.metadata["size"]["height"],
-        )
-        assert not group_box.overlaps(PlacedBox(name="Placed", x=0.0, y=0.0, width=400.0, height=200.0))
-
-    @pytest.mark.asyncio
-    async def test_existing_nodes_put_in_a_new_group_are_packed_inside_it(
-        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
-    ) -> None:
-        self._create_flow(engine)
-        self._add_node(engine, workflow, "First")
-        self._add_node(engine, workflow, "Second")
-        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
-        # Spread out by the old whole-flow layout, with other nodes' columns between them.
-        flow.nodes["First"].metadata["position"] = {"x": 0.0, "y": 0.0}
-        flow.nodes["Second"].metadata["position"] = {"x": 5000.0, "y": 900.0}
-        self._connect(engine, "First", "Second")
-        snapshot = _snapshot_flow(workflow)
-
-        group = self._add_group(engine, workflow, "Group", ["First", "Second"])
-        sent = self._record_requests(monkeypatch, workflow)
-
-        await agent_manager._lay_out_new_nodes(workflow, snapshot)
-
-        layouts = [(r.flow_name, r.node_names) for r in sent if isinstance(r, AutoLayoutFlowRequest)]
-        assert layouts == [(_AGENT_FLOW, ["First", "Second"]), (_AGENT_FLOW, ["Group"])]
-        first = flow.nodes["First"].metadata["position"]
-        second = flow.nodes["Second"].metadata["position"]
-        assert first == {"x": GROUP_PADDING_X, "y": GROUP_PADDING_Y + GROUP_HEADER_HEIGHT}
-        # One gap to the right of what feeds it, on the same row; not 5000 px away.
-        assert second["y"] == first["y"]
-        assert second["x"] == first["x"] + 400 + 250  # AutoLayoutFlowRequest.layer_spacing default
-        # The group was fitted to the packed members, not grown around their old spread.
-        assert group.metadata["size"]["width"] == second["x"] + 400 + GROUP_PADDING_X
-
-    @pytest.mark.asyncio
-    async def test_new_node_in_an_existing_group_is_arranged_inside_it(
-        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
-    ) -> None:
-        inside_origin = {"x": GROUP_PADDING_X, "y": GROUP_PADDING_Y + GROUP_HEADER_HEIGHT}
-        self._create_flow(engine)
-        self._add_node(engine, workflow, "Old")
-        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
-        flow.nodes["Old"].metadata["position"] = dict(inside_origin)
-        group = self._add_group(engine, workflow, "Group", ["Old"])
-        group_position = {"x": 1000.0, "y": 1000.0}
-        group.metadata["position"] = dict(group_position)
-        snapshot = _snapshot_flow(workflow)
-
-        self._add_node(engine, workflow, "New")
-        group.add_nodes_to_group([flow.nodes["New"]])
-        self._connect(engine, "Old", "New")
-        sent = self._record_requests(monkeypatch, workflow)
-
-        await agent_manager._lay_out_new_nodes(workflow, snapshot)
-
-        layouts = [(r.flow_name, r.node_names) for r in sent if isinstance(r, AutoLayoutFlowRequest)]
-        assert layouts == [(_AGENT_FLOW, ["New"])]
-        assert flow.nodes["Old"].metadata["position"] == inside_origin
-        assert group.metadata["position"] == group_position
-        new_position = flow.nodes["New"].metadata["position"]
-        # Relative to the group (not on the canvas), to the right of what feeds it.
-        assert GROUP_PADDING_X + 400 < new_position["x"] < group_position["x"]
-        # The group grew to hold it.
-        assert group.metadata["size"]["width"] == new_position["x"] + 400 + GROUP_PADDING_X
-
-    @pytest.mark.asyncio
-    async def test_nothing_new_sends_no_layout(
-        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
-    ) -> None:
-        self._create_flow(engine)
-        self._add_node(engine, workflow, "Placed_A")
-        self._add_node(engine, workflow, "Placed_B")
-        flow = engine.flow_manager.get_flow_by_name_in(workflow, _AGENT_FLOW)
-        flow.nodes["Placed_A"].metadata["position"] = {"x": -333.5, "y": 77.25}
-        flow.nodes["Placed_B"].metadata["position"] = {"x": -333.5, "y": 77.25}
-        before = self._metadata(engine, workflow, ["Placed_A", "Placed_B"])
-        sent = self._record_requests(monkeypatch, workflow)
-
-        await agent_manager._lay_out_new_nodes(workflow, _snapshot_flow(workflow))
-
-        assert sent == []
-        assert self._metadata(engine, workflow, ["Placed_A", "Placed_B"]) == before
-
-    @pytest.mark.asyncio
-    async def test_run_that_made_the_flow_arranges_all_its_nodes(
-        self, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
-    ) -> None:
-        snapshot = _snapshot_flow(workflow)
-        assert snapshot == _FlowSnapshot(flow_name=None, node_names=frozenset())
-
-        self._create_flow(engine)
-        self._add_node(engine, workflow, "First")
-        self._add_node(engine, workflow, "Second")
-        self._connect(engine, "First", "Second")
-        await agent_manager._lay_out_new_nodes(workflow, snapshot)
-
-        placed = self._metadata(engine, workflow, ["First", "Second"])
-        assert placed["First"]["position"]["x"] < placed["Second"]["position"]["x"]
-
-    @pytest.mark.asyncio
-    async def test_gone_flow_is_not_swapped_for_the_current_one(
-        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, agent_manager: AgentManager, workflow: WorkflowRuntime
-    ) -> None:
-        self._create_flow(engine)
-        self._add_node(engine, workflow, "Placed_A")
-        sent = self._record_requests(monkeypatch, workflow)
-
-        await agent_manager._lay_out_new_nodes(
-            workflow, _FlowSnapshot(flow_name="deleted_flow", node_names=frozenset())
-        )
-
-        assert sent == []
-        assert "position" not in self._metadata(engine, workflow, ["Placed_A"])["Placed_A"]
-
-    @pytest.mark.asyncio
-    async def test_no_workflow_is_skipped(self, agent_manager: AgentManager) -> None:
-        snapshot = _snapshot_flow(None)
-
-        assert snapshot is None
-        await agent_manager._lay_out_new_nodes(None, snapshot)
+    async def arrange_new_nodes(self) -> None:
+        self.arranged += 1
 
 
 class TestRunTurnLaysOutNewNodes:
@@ -2827,12 +2545,14 @@ class TestRunTurnLaysOutNewNodes:
             access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
             secrets_manager=_FakeSecrets(),
         )
-        laid_out: list[tuple[object, _FlowSnapshot | None]] = []
+        began: list[_RecordingTurnLayout] = []
 
-        async def record_layout(workflow_arg: object, before: _FlowSnapshot | None) -> None:
-            laid_out.append((workflow_arg, before))
+        def begin(_engine: object, workflow_arg: Any) -> _RecordingTurnLayout:
+            layout = _RecordingTurnLayout(workflow_arg, frozenset(workflow_arg.context.get_current_flow().nodes))
+            began.append(layout)
+            return layout
 
-        monkeypatch.setattr(manager, "_lay_out_new_nodes", record_layout)
+        monkeypatch.setattr(f"{_AGENT_MANAGER_MODULE}.TurnLayout.begin", begin)
         # The stand-in runner has no model to ask about image support.
         monkeypatch.setattr(manager, "_canvas_toolsets", lambda *_a: [])
 
@@ -2851,4 +2571,6 @@ class TestRunTurnLaysOutNewNodes:
                 workflow=workflow,  # type: ignore[arg-type]
             )
 
-        assert laid_out == [(workflow, _FlowSnapshot(flow_name="f", node_names=frozenset({"Placed"})))]
+        assert [(layout.workflow, layout.start, layout.arranged) for layout in began] == [
+            (workflow, frozenset({"Placed"}), 1)
+        ]

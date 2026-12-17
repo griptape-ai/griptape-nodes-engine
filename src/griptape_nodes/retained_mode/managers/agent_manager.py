@@ -67,6 +67,7 @@ from griptape_nodes.agents.pydantic_ai.tool_approval import (
     pending_response_index,
     pending_tool_calls,
 )
+from griptape_nodes.agents.pydantic_ai.turn_layout import TurnLayout
 from griptape_nodes.drivers.cloud_credentials import (
     MISSING_CREDENTIAL_MESSAGE,
     POLICY_DENIED_HINT,
@@ -87,8 +88,6 @@ from griptape_nodes.drivers.cloud_models import (
     provider_catalog_entries,
 )
 from griptape_nodes.drivers.thread_storage.local_thread_storage_driver import LocalThreadStorageDriver
-from griptape_nodes.exe_types.node_groups import BaseNodeGroup
-from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.agent_events import (
     TOOL_APPROVAL_APPROVE_FOR_CONVERSATION,
@@ -169,7 +168,6 @@ from griptape_nodes.retained_mode.events.budget_events import (
     GetAttributionContextResultSuccess,
 )
 from griptape_nodes.retained_mode.events.flow_events import (
-    AutoLayoutFlowRequest,
     FlowSummaryNode,
     GetFlowSummaryRequest,
     GetFlowSummaryResultSuccess,
@@ -192,7 +190,6 @@ from griptape_nodes.retained_mode.events.mcp_events import (
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointAction
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.flow.canvas_layout import CanvasScene, read_canvas_scene
-from griptape_nodes.retained_mode.managers.group_geometry import group_depth
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.servers import bind_free_socket
@@ -359,43 +356,6 @@ class _WorkflowContext:
 
     node_types: str
     flow: str
-
-
-@dataclass(frozen=True)
-class _FlowSnapshot:
-    """The flow a run starts in and the nodes it already holds, so the run's new nodes can be arranged at its end."""
-
-    # None when the workflow had no flow yet: every node in the flow the run makes is new.
-    flow_name: str | None
-    # The flow's nodes and, at any depth, the members of its groups, including those in a group's subflow.
-    node_names: frozenset[str]
-
-
-def _snapshot_flow(workflow: WorkflowRuntime | None) -> _FlowSnapshot | None:
-    """The current flow of `workflow` and its node names; None when the run has no workflow to arrange."""
-    if workflow is None:
-        return None
-    if not workflow.context.has_current_flow():
-        return _FlowSnapshot(flow_name=None, node_names=frozenset())
-    flow = workflow.context.get_current_flow()
-    return _FlowSnapshot(flow_name=flow.name, node_names=frozenset(_nodes_with_group_members(flow.nodes)))
-
-
-def _nodes_with_group_members(nodes: Mapping[str, object]) -> dict[str, object]:
-    """`nodes` plus, at any depth, the members of the groups among them, by name.
-
-    A subflow group's members live in the group's own subflow, so a flow's `nodes` alone misses them.
-    """
-    found: dict[str, object] = {}
-    pending = list(nodes.items())
-    while pending:
-        name, node = pending.pop()
-        if name in found:
-            continue
-        found[name] = node
-        if isinstance(node, BaseNodeGroup):
-            pending.extend(node.nodes.items())
-    return found
 
 
 def _compose_run_instructions(workflow_context: _WorkflowContext, server_rules: str) -> str:
@@ -1290,7 +1250,7 @@ class AgentManager(EngineScoped):
             )
 
         library_toolsets = self._library_toolsets(library_mcp_server_names, workflow)
-        flow_before = _snapshot_flow(workflow)
+        turn_layout = TurnLayout.begin(self.engine, workflow)
         try:
             # Nothing may sit between this and the `async with` that releases
             # it: a server left with a stray use count is never shut down.
@@ -1316,67 +1276,8 @@ class AgentManager(EngineScoped):
                 )
         finally:
             # Also after a cancel, an error, or a pause for approval, so a partial build is arranged too.
-            await self._lay_out_new_nodes(workflow, flow_before)
-
-    async def _lay_out_new_nodes(self, workflow: WorkflowRuntime | None, before: _FlowSnapshot | None) -> None:
-        """Arrange the nodes added to `workflow`'s flow since `before`, leaving every other node where it is.
-
-        Does nothing without a workflow or a snapshot, when the flow is gone, or when no node is new.
-        New nodes inside a group are arranged inside it and the group grows to hold them. Every member of a
-        new group is arranged, and the group is fitted to them. New top-level nodes, new groups included,
-        are arranged around the nodes already there.
-        A layout failure is only logged: the run's result stays what the agent did.
-        """
-        if workflow is None or before is None:
-            return
-        if not workflow.context.has_current_flow():
-            return
-        flow_name = before.flow_name
-        if flow_name is None:
-            flow_name = workflow.context.get_current_flow().name
-        try:
-            flow = self.engine.flow_manager.get_flow_by_name_in(workflow, flow_name)
-        except KeyError:
-            logger.info("Did not arrange the chat's new nodes because flow '%s' no longer exists.", flow_name)
-            return
-        new_nodes = {
-            name: node
-            for name, node in _nodes_with_group_members(flow.nodes).items()
-            if name not in before.node_names and isinstance(node, BaseNode)
-        }
-        # New nodes inside a group are arranged inside it first, deepest group first, so each group has
-        # its final size before the boxes holding it are arranged. A group made this turn gets every
-        # member arranged, existing nodes the agent grouped included: they still sit where the old flow
-        # had them, spread across columns that belonged to other nodes.
-        names_by_group: dict[str, set[str]] = {}
-        groups: dict[str, BaseNodeGroup] = {}
-        for name, node in new_nodes.items():
-            group = node.parent_group
-            if isinstance(group, BaseNodeGroup):
-                groups[group.name] = group
-                names_by_group.setdefault(group.name, set()).add(name)
-            if isinstance(node, BaseNodeGroup) and node.nodes:
-                groups[name] = node
-                names_by_group.setdefault(name, set()).update(node.nodes)
-        for group in sorted(groups.values(), key=lambda group: (-group_depth(group), group.name)):
-            names = sorted(names_by_group[group.name])
-            member_flow_name = workflow.nodes.name_to_parent_flow_name.get(names[0], flow_name)
-            await self._request_layout(workflow, member_flow_name, names)
-
-        # A new group is one box, and its members move with it because their positions are relative to it.
-        top_level_names = sorted(name for name, node in new_nodes.items() if node.parent_group is None)
-        if top_level_names:
-            await self._request_layout(workflow, flow_name, top_level_names)
-
-    async def _request_layout(self, workflow: WorkflowRuntime, flow_name: str, node_names: list[str]) -> None:
-        """Ask for `node_names` in `flow_name` to be arranged; a failure is only logged."""
-        result = await workflow.ahandle_request(AutoLayoutFlowRequest(flow_name=flow_name, node_names=node_names))
-        if result.failed():
-            logger.warning(
-                "Attempted to arrange the nodes the chat added to flow '%s'. Failed because: %s",
-                flow_name,
-                result.result_details,
-            )
+            if turn_layout is not None:
+                await turn_layout.arrange_new_nodes()
 
     def _invoke_denial(self, provider: ProviderConfig, model_name: str | None) -> str | None:
         """Why policy refuses running `model_name`, or else `provider`'s own model, on `provider`; None when it is allowed.
