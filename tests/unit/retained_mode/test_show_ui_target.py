@@ -5,18 +5,28 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from griptape_nodes.retained_mode import ui_asks
 from griptape_nodes.retained_mode.events.app_events import (
+    ListUITargetsEvent,
+    ListUITargetsRequest,
+    ListUITargetsResultFailure,
+    ListUITargetsResultSuccess,
+    ReportUITargetAnswerRequest,
+    ReportUITargetAnswerResultFailure,
+    ReportUITargetAnswerResultSuccess,
     ShowUITargetEvent,
     ShowUITargetRequest,
     ShowUITargetResultFailure,
     ShowUITargetResultSuccess,
+    UITargetInfo,
 )
 from griptape_nodes.retained_mode.events.base_events import AppEvent
 from griptape_nodes.retained_mode.request_handlers import RequestScope
-from griptape_nodes.servers.mcp import ENGINE_TOOLS
+from griptape_nodes.servers.mcp import ENGINE_TOOLS, READ_ONLY_ENGINE_REQUESTS
 
 if TYPE_CHECKING:
     from griptape_nodes.retained_mode.engine import Engine
+    from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
 
 
 @pytest.fixture
@@ -27,47 +37,205 @@ def queue(engine: Engine) -> asyncio.Queue:
     return queue
 
 
-def _shown(queue: asyncio.Queue) -> list[ShowUITargetEvent]:
+@pytest.fixture
+def nobody_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shorten the wait for an answer, so a test of a question nobody answers is quick."""
+    monkeypatch.setattr(ui_asks, "UI_ASK_TIMEOUT_S", 0.05)
+
+
+async def _send(engine: Engine, request: RequestPayload) -> ResultPayload:
+    return (await engine.event_manager.ahandle_request(request)).result
+
+
+async def _next_event(queue: asyncio.Queue, event_type: type) -> Any:
+    """The payload of the next event of `event_type` the engine sent the editors."""
+    while True:
+        event = await asyncio.wait_for(queue.get(), timeout=2)
+        if isinstance(event, AppEvent) and isinstance(event.payload, event_type):
+            return event.payload
+
+
+def _no_event_was_sent(queue: asyncio.Queue) -> bool:
+    return all(not isinstance(event.payload, (ShowUITargetEvent, ListUITargetsEvent)) for event in _drain(queue))
+
+
+def _drain(queue: asyncio.Queue) -> list[Any]:
     events: list[Any] = []
     while not queue.empty():
-        events.append(queue.get_nowait())
-    return [e.payload for e in events if isinstance(e, AppEvent) and isinstance(e.payload, ShowUITargetEvent)]
+        event = queue.get_nowait()
+        if isinstance(event, AppEvent):
+            events.append(event)
+    return events
 
 
 class TestShowUITarget:
-    def test_the_editors_are_sent_the_target_and_args(self, engine: Engine, queue: asyncio.Queue) -> None:
-        result = engine.handle_request(
-            ShowUITargetRequest(target="editor.parameter", args={"node": "Text One", "parameter": "text"})
+    @pytest.mark.asyncio
+    async def test_it_reports_that_an_editor_showed_the_target(self, engine: Engine, queue: asyncio.Queue) -> None:
+        asked = asyncio.create_task(
+            _send(
+                engine, ShowUITargetRequest(target="editor.parameter", args={"node": "Text One", "parameter": "text"})
+            )
         )
 
+        event = await _next_event(queue, ShowUITargetEvent)
+        answered = await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=True))
+        result = await asked
+
+        assert (event.target, event.args) == ("editor.parameter", {"node": "Text One", "parameter": "text"})
+        assert isinstance(answered, ReportUITargetAnswerResultSuccess)
         assert isinstance(result, ShowUITargetResultSuccess)
-        assert [(e.target, e.args) for e in _shown(queue)] == [
-            ("editor.parameter", {"node": "Text One", "parameter": "text"})
+        assert result.confirmed
+
+    @pytest.mark.asyncio
+    async def test_a_missing_part_fails_with_the_ids_near_it(self, engine: Engine, queue: asyncio.Queue) -> None:
+        nearby = [
+            UITargetInfo(id="editor.menu.file.new", label="New"),
+            UITargetInfo(id="editor.menu.file.open", label="Open..."),
         ]
+        asked = asyncio.create_task(_send(engine, ShowUITargetRequest(target="editor.menu.file.nope")))
 
-    def test_it_needs_no_workflow(self, engine: Engine) -> None:
-        scope = engine.event_manager.get_scope_for_request_type(ShowUITargetRequest)
+        event = await _next_event(queue, ShowUITargetEvent)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=False, targets=nearby))
+        result = await asked
 
-        assert scope is RequestScope.HOST
+        assert isinstance(result, ShowUITargetResultFailure)
+        assert result.alternatives == nearby
+        details = str(result.result_details)
+        assert "editor.menu.file.nope" in details
+        assert "editor.menu.file.new (New)" in details
+        assert "editor.menu.file.open (Open...)" in details
 
-    def test_an_id_nobody_knows_still_succeeds(self, engine: Engine, queue: asyncio.Queue) -> None:
-        result = engine.handle_request(ShowUITargetRequest(target="somewhere.not.real"))
+    @pytest.mark.asyncio
+    async def test_a_failure_with_no_ids_near_it_points_at_the_list(self, engine: Engine, queue: asyncio.Queue) -> None:
+        asked = asyncio.create_task(_send(engine, ShowUITargetRequest(target="somewhere.not.real")))
+
+        event = await _next_event(queue, ShowUITargetEvent)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=False))
+        result = await asked
+
+        assert isinstance(result, ShowUITargetResultFailure)
+        assert result.alternatives == []
+        assert "ListUITargetsRequest" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_it_succeeds_unconfirmed_when_no_editor_answers(
+        self,
+        engine: Engine,
+        queue: asyncio.Queue,
+        nobody_answers: None,  # noqa: ARG002
+    ) -> None:
+        result = await _send(engine, ShowUITargetRequest(target="editor.panel.chat"))
 
         assert isinstance(result, ShowUITargetResultSuccess)
-        assert [e.target for e in _shown(queue)] == ["somewhere.not.real"]
+        assert not result.confirmed
+        assert "in words" in str(result.result_details)
+        event = await _next_event(queue, ShowUITargetEvent)
+        late = await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=True))
+        assert isinstance(late, ReportUITargetAnswerResultFailure)
 
-    def test_the_target_is_trimmed(self, engine: Engine, queue: asyncio.Queue) -> None:
-        engine.handle_request(ShowUITargetRequest(target="  editor.panel.chat\n"))
+    @pytest.mark.asyncio
+    async def test_the_target_is_trimmed(self, engine: Engine, queue: asyncio.Queue) -> None:
+        asked = asyncio.create_task(_send(engine, ShowUITargetRequest(target="  editor.panel.chat\n")))
 
-        assert [e.target for e in _shown(queue)] == ["editor.panel.chat"]
+        event = await _next_event(queue, ShowUITargetEvent)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=True))
+        await asked
 
+        assert event.target == "editor.panel.chat"
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("target", ["", "   "])
-    def test_a_blank_target_fails_without_an_event(self, engine: Engine, queue: asyncio.Queue, target: str) -> None:
-        result = engine.handle_request(ShowUITargetRequest(target=target))
+    async def test_a_blank_target_fails_without_asking(self, engine: Engine, queue: asyncio.Queue, target: str) -> None:
+        result = await _send(engine, ShowUITargetRequest(target=target))
 
         assert isinstance(result, ShowUITargetResultFailure)
         assert "no target" in str(result.result_details)
-        assert _shown(queue) == []
+        assert _no_event_was_sent(queue)
 
-    def test_the_mcp_server_offers_it(self) -> None:
+    @pytest.mark.asyncio
+    async def test_questions_asked_together_are_answered_separately(self, engine: Engine, queue: asyncio.Queue) -> None:
+        first = asyncio.create_task(_send(engine, ShowUITargetRequest(target="editor.panel.chat")))
+        first_event = await _next_event(queue, ShowUITargetEvent)
+        second = asyncio.create_task(_send(engine, ShowUITargetRequest(target="editor.panel.logs")))
+        second_event = await _next_event(queue, ShowUITargetEvent)
+
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=second_event.ask_id, shown=False))
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=first_event.ask_id, shown=True))
+
+        assert isinstance(await first, ShowUITargetResultSuccess)
+        assert isinstance(await second, ShowUITargetResultFailure)
+
+    @pytest.mark.asyncio
+    async def test_the_first_answer_stands(self, engine: Engine, queue: asyncio.Queue) -> None:
+        asked = asyncio.create_task(_send(engine, ShowUITargetRequest(target="editor.panel.chat")))
+        event = await _next_event(queue, ShowUITargetEvent)
+
+        first = await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=True))
+        result = await asked
+        second = await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=False))
+
+        assert isinstance(first, ReportUITargetAnswerResultSuccess)
+        assert isinstance(result, ShowUITargetResultSuccess)
+        assert result.confirmed
+        assert isinstance(second, ReportUITargetAnswerResultFailure)
+
+
+class TestListUITargets:
+    @pytest.mark.asyncio
+    async def test_it_returns_what_the_editor_says_it_can_show(self, engine: Engine, queue: asyncio.Queue) -> None:
+        listed = [
+            UITargetInfo(id="editor.menu.file", label="File"),
+            UITargetInfo(id="editor.menu.file.new", label="New"),
+        ]
+        asked = asyncio.create_task(_send(engine, ListUITargetsRequest(under=" editor.menu ")))
+
+        event = await _next_event(queue, ListUITargetsEvent)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, targets=listed))
+        result = await asked
+
+        assert event.under == "editor.menu"
+        assert isinstance(result, ListUITargetsResultSuccess)
+        assert result.targets == listed
+
+    @pytest.mark.asyncio
+    async def test_no_prefix_asks_for_everything(self, engine: Engine, queue: asyncio.Queue) -> None:
+        asked = asyncio.create_task(_send(engine, ListUITargetsRequest()))
+
+        event = await _next_event(queue, ListUITargetsEvent)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id))
+        result = await asked
+
+        assert event.under is None
+        assert isinstance(result, ListUITargetsResultSuccess)
+        assert result.targets == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.usefixtures("queue")
+    async def test_it_fails_when_no_editor_answers(self, engine: Engine, nobody_answers: None) -> None:  # noqa: ARG002
+        result = await _send(engine, ListUITargetsRequest())
+
+        assert isinstance(result, ListUITargetsResultFailure)
+
+
+class TestAnswers:
+    @pytest.mark.asyncio
+    async def test_an_answer_nothing_is_waiting_for_fails(self, engine: Engine) -> None:
+        result = await _send(engine, ReportUITargetAnswerRequest(ask_id="not-a-question", shown=True))
+
+        assert isinstance(result, ReportUITargetAnswerResultFailure)
+        assert "not-a-question" in str(result.result_details)
+
+
+class TestWiring:
+    @pytest.mark.parametrize("request_type", [ShowUITargetRequest, ListUITargetsRequest, ReportUITargetAnswerRequest])
+    def test_none_of_them_needs_a_workflow(self, engine: Engine, request_type: type[RequestPayload]) -> None:
+        assert engine.event_manager.get_scope_for_request_type(request_type) is RequestScope.HOST
+
+    def test_the_mcp_server_offers_show_and_list_but_not_the_editors_answer(self) -> None:
         assert ENGINE_TOOLS["ShowUITargetRequest"].request_type is ShowUITargetRequest
+        assert ENGINE_TOOLS["ListUITargetsRequest"].request_type is ListUITargetsRequest
+        assert "ReportUITargetAnswerRequest" not in ENGINE_TOOLS
+
+    def test_listing_is_read_only_and_showing_is_not(self) -> None:
+        assert "ListUITargetsRequest" in READ_ONLY_ENGINE_REQUESTS
+        assert "ShowUITargetRequest" not in READ_ONLY_ENGINE_REQUESTS

@@ -1,4 +1,6 @@
 - The agent and the MCP server can now point you at a part of the editor with `ShowUITargetRequest`,
-  such as a menu item, a Settings page, a node's parameter, or a section of the admin dashboard. The
-  request succeeds when no editor is connected, and an editor ignores an id it does not know.
+  such as a menu item, a Settings page, a node's parameter, or a section of the admin dashboard.
+  The request waits for the editor and reports whether it showed the part. When the editor has no
+  such part, the failure lists the ids near the one asked for. `ListUITargetsRequest` lists what
+  the editor can show right now.
   [#6642](https://github.com/griptape-ai/griptape-nodes-engine/issues/6642)

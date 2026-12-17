@@ -809,14 +809,31 @@ class GetEngineNameResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
 
 
 @dataclass
+class UITargetInfo:
+    """One part of the editor that can be shown, as the editor describes it.
+
+    Args:
+        id: Dotted id to give `ShowUITargetRequest`, such as `editor.menu.file.save-as`
+        label: What the user sees for it, such as `Save As...`. Blank when the part has no label.
+        args: The extra values the id needs, such as the `node` of `editor.canvas.node`
+    """
+
+    id: str
+    label: str | None = None
+    args: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
 @PayloadRegistry.register
 class ShowUITargetRequest(RequestPayload):
     """Open a part of the editor and point at it, so you can show the user where something is.
 
     Use when: Telling the user where a menu item, setting, panel, node or parameter is. Also say where it is
     in words, since no editor may be connected to see it.
-    Sends ShowUITargetEvent to the connected editors. It succeeds when none is connected and does not check
-    `target`, so an id nobody knows is a silent no-op. Nothing comes back about what the editor did.
+    Sends ShowUITargetEvent to the connected editors and waits up to 10 seconds for one to answer, so the
+    result says whether it was shown. When the editor has no such part, the failure lists the ids it does have
+    near the one you gave, so retry with one of those. Ask ListUITargetsRequest first when you are unsure of
+    an id.
 
     Args:
         target: Dotted id of the part to show. Ids start with `editor.` for the editor and `admin.` for the
@@ -839,7 +856,8 @@ class ShowUITargetRequest(RequestPayload):
             manage-credits, usage-audit, pricing, organizations or api-reference.
         args: Extra values some ids take, as strings, such as `{"node": "Text One"}`
 
-    Results: ShowUITargetResultSuccess (editors were asked) | ShowUITargetResultFailure (no target given)
+    Results: ShowUITargetResultSuccess (an editor showed it, or none answered in time) | ShowUITargetResultFailure
+        (no target given, or the editor has no such part, with the ids near it)
     """
 
     target: str
@@ -849,13 +867,28 @@ class ShowUITargetRequest(RequestPayload):
 @dataclass
 @PayloadRegistry.register
 class ShowUITargetResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
-    """Editors were asked to show the target. Whether one did is not reported."""
+    """An editor showed the target, or none answered in time.
+
+    Args:
+        confirmed: True when an editor reported that it showed the target. False when none answered within
+            the wait, which happens with no editor connected or one that does not report back. Say where the
+            part is in words as well.
+    """
+
+    confirmed: bool
 
 
 @dataclass
 @PayloadRegistry.register
 class ShowUITargetResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
-    """No target was given."""
+    """No target was given, or the editor has no such part or has not drawn it.
+
+    Args:
+        alternatives: Ids the editor has near the one asked for, such as the other items of the same menu.
+            Empty when no target was given or the editor named none.
+    """
+
+    alternatives: list[UITargetInfo] = field(default_factory=list)
 
 
 @dataclass
@@ -863,13 +896,99 @@ class ShowUITargetResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
 class ShowUITargetEvent(AppPayload):
     """Ask the connected editors to open a part of the interface and point at it.
 
-    The engine does not check `target`. An editor that does not know it does nothing, and each editor
-    answers only the ids it owns, so the web editor and a host's own windows can share one event.
+    The engine does not check `target`. Each editor answers only the ids it owns and ignores the rest, so the
+    web editor and a host's own windows can share one event. The one that owns it answers with
+    ReportUITargetAnswerRequest, naming `ask_id`.
 
     Args:
+        ask_id: Names the question, for the answer
         target: Dotted id of the part to show, such as `editor.menu.file.save-as`
-        args: Extra values some ids take, such as the `node` of `editor.node`
+        args: Extra values some ids take, such as the `node` of `editor.canvas.node`
     """
 
+    ask_id: str
     target: str
     args: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+@PayloadRegistry.register
+class ListUITargetsRequest(RequestPayload):
+    """List the parts of the editor that can be shown right now, to find the id for ShowUITargetRequest.
+
+    Use when: You are unsure of an id, or want to see what is there before pointing at it. The editor lists
+    only what is drawn: a menu's items while it is open, the node rows of a left rail popover while it is open,
+    and the nodes and parameters of the open workflow. Ask for a prefix, since the whole list is long.
+    Sends ListUITargetsEvent to the connected editors and waits up to 10 seconds for one to answer.
+
+    Args:
+        under: Dotted id to list beneath, such as `editor.menu.file`. The id itself is included. Left out, every
+            part that can be shown.
+
+    Results: ListUITargetsResultSuccess (with the parts) | ListUITargetsResultFailure (no editor answered)
+    """
+
+    under: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
+class ListUITargetsResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """The editor listed what it can show.
+
+    Args:
+        targets: Each part with the id to show it by, what the user sees for it, and any args it needs
+    """
+
+    targets: list[UITargetInfo]
+
+
+@dataclass
+@PayloadRegistry.register
+class ListUITargetsResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """No editor answered, which happens with none connected or one that does not report back."""
+
+
+@dataclass
+@PayloadRegistry.register
+class ListUITargetsEvent(AppPayload):
+    """Ask the connected editors which parts of the interface they can show.
+
+    Args:
+        ask_id: Names the question, for the answer
+        under: Dotted id to list beneath, or None for all
+    """
+
+    ask_id: str
+    under: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
+class ReportUITargetAnswerRequest(RequestPayload):
+    """An editor's answer to ShowUITargetEvent or ListUITargetsEvent. Sent by editors, not by agents.
+
+    Args:
+        ask_id: The `ask_id` of the question being answered
+        shown: For ShowUITargetEvent, whether the editor showed the target. Left out for ListUITargetsEvent.
+        targets: For ListUITargetsEvent, what the editor can show. For a ShowUITargetEvent it could not
+            show, the ids it has near the one asked for.
+
+    Results: ReportUITargetAnswerResultSuccess (recorded) | ReportUITargetAnswerResultFailure (nothing was waiting)
+    """
+
+    ask_id: str
+    shown: bool | None = None
+    targets: list[UITargetInfo] = field(default_factory=list)
+
+
+@dataclass
+@PayloadRegistry.register
+class ReportUITargetAnswerResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """The answer was passed to the request that was waiting for it."""
+
+
+@dataclass
+@PayloadRegistry.register
+class ReportUITargetAnswerResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """Nothing was waiting for the answer, because it came after the wait ended or another editor answered first."""
