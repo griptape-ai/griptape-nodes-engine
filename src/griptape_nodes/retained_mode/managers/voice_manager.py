@@ -830,6 +830,11 @@ class VoiceManager(EngineScoped):
                 f"ElevenLabs ended the call because it reached the longest length allowed, {minutes} minutes. "
                 "Press the microphone to start another call."
             )
+        if "maximum duration" in text.lower() or "max_duration" in text.lower():
+            return (
+                "the voice provider ended the call because it reached its time limit. "
+                "Press the microphone to start another call. What was said is saved to the conversation."
+            )
         if "goaway" in text.lower():
             return (
                 "Google ended the call because a Gemini Live connection lasts about 10 minutes at most. "

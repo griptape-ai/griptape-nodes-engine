@@ -689,7 +689,9 @@ _VOICE_INSTRUCTIONS = (
     "that can: it knows the nodes and libraries, builds, edits, runs and saves workflows, and has the user's "
     "skills and tools. Use it for anything about the workflow, its nodes, files, libraries or the editor, and "
     "never guess at those answers. Write the request as full sentences with every detail the user gave, since "
-    "the assistant does not hear the call. Before every ask_agent call, say one short sentence out loud about "
+    "the assistant does not hear the call. Add any rule or preference the user gave earlier that applies, in "
+    "this call or in the conversation before it, such as how to name nodes or which size to use. The assistant "
+    "reads only the last few messages of the conversation, so a rule you leave out is lost. Before every ask_agent call, say one short sentence out loud about "
     'what you are about to check or do, such as "Let me check what nodes are available" or "On it, adding that '
     'now", and call ask_agent in that same turn. The user hears nothing while the assistant works, so that '
     "sentence is the only sign you heard them. Never end a turn after only saying you will do it: the user "

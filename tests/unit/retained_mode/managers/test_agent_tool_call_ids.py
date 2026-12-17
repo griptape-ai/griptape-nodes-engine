@@ -125,6 +125,9 @@ class TestVoiceInstructions:
     def test_say_to_call_the_tool_in_the_turn_that_announces_it(self) -> None:
         assert "call ask_agent in that same turn" in _VOICE_INSTRUCTIONS
 
+    def test_say_to_pass_on_the_rules_the_user_gave_earlier_because_the_chat_agent_reads_few_messages(self) -> None:
+        assert "Add any rule or preference the user gave earlier that applies" in _VOICE_INSTRUCTIONS
+
     def test_say_to_speak_a_sentence_before_every_call_so_the_user_hears_something_while_it_works(self) -> None:
         assert "Before every ask_agent call, say one short sentence out loud" in _VOICE_INSTRUCTIONS
 

@@ -659,6 +659,16 @@ class TestExplainSessionFailure:
         assert "about 10 minutes" in text
         assert "saved to the conversation" in text
 
+    @pytest.mark.parametrize(
+        "message",
+        ["1001 Your session hit the maximum duration of 60 minutes.", "xAI session error: max_duration"],
+    )
+    def test_says_when_a_provider_ended_the_call_at_its_time_limit(self, message: str) -> None:
+        text = VoiceManager._explain_session_failure(RuntimeError(message))
+
+        assert "reached its time limit" in text
+        assert "saved to the conversation" in text
+
     def test_says_the_call_dropped_and_keeps_the_detail_or_names_the_kind(self) -> None:
         text = VoiceManager._explain_session_failure(RuntimeError("socket closed"))
 
