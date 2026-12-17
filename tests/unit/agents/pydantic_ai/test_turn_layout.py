@@ -53,6 +53,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     CanvasPoint,
     PlacedBox,
 )
+from griptape_nodes.retained_mode.runtime.binding import bound_workflow
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Generator
@@ -83,7 +84,8 @@ class _WiredNode(DataNode):
             Parameter(name="out", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.OUTPUT})
         )
 
-    def process(self) -> None: ...
+    def process(self) -> None:
+        pass
 
 
 _AGENT_FLOW = "agent_flow"
@@ -172,7 +174,8 @@ class _OtherNode(DataNode):
             Parameter(name="extra", type="str", default_value="", tooltip="", allowed_modes={ParameterMode.INPUT})
         )
 
-    def process(self) -> None: ...
+    def process(self) -> None:
+        pass
 
 
 class _TallNode(_WiredNode):
@@ -1086,3 +1089,36 @@ class TestArrangeNewNodes:
 
     def test_no_workflow_is_skipped(self, engine: Engine) -> None:
         assert TurnLayout.begin(engine, None) is None
+
+
+class TestSizeWritesFromOtherWorkflows:
+    @pytest.fixture
+    def workflow(self, engine: Engine) -> Generator[WorkflowRuntime, None, None]:
+        engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
+        engine.context_manager.push_workflow("agent_layout_hook_wf")
+        try:
+            yield engine.current_workflow()
+        finally:
+            engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
+
+    @pytest.mark.asyncio
+    async def test_only_this_turns_workflow_counts(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+        layout = _begin(engine, workflow)
+        queued: list[tuple[Any, ...]] = []
+        layout._loop = SimpleNamespace(is_closed=lambda: False, call_soon_threadsafe=lambda *args: queued.append(args))  # type: ignore[assignment]
+        request = SetNodeMetadataRequest(node_name="Agent", metadata={"size": {"width": 300, "height": 200}})
+        result = SimpleNamespace(failed=lambda: False)
+
+        token = bound_workflow.set(object())  # type: ignore[arg-type]
+        try:
+            await layout._on_set_node_metadata(request, result)  # type: ignore[arg-type]
+        finally:
+            bound_workflow.reset(token)
+        assert queued == []
+
+        token = bound_workflow.set(workflow)
+        try:
+            await layout._on_set_node_metadata(request, result)  # type: ignore[arg-type]
+        finally:
+            bound_workflow.reset(token)
+        assert len(queued) == 1

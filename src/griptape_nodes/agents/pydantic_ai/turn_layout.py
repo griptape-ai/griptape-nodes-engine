@@ -41,6 +41,7 @@ from griptape_nodes.retained_mode.managers.group_geometry import (
     node_position,
     node_size_is_estimated,
 )
+from griptape_nodes.retained_mode.runtime.binding import bound_workflow
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
@@ -560,6 +561,10 @@ class TurnLayout:
         needs; the turn's state is touched only on the turn's loop.
         """
         if result.failed() or request.node_name is None:
+            return
+        # The hook is engine-wide, and each open workflow has its own node names: only this turn's workflow counts.
+        # Post-dispatch hooks run bound to the request's workflow.
+        if bound_workflow.get() is not self._workflow:
             return
         if measured_size(request.metadata.get("size")) is None:
             return
