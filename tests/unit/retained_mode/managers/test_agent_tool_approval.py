@@ -109,6 +109,14 @@ class _Harness:
         }
 
 
+def _use_providers(
+    manager: AgentManager, monkeypatch: pytest.MonkeyPatch, providers: list[ProviderConfig], *, active: str
+) -> None:
+    """Stand in for the provider list and active provider the manager derives from config."""
+    monkeypatch.setattr(manager, "_providers", lambda: providers)
+    monkeypatch.setattr(manager, "_active_provider_name", lambda _providers: active)
+
+
 def _manager_on(
     storage: LocalThreadStorageDriver,
     runner: PydanticAgentRunner,
@@ -119,8 +127,12 @@ def _manager_on(
     manager._active_runs = {}
     manager._mcp_toolsets = MCPToolsetCache()
     manager._thread_storage = storage
-    manager._providers = []
-    manager._active_provider_name = "griptape_cloud"
+    _use_providers(
+        manager,
+        monkeypatch,
+        [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5")],
+        active="griptape_cloud",
+    )
     monkeypatch.setattr(manager, "_build_runner", lambda *_a, **_k: runner)
     # The runner's agent already carries the stand-in for the engine's MCP server.
     monkeypatch.setattr(manager, "_engine_mcp_toolset", lambda _workflow: FunctionToolset())
@@ -135,6 +147,8 @@ def _manager_on(
         only_open_workflow_or_none=lambda: None,
         # These tests are about the approval round trip, not policy: always allow.
         access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
+        # No Cloud base URL override, so explaining a failure resolves the default Cloud host.
+        secrets_manager=SimpleNamespace(get_secret=lambda *_args, **_kwargs: None),
     )
     return manager
 
@@ -356,11 +370,15 @@ class TestResolving:
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
         thread_id = harness.thread()
         await harness.send(thread_id, "Run the flow.")
-        harness.manager._providers = [
-            ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
-            ProviderConfig(name="my-openai", type="openai", model="gpt-x"),
-        ]
-        harness.manager._active_provider_name = "my-openai"
+        _use_providers(
+            harness.manager,
+            monkeypatch,
+            [
+                ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
+                ProviderConfig(name="my-openai", type="openai", model="gpt-x"),
+            ],
+            active="my-openai",
+        )
 
         async def fails(**_kwargs: Any) -> Any:
             msg = "Forbidden"
@@ -542,10 +560,15 @@ class TestResolving:
     ) -> None:
         """The editor offers only enabled providers, so one turned off after the pause is not continued on."""
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
-        harness.manager._providers = [
-            ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
-            ProviderConfig(name="my-openai", type="openai", model="gpt-x", enabled=False),
-        ]
+        _use_providers(
+            harness.manager,
+            monkeypatch,
+            [
+                ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
+                ProviderConfig(name="my-openai", type="openai", model="gpt-x", enabled=False),
+            ],
+            active="griptape_cloud",
+        )
         thread_id = harness.thread()
         await harness.send(thread_id, "Run the flow.")
         _rewrite_runs(harness, thread_id, provider_name="my-openai", model="gpt-x")
@@ -568,11 +591,15 @@ class TestResolving:
     ) -> None:
         """Falling back to the active provider would land on the very provider that was turned off."""
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
-        harness.manager._providers = [
-            ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
-            ProviderConfig(name="my-openai", type="openai", model="gpt-x", enabled=False),
-        ]
-        harness.manager._active_provider_name = "my-openai"
+        _use_providers(
+            harness.manager,
+            monkeypatch,
+            [
+                ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
+                ProviderConfig(name="my-openai", type="openai", model="gpt-x", enabled=False),
+            ],
+            active="my-openai",
+        )
         thread_id = harness.thread()
         await harness.send(thread_id, "Run the flow.")
         _rewrite_runs(harness, thread_id, provider_name="my-openai", model="gpt-x")
