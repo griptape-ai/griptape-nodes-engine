@@ -131,6 +131,24 @@ def frames_to_video_artifact(frames: list, fps: int = 30, video_format: str = "m
 - The `filename` parameter is the base filename (will be transformed by the situation's macro)
 - The situation (e.g., "save_node_output") determines the final path and collision behavior
 
+### Naming the Node That Saved a File
+
+A file saved through `ProjectFileParameter.build_file()` is labelled with the node that saved it, its library and the library's version, so a provenance record (see [Provenance settings](../../guides/projects/customization.md#provenance-settings)) names the right node. When you call `ProjectFileDestination.from_situation()` yourself, pass `producing_node` to do the same:
+
+```python
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity
+
+dest = ProjectFileDestination.from_situation(
+    filename="video.mp4",
+    situation="save_node_output",
+    producing_node=ProducingNodeIdentity(name=self.name, node_type=type(self).__name__),
+)
+```
+
+Without it, a record guesses the node from whichever node is running, and says it guessed. That guess can name the wrong node when several nodes run at once.
+
+The engine records no provenance itself. An application adds it by installing one artifact capture hook with `EventManager.set_artifact_capture_hook`; `retained_mode/managers/artifact_capture.py` documents the protocol. With no hook installed, the provenance a save carries is ignored.
+
 ### Saving from a Thread or Thread Pool
 
 Macros such as `{outputs}` resolve against the workflow your node is in. A `File`, `FileDestination`, `Directory`, or `FileSequence` keeps the workflow it was built for, so it writes there from any thread. `ProjectFileParameter.build_file()` and the other parameter builders build for the node's workflow wherever you call them, including inside a `threading.Thread` or a `ThreadPoolExecutor` job:

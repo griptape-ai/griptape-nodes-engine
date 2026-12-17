@@ -574,6 +574,14 @@ class LibraryCatalog(EngineScoped):
         probe = self._probe_parameters(resolved)
         if isinstance(probe, _ParameterProbeFailure):
             return probe
+        names = {param.name for param in probe}
+        for param in probe:
+            if param.deprecation is None or param.deprecation.replacement is None:
+                continue
+            if param.deprecation.replacement not in names:
+                return _ParameterProbeFailure(
+                    describe_warning=f"Parameter '{param.name}' names '{param.deprecation.replacement}' as its replacement, but the node has no parameter with that name."
+                )
 
         # Reading a parameter runs library code (trait ui_options, for one), and cached descriptions
         # are copied out on every request, so a default that cannot be copied has to fail here, as a warning.

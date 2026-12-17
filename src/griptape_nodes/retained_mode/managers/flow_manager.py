@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from griptape_nodes.common.node_executor import NodeExecutor
 from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeStartNode
+from griptape_nodes.exe_types.connections import value_on_connection
 from griptape_nodes.exe_types.core_types import (
     Parameter,
     ParameterContainer,
@@ -33,6 +34,7 @@ from griptape_nodes.exe_types.node_types import (
 )
 from griptape_nodes.machines.control_flow import CompleteState, ControlFlowMachine
 from griptape_nodes.machines.dag_builder import DagBuilder, DagNodeCategories, NodeState
+from griptape_nodes.node_library.library_registry import LibraryRegistry
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.base_events import (
     ResultDetails,
@@ -1033,7 +1035,7 @@ class FlowManager(EngineScoped):
             if (
                 isinstance(target_param, ParameterList)
                 and accepts_incoming_type(target_param.row_input_types, source_param.output_type)
-                and not self._parameter_list_is_full(target_param)
+                and target_node._list_rows.full_reason(target_param) is None
             ):
                 details = (
                     f"{details.rstrip()}. "
@@ -1065,6 +1067,16 @@ class FlowManager(EngineScoped):
                 f'Connection failed : "{target_node_name}.{request.target_parameter_name}" rejected the connection '
             )
             return CreateConnectionResultFailure(result_details=details)
+
+        # A list that cannot hold what this connection delivers is refused up front, so nothing is
+        # connected and then undone. Only a value the source already holds can be counted.
+        if self._should_pass_value_on_connection(request, source_param, target_node):
+            overrun_reason = target_node.incoming_value_overrun_reason(
+                target_param, value_on_connection(source_node, source_param).value
+            )
+            if overrun_reason is not None:
+                details = f'Attempted to connect "{source_node_name}.{request.source_parameter_name}" to "{target_node_name}.{target_param.connection_label}". Failed because {overrun_reason}'
+                return CreateConnectionResultFailure(result_details=details)
 
         # Based on user feedback, if a connection already exists in a scenario where only ONE such connection can exist
         # (e.g., connecting to a data input that already has a connection, or from a control output that is already wired up),
@@ -1233,19 +1245,9 @@ class FlowManager(EngineScoped):
         details = f'Connected "{source_node_name}.{request.source_parameter_name}" to "{target_node_name}.{request.target_parameter_name}".{replaced_details}'
 
         # Now update the parameter values if it exists.
-        # check if it's been resolved/has a value in parameter_output_values
-        if source_param.name in source_node.parameter_output_values:
-            value = source_node.parameter_output_values[source_param.name]
-        # if it doesn't let's use the one in parameter_values! that's the most updated.
-        elif source_param.name in source_node.parameter_values:
-            value = source_node._get_raw_parameter_value(source_param.name)
-        # if not even that.. then does it have a default value?
-        elif source_param.default_value:
-            value = source_param.default_value
-        else:
-            value = None
-            if isinstance(target_param, ParameterContainer):
-                target_node.kill_parameter_children(target_param)
+        source_value = value_on_connection(source_node, source_param)
+        if not source_value.found and isinstance(target_param, ParameterContainer):
+            target_node.kill_parameter_children(target_param)
         # Set the parameter value (including None/empty values) unless we're in initial setup
         # Skip propagation for:
         # 1. Control Parameters as they should not receive values
@@ -1254,8 +1256,7 @@ class FlowManager(EngineScoped):
         is_control_parameter = (
             ParameterType.attempt_get_builtin(source_param.output_type) == ParameterTypeBuiltin.CONTROL_TYPE
         )
-        is_dest_node_locked = target_node.lock
-        if (not is_control_parameter) and (not is_dest_node_locked) and (not request.initial_setup):
+        if self._should_pass_value_on_connection(request, source_param, target_node):
             # When creating a connection, pass the initial value from source to target parameter
             # Set incoming_connection_source fields to identify this as legitimate connection value passing
             # (not manual property setting) so it bypasses the INPUT+PROPERTY connection blocking logic
@@ -1263,7 +1264,7 @@ class FlowManager(EngineScoped):
                 SetParameterValueRequest(
                     parameter_name=target_param.name,
                     node_name=target_node.name,
-                    value=value,
+                    value=source_value.value,
                     data_type=source_param.type,
                     incoming_connection_source_node_name=source_node.name,
                     incoming_connection_source_parameter_name=source_param.name,
@@ -1287,6 +1288,7 @@ class FlowManager(EngineScoped):
                 source_node.set_post_init_connections_modified()
             if isinstance(target_node, ErrorProxyNode):
                 target_node.set_post_init_connections_modified()
+        self.engine.node_manager.refresh_over_limit(workflow, target_node, target_param)
 
         result = CreateConnectionResultSuccess(result_details=details, replaced_connection=replaced_connection)
 
@@ -1465,6 +1467,8 @@ class FlowManager(EngineScoped):
             source_node.set_post_init_connections_modified()
         if isinstance(target_node, ErrorProxyNode):
             target_node.set_post_init_connections_modified()
+
+        self.engine.node_manager.refresh_over_limit(workflow, target_node, target_param)
 
         result = DeleteConnectionResultSuccess(result_details=details)
         return result
@@ -1821,12 +1825,15 @@ class FlowManager(EngineScoped):
         if isinstance(start_node, StartLocalSubflowResultFailure):
             return start_node
 
-        # Run validation before starting the subflow
-        validation_result = await self.on_validate_flow_dependencies_request(
-            ValidateFlowDependenciesRequest(
-                flow_name=flow_name, flow_node_name=start_node.name if start_node else None
-            ),
+        # Run validation before starting the subflow. Library validation hooks are skipped here:
+        # they run once per fresh, user-initiated entry point (a top-level flow start or a
+        # single-node resolve), and a subflow/loop-iteration start is an automatic continuation
+        # of a run already validated at its entry point, not a new one.
+        validation_result = await self._validate_flow_dependencies(
             workflow,
+            flow_name,
+            start_node.name if start_node else None,
+            run_library_validation=False,
         )
         if validation_result.failed():
             # Extract error details from the failed validation result
@@ -2091,15 +2098,24 @@ class FlowManager(EngineScoped):
     async def on_validate_flow_dependencies_request(
         self, request: ValidateFlowDependenciesRequest, workflow: WorkflowRuntime
     ) -> ResultPayload:
-        flow_name = request.flow_name
-        # get the flow name
+        return await self._validate_flow_dependencies(
+            workflow, request.flow_name, request.flow_node_name, run_library_validation=True
+        )
+
+    async def _validate_flow_dependencies(
+        self,
+        workflow: WorkflowRuntime,
+        flow_name: str,
+        flow_node_name: str | None,
+        *,
+        run_library_validation: bool,
+    ) -> ResultPayload:
         try:
             flow = self.get_flow_by_name_in(workflow, flow_name)
         except KeyError as err:
             details = f"Failed to validate flow. Error: {err}"
             return ValidateFlowDependenciesResultFailure(result_details=details)
-        if request.flow_node_name:
-            flow_node_name = request.flow_node_name
+        if flow_node_name:
             flow_node = workflow.objects.get_as_type(flow_node_name, BaseNode)
             if not flow_node:
                 details = f"Provided node with name {flow_node_name} does not exist"
@@ -2107,18 +2123,74 @@ class FlowManager(EngineScoped):
             # Gets all nodes in that connected group to be ran
             nodes = self.get_all_connected_nodes_in(workflow, flow_node)
         else:
-            nodes = flow.nodes.values()
+            nodes = list(flow.nodes.values())
         # If we're just running the whole flow
         all_exceptions = []
         for node in nodes:
             exceptions = node.validate_before_workflow_run()
             if exceptions:
                 all_exceptions = all_exceptions + exceptions
+
+        if run_library_validation:
+            all_exceptions = all_exceptions + self.run_library_flow_validation_hooks(flow, nodes)
         return ValidateFlowDependenciesResultSuccess(
             validation_succeeded=len(all_exceptions) == 0,
             exceptions=all_exceptions,
             result_details=f"Validated flow dependencies: {len(all_exceptions)} exceptions found",
         )
+
+    def run_library_flow_validation_hooks(self, flow: ControlFlow, nodes: list[BaseNode]) -> list[Exception]:
+        """Run every loaded library's validate_flow_before_run hook, collecting every failure.
+
+        `nodes` is expanded first to include nodes nested inside any group, any depth, since a
+        `SubflowNodeGroup`'s children live in the group's own `nodes` dict rather than in `flow.nodes`
+        or an unexpanded dependency chain. Mirrors `get_involved_node_names`.
+        """
+        expanded_nodes = self._nodes_with_group_children(nodes)
+        all_exceptions: list[Exception] = []
+        for library_name in LibraryRegistry.list_libraries():
+            advanced_library = LibraryRegistry.get_library(library_name).get_advanced_library()
+            if advanced_library is None:
+                continue
+            try:
+                hook_result = cast("object", advanced_library.validate_flow_before_run(flow, expanded_nodes))
+            except Exception as err:
+                # A raise is a documented way to reject a flow, not necessarily a bug, so this
+                # logs a short warning rather than a full ERROR traceback.
+                logger.warning("Library '%s' validate_flow_before_run raised: %s", library_name, err)
+                all_exceptions.append(err)
+                continue
+            if hook_result:
+                # A bare exception instead of a list is an easy mistake to make; coerce it so
+                # extend() doesn't raise an unattributed TypeError over it.
+                rejections: list[Exception] = (
+                    cast("list[Exception]", [hook_result])
+                    if isinstance(hook_result, BaseException)
+                    else cast("list[Exception]", hook_result)
+                )
+                logger.warning(
+                    "Library '%s' validate_flow_before_run rejected the flow with %d exception(s)",
+                    library_name,
+                    len(rejections),
+                )
+                all_exceptions.extend(rejections)
+        return all_exceptions
+
+    @staticmethod
+    def _nodes_with_group_children(nodes: list[BaseNode]) -> list[BaseNode]:
+        """Expand `nodes` to include every node nested inside a group, any depth."""
+        expanded: list[BaseNode] = []
+        to_visit = list(nodes)
+        visited_ids: set[int] = set()
+        while to_visit:
+            node = to_visit.pop()
+            if id(node) in visited_ids:
+                continue
+            visited_ids.add(id(node))
+            expanded.append(node)
+            if isinstance(node, BaseNodeGroup):
+                to_visit.extend(node.nodes.values())
+        return expanded
 
     @handles(ListFlowsInCurrentContextRequest)
     def on_list_flows_in_current_context_request(
@@ -2435,11 +2507,13 @@ class FlowManager(EngineScoped):
             raise RuntimeError(_CANCELLED_BEFORE_STARTING)
 
     @staticmethod
-    def _parameter_list_is_full(parameter_list: ParameterList) -> bool:
-        """Whether `parameter_list` has reached its `max_items`, so another slot would be refused."""
-        if parameter_list.max_items is None:
-            return False
-        return len(parameter_list) >= parameter_list.max_items
+    def _should_pass_value_on_connection(
+        request: CreateConnectionRequest, source_param: Parameter, target_node: BaseNode
+    ) -> bool:
+        is_control_parameter = (
+            ParameterType.attempt_get_builtin(source_param.output_type) == ParameterTypeBuiltin.CONTROL_TYPE
+        )
+        return not is_control_parameter and not target_node.lock and not request.initial_setup
 
     @staticmethod
     def _of_run(result: ResultPayload, run_id: str | None) -> ResultPayload:

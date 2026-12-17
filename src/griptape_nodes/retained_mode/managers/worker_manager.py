@@ -49,6 +49,7 @@ from griptape_nodes.retained_mode.managers.settings import (
     DISTRIBUTED_EXECUTION_MAX_WORKERS_KEY,
     DISTRIBUTED_EXECUTION_RELEASE_HOW_KEY,
     DISTRIBUTED_EXECUTION_RELEASE_WHICH_KEY,
+    ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR,
     WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
     ReleaseSettings,
 )
@@ -326,7 +327,7 @@ class WorkerManager(EngineScoped):
         # Artists' sessions on other engines registered here, by session id.
         self._sessions: dict[str, _SessionRegistration] = {}
 
-        # Requests telling an engine to stop a worker whose start was withdrawn, held so they are
+        # Requests telling an engine to stop a worker this engine no longer uses, held so they are
         # not garbage-collected while they wait for the answer.
         self._stop_requests: set[asyncio.Task] = set()
 
@@ -391,13 +392,6 @@ class WorkerManager(EngineScoped):
         self._execution_ready: dict[str | None, asyncio.Event] = {}
         self._worker_unavailable: dict[str | None, _WorkerUnavailable] = {}
 
-        config = engine.config_manager
-        self.library_load_timeout_s: float = config.get_config_value(
-            WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
-            default=WorkerManager.DEFAULT_LIBRARY_LOAD_TIMEOUT_S,
-            cast_type=float,
-        )
-
         event_manager.register_request_handlers(self)
         event_manager.recognize_sessions(self.has_registered_session)
         event_manager.admit_remote_worker_requests(self.admit_remote_worker_request)
@@ -415,6 +409,14 @@ class WorkerManager(EngineScoped):
             msg = "WorkerManager transport has not been attached; call attach_transport() before use."
             raise RuntimeError(msg)
         return self._transport
+
+    @property
+    def library_load_timeout_s(self) -> float:
+        return self.engine.config_manager.get_config_value(
+            WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
+            default=WorkerManager.DEFAULT_LIBRARY_LOAD_TIMEOUT_S,
+            cast_type=float,
+        )
 
     def attach_transport(
         self,
@@ -791,6 +793,16 @@ class WorkerManager(EngineScoped):
                 execution_site_packages,
             )
 
+        # Always set, empty when the orchestrator has no environments directory: a worker reading the
+        # setting itself after a config edit would look for every library's environment in a folder
+        # the orchestrator never built, and build a second one there. Not GTN_CONFIG_, because an
+        # empty value there does not override the config file.
+        environments_root = self.engine.library_manager.environment.environments_root()
+        if environments_root is None:
+            worker_environ[ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR] = ""
+        else:
+            worker_environ[ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR] = str(environments_root)
+
         # No workspace variable here: GTN_CONFIG_ outranks the runtime project override, so a worker
         # handed one could never follow its orchestrator onto a project's workspace again.
 
@@ -844,17 +856,23 @@ class WorkerManager(EngineScoped):
         # library's claim, and a claim surviving the reset refuses the reload's own spawn for it.
         self._spawns_in_flight.clear()
 
-    async def stop_worker_for_library(self, library_name: str) -> None:
+    async def stop_worker_for_library(self, library_name: str, *, action: str) -> None:
         """Terminate the worker serving one library and forget it, leaving every other worker running.
 
         A spawn already under way is waited out first and its process stopped with the rest, so once
-        this returns no worker for the library is running or about to start.
+        this returns no worker for the library is running or about to start. `action` is the verb
+        the reasons give, as in "shut down to reset library 'X'".
         """
         claim = self._spawns_in_flight.get(library_name)
         if claim is not None:
             await claim.wait()
-        await self._stop_workers(library_names={library_name}, action="reset")
-        self.note_worker_unavailable(library_name, "its worker process was stopped while the library is being reset.")
+        # Stopping only forgets a worker another engine runs, which would keep it running there for the
+        # rest of the session, holding one of that engine's workers, after the library moved elsewhere.
+        for wid, registration in self._own_workers().items():
+            if registration.worker_key == library_name and registration.host_engine_id is not None:
+                self._schedule_ask_host_to_stop_remote_worker(wid, registration.host_engine_id)
+        await self._stop_workers(library_names={library_name}, action=action)
+        self.note_worker_unavailable(library_name, f"its worker process was stopped to {action} the library.")
 
     async def stop_general_purpose_worker(self, reason: str) -> None:
         """Terminate the general-purpose worker and forget it, leaving every library worker running.
@@ -1434,7 +1452,7 @@ class WorkerManager(EngineScoped):
         return result
 
     def _schedule_ask_host_to_stop_remote_worker(self, worker_engine_id: str, host_engine_id: str) -> None:
-        """Forget a start withdrawn while `host_engine_id` was answering it, and tell that engine to stop that worker."""
+        """Tell `host_engine_id` to stop a worker this engine no longer uses, forgetting its start if one is pending."""
         self._starts_asked_of_hosts.pop(worker_engine_id, None)
         task = create_task_bound_to_no_workflow(
             asyncio.get_running_loop(), self._ask_host_to_stop_remote_worker(worker_engine_id, host_engine_id)
@@ -1448,7 +1466,7 @@ class WorkerManager(EngineScoped):
             result = await self.engine.request(host_engine_id, request, timeout_s=ENGINE_REQUEST_TIMEOUT_S)
         except EngineNotFoundError as e:
             logger.warning(
-                "Could not tell %s to stop worker %s, whose start was withdrawn: %s",
+                "Could not tell %s to stop worker %s, which this engine no longer uses: %s",
                 host_engine_id,
                 worker_engine_id,
                 e,
@@ -1456,7 +1474,7 @@ class WorkerManager(EngineScoped):
             return
         if not isinstance(result, worker_events.StopWorkerForEngineResultSuccess):
             logger.warning(
-                "%s did not stop worker %s, whose start was withdrawn: %s",
+                "%s did not stop worker %s, which this engine no longer uses: %s",
                 host_engine_id,
                 worker_engine_id,
                 result.result_details,
@@ -1675,7 +1693,7 @@ class WorkerManager(EngineScoped):
     ) -> RemoteWorkerRequest | ResultPayload:
         """Admit a request another engine relays from a worker it runs for this one, as this engine's own worker's.
 
-        It passes the same worker request gates a local worker's request does, so the license wire
+        It passes the same request gates a local worker's request does, so the license wire
         policy sees the request's own type. A secret it reads is answered by the remote worker secret
         policy when one decides it, and otherwise from this engine's secrets, as a local worker's is.
         """
@@ -1694,7 +1712,7 @@ class WorkerManager(EngineScoped):
             request_id=result_context.get("request_id"),
             open_workflow_id=result_context.get("open_workflow_id"),
         )
-        decision = self._event_manager.evaluate_worker_request_gate(event_request_envelope(event_request))
+        decision = self._event_manager.evaluate_request_gate(event_request_envelope(event_request))
         if decision.forward is None:
             logger.warning(
                 "The license policy refused a %s from a library's worker process on %s: %s",
@@ -1790,7 +1808,7 @@ class WorkerManager(EngineScoped):
         library_name = request.library_name
         worker_engine_id = request.worker_engine_id
         worker_key = f"{session_id}/{library_name}"
-        refusal = self._start_refusal(library_name, session_id, worker_key, worker_engine_id)
+        refusal = self._start_refusal(library_name, session_id, worker_key, worker_engine_id, engine_id)
         if refusal is not None:
             return refusal
         resolved = self._prefixed_worker_command(
@@ -1999,15 +2017,25 @@ class WorkerManager(EngineScoped):
         await self._terminate_via_spawn_loop(registration.worker_key, proc)
 
     def _start_refusal(
-        self, library_name: str, session_id: str, worker_key: str, worker_engine_id: str
+        self, library_name: str, session_id: str, worker_key: str, worker_engine_id: str, owning_engine_id: str
     ) -> worker_events.StartWorkerForEngineResultFailure | None:
         """The failure a start of `worker_key`'s worker for that session returns, or None if this engine will start it."""
-        # The ID shares the table with this engine's own workers. An earlier served worker's is replaced.
-        if self._own_worker(worker_engine_id) is not None:
+        # The ID shares the table with this engine's own workers. Only the same engine's start for the same
+        # worker key may replace an earlier one, since the earlier process is stopped by its key.
+        served = self._served_worker(worker_engine_id)
+        served_elsewhere = served is not None and (
+            cast("_ServedFor", served.serves).owning_engine_id != owning_engine_id or served.worker_key != worker_key
+        )
+        if (
+            self._own_worker(worker_engine_id) is not None
+            or served_elsewhere
+            or worker_engine_id in self._starts_asked_of_hosts
+            or worker_engine_id == self.engine.get_engine_id()
+        ):
             return worker_events.StartWorkerForEngineResultFailure(
                 result_details=(
                     f"Attempted to start worker {worker_engine_id} for library '{library_name}'. Failed because "
-                    "that worker ID already names one of this engine's workers."
+                    "that ID is already in use on this engine."
                 )
             )
         starting = any(

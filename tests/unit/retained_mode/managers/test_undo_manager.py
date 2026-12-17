@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import itertools
 import logging
@@ -17,6 +18,10 @@ from griptape_nodes.exe_types.core_types import BaseNodeElement, Parameter, Para
 from griptape_nodes.exe_types.node_groups.subflow_node_group import SubflowNodeGroup
 from griptape_nodes.exe_types.node_types import BaseNode, DataNode, NodeResolutionState
 from griptape_nodes.node_library.library_registry import LibraryMetadata, LibraryRegistry, LibrarySchema, NodeMetadata
+from griptape_nodes.retained_mode.events.agent_events import (
+    ResolveToolApprovalsRequest,
+    ResolveToolApprovalsResultSuccess,
+)
 from griptape_nodes.retained_mode.events.app_events import WorkflowStateChangedEvent
 from griptape_nodes.retained_mode.events.base_events import AppEvent, RequestPayload, ResultDetails
 from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest
@@ -38,7 +43,12 @@ from griptape_nodes.retained_mode.events.node_events import (
     SetNodeMetadataRequest,
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
-from griptape_nodes.retained_mode.events.parameter_events import AlterParameterDetailsRequest, SetParameterValueRequest
+from griptape_nodes.retained_mode.events.parameter_events import (
+    AddParameterToNodeRequest,
+    AlterParameterDetailsRequest,
+    MoveElementToPositionRequest,
+    SetParameterValueRequest,
+)
 from griptape_nodes.retained_mode.events.undo_events import (
     RedoRequest,
     RedoResultFailure,
@@ -324,6 +334,48 @@ class TestUndoAndRedo:
 
         assert redone.label == "Set Parameter Value"
         assert _value(workflow, "a") == "first"
+
+    def test_a_move_undoes_as_its_own_step(self, engine: Engine, workflow: WorkflowRuntime) -> None:
+        _add(engine, workflow, "a")
+        for parameter_name in ("p1", "p2", "p3"):
+            _ok(
+                engine,
+                workflow,
+                AddParameterToNodeRequest(
+                    node_name="a",
+                    parameter_name=parameter_name,
+                    type="str",
+                    default_value="",
+                    tooltip=parameter_name,
+                    is_user_defined=True,
+                ),
+            )
+        node = _node(workflow, "a")
+        assert node is not None
+        first_added = [element.name for element in node.root_ui_element.children].index("p1")
+        _ok(
+            engine,
+            workflow,
+            MoveElementToPositionRequest(node_name="a", element_name="p3", position=first_added),
+            "move",
+        )
+        _set(engine, workflow, "a", "first", group="type")
+
+        def added_order() -> list[str]:
+            node = _node(workflow, "a")
+            assert node is not None
+            return [element.name for element in node.root_ui_element.children if element.name.startswith("p")]
+
+        assert added_order() == ["p3", "p1", "p2"]
+
+        _undo(engine, workflow)
+        assert added_order() == ["p3", "p1", "p2"]
+
+        _undo(engine, workflow)
+        assert added_order() == ["p1", "p2", "p3"]
+
+        _redo(engine, workflow)
+        assert added_order() == ["p3", "p1", "p2"]
 
     def test_requests_in_one_group_undo_as_one_step(self, engine: Engine, workflow: WorkflowRuntime) -> None:
         _add(engine, workflow, "a")
@@ -752,6 +804,39 @@ class TestTwoClientsAtOnce:
         assert _value(workflow, "a") == "whole"
         _undo(engine, workflow)
         assert _value(workflow, "a") == ""
+
+    def test_an_edit_a_continued_agent_turn_sends_does_not_wait_for_the_approval(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        """Answering an approval continues the turn inside its handler, until the turn ends.
+
+        The turn's edits leave through the engine's MCP server and come back as requests of their own,
+        each in an undo group of its own and with nothing of the approval's context. Were answering an
+        approval an undo step, each edit would wait for that step, which is waiting for the edit.
+        """
+        _add(engine, workflow, "a")
+        open_workflow = workflow
+        original = engine.event_manager.get_manager_for_request_type(ResolveToolApprovalsRequest)
+        assert callable(original)
+
+        async def continues_the_turn(
+            request: ResolveToolApprovalsRequest,
+            workflow: WorkflowRuntime | None = None,  # noqa: ARG001
+        ) -> ResolveToolApprovalsResultSuccess:
+            edit = _send_async(engine, open_workflow, _setting("a", "by the agent"), "agent")
+            await asyncio.wait_for(asyncio.create_task(edit, context=contextvars.Context()), timeout=1)
+            return ResolveToolApprovalsResultSuccess(
+                output={}, thread_id=request.thread_id, result_details="Continued."
+            )
+
+        engine.event_manager.replace_manager_for_request_type(ResolveToolApprovalsRequest, continues_the_turn)
+        try:
+            approval = ResolveToolApprovalsRequest(thread_id="t", decisions=[])
+            asyncio.run(_send_async(engine, workflow, approval, "approve"))
+        finally:
+            engine.event_manager.replace_manager_for_request_type(ResolveToolApprovalsRequest, original)
+
+        assert _value(workflow, "a") == "by the agent"
 
     def test_a_synchronous_request_that_cannot_wait_is_refused(self, engine: Engine, workflow: WorkflowRuntime) -> None:
         _add(engine, workflow, "a")

@@ -46,6 +46,7 @@ class TestStartLoopNodeWithoutAnEndNode:
         node = MagicMock(spec=BaseIterativeStartNode)
         node.name = "Loop Start"
         node.lock = False
+        node.is_frozen = False
         node.parameters = []
         node.parameter_output_values = MagicMock(spec=TrackedParameterOutputValues)
         node.validate_before_node_run = Mock(spec=BaseNode.validate_before_node_run, return_value=None)

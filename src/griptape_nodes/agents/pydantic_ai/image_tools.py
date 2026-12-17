@@ -44,7 +44,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("griptape_nodes")
 
 
-DEFAULT_IMAGE_MODEL = "gpt-image-1-mini"
+DEFAULT_IMAGE_MODEL = "gpt-image-2"
 DEFAULT_IMAGE_REQUEST_TIMEOUT_SECONDS = 120.0
 
 IMAGE_TOOL_NAME = "generate_image"
@@ -59,7 +59,7 @@ class ImageGenerationToolsetConfig:
 
     Attributes:
         api_key: Griptape Cloud API key. Sent as ``Authorization: Bearer <key>``.
-        model: Image-generation model id (e.g. ``gpt-image-1-mini``). Cloud
+        model: Image-generation model id (e.g. ``gpt-image-2``). Cloud
             picks the underlying provider from this name server-side.
         base_url: Griptape Cloud root URL (no ``/api`` suffix).
         image_size: Optional output size. When set, must be one of

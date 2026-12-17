@@ -7,6 +7,7 @@ behavior across a per-candidate loop, and failure paths.
 
 from __future__ import annotations
 
+import re
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -874,6 +875,63 @@ class TestResolveChatModel:
         assert resolved is not None
         assert resolved.model_id == "lmstudio/some-local-model"
         assert resolved.provider_id == "lmstudio"
+
+    def test_anthropic_model_resolves_to_the_same_catalog_key_as_griptape_cloud(self) -> None:
+        """An Anthropic-scoped rule gates a direct Anthropic key exactly as it gates Claude through Cloud."""
+        from griptape_nodes.retained_mode.managers.access_manager import AccessManager
+
+        direct = AccessManager.resolve_chat_model(connection_id="anthropic", model_name="claude-haiku-5-5")
+        via_cloud = AccessManager.resolve_chat_model(connection_id="griptape_cloud", model_name="claude-haiku-5-5")
+        assert direct is not None
+        assert direct == via_cloud
+        assert direct.provider_id == "anthropic"
+
+    def test_anthropic_snapshot_id_resolves_to_its_alias_entry(self) -> None:
+        """The Models API lists dated snapshots; a family or model-id rule must still gate them."""
+        from griptape_nodes.retained_mode.managers.access_manager import AccessManager
+
+        snapshot = AccessManager.resolve_chat_model(connection_id="anthropic", model_name="claude-haiku-4-5-20251001")
+        alias = AccessManager.resolve_chat_model(connection_id="griptape_cloud", model_name="claude-haiku-4-5")
+        assert snapshot is not None
+        assert snapshot == alias
+        assert snapshot.model_families == ["Claude 4"]
+
+    def test_anthropic_snapshot_resolves_through_a_renamed_catalog_entry(self) -> None:
+        """Sonnet 4.5's catalog name is `claude-4-5-sonnet`, not the API alias `claude-sonnet-4-5`."""
+        from griptape_nodes.retained_mode.managers.access_manager import AccessManager
+
+        snapshot = AccessManager.resolve_chat_model(connection_id="anthropic", model_name="claude-sonnet-4-5-20250929")
+        catalog = AccessManager.resolve_chat_model(connection_id="griptape_cloud", model_name="claude-4-5-sonnet")
+        assert snapshot is not None
+        assert snapshot == catalog
+
+    def test_every_anthropic_catalog_name_is_an_api_alias_or_mapped(self) -> None:
+        """A catalog name outside Anthropic's `claude-<tier>-<version>` scheme needs an alias entry."""
+        from griptape_nodes.drivers.cloud_models import ENGINE_MODEL_CATALOG
+        from griptape_nodes.retained_mode.managers.access_manager import ANTHROPIC_ALIAS_TO_CATALOG_NAME
+
+        api_alias = re.compile(r"^claude-(opus|sonnet|haiku)-\d+(-\d+)?$")
+        mapped = set(ANTHROPIC_ALIAS_TO_CATALOG_NAME.values())
+        names = [model.provider_model_id for model in ENGINE_MODEL_CATALOG.providers["anthropic"].models.values()]
+        unmapped = [name for name in names if name and not api_alias.match(name) and name not in mapped]
+        assert unmapped == []
+
+    def test_anthropic_model_outside_the_catalog_gets_a_derived_id(self) -> None:
+        from griptape_nodes.retained_mode.managers.access_manager import AccessManager
+
+        resolved = AccessManager.resolve_chat_model(connection_id="anthropic", model_name="claude-3-haiku-20240307")
+        assert resolved is not None
+        assert resolved.model_id == "anthropic/claude-3-haiku-20240307"
+        assert resolved.provider_id == "anthropic"
+        assert resolved.model_families is None
+
+    def test_anthropic_connection_never_resolves_to_another_vendors_entry(self) -> None:
+        from griptape_nodes.retained_mode.managers.access_manager import AccessManager
+
+        resolved = AccessManager.resolve_chat_model(connection_id="anthropic", model_name="gpt-5")
+        assert resolved is not None
+        assert resolved.model_id == "anthropic/gpt-5"
+        assert resolved.provider_id == "anthropic"
 
     def test_custom_connection_maps_to_custom_endpoint_provider(self) -> None:
         from griptape_nodes.retained_mode.managers.access_manager import AccessManager

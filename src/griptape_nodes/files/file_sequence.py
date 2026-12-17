@@ -16,10 +16,10 @@ import typing
 
 from fileseq import constants as fileseq_constants
 from fileseq import exceptions as fileseq_exceptions
-from fileseq import filesequence as fileseq_filesequence
 
 from griptape_nodes.common import macro_parser, sequences
 from griptape_nodes.common.sequences import scan as sequences_scan
+from griptape_nodes.common.sequences.literal_hyphen_file_sequence import LiteralHyphenFileSequence
 from griptape_nodes.files import directory as directory_mod
 from griptape_nodes.files import file as file_mod
 from griptape_nodes.files import project_file, workflow_requests
@@ -67,7 +67,11 @@ def strip_sequence_token(stem: str) -> str:
             f"Failed because it contains {token_count} sequence tokens; only one is supported."
         )
         raise FileSequenceError(msg)
-    base = fileseq_filesequence.FileSequence(stem, pad_style=fileseq_constants.PAD_STYLE_HASH1).basename().rstrip("._-")
+    base = (
+        LiteralHyphenFileSequence.from_pattern(stem, pad_style=fileseq_constants.PAD_STYLE_HASH1)
+        .basename()
+        .rstrip("._-")
+    )
     if not base:
         msg = (
             f"Attempted to build a file sequence name from '{stem}'. "
@@ -106,7 +110,7 @@ def _resolve_entry_path(
     if not isinstance(resolve_result, project_events.GetPathForMacroResultSuccess):
         msg = f"Attempted to get entry {entry_number}. Failed to resolve sequence path: {resolve_result.result_details}"
         raise FileSequenceError(msg)
-    fseq = fileseq_filesequence.FileSequence(
+    fseq = LiteralHyphenFileSequence.from_pattern(
         str(resolve_result.absolute_path),
         pad_style=fileseq_constants.PAD_STYLE_HASH1,
     )
@@ -308,7 +312,7 @@ class FileSequenceDestination:
         self._existing_file_policy = existing_file_policy
         self._create_parents = create_parents
         self._written_sequence: FileSequence | None = None
-        self._fseq: fileseq_filesequence.FileSequence | None = None
+        self._fseq: LiteralHyphenFileSequence | None = None
 
     @property
     def file_sequence(self) -> FileSequence | None:
@@ -356,7 +360,7 @@ class FileSequenceDestination:
             create_parents=self._create_parents,
         )
 
-    def _resolve_fseq(self) -> fileseq_filesequence.FileSequence:
+    def _resolve_fseq(self) -> LiteralHyphenFileSequence:
         """Resolve the macro path to a fileseq FileSequence, caching the result."""
         if self._fseq is None:
             resolve_result = workflow_requests.handle_request_in(
@@ -370,7 +374,7 @@ class FileSequenceDestination:
                 msg = f"Attempted to prepare sequence for writing. Failed to resolve macro path: {resolve_result.result_details}"
                 raise FileSequenceError(msg)
             try:
-                self._fseq = fileseq_filesequence.FileSequence(
+                self._fseq = LiteralHyphenFileSequence.from_pattern(
                     str(resolve_result.absolute_path),
                     pad_style=fileseq_constants.PAD_STYLE_HASH1,
                 )

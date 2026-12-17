@@ -13,6 +13,7 @@ from griptape_nodes.retained_mode.events.base_events import (
 )
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.events.project_events import MacroPath
+from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent, ProvenanceWriteDetails
 from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
 
 
@@ -50,6 +51,9 @@ class FileIOFailureReason(StrEnum):
 
     # Content errors
     ENCODING_ERROR = "encoding_error"  # Text encoding/decoding failed
+    PROVENANCE_WRITE_FAILED = (
+        "provenance_write_failed"  # Provenance record could not be planned or written, so the file was not saved
+    )
     EXTENSION_MISMATCH = (
         "extension_mismatch"  # Sniffed byte format disagrees with destination suffix and coercion is disabled
     )
@@ -461,8 +465,10 @@ class ScanSequencesResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
     - `directory_had_matching_files=False` → wrong path / wrong pattern /
       empty directory: nothing on disk matched the basename + extension.
     - `directory_had_matching_files=True`, `has_entries=False` → right path,
-      but either the padding didn't line up with the pattern's token, or
-      the active range (`start_number`/`end_number`) clipped everything out.
+      but either the padding, basename or extension didn't match the
+      pattern (e.g. a directory holding only `shot.0001.proxy.exr` for
+      `shot.####.exr`), or the active range (`start_number`/`end_number`)
+      clipped everything out.
       `discovered_first`/`discovered_last` give the on-disk range so callers
       can show "asked for 90..100 but disk has 1..7."
 
@@ -532,7 +538,9 @@ class ReadFileRequest(RequestPayload):
                         If None, workspace constraints don't apply (e.g., cloud environments).
                         TODO: Remove workspace_only parameter - see https://github.com/griptape-ai/griptape-nodes-engine/issues/2753
         should_transform_image_content_to_thumbnail: If True, convert image files to thumbnail data URLs.
-                        If False, return raw image bytes. Default True for backwards compatibility.
+                        If False, skip image thumbnail conversion. Default True for backwards compatibility.
+        return_raw_bytes: If True, return the original bytes without text decoding or thumbnail conversion.
+                          Takes precedence over should_transform_image_content_to_thumbnail. Default False.
 
     Results: ReadFileResultSuccess (with content) | ReadFileResultFailure (file not found, permission denied)
     """
@@ -545,6 +553,7 @@ class ReadFileRequest(RequestPayload):
         True  # TODO: Remove - see https://github.com/griptape-ai/griptape-nodes-engine/issues/2753
     )
     should_transform_image_content_to_thumbnail: bool = True
+    return_raw_bytes: bool = False
 
 
 @dataclass
@@ -793,6 +802,10 @@ class WriteFileRequest(RequestPayload):
             (default: False). Use when the content already contains metadata to avoid double-injection.
         file_metadata: Optional caller-provided situation and variable context to include in the sidecar
             metadata file.
+        provenance: Optional provenance for this save: the producing node and situation, handed to the
+            artifact capture hook. With no hook installed it is ignored. See
+            `retained_mode/managers/artifact_capture.py` for which writes reach the hook. A save the
+            hook records fails with `PROVENANCE_WRITE_FAILED` when its record can't be written.
         coerce_extension_to_match_bytes: If True (default), when the sniffed format of the bytes disagrees
             with the destination suffix, the on-disk file is renamed to match the sniffed extension and a
             warning is logged. If False, a WriteFileResultFailure with EXTENSION_MISMATCH is returned and
@@ -812,6 +825,7 @@ class WriteFileRequest(RequestPayload):
     create_parents: bool = True
     skip_metadata_injection: bool = False
     file_metadata: SidecarContent | None = None
+    provenance: ProvenanceContent | None = None
     coerce_extension_to_match_bytes: bool = True
 
 
@@ -824,10 +838,13 @@ class WriteFileResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
         final_file_path: The actual path where file was written
                         (may differ from requested path if create_new policy used)
         bytes_written: Number of bytes written to the file
+        provenance: The provenance record the artifact capture hook wrote for this save; None when no
+                    hook is installed or nothing was recorded.
     """
 
     final_file_path: str
     bytes_written: int
+    provenance: ProvenanceWriteDetails | None = None
 
 
 @dataclass

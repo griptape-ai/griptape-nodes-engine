@@ -12,8 +12,9 @@ from griptape_nodes.common.project_templates.situation import (
     SituationTemplate,
 )
 from griptape_nodes.files.os_utils import is_windows
-from griptape_nodes.files.project_file import ProjectFileDestination
+from griptape_nodes.files.project_file import ProjectFileDestination, file_destination_from_spec
 from griptape_nodes.retained_mode.events.project_events import GetSituationResultSuccess
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProvenanceContent
 from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
 
 HANDLE_REQUEST_PATH = "griptape_nodes.files.workflow_requests.GriptapeNodes.handle_request"
@@ -744,3 +745,48 @@ class TestProjectFileDestinationInit:
         policy = dest._file._file_metadata.situation.policy
         assert policy.on_collision == SituationFilePolicy.CREATE_NEW
         assert policy.create_dirs is False
+
+
+class TestProjectFileDestinationProvenance:
+    """The provenance a ProjectFileDestination hands each write, beside its sidecar metadata."""
+
+    def test_provenance_carries_the_situation_and_the_producing_node(
+        self, save_node_output_situation: SituationTemplate
+    ) -> None:
+        producing_node = ProducingNodeIdentity(name="SaveImage_1", node_type="SaveImage")
+        with patch(
+            HANDLE_REQUEST_PATH,
+            return_value=GetSituationResultSuccess(situation=save_node_output_situation, result_details="ok"),
+        ):
+            dest = ProjectFileDestination.from_situation("image.png", "save_node_output", producing_node=producing_node)
+
+        provenance = dest._file._provenance
+        assert provenance is not None
+        assert provenance.producing_node == producing_node
+        assert dest._file._file_metadata is not None
+        assert provenance.situation == dest._file._file_metadata.situation
+
+    def test_absolute_filename_carries_provenance_without_a_situation(
+        self, tmp_path: Path, save_node_output_situation: SituationTemplate
+    ) -> None:
+        producing_node = ProducingNodeIdentity(name="SaveImage_1", node_type="SaveImage")
+        with patch(
+            HANDLE_REQUEST_PATH,
+            return_value=GetSituationResultSuccess(situation=save_node_output_situation, result_details="ok"),
+        ):
+            dest = ProjectFileDestination.from_situation(
+                str(tmp_path / "output.png"), "save_node_output", producing_node=producing_node
+            )
+
+        assert dest._file._provenance == ProvenanceContent(producing_node=producing_node)
+
+    def test_spec_round_trip_keeps_the_provenance(self, save_node_output_situation: SituationTemplate) -> None:
+        producing_node = ProducingNodeIdentity(name="SaveImage_1", node_type="SaveImage")
+        with patch(
+            HANDLE_REQUEST_PATH,
+            return_value=GetSituationResultSuccess(situation=save_node_output_situation, result_details="ok"),
+        ):
+            dest = ProjectFileDestination.from_situation("image.png", "save_node_output", producing_node=producing_node)
+
+        rebuilt = file_destination_from_spec(dest.to_spec(), None)
+        assert rebuilt._file._provenance == dest._file._provenance

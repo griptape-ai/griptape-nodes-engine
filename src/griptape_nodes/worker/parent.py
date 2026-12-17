@@ -1,7 +1,7 @@
 """The engine's end of the channel to one library worker process it started for itself.
 
 Everything the worker asks for passes one gate first (`gate`): a request is screened by the engine's
-worker request gates, the license wire policy the app installs, exactly as a client's request is. A
+request gates, the license wire policy the app installs, exactly as a client's request is. A
 checkpoint is decided by the engine's own authorization hooks. Nothing else is answered.
 """
 
@@ -107,7 +107,7 @@ class ParentEnd:
         if not isinstance(payload, dict) or payload.get("event_type") != EVENT_REQUEST:
             details = "Attempted to handle a request from a library's worker process. Failed because it was not a single request."
             return GateDecision(dispatch=None, reply=request_failure(body, details))
-        decision = self._engine.event_manager.evaluate_worker_request_gate(body)
+        decision = self._engine.event_manager.evaluate_request_gate(body)
         if decision.forward is None:
             request_type = payload.get("request_type")
             logger.warning(

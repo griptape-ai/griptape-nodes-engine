@@ -1,12 +1,87 @@
 # Unreleased
 
+## `websocket_direct` and `http_direct` need a credential
+
+Affects custom `websocket_direct` or `http_direct` clients — scripts, DCC panels, dashboards,
+farm hooks — that connect with no credential. The editor and Griptape Nodes Desktop aren't
+affected; they send one automatically.
+
+A connection with no credential now fails. `http_direct` refuses it with `401 Unauthorized`, and
+`websocket_direct` closes it with `4401` unless its first frame, within 5 seconds, is an
+`authenticate` frame with a valid credential. [Credentials](docs/guides/transports.md#credentials)
+lists every refusal.
+
+Get a token from the editor's **Settings > MCP Servers > Connect Other Apps**, or, when Griptape
+Nodes Desktop runs the engine, from its own **Settings > Engine Access Token**. Then send it:
+
+- A client outside a browser (a script, a DCC panel): add an `Authorization: Bearer <token>`
+    header to the WebSocket upgrade or the HTTP request.
+
+- A browser connecting to `websocket_direct`: send the credential as the connection's first
+    frame instead, since browsers can't set headers on a WebSocket upgrade:
+
+    ```json
+    {"type": "authenticate", "payload": {"credential": "<token>"}}
+    ```
+
+    A browser POSTing to `http_direct` sends the `Authorization` header like any other client.
+
+## `http_direct`'s allowed origins moved to `transport_allowed_origins`
+
+Affects anyone who set `transports.http_direct.allowed_origins` in a `griptape_nodes_config.json`
+file.
+
+That key is gone. The replacement, `transport_allowed_origins`, is shared by `websocket_direct`,
+`http_direct` and the engine's MCP server, and sits at the top level of the config file instead of nested under
+`transports.http_direct`:
+
+Before:
+
+```json
+{
+    "transports": {
+        "http_direct": {
+            "enabled": true,
+            "allowed_origins": ["https://dashboard.example.com"]
+        }
+    }
+}
+```
+
+After:
+
+```json
+{
+    "transports": {
+        "http_direct": {"enabled": true}
+    },
+    "transport_allowed_origins": ["https://dashboard.example.com"]
+}
+```
+
+Move the origin list to the new key. For `http_direct` this renames the setting, and also
+narrows it: the app no longer trusts the editor's Vite dev-server origins (`http://localhost:5173`
+and `:5174`) on the direct transports by default, so a page served from Vite that POSTs to
+`http_direct` without an explicit entry now gets `403 Origin not allowed`. To run the editor from
+source, add both origins to `transport_allowed_origins` and to the app's
+`static_server_allowed_origins`, which the static file server reads. For `websocket_direct` the origin check
+itself is new: before, the upgrade checked no `Origin` at all; now a browser page's upgrade is
+refused with `403`, before any credential is checked, unless its origin is a Griptape Nodes
+editor or listed in `transport_allowed_origins`. The browser sees this only as a failed
+connection, with no `4401`. A client that sends no `Origin` header, such as a script or DCC
+panel, is unaffected — only a browser page sends one.
+
 ## Thumbnail generator imports
 
-Use `ThumbnailGenerator` and `ThumbnailParameters` from `preview_generators.thumbnail_generator`
-for automatic backend selection. `PILThumbnailGenerator` remains available in
-`preview_generators.pil_thumbnail_generator` for callers that explicitly require Pillow.
-Replace imports of `PILThumbnailParameters` with the shared `ThumbnailParameters`. Both modules live under
-`griptape_nodes.retained_mode.managers.artifact_providers.image`.
+Startup registers the built-in `Image` provider with the standard thumbnail backend for the
+installed engine. Use `GeneratePreviewRequest` or `GeneratePreviewFromDefaultsRequest` with
+`Image` for automatic selection.
+
+For direct generator calls, import `PILThumbnailGenerator` from
+`preview_generators.pil_thumbnail_generator` or `OpenImageIOThumbnailGenerator` from
+`preview_generators.openimageio_thumbnail_generator`. Replace imports of
+`PILThumbnailParameters` with `ThumbnailParameters` from `preview_generators.thumbnail_parameters`.
+These modules live under `griptape_nodes.retained_mode.managers.artifact_providers.image`.
 
 The generator's friendly name remains "Standard Thumbnail Generation", so existing preview
 settings keep the same configuration key. OpenImageIO is optional: install
@@ -416,7 +491,7 @@ All diffusion pipeline nodes have been replaced with the **Diffusion Pipeline Bu
 
 **Replacement:** Use `Diffusion Pipeline Builder` + `Generate Image (Diffusion Pipeline)` nodes
 
-**Documentation:** https://docs.griptapenodes.com/en/stable/nodes/advanced_media_library/diffusion_pipelines/
+**Documentation:** https://github.com/griptape-ai/griptape-nodes-library-advanced-media/blob/main/docs/nodes/diffusion/DiffusionPipelineBuilderNode.md
 
 **[See migration details ↓](#for-diffusion-pipeline-nodes)**
 
@@ -553,7 +628,7 @@ The Grayscale Image and Gaussian Blur Image replacement nodes have equivalent fu
 1. Replace each with a combination of:
     - **Diffusion Pipeline Builder** node (configure your model and settings)
     - **Generate Image (Diffusion Pipeline)** node (run the generation)
-1. Refer to the [Diffusion Pipeline documentation](https://docs.griptapenodes.com/en/stable/nodes/advanced_media_library/diffusion_pipelines/) for detailed examples
+1. Refer to the [Diffusion Pipeline documentation](https://github.com/griptape-ai/griptape-nodes-library-advanced-media/blob/main/docs/nodes/diffusion/DiffusionPipelineBuilderNode.md) for detailed examples
 1. The new system offers more flexibility with:
     - Composable pipeline components
     - Reusable pipeline configurations

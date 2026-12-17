@@ -1,17 +1,15 @@
 import asyncio
-import contextlib
 import json
 import logging
 import os
-import socket
+import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from collections.abc import Callable
+from concurrent.futures import Future
+from dataclasses import dataclass, fields
 from typing import Any
 
-import uvicorn
-from fastapi import FastAPI
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http import MCP_SESSION_ID_HEADER
@@ -36,6 +34,7 @@ from griptape_nodes.retained_mode.beta_features import library_config_slug
 from griptape_nodes.retained_mode.events import converters
 from griptape_nodes.retained_mode.events.app_events import ReportsOpenWorkflow
 from griptape_nodes.retained_mode.events.base_events import (
+    EventRequest,
     EventResultFailure,
     EventResultSuccess,
     RequestPayload,
@@ -100,7 +99,10 @@ from griptape_nodes.retained_mode.events.node_events import (
 )
 from griptape_nodes.retained_mode.events.object_events import (
     ClearAllObjectStateRequest,
+    FrameNodesRequest,
+    GetSelectionRequest,
     RenameObjectRequest,
+    SetSelectionRequest,
 )
 from griptape_nodes.retained_mode.events.parameter_events import (
     AddParameterToNodeRequest,
@@ -109,6 +111,7 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     GetParameterValueRequest,
     SetParameterValueRequest,
 )
+from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.events.undo_events import RedoRequest, UndoRequest
 from griptape_nodes.retained_mode.events.validation_events import ValidateFlowDependenciesRequest
 from griptape_nodes.retained_mode.events.workflow_events import (
@@ -117,9 +120,15 @@ from griptape_nodes.retained_mode.events.workflow_events import (
     SaveWorkflowRequest,
 )
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
-from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.event_manager import ResultContext
-from griptape_nodes.retained_mode.managers.secrets_manager import SecretsManager
+from griptape_nodes.retained_mode.managers.mcp_tool_policy import (
+    ENGINE_MCP_SERVER,
+    MCPServerIdentity,
+    invoke_mcp_tool_checkpoint,
+    library_mcp_server,
+    mcp_tool_id,
+)
+from griptape_nodes.worker.wire import WireFormatError, event_request_envelope, read_event_request
 
 SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     # Workflows
@@ -170,6 +179,11 @@ SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     # Objects
     "RenameObjectRequest": RenameObjectRequest,
     "ClearAllObjectStateRequest": ClearAllObjectStateRequest,
+    # Selection: what the user has selected on the canvas, and selecting nodes for them
+    "GetSelectionRequest": GetSelectionRequest,
+    "SetSelectionRequest": SetSelectionRequest,
+    # Bring nodes into view in the editor, fit or center
+    "FrameNodesRequest": FrameNodesRequest,
     # Connections
     "CreateConnectionRequest": CreateConnectionRequest,
     "DeleteConnectionRequest": DeleteConnectionRequest,
@@ -195,8 +209,38 @@ SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     "GetLibrarySourceInfoRequest": GetLibrarySourceInfoRequest,
     "GetEngineSourceInfoRequest": GetEngineSourceInfoRequest,
 }
+# Engine tools that only read state. License policy and MCP clients both trust this list, so a
+# request belongs here only if handling it never changes a workflow or saved files.
+READ_ONLY_ENGINE_REQUESTS: frozenset[str] = frozenset(
+    {
+        "ListAllWorkflowsRequest",
+        "GetWorkflowContextRequest",
+        "ListOpenWorkflowsRequest",
+        "ListRegisteredLibrariesRequest",
+        "ListNodeTypesInLibraryRequest",
+        "ListCategoriesInLibraryRequest",
+        "ListLibraryDocumentationRequest",
+        "GetLibraryDocumentationPageRequest",
+        "GetConfigValueRequest",
+        "GetWorkspaceRequest",
+        "ListFlowsInCurrentContextRequest",
+        "ListNodesInFlowRequest",
+        "GetFlowSummaryRequest",
+        "GetNodeResolutionStateRequest",
+        "GetNodeMetadataRequest",
+        "ListConnectionsForNodeRequest",
+        "ListParametersOnNodeRequest",
+        "GetParameterValueRequest",
+        "GetParameterDetailsRequest",
+        "GetConnectionsForParameterRequest",
+        "GetAllNodeInfoRequest",
+        "GetLibrarySourceInfoRequest",
+        "GetEngineSourceInfoRequest",
+    }
+)
 ENGINE_TOOLS: dict[str, MCPTool] = {
-    name: MCPTool(request_type) for name, request_type in SUPPORTED_REQUEST_EVENTS.items()
+    name: MCPTool(request_type, read_only=name in READ_ONLY_ENGINE_REQUESTS)
+    for name, request_type in SUPPORTED_REQUEST_EVENTS.items()
 }
 
 # Libraries expose tools through AdvancedNodeLibrary.get_mcp_tools(). They are kept off the engine's
@@ -216,6 +260,53 @@ class LibraryMCPTools:
     # The library's name in the address it is served at, /mcp/libraries/<slug>/.
     slug: str
     tools: list[MCPTool]
+
+
+@dataclass(frozen=True)
+class ServedTool:
+    """A tool an endpoint serves, with the server license policy sees it under."""
+
+    tool: MCPTool
+    server: MCPServerIdentity
+
+
+@dataclass(frozen=True)
+class ToolCall:
+    """One tool call as the agent sent it, built into its request only once policy permits it.
+
+    Building runs the request class's own code, so a call the policy refuses is never built.
+    """
+
+    served: ServedTool
+    arguments: dict[str, Any]
+    undo_group: str
+
+    def build(self) -> RequestPayload:
+        """Build the request this call names, structured the way a request arriving over the wire is.
+
+        This gives nested-dataclass and union fields their real types instead of leaving them the
+        plain dicts the MCP tool's generated schema produced, so `_admit_through_request_gates` can
+        write the request to the wire format without a special case for them.
+        """
+        request_type = self.served.tool.request_type
+        try:
+            request = converters.engine.structure(self.arguments, request_type)
+        except Exception as exc:  # Structuring raises whatever the arguments provoke; any of it means they don't fit.
+            msg = (
+                f"Attempted to construct {request_type.__name__}. "
+                f"Failed with arguments {self.arguments!r} because of {exc}."
+            )
+            raise ValueError(msg) from exc
+        unknown_keys = self.arguments.keys() - {field.name for field in fields(request_type) if field.init}
+        if unknown_keys:
+            msg = (
+                f"Attempted to construct {request_type.__name__}. Failed with arguments "
+                f"{self.arguments!r} because of an unexpected keyword argument {min(unknown_keys)!r}."
+            )
+            raise ValueError(msg)
+        request = _with_agent_limits(request)
+        request.undo_group = request.undo_group or self.undo_group
+        return request
 
 
 @dataclass(frozen=True)
@@ -256,15 +347,26 @@ _BATCH_PER_REQUEST_TIMEOUT_MS = _SINGLE_REQUEST_TIMEOUT_MS
 # without letting a runaway batch hold the connection open indefinitely.
 _BATCH_MAX_AUTO_TIMEOUT_MS = 300000
 
+# Where the app serves the engine's MCP endpoints. Fixed, so external MCP clients (Claude Desktop,
+# Cursor, VS Code, ...) can hard-code the URL in their config files.
 GTN_MCP_SERVER_HOST = os.getenv("GTN_MCP_SERVER_HOST", "localhost")
-# Port of the MCP server (where uvicorn binds). Stable by default so external MCP clients
-# (Claude Desktop, Cursor, VS Code, ...) can hard-code the URL in their config files.
-# Set to 0 to let the OS assign a free port; set to any other value to pin the port.
 GTN_MCP_SERVER_PORT = int(os.getenv("GTN_MCP_SERVER_PORT", "8125"))
-GTN_MCP_SERVER_LOG_LEVEL = os.getenv("GTN_MCP_SERVER_LOG_LEVEL", "ERROR").lower()
+# Secret holding the engine access token every MCP request carries (`Authorization: Bearer <token>`),
+# set as an environment variable or saved from the editor's settings. The app checks it.
+GTN_ENGINE_ACCESS_TOKEN_SECRET = "GTN_ENGINE_ACCESS_TOKEN"  # noqa: S105
 
-config_manager = ConfigManager()
-secrets_manager = SecretsManager(config_manager)
+
+def require_engine_access_token() -> bool:
+    """Whether a client must send the engine access token. "false" accepts requests without one.
+
+    Read on every call, not once at import: `SecretsManager` copies the engine's `.env` file into
+    `os.environ` after this module imports, so a module-level constant would miss a value set there.
+    """
+    return os.getenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "true").lower() != "false"
+
+
+# Every MCP endpoint is under this path.
+MCP_MOUNT_PATH = "/mcp"
 
 mcp_server_logger = logging.getLogger("griptape_nodes_mcp_server")
 mcp_server_logger.setLevel(logging.INFO)
@@ -384,12 +486,12 @@ def _event_request_batch_input_schema(tool_names: list[str]) -> dict[str, Any]:
     }
 
 
-def _build_batch_requests(raw_requests: object, tools: dict[str, MCPTool]) -> list[RequestPayload]:
-    """Validate the inner requests array and build the request for each entry.
+def _build_batch_calls(raw_requests: object, tools: dict[str, ServedTool], undo_group: str) -> list[ToolCall]:
+    """Validate the inner requests array and read each entry as a call, all in one undo group.
 
-    Mirrors the single-request dispatch: each inner request is validated by instantiating the
-    matching RequestPayload class so missing required fields and unknown kwargs fail fast,
-    before anything reaches the wire.
+    The shape of the array and of each entry is checked here, so a malformed batch fails before
+    anything runs. Each request is built only when it is handled (see `ToolCall`), so an entry
+    with arguments its request rejects fails in its own slot.
     """
     if not isinstance(raw_requests, list):
         msg = "Attempted to dispatch EventRequestBatch. Failed because 'requests' must be a list."
@@ -398,7 +500,7 @@ def _build_batch_requests(raw_requests: object, tools: dict[str, MCPTool]) -> li
         msg = "Attempted to dispatch EventRequestBatch. Failed because 'requests' was empty."
         raise ValueError(msg)
 
-    requests: list[RequestPayload] = []
+    calls: list[ToolCall] = []
     for index, entry in enumerate(raw_requests):
         if not isinstance(entry, dict):
             msg = f"Attempted to dispatch EventRequestBatch entry {index}. Failed because the entry was not an object."
@@ -418,19 +520,9 @@ def _build_batch_requests(raw_requests: object, tools: dict[str, MCPTool]) -> li
             )
             raise TypeError(msg)
 
-        payload_cls = tools[request_type].request_type
-        try:
-            payload_obj = _with_agent_limits(payload_cls(**inner))
-        except TypeError as exc:
-            msg = (
-                f"Attempted to construct {request_type} for EventRequestBatch entry {index}. "
-                f"Failed with arguments {inner!r} because of {exc}."
-            )
-            raise ValueError(msg) from exc
+        calls.append(ToolCall(served=tools[request_type], arguments=inner, undo_group=undo_group))
 
-        requests.append(payload_obj)
-
-    return requests
+    return calls
 
 
 def _resolve_batch_timeout_ms(override: object, num_requests: int) -> int:
@@ -468,8 +560,13 @@ def _trim_batch_results(raw_results: list[Any]) -> list[dict[str, Any]]:
     return trimmed
 
 
-async def _handle_request_on_engine_loop(request_payload: RequestPayload, sender: ToolCallSender) -> dict[str, Any]:
-    """Handle a request on the engine loop and serialize the result to the wire shape.
+async def _handle_request_on_engine_loop(call: ToolCall, sender: ToolCallSender) -> dict[str, Any]:
+    """Handle a tool call on the engine loop and serialize the result to the wire shape.
+
+    The license policy is asked first whether the call's tool may run, then whether the request it
+    builds may, as the engine request gates ask of any request that reaches the engine without
+    crossing the app's transports. A denied call raises PermissionError and its request is never
+    handled.
 
     Must be scheduled onto the engine's event loop (see _dispatch_to_engine). The request goes
     through the same in-memory entry point the engine's own inbound path uses: it dispatches to the
@@ -479,6 +576,8 @@ async def _handle_request_on_engine_loop(request_payload: RequestPayload, sender
     producing the same dict shape the WebSocket transport delivered, which _trim_response already
     knows how to collapse.
     """
+    _raise_if_policy_denies(call.served)
+    request_payload = _admit_through_request_gates(call.build())
     result_context = ResultContext(open_workflow_id=_workflow_id_for_sender(sender))
     result_payload = await GriptapeNodes.get_instance().ahandle_request(request_payload, result_context=result_context)
     _remember_session_workflow(sender, result_payload)
@@ -490,6 +589,72 @@ async def _handle_request_on_engine_loop(request_payload: RequestPayload, sender
     else:
         result_event = EventResultFailure(request=request_payload, result=result_payload)
     return json.loads(converters.client.dumps_result(result_event).text)
+
+
+def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
+    """The request the engine's request gates admit, as they forward it.
+
+    Raises:
+        ValueError: The request's type isn't registered, another type is registered under its name,
+            or the request can't be written in or read back from the wire format, so the gates can't
+            read it.
+        PermissionError: A gate refused it, saying why.
+    """
+    request_type = type(request).__name__
+    if PayloadRegistry.get_type(request_type) is None:
+        msg = (
+            f"Attempted to run '{request_type}' from an MCP tool call. Failed because '{request_type}' is not a "
+            "registered request type, so the engine can't check it against the license policy. The library that "
+            "defines it must register it with @PayloadRegistry.register."
+        )
+        raise ValueError(msg)
+    event_manager = GriptapeNodes.EventManager()
+    if not event_manager.has_request_gates():
+        # No gate to admit through, so there's nothing to round-trip the request for.
+        return request
+    try:
+        envelope = event_request_envelope(EventRequest(request=request))
+    except Exception as e:  # Dumping raises whatever the request's fields provoke; any of it means unwritable.
+        msg = (
+            f"Attempted to run '{request_type}' from an MCP tool call. Failed because the request can't be written "
+            f"in the wire format the license policy reads: {e}"
+        )
+        raise ValueError(msg) from e
+    decision = event_manager.evaluate_request_gate(envelope)
+    if decision.forward is None:
+        msg = f"Attempted to run '{request_type}' from an MCP tool call. Failed because the license policy refused it."
+        if decision.denials:
+            msg = f"{msg} {' '.join(decision.denials)}"
+        raise PermissionError(msg)
+    if decision.forward == envelope:
+        # Compared by value: a gate may hand back an equal copy. Nothing was rewritten, so the
+        # request as built is still correct and is not read back through the wire format.
+        return request
+    try:
+        rewritten = read_event_request(decision.forward).request
+    except WireFormatError as e:
+        msg = f"Attempted to run '{request_type}' from an MCP tool call. Failed because {e}."
+        raise ValueError(msg) from e
+    if type(rewritten) is not type(request):
+        msg = (
+            f"Attempted to run '{request_type}' from an MCP tool call. Failed because another request type is "
+            f"registered under the name '{request_type}': the gate's rewrite read back as "
+            f"'{type(rewritten).__module__}.{type(rewritten).__qualname__}', not "
+            f"'{type(request).__module__}.{type(request).__qualname__}'."
+        )
+        raise ValueError(msg)
+    return rewritten
+
+
+def _raise_if_policy_denies(served: ServedTool) -> None:
+    """Raise PermissionError when the license policy does not permit calling `served`."""
+    tool_name = served.tool.request_type.__name__
+    checkpoint = invoke_mcp_tool_checkpoint(served.server, tool_name, read_only=served.tool.read_only)
+    denial = GriptapeNodes.EventManager().evaluate_authorization_checkpoint(checkpoint)
+    if denial is None:
+        return
+    msg = f"Attempted to run the MCP tool '{mcp_tool_id(served.server, tool_name)}'. Failed because {denial.reason()}"
+    raise PermissionError(msg)
 
 
 def _workflow_id_for_sender(sender: ToolCallSender) -> str | None:
@@ -542,14 +707,12 @@ def _forget_session_workflow_the_session_closed(
     del _session_workflow_ids[sender.session_id]
 
 
-async def _dispatch_to_engine(
-    request_payload: RequestPayload, sender: ToolCallSender, timeout_ms: int | None = None
-) -> dict[str, Any]:
-    """Dispatch a request from the MCP server's loop onto the engine loop and await the result.
+async def _dispatch_to_engine(call: ToolCall, sender: ToolCallSender, timeout_ms: int | None = None) -> dict[str, Any]:
+    """Dispatch a tool call from the MCP server's loop onto the engine loop and await the result.
 
-    The MCP server runs uvicorn on its own event loop in a daemon thread, so `call_tool` is not
-    on the engine's loop and cannot simply `await ahandle_request` (that would run the handler
-    on uvicorn's loop, concurrent with the engine instead of serialized onto it). run_coroutine_
+    The MCP endpoint runs on its own event loop in a daemon thread (see `MCPEndpoint`), so
+    `call_tool` is not on the engine's loop and cannot simply `await ahandle_request` (that would run
+    the handler on the endpoint's loop, concurrent with the engine instead of serialized onto it). run_coroutine_
     threadsafe schedules the work on the engine loop; wrap_future binds the cross-thread future
     back to the MCP server's loop so it can be awaited and timed out here without blocking.
 
@@ -571,7 +734,7 @@ async def _dispatch_to_engine(
         )
         raise RuntimeError(msg)
     response_future = asyncio.wrap_future(
-        asyncio.run_coroutine_threadsafe(_handle_request_on_engine_loop(request_payload, sender), engine_loop)
+        asyncio.run_coroutine_threadsafe(_handle_request_on_engine_loop(call, sender), engine_loop)
     )
     if timeout_ms:
         return await asyncio.wait_for(asyncio.shield(response_future), timeout=timeout_ms / 1000)
@@ -588,7 +751,7 @@ async def list_tools(ctx: ServerRequestContext[Any], _params: PaginatedRequestPa
         tools = await _tools_for_request(ctx)
     except ValueError as exc:
         raise MCPError(INVALID_REQUEST, str(exc)) from exc
-    single_tools = [_tool_definition(tool) for tool in tools.values()]
+    single_tools = [_tool_definition(served.tool) for served in tools.values()]
     batch_tool = Tool(
         name=EVENT_REQUEST_BATCH_TOOL_NAME,
         description=EVENT_REQUEST_BATCH_DESCRIPTION,
@@ -607,9 +770,29 @@ async def call_tool(ctx: ServerRequestContext[Any], params: CallToolRequestParam
     try:
         tools = await _tools_for_request(ctx)
         payload = await _call_tool_payload(params.name, params.arguments or {}, tools, _tool_call_sender(ctx))
+    except TimeoutError:
+        return CallToolResult(content=[TextContent(text=_timeout_error_text(params.name))], is_error=True)
     except Exception as exc:
-        return CallToolResult(content=[TextContent(text=str(exc))], is_error=True)
+        # `str(exc)` is empty for some exception types; an error result must always say something.
+        text = str(exc) or f"{type(exc).__name__} while handling {params.name}."
+        return CallToolResult(content=[TextContent(text=text)], is_error=True)
     return CallToolResult(content=[TextContent(text=payload)])
+
+
+def _timeout_error_text(tool_name: str) -> str:
+    """The message a dispatch timeout reports, including the shielding contract.
+
+    `asyncio.TimeoutError` stringifies to an empty string, which clients render as a generic
+    "returned an error" with nothing to act on. The engine-side work is deliberately shielded
+    from client timeouts (see `_dispatch_to_engine`), so a timed-out request may still complete
+    after this message is sent; a client that verifies-then-retries can otherwise double-apply
+    the work (griptape-ai/griptape-nodes-engine#6543).
+    """
+    return (
+        f"Attempted to dispatch {tool_name}. Failed because the engine did not answer within the "
+        "timeout. The engine may still complete this work: verify the flow's state again before "
+        "retrying, and expect results to land late."
+    )
 
 
 def _tool_call_sender(ctx: ServerRequestContext[Any]) -> ToolCallSender:
@@ -623,13 +806,14 @@ def _tool_call_sender(ctx: ServerRequestContext[Any]) -> ToolCallSender:
 
 
 async def _call_tool_payload(
-    name: str, arguments: dict[str, Any], tools: dict[str, MCPTool], sender: ToolCallSender
+    name: str, arguments: dict[str, Any], tools: dict[str, ServedTool], sender: ToolCallSender
 ) -> str:
     """Dispatch one tool call and return its JSON text payload."""
     if name == EVENT_REQUEST_BATCH_TOOL_NAME:
-        requests = _build_batch_requests(arguments.get("requests"), tools)
-        timeout_ms = _resolve_batch_timeout_ms(arguments.get("timeout_ms"), len(requests))
-        raw_results = await _dispatch_batch_to_engine(requests, sender, timeout_ms)
+        # A batch is one action, so it undoes as one step.
+        calls = _build_batch_calls(arguments.get("requests"), tools, uuid.uuid4().hex)
+        timeout_ms = _resolve_batch_timeout_ms(arguments.get("timeout_ms"), len(calls))
+        raw_results = await _dispatch_batch_to_engine(calls, sender, timeout_ms)
         mcp_server_logger.debug("Got %d batch results", len(raw_results))
         return json.dumps(_trim_batch_results(raw_results))
 
@@ -637,17 +821,14 @@ async def _call_tool_payload(
         msg = f"Unsupported tool: {name}"
         raise ValueError(msg)
 
-    request_payload = _with_agent_limits(tools[name].request_type(**arguments))
     # Each tool call is an action of its own, so what an agent changes can be undone.
-    request_payload.undo_group = request_payload.undo_group or uuid.uuid4().hex
-    result = await _dispatch_to_engine(request_payload, sender, timeout_ms=_SINGLE_REQUEST_TIMEOUT_MS)
+    call = ToolCall(served=tools[name], arguments=arguments, undo_group=uuid.uuid4().hex)
+    result = await _dispatch_to_engine(call, sender, timeout_ms=_SINGLE_REQUEST_TIMEOUT_MS)
     mcp_server_logger.debug("Got result: %s", result)
     return json.dumps(_trim_response(result))
 
 
-async def _dispatch_batch_to_engine(
-    requests: list[RequestPayload], sender: ToolCallSender, timeout_ms: int
-) -> list[Any]:
+async def _dispatch_batch_to_engine(calls: list[ToolCall], sender: ToolCallSender, timeout_ms: int) -> list[Any]:
     """Dispatch a batch of requests concurrently onto the engine loop.
 
     Mirrors the single-request path, but gathers the per-request futures. Every inner request acts
@@ -655,20 +836,16 @@ async def _dispatch_batch_to_engine(
     semantics) so one bad inner request does not abort the rest; _trim_batch_results maps those
     exceptions to ok=false responses.
     """
-    # A batch is one action, so it undoes as one step.
-    undo_group = uuid.uuid4().hex
-    for request in requests:
-        request.undo_group = request.undo_group or undo_group
-    coros = [_dispatch_to_engine(request, sender) for request in requests]
+    coros = [_dispatch_to_engine(call, sender) for call in calls]
     gather = asyncio.gather(*coros, return_exceptions=True)
     return await asyncio.wait_for(gather, timeout=timeout_ms / 1000)
 
 
-async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, MCPTool]:
+async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, ServedTool]:
     """Return the tools, keyed by name, that the endpoint the request arrived on serves."""
     selection = _tool_selection_for_request(ctx.request)
     if not selection.library_slugs:
-        return dict(ENGINE_TOOLS)
+        return _engine_served_tools()
 
     tools_by_slug = await _run_on_engine_loop(lambda: _collect_library_tools(selection.library_slugs))
     missing = [slug for slug in selection.library_slugs if slug not in tools_by_slug]
@@ -681,7 +858,7 @@ async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, MCPToo
         )
         raise ValueError(msg)
 
-    library_tools: dict[str, MCPTool] = {}
+    library_tools: dict[str, ServedTool] = {}
     for slug in selection.library_slugs:
         for tool in tools_by_slug[slug]:
             name = tool.request_type.__name__
@@ -693,7 +870,7 @@ async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, MCPToo
                     slug,
                 )
                 continue
-            library_tools[name] = tool
+            library_tools[name] = ServedTool(tool=tool, server=library_mcp_server(slug))
     if not selection.include_engine_tools:
         return library_tools
 
@@ -701,7 +878,11 @@ async def _tools_for_request(ctx: ServerRequestContext[Any]) -> dict[str, MCPToo
         mcp_server_logger.warning(
             "Library MCP tool '%s' has the same name as an engine tool; serving the engine's.", name
         )
-    return {**library_tools, **ENGINE_TOOLS}
+    return {**library_tools, **_engine_served_tools()}
+
+
+def _engine_served_tools() -> dict[str, ServedTool]:
+    return {name: ServedTool(tool=tool, server=ENGINE_MCP_SERVER) for name, tool in ENGINE_TOOLS.items()}
 
 
 def _tool_selection_for_request(request: object) -> _ToolSelection:
@@ -781,49 +962,44 @@ async def _run_on_engine_loop[T](func: Callable[[], T]) -> T:
     return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(run(), engine_loop))
 
 
-def start_mcp_server(sock: socket.socket) -> None:
-    """Synchronous version of main entry point for the Griptape Nodes MCP server.
+class MCPEndpoint:
+    """The engine's MCP endpoints as an ASGI app, for the host that serves them under `MCP_MOUNT_PATH`.
 
-    The socket should already be bound to the desired address and port before calling
-    this function. Using a pre-bound socket avoids race conditions when discovering
-    the actual port assigned by the OS.
+    Runs on an event loop of its own, in a daemon thread, with the MCP session manager running for
+    the endpoint's lifetime. The host checks who may call it; the endpoint checks nothing.
     """
-    bound_host, bound_port = sock.getsockname()[:2]
-    mcp_server_logger.info("MCP server listening at http://%s:%d/mcp/", bound_host, bound_port)
 
-    app = Server("mcp-gtn", on_list_tools=list_tools, on_call_tool=call_tool)
+    def __init__(self) -> None:
+        server = Server("mcp-gtn", on_list_tools=list_tools, on_call_tool=call_tool)
+        self._session_manager = StreamableHTTPSessionManager(app=server)
+        self._loop = asyncio.new_event_loop()
+        self._started: Future[None] = Future()
+        threading.Thread(
+            target=self._loop.run_until_complete, args=(self._run(),), daemon=True, name="mcp-server"
+        ).start()
+        self._started.result()
 
-    # Create the session manager with our app and event store
-    session_manager = StreamableHTTPSessionManager(
-        app=app,
-    )
+    def handle(self, scope: Scope, receive: Receive, send: Send) -> Future[None]:
+        """Handle one ASGI `http` request under `MCP_MOUNT_PATH` on the endpoint's loop. Callable from any thread.
 
-    @contextlib.asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        """Run the StreamableHTTP session manager for the lifetime of the FastAPI app.
-
-        Requests are dispatched straight into the engine's event loop (see _dispatch_to_engine),
-        so there is no transport client to set up or tear down here.
+        `receive` and `send` are awaited on the endpoint's own loop, not the caller's, so they must
+        not depend on which loop awaits them. That's fine for the app's Rust bridge, but a callable
+        tied to another loop (e.g. uvicorn/Starlette's) would hang or raise "attached to a different
+        loop".
         """
-        async with session_manager.run():
-            mcp_server_logger.debug("GTN MCP server started with StreamableHTTP session manager!")
-            try:
-                yield
-            finally:
-                mcp_server_logger.debug("GTN MCP server shutting down...")
+        return asyncio.run_coroutine_threadsafe(self._handle(scope, receive, send), self._loop)
 
-    mcp_server_app = FastAPI(lifespan=lifespan)
+    async def _run(self) -> None:
+        """Run the session manager until the process exits, in one task: its task group must stay in the task that entered it."""
+        try:
+            async with self._session_manager.run():
+                self._started.set_result(None)
+                await asyncio.Event().wait()
+        except BaseException as e:
+            if not self._started.done():
+                self._started.set_exception(e)
+            raise
 
-    # ASGI handler for streamable HTTP connections
-    async def handle_streamable_http(scope: Scope, receive: Receive, send: Send) -> None:
-        await session_manager.handle_request(scope, receive, send)
-
-    mcp_server_app.mount("/mcp", app=handle_streamable_http)
-
-    try:
-        config = uvicorn.Config(mcp_server_app, log_config=None, log_level=GTN_MCP_SERVER_LOG_LEVEL)
-        server = uvicorn.Server(config)
-        asyncio.run(server.serve(sockets=[sock]))
-    except Exception as e:
-        mcp_server_logger.error("MCP server failed: %s", e)
-        raise
+    async def _handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # `_tool_selection_for_request` reads the endpoint's path relative to the mount.
+        await self._session_manager.handle_request({**scope, "root_path": MCP_MOUNT_PATH}, receive, send)

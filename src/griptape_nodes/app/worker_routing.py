@@ -690,15 +690,13 @@ def register_broadcast_handlers(
             )
             return ActivateProjectResultFailure(result_details=details)
         project_id = asked.result.project_id
-        # A worker's project registry is frozen at boot, so a project the orchestrator registered
-        # after this worker spawned is absent here. Re-read the shared config and re-run discovery so
-        # the worker learns it, and fail loud if the id is still unknown: landing on a stale project
-        # while reporting success is the divergence this whole path exists to prevent.
+        # The id names a project on every machine, and each machine maps it to its own file. Fail
+        # loud if this machine has none: landing on a stale project while reporting success is the
+        # divergence this whole path exists to prevent.
         if not await project_manager.ensure_project_loaded(project_id):
             details = (
                 f"Attempted to adopt orchestrator project '{project_id}'. "
-                f"Failed because the id is absent from the worker's registry even after "
-                f"reloading config and re-running registered-project discovery."
+                f"Failed because no project registered on this machine has that id, or it failed to load."
             )
             return ActivateProjectResultFailure(result_details=details)
 

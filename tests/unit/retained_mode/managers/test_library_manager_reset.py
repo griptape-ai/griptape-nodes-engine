@@ -221,7 +221,8 @@ class TestResetNow:
         exec_env = _make_env(library_dir / ".venv-exec")
         exec_env_present_at_stop: list[bool] = []
 
-        async def record_stop(_library_name: str) -> None:
+        async def record_stop(_library_name: str, *, action: str) -> None:
+            assert action == "reset"
             exec_env_present_at_stop.append(await anyio.Path(exec_env).exists())
 
         library_manager.workers.stop_worker_for_library.side_effect = record_stop  # type: ignore[attr-defined]

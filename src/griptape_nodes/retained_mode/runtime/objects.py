@@ -18,6 +18,8 @@ class WorkflowObjects:
 
     def __init__(self) -> None:
         self._name_to_objects: dict[str, object] = {}
+        # Selected object names, in the order they were selected.
+        self._selection: list[str] = []
         # Its nodes with queued UI changes, keyed by id() because a node hashes by its mutable name.
         self._nodes_with_queued_changes: dict[int, BaseNode] = {}
 
@@ -43,7 +45,10 @@ class WorkflowObjects:
         Raises:
             KeyError: No object has that name.
         """
-        return self._name_to_objects.pop(name)
+        obj = self._name_to_objects.pop(name)
+        if name in self._selection:
+            self._selection.remove(name)
+        return obj
 
     def rename(self, old_name: str, new_name: str) -> None:
         """Keep the object named `old_name` under `new_name` instead.
@@ -52,6 +57,30 @@ class WorkflowObjects:
             KeyError: No object is named `old_name`.
         """
         self._name_to_objects[new_name] = self._name_to_objects.pop(old_name)
+        self._selection = [new_name if n == old_name else n for n in self._selection]
+
+    @property
+    def selection(self) -> list[str]:
+        """A copy of the selected object names, in selection order."""
+        return list(self._selection)
+
+    def replace_selection(self, names: list[str]) -> None:
+        self._selection = list(dict.fromkeys(names))
+
+    def add_to_selection(self, names: list[str]) -> None:
+        for name in names:
+            if name not in self._selection:
+                self._selection.append(name)
+
+    def remove_from_selection(self, names: list[str]) -> None:
+        self._selection = [n for n in self._selection if n not in names]
+
+    def toggle_selection(self, names: list[str]) -> None:
+        for name in dict.fromkeys(names):
+            if name in self._selection:
+                self._selection.remove(name)
+            else:
+                self._selection.append(name)
 
     def get_filtered_subset[T](
         self,

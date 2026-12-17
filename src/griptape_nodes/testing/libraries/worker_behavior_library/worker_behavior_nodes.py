@@ -23,6 +23,8 @@ the minimal fixtures did not cover:
   standard-library files rely on.
 - ``ChainStartNode`` / ``ChainMiddleNode`` / ``ChainEndNode``: a three-hop chain of
   serializable values, so every hop round-trips through the orchestrator.
+- ``SucceedsNode``: a ``SuccessFailureNode`` that always succeeds, so its control-flow routing
+  (a plain attribute, not a parameter) can be checked after it runs in a worker.
 - ``EditorBehaviorNode``: converters, validators, and parameters added and removed from
   ``after_value_set`` -- all of which now run orchestrator-side on the real class instead of
   being lost to a schema stub.
@@ -72,7 +74,7 @@ from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.common.project_templates.situation import BuiltInSituation
 from griptape_nodes.exe_types.core_types import Parameter, ParameterList, ParameterMode
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
-from griptape_nodes.exe_types.node_types import AsyncResult, DataNode
+from griptape_nodes.exe_types.node_types import AsyncResult, DataNode, SuccessFailureNode
 from griptape_nodes.exe_types.param_components.project_directory_parameter import ProjectDirectoryParameter
 from griptape_nodes.exe_types.param_components.project_file_parameter import ProjectFileParameter
 from griptape_nodes.exe_types.param_components.project_file_sequence_parameter import ProjectFileSequenceParameter
@@ -254,6 +256,18 @@ class ChainEndNode(DataNode):
 
     def process(self) -> None:
         self.parameter_output_values["final"] = f"{self.get_parameter_value('in_value')}->end"
+
+
+class SucceedsNode(SuccessFailureNode):
+    """Always reports success, so a worker run of it can be checked against routing down Succeeded."""
+
+    def __init__(self, name: str, metadata: dict[Any, Any] | None = None) -> None:
+        super().__init__(name, metadata=metadata)
+        self._create_status_parameters()
+
+    def process(self) -> None:
+        self._clear_execution_status()
+        self._set_status_results(was_successful=True, result_details="ok")
 
 
 class ReportsWithSetterNode(DataNode):

@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -25,6 +26,7 @@ from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
     CreateFlowResultSuccess,
 )
+from griptape_nodes.retained_mode.events.logger_events import LogHandlerEvent
 from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest, CreateNodeResultSuccess
 from griptape_nodes.retained_mode.events.parameter_events import (
     AddParameterToNodeRequest,
@@ -40,6 +42,7 @@ from griptape_nodes.retained_mode.managers.node_manager import NodeManager
 from griptape_nodes.retained_mode.managers.worker_manager import EngineLease
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from griptape_nodes.serialization.values import UndecodedValue, encode_value
+from griptape_nodes.worker.runtime import _EditorLogHandler
 from tests.simulated_worker import simulated_worker
 
 if TYPE_CHECKING:
@@ -442,6 +445,15 @@ class _EchoNode(DataNode):
         self.parameter_output_values["source"] = self.local_object_source
 
 
+class _WarnsNode(DataNode):
+    """Logs a known warning while it runs."""
+
+    WARNING = "the warning this node logs"
+
+    def process(self) -> None:
+        logging.getLogger("griptape_nodes").warning(self.WARNING)
+
+
 class _OutputsAnUnsendableValueNode(DataNode):
     """Outputs a value with no plain-data form beside one that has one."""
 
@@ -465,6 +477,55 @@ class _RefusesAValueNode(_EchoNode):
             msg = f"'{self.REFUSED}' is not allowed"
             raise ValueError(msg)
         return super().before_value_set(parameter, value)
+
+
+class _DependentChoiceNode(DataNode):
+    """A `choice` whose choices depend on `kind`, as with dependent dropdowns.
+
+    Setting `kind` resets `choice` to that kind's first choice, storing `choice` before `kind`. A `choice`
+    the current kind does not offer becomes its first choice.
+    """
+
+    CHOICES: ClassVar[dict[str, list[str]]] = {"plain": ["plain_first"], "fancy": ["fancy_first", "fancy_second"]}
+
+    def __init__(self, name: str, metadata: dict | None = None) -> None:
+        super().__init__(name, metadata)
+        for parameter_name in ("kind", "choice"):
+            self.add_parameter(
+                Parameter(
+                    name=parameter_name,
+                    type="str",
+                    tooltip="",
+                    allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                )
+            )
+        self.add_parameter(Parameter(name="chosen", type="str", tooltip="", allowed_modes={ParameterMode.OUTPUT}))
+
+    def set_parameter_value(
+        self,
+        param_name: str,
+        value: Any,
+        *,
+        initial_setup: bool = False,
+        emit_change: bool = True,
+        skip_before_value_set: bool = False,
+    ) -> None:
+        if param_name == "kind":
+            super().set_parameter_value("choice", self.CHOICES[value][0], initial_setup=initial_setup)
+        if param_name == "choice":
+            offered = self.CHOICES[self.get_parameter_value("kind") or "plain"]
+            if value not in offered:
+                value = offered[0]
+        super().set_parameter_value(
+            param_name,
+            value,
+            initial_setup=initial_setup,
+            emit_change=emit_change,
+            skip_before_value_set=skip_before_value_set,
+        )
+
+    def process(self) -> None:
+        self.parameter_output_values["chosen"] = self.get_parameter_value("choice")
 
 
 class _PlainGroup(BaseNodeGroup):
@@ -502,7 +563,14 @@ def library_name() -> Iterator[str]:
         nodes=[],
     )
     library = LibraryRegistry.generate_new_library(library_data=schema)
-    for node_class in (_EchoNode, _RefusesAValueNode, _OutputsAnUnsendableValueNode, _PlainGroup):
+    for node_class in (
+        _EchoNode,
+        _RefusesAValueNode,
+        _DependentChoiceNode,
+        _OutputsAnUnsendableValueNode,
+        _PlainGroup,
+        _WarnsNode,
+    ):
         library.register_new_node_type(
             node_class, NodeMetadata(category="test", description="", display_name=node_class.__name__)
         )
@@ -559,6 +627,28 @@ class TestTheWorkerLoadsACopy:
         assert result.parameter_output_values["echo"] == "hello"
         # The copy caches under the orchestrator's identity, so a run displaces its own earlier objects.
         assert result.parameter_output_values["source"] == "Echo@abc"
+
+    @pytest.mark.asyncio
+    async def test_what_the_copy_logs_names_its_node(self, worker_engine: Engine) -> None:
+        """The editor files a worker's log line under the node it names, so a line naming none is left out."""
+        events: asyncio.Queue = asyncio.Queue()
+        worker_engine.event_manager.initialize_queue(events)
+        engine_logger = logging.getLogger("griptape_nodes")
+        handler = _EditorLogHandler(worker_engine)
+        engine_logger.addHandler(handler)
+        try:
+            result = await worker_engine.ahandle_request(_request_for("_WarnsNode", name="Warns"))
+        finally:
+            engine_logger.removeHandler(handler)
+
+        assert isinstance(result, ExecuteNodeResultSuccess), result.result_details
+        queued = [events.get_nowait().payload for _ in range(events.qsize())]
+        [warning] = [
+            payload
+            for payload in queued
+            if isinstance(payload, LogHandlerEvent) and payload.message == _WarnsNode.WARNING
+        ]
+        assert warning.node_name == "Warns"
 
     @pytest.mark.asyncio
     async def test_a_workflow_file_gone_since_dispatch_still_runs_the_node(
@@ -835,6 +925,25 @@ def _create_echo_node(engine: Engine, flow_name: str) -> BaseNode:
     return engine.node_manager.get_node_by_name(result.node_name)
 
 
+def _create_dependent_choice_node(engine: Engine, flow_name: str) -> BaseNode:
+    """A `_DependentChoiceNode` set to a choice that is not its kind's first, which stores `choice` before `kind`."""
+    result = engine.handle_request(
+        CreateNodeRequest(
+            node_type="_DependentChoiceNode",
+            specific_library_name=_LIBRARY_NAME,
+            node_name="Chooser",
+            override_parent_flow_name=flow_name,
+        )
+    )
+    assert isinstance(result, CreateNodeResultSuccess), result
+    for parameter_name, value in (("kind", "fancy"), ("choice", "fancy_second")):
+        set_result = engine.handle_request(
+            SetParameterValueRequest(node_name=result.node_name, parameter_name=parameter_name, value=value)
+        )
+        assert set_result.succeeded(), set_result
+    return engine.node_manager.get_node_by_name(result.node_name)
+
+
 class TestPreparingTheRequestForAWorker:
     """What the orchestrator puts in an ExecuteNodeRequest before it forwards it: what a save would write."""
 
@@ -875,6 +984,15 @@ class TestPreparingTheRequestForAWorker:
         engine.node_manager._prepare_for_worker(node, request)
 
         assert request.parameter_values == node.parameter_values
+
+    def test_the_values_sent_are_in_the_order_the_node_declares_them(self, engine: Engine, flow_name: str) -> None:
+        node = _create_dependent_choice_node(engine, flow_name)
+        assert list(node.parameter_values) == ["choice", "kind"]
+        request = _request_for("_DependentChoiceNode")
+
+        engine.node_manager._prepare_for_worker(node, request)
+
+        assert list(request.parameter_values) == ["kind", "choice"]
 
     def test_the_structure_holds_an_added_parameter_and_an_altered_one(self, engine: Engine, flow_name: str) -> None:
         node = _create_echo_node(engine, flow_name)
@@ -943,6 +1061,24 @@ class TestPreparingTheRequestForAWorker:
         assert "added_in_the_editor" in result.parameter_output_values["parameter_names"]
         assert result.parameter_output_values["source"] == node.local_object_source
         assert _what_the_worker_holds(worker.engine) == {_WORKER_COPIES_FLOW}
+
+    @pytest.mark.asyncio
+    async def test_the_worker_keeps_a_value_whose_choices_another_value_decides(
+        self, engine: Engine, flow_name: str
+    ) -> None:
+        node = _create_dependent_choice_node(engine, flow_name)
+
+        with simulated_worker(engine, _LIBRARY_NAME):
+            result = await engine.current_workflow().ahandle_request(
+                ExecuteNodeRequest(
+                    node_name=node.name,
+                    node_metadata=cast("ExecutionNodeMetadata", dict(node.metadata)),
+                    orchestrator_workflow_id=_ORCHESTRATOR_WORKFLOW_ID,
+                )
+            )
+
+        assert isinstance(result, ExecuteNodeResultSuccess), result.result_details
+        assert result.parameter_output_values["chosen"] == "fancy_second"
 
 
 class TestExecuteNodeWorkerRoute:

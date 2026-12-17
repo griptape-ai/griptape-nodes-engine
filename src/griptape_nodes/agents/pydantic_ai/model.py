@@ -15,7 +15,9 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, cast
 
 import httpx
+from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.openai import OpenAIChatModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 
 from griptape_nodes.drivers.cloud_credentials import (
@@ -25,6 +27,7 @@ from griptape_nodes.drivers.cloud_credentials import (
     resolve_cloud_credential,
 )
 from griptape_nodes.drivers.cloud_models import (
+    ANTHROPIC_DEFAULT_BASE_URL,
     LM_STUDIO_DEFAULT_BASE_URL,
     OLLAMA_DEFAULT_BASE_URL,
     ProviderID,
@@ -32,6 +35,7 @@ from griptape_nodes.drivers.cloud_models import (
 )
 
 if TYPE_CHECKING:
+    from pydantic_ai.models import Model
     from pydantic_ai.settings import ModelSettings
 
 # The read timeout matches the OpenAI SDK's default. The connect timeout covers
@@ -40,6 +44,10 @@ if TYPE_CHECKING:
 # `ModelSettings.timeout` is typed against the legacy httpx `Timeout`;
 # pydantic-ai converts it for the SDK.
 DEFAULT_REQUEST_TIMEOUT = httpx.Timeout(600.0, connect=60.0)
+
+# Sent to endpoints that need no auth. The OpenAI client requires a non-empty key, and
+# given none it falls back to `OPENAI_API_KEY`, sending the user's OpenAI key to that endpoint.
+PLACEHOLDER_API_KEY = "no-api-key"
 
 
 def build_griptape_cloud_model(
@@ -97,25 +105,30 @@ def build_model(
     api_key: str | None = None,
     base_url: str | None = None,
     settings: ModelSettings | None = None,
-) -> OpenAIChatModel:
-    """Return an :class:`OpenAIChatModel` for the given provider.
+) -> Model:
+    """Return a Pydantic AI model for the given provider.
+
+    ``"anthropic"`` returns an :class:`AnthropicModel` on the native Messages
+    API; every other provider returns an :class:`OpenAIChatModel`.
 
     Args:
         model_name: Model identifier sent to the API.
         provider: One of ``"griptape_cloud"``, ``"ollama"``, ``"lmstudio"``,
-            or ``"custom"``.
+            ``"anthropic"``, or ``"custom"``.
         api_key: API key for the target endpoint. Required for
             ``"griptape_cloud"`` (falls back to the license, then
-            ``GT_CLOUD_API_KEY``) and ``"custom"``. Ignored for ``"ollama"``
-            and ``"lmstudio"`` (no auth needed).
+            ``GT_CLOUD_API_KEY``) and ``"anthropic"``; optional for
+            ``"custom"``. Ignored for ``"ollama"`` and ``"lmstudio"`` (no auth needed).
         base_url: Base URL of the endpoint. For ``"griptape_cloud"`` the
             ``/api/v1`` suffix is appended automatically. For ``"ollama"``
             defaults to :data:`OLLAMA_DEFAULT_BASE_URL`. For ``"lmstudio"``
-            defaults to :data:`LM_STUDIO_DEFAULT_BASE_URL`. Required for
+            defaults to :data:`LM_STUDIO_DEFAULT_BASE_URL`. For ``"anthropic"``
+            defaults to :data:`ANTHROPIC_DEFAULT_BASE_URL`. Required for
             ``"custom"``.
         settings: Default :class:`ModelSettings` for the returned model, e.g.
-            ``{"max_tokens": 64000}``. For ``"griptape_cloud"``, ``None`` falls
-            back to the catalog preset for ``model_name``. The other providers
+            ``{"max_tokens": 64000}``. For ``"griptape_cloud"`` and
+            ``"anthropic"``, ``None`` falls back to the catalog preset for
+            ``model_name``, since both serve the catalog's own ids. The other providers
             serve arbitrary model ids that only coincidentally collide with
             catalog names, so they apply ``settings`` verbatim and default to
             sending none.
@@ -133,7 +146,7 @@ def build_model(
             # Ollama doesn't require auth but the OpenAI client needs a non-empty key.
             return OpenAIChatModel(
                 model_name,
-                provider=OpenAIProvider(base_url=resolved_url, api_key="ollama"),
+                provider=OpenAIProvider(base_url=resolved_url, api_key=PLACEHOLDER_API_KEY),
                 settings=_with_request_timeout(settings),
             )
         case ProviderID.LMSTUDIO:
@@ -141,20 +154,33 @@ def build_model(
             # LM Studio doesn't require auth but the OpenAI client needs a non-empty key.
             return OpenAIChatModel(
                 model_name,
-                provider=OpenAIProvider(base_url=resolved_url, api_key="lm-studio"),
+                provider=OpenAIProvider(base_url=resolved_url, api_key=PLACEHOLDER_API_KEY),
                 settings=_with_request_timeout(settings),
             )
-        case _:
-            # "custom" or any future provider: caller must supply both url and key.
-            if not base_url:
-                msg = f"base_url is required for provider '{provider}'."
-                raise ValueError(msg)
+        case ProviderID.ANTHROPIC:
             if not api_key:
                 msg = f"api_key is required for provider '{provider}'."
                 raise ValueError(msg)
+            resolved_settings = settings
+            if resolved_settings is None:
+                preset = model_settings_for(model_name)
+                resolved_settings = cast("ModelSettings", preset) if preset is not None else None
+            return AnthropicModel(
+                model_name,
+                provider=AnthropicProvider(
+                    base_url=(base_url or ANTHROPIC_DEFAULT_BASE_URL).rstrip("/"), api_key=api_key
+                ),
+                settings=_with_request_timeout(resolved_settings),
+            )
+        case _:
+            # "custom" or any future provider: caller must supply the url; the key is
+            # optional for endpoints without auth.
+            if not base_url:
+                msg = f"base_url is required for provider '{provider}'."
+                raise ValueError(msg)
             return OpenAIChatModel(
                 model_name,
-                provider=OpenAIProvider(base_url=base_url.rstrip("/"), api_key=api_key),
+                provider=OpenAIProvider(base_url=base_url.rstrip("/"), api_key=api_key or PLACEHOLDER_API_KEY),
                 settings=_with_request_timeout(settings),
             )
 

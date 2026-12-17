@@ -31,6 +31,7 @@ class ProviderID(StrEnum):
     GRIPTAPE_CLOUD = "griptape_cloud"
     OLLAMA = "ollama"
     LMSTUDIO = "lmstudio"
+    ANTHROPIC = "anthropic"
     CUSTOM = "custom"
 
 
@@ -40,6 +41,7 @@ _CLAUDE_ARGS = {"stream": True, "structured_output_strategy": "tool", "max_token
 _DEEPSEEK_R1_ARGS = {"stream": False, "structured_output_strategy": "tool", "top_p": None}
 _DEEPSEEK_V3_ARGS = {"stream": True, "structured_output_strategy": "tool"}
 _LLAMA_ARGS = {"stream": True, "structured_output_strategy": "tool"}
+_ERGO_ARGS = {"stream": True, "structured_output_strategy": "tool"}
 _GEMINI_ARGS = {"stream": True}
 _OPENAI_ARGS = {"stream": True}
 
@@ -385,29 +387,18 @@ MODEL_CHOICES_ARGS = [
         "family": "GPT",
         "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
     },
-    {
-        "name": "o3-mini",
-        "icon": "logos/openai.svg",
-        "args": _OPENAI_ARGS,
-        "vision": False,
-        "key": "gtc_o3_mini",
-        "provider": "openai",
-        "display_name": "o3 mini",
-        "family": "o-series",
-        "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
-    },
-    {
-        "name": "o1",
-        "icon": "logos/openai.svg",
-        "args": _OPENAI_ARGS,
-        "vision": False,
-        "key": "gtc_o1",
-        "provider": "openai",
-        "display_name": "o1",
-        "family": "o-series",
-        "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
-    },
     # Other
+    {
+        "name": "ergo-1-0",
+        "icon": "logos/aws.svg",
+        "args": _ERGO_ARGS,
+        "vision": False,
+        "key": "gtc_ergo_1_0",
+        "provider": "amazon",
+        "display_name": "Amazon Ergo 1.0",
+        "family": "Ergo",
+        "key_support": KeySupport.REQUIRES_GRIPTAPE_KEY,
+    },
     {
         "name": "deepseek-v3",
         "icon": "logos/deepseek.svg",
@@ -455,6 +446,8 @@ MODEL_CHOICES_ARGS = [
 ]
 
 MODEL_CHOICES: list[str] = [str(model["name"]) for model in MODEL_CHOICES_ARGS]
+# The Griptape Cloud chat model a new chat sidebar provider starts on.
+DEFAULT_CHAT_MODEL = "claude-haiku-5-5"
 VISION_MODEL_CHOICES: list[str] = [str(model["name"]) for model in MODEL_CHOICES_ARGS if model.get("vision")]
 
 
@@ -502,8 +495,7 @@ A model whose preset carries no settings-relevant keys is absent rather than
 mapped to an empty dict, so "unknown model" and "nothing to apply" collapse into
 one case. A ``None`` in a preset means "don't send this field" — today only
 ``deepseek.r1-v1``'s ``top_p`` — which omitting it already achieves, so those are
-filtered out too. (The o-series also rejects ``top_p``, but its preset simply
-never sets it; see :data:`O_SERIES_MODELS`.)
+filtered out too.
 
 Resolves to the Claude models today, since they are the only entries whose
 presets carry a ``ModelSettings`` key. Every other catalog model has no preset
@@ -532,20 +524,47 @@ def model_settings_for(model_name: str) -> dict[str, Any] | None:
 IMAGE_MODEL_CHOICES_ARGS = [
     # OpenAI
     {
-        "name": "gpt-image-1.5",
+        "name": "gpt-image-2",
         "icon": "logos/openai.svg",
-        "key": "gtc_gpt_image_1_5",
+        "key": "gtc_gpt_image_2",
         "provider": "openai",
-        "display_name": "GPT Image 1.5",
+        "display_name": "GPT Image 2",
         "family": "GPT Image",
         "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
     },
     {
-        "name": "gpt-image-1-mini",
+        "name": "gpt-image-2.5-sunburst",
         "icon": "logos/openai.svg",
-        "key": "gtc_gpt_image_1_mini",
+        "key": "gtc_gpt_image_2_5_sunburst",
         "provider": "openai",
-        "display_name": "GPT Image 1 Mini",
+        "display_name": "GPT Image 2.5 Sunburst",
+        "family": "GPT Image",
+        "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
+    },
+    {
+        "name": "gpt-image-2.5-flare",
+        "icon": "logos/openai.svg",
+        "key": "gtc_gpt_image_2_5_flare",
+        "provider": "openai",
+        "display_name": "GPT Image 2.5 Flare",
+        "family": "GPT Image",
+        "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
+    },
+    {
+        "name": "gpt-image-2.6-sunburst",
+        "icon": "logos/openai.svg",
+        "key": "gtc_gpt_image_2_6_sunburst",
+        "provider": "openai",
+        "display_name": "GPT Image 2.6 Sunburst",
+        "family": "GPT Image",
+        "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
+    },
+    {
+        "name": "gpt-image-2.6-flare",
+        "icon": "logos/openai.svg",
+        "key": "gtc_gpt_image_2_6_flare",
+        "provider": "openai",
+        "display_name": "GPT Image 2.6 Flare",
         "family": "GPT Image",
         "key_support": KeySupport.SUPPORTS_CUSTOMER_KEY_OR_GRIPTAPE_KEY,
     },
@@ -569,10 +588,12 @@ DEPRECATED_MODELS = {
     "amazon.titan-text-premier-v1": "claude-sonnet-5",
     # Azure OpenAI
     "gpt-4.5-preview": "gpt-4.1",
-    "o1-mini": "o3-mini",
+    "o1-mini": "gpt-5-mini",
     # OpenAI
     "gpt-5.2-chat": "gpt-5.2",
+    "o1": "gpt-5",
     "o3": "gpt-5",
+    "o3-mini": "gpt-5-mini",
     "o4-mini": "gpt-5-mini",
     # Google
     "gemini-2.0-flash": "gemini-2.5-flash",
@@ -587,8 +608,10 @@ DEPRECATED_MODELS = {
 # Maps deprecated image model IDs that may appear in saved workflows to their
 # live replacement. Mirrors DEPRECATED_MODELS but for the image catalog.
 IMAGE_DEPRECATED_MODELS = {
-    "dall-e-3": "gpt-image-1-mini",
-    "gpt-image-1": "gpt-image-1-mini",
+    "dall-e-3": "gpt-image-2",
+    "gpt-image-1": "gpt-image-2",
+    "gpt-image-1.5": "gpt-image-2",
+    "gpt-image-1-mini": "gpt-image-2",
 }
 
 
@@ -640,13 +663,14 @@ DEPRECATED_MODEL_CATALOG_ARGS = [
 ]
 
 
-# Model IDs whose backend does not accept top_p (the OpenAI o-series).
-# Kept in sync with the o-entries in MODEL_CHOICES_ARGS.
-O_SERIES_MODELS = {"o1", "o3-mini"}
+# Model IDs whose backend does not accept top_p (the OpenAI o-series). Empty since
+# Griptape Cloud retired them; kept because griptape-nodes-library-standard imports it.
+O_SERIES_MODELS: set[str] = set()
 
 
 OLLAMA_DEFAULT_BASE_URL = "http://localhost:11434/v1"
 LM_STUDIO_DEFAULT_BASE_URL = "http://localhost:1234/v1"
+ANTHROPIC_DEFAULT_BASE_URL = "https://api.anthropic.com"
 
 # Source of truth for the sidebar's provider catalog. These ids are the
 # sidebar's connection types (how the chat UI talks to a provider), which is a
@@ -662,7 +686,7 @@ PROVIDER_CATALOG = ModelCatalogSidebarProperty(
             key_support=KeySupport.REQUIRES_GRIPTAPE_KEY,
             default_base_url=None,
             has_model_list=True,
-            default_model=MODEL_CHOICES[0] if MODEL_CHOICES else "gpt-4o",
+            default_model=DEFAULT_CHAT_MODEL,
         ),
         ProviderID.OLLAMA: SidebarModelProvider(
             display_name="Ollama (local)",
@@ -679,6 +703,15 @@ PROVIDER_CATALOG = ModelCatalogSidebarProperty(
             key_support=KeySupport.NO_KEY_REQUIRED,
             notes="Models are dynamically discovered from the local LM Studio installation.",
             default_base_url=LM_STUDIO_DEFAULT_BASE_URL,
+            has_model_list=False,
+            default_model="",
+        ),
+        ProviderID.ANTHROPIC: SidebarModelProvider(
+            display_name="Anthropic",
+            terms_url="https://www.anthropic.com/legal/commercial-terms",
+            key_support=KeySupport.REQUIRES_CUSTOMER_KEY,
+            notes="Calls the Anthropic API directly with your own Anthropic API key.",
+            default_base_url=ANTHROPIC_DEFAULT_BASE_URL,
             has_model_list=False,
             default_model="",
         ),
@@ -738,6 +771,7 @@ _VENDOR_PROVIDER_DISPLAY_NAMES: dict[str, str] = {
     "openai": "OpenAI",
     "deepseek": "DeepSeek",
     "meta": "Meta",
+    "amazon": "Amazon",
 }
 
 # The catalog provider a `custom` connection's models resolve under. `custom` stays

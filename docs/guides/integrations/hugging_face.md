@@ -194,15 +194,10 @@ huggingface-cli download black-forest-labs/FLUX.1-dev
 
 ### 2. Add your Hugging Face Token in API Keys & Secrets
 
-1. In the Configuration Editor, locate **API Keys and Secrets** in the bottom left
-1. Click to expand this section
-1. Scroll down to the **HUGGINGFACE_HUB_ACCESS_TOKEN** field
-1. Paste your previously created token into this field
-1. Close the Configuration Editor to automatically save your settings
-
-<p align="center">
-  <img src="../assets/huggingface_08_GN_HFToken.png" alt="Token Configuration" width="500"/>
-</p>
+1. In the Configuration Editor, select **API Keys & Secrets**
+1. Find the **HF_TOKEN** secret
+1. Paste your previously created token as its value, then click outside the field
+1. Wait for the "Secret saved successfully" message before closing the Configuration Editor
 
 !!! success "Setup Complete"
 
@@ -214,10 +209,13 @@ If you manage Griptape Nodes for a team, you may want to decide which models are
 
 ### Where to set the variables
 
-Set them in either of these places, then restart Griptape Nodes:
+Set them in any of these places, then restart Griptape Nodes:
 
 - The environment that launches Griptape Nodes, such as your shell profile, a service definition, or a container. Values set here take priority.
-- The `.env` file in your Griptape Nodes configuration directory (commonly `~/.config/griptape_nodes/.env`). See [Configuration](../configuration.md).
+- **Settings** > **API Keys & Secrets** in the editor. Add the variable name, such as `HF_HUB_CACHE`, with its value.
+- The `.env` file in your Griptape Nodes configuration directory (commonly `~/.config/griptape_nodes/.env`). **API Keys & Secrets** saves to this file. See [Configuration](../configuration.md).
+
+Hugging Face variables take effect only after a restart, unlike API keys, which apply as soon as you save them. Quit Griptape Nodes completely, including from the system tray, and open it again. Until you do, downloads can land in the new cache while **Model Management** still lists the old one.
 
 The engine, its worker processes and its model download processes all use the same values.
 

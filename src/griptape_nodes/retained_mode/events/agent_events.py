@@ -12,6 +12,7 @@ from griptape_nodes.retained_mode.events.base_events import (
     SkipTheLineMixin,
     WorkflowNotAlteredMixin,
 )
+from griptape_nodes.retained_mode.events.config_events import ConfigValueSource
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 
 
@@ -20,7 +21,7 @@ class ProviderConfig(BaseModel):
 
     name: str
     type: str
-    model: str
+    model: str = ""
     base_url: str | None = None
     api_key_secret_name: str | None = None
     enabled: bool = True
@@ -187,27 +188,44 @@ class ResolveToolApprovalsRequest(RequestPayload):
     ``pending_approvals``. Streams the same events as ``RunAgentRequest`` and can
     be cancelled with ``CancelAgentRequest``.
 
+    The turn continues with the provider, model, and MCP servers the paused run used,
+    as the thread recorded them: the calls being answered were proposed by that model
+    through those servers. If that provider has since been removed or turned off, or its
+    model is no longer allowed, it continues on the active provider, or on Griptape Cloud
+    when the active provider is turned off too, with that provider's default model. A thread
+    with no record of the paused run, such as one whose runs file is missing or unreadable,
+    can't be continued: the resolve fails, and a new message continues the conversation.
+
     Args:
         thread_id: Thread whose paused turn to continue.
         decisions: One decision per pending call. A call may be left out only
             when an "Approve for conversation" decision in the same request
             already covers its ``grant_keys``.
-        additional_mcp_servers: List of additional MCP server names to include
-        library_mcp_servers: Names of library MCP servers whose tools to include, as in
-            ``RunAgentRequest``.
-        provider_name: Chat provider to continue with, as in ``RunAgentRequest``.
-        model_name: Model to continue with, as in ``RunAgentRequest``.
 
-    Results: RunAgentResultSuccess (with output, which may list new ``pending_approvals``) |
-        RunAgentResultFailure (no paused turn, unknown or missing decision, execution error)
+    Results: ResolveToolApprovalsResultSuccess (with output, which may list new ``pending_approvals``) |
+        ResolveToolApprovalsResultFailure (no paused turn, no record of the run that paused, unknown or
+        missing decision, execution error)
     """
 
     thread_id: str
     decisions: list[ToolApprovalDecision]
-    additional_mcp_servers: list[str] = field(default_factory=list)
-    library_mcp_servers: list[str] = field(default_factory=list)
-    provider_name: str | None = None
-    model_name: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
+class ResolveToolApprovalsResultSuccess(RunAgentResultSuccess):
+    """The continued turn finished, as a ``RunAgentResultSuccess`` reports it.
+
+    Answering an approval changes no workflow itself: the edits the continued turn makes reach the
+    engine as requests of their own. Undo reads that from this result type before the request runs,
+    so the request doesn't hold an undo step open that the turn's own edits would wait behind.
+    """
+
+
+@dataclass
+@PayloadRegistry.register
+class ResolveToolApprovalsResultFailure(RunAgentResultFailure):
+    """The paused turn could not be continued, as a ``RunAgentResultFailure`` reports it."""
 
 
 @dataclass
@@ -814,7 +832,7 @@ class ListProviderModelsRequest(RequestPayload):
     picker when the user has selected a non-Griptape-Cloud provider.
 
     Args:
-        provider: Provider id — ``"griptape_cloud"``, ``"ollama"``, ``"lmstudio"``, or ``"custom"``.
+        provider: Provider id — ``"griptape_cloud"``, ``"ollama"``, ``"lmstudio"``, ``"anthropic"``, or ``"custom"``.
         base_url: Base URL of the endpoint (required for non-Griptape-Cloud providers).
         api_key: API key sent as ``Authorization: Bearer`` (optional; omit for Ollama).
 
@@ -862,7 +880,7 @@ class GetAgentConfigResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess)
     """Current agent configuration retrieved successfully.
 
     Args:
-        provider: Active provider type id (e.g. ``"griptape_cloud"``, ``"ollama"``, ``"lmstudio"``, ``"custom"``).
+        provider: Active provider type id (e.g. ``"griptape_cloud"``, ``"ollama"``, ``"lmstudio"``, ``"anthropic"``, ``"custom"``).
         active_provider: ``name`` of the currently active provider. Use this (not ``provider``)
             to round-trip provider identity, since multiple providers can share the same type.
         model_name: Active prompt model id.
@@ -905,10 +923,13 @@ class ListAgentProvidersResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSucc
         providers: Ordered list of provider configs. ``griptape_cloud`` is
             always the first entry and cannot be deleted.
         active_provider: ``name`` of the currently active provider.
+        providers_source: Which config layer supplies the provider list. A layer other
+            than ``user`` or ``default`` owns the whole list; the editor shows it read-only.
     """
 
     providers: list[ProviderConfig] = field(default_factory=list)
     active_provider: str = ""
+    providers_source: ConfigValueSource = field(default_factory=lambda: ConfigValueSource(layer="default"))
 
 
 @dataclass

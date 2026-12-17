@@ -328,6 +328,43 @@ class RefreshProjectTemplatesResultSuccess(WorkflowNotAlteredMixin, ResultPayloa
 
 
 @dataclass
+class MediaVariableInfo:
+    """A `media.*` save-path variable the engine fills in from the file being saved.
+
+    Fields:
+        name: The variable name as written in a macro, such as "media.width".
+        description: What the value holds and which files have it, written for artists.
+    """
+
+    name: str
+    description: str
+
+
+@dataclass
+@PayloadRegistry.register
+class ListMediaVariablesRequest(RequestPayload):
+    """List the `media.*` variables this engine fills in when a file is saved.
+
+    Use when: Offering the media variables in a situation's file path template, or checking that a
+    template only uses names the engine fills in.
+
+    Results: ListMediaVariablesResultSuccess
+    """
+
+
+@dataclass
+@PayloadRegistry.register
+class ListMediaVariablesResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """Media variables listed.
+
+    Args:
+        variables: Every `media.*` variable this engine fills in, with its description
+    """
+
+    variables: list[MediaVariableInfo]
+
+
+@dataclass
 @PayloadRegistry.register
 class GetSituationRequest(RequestPayload):
     """Get the full situation template for a specific situation.

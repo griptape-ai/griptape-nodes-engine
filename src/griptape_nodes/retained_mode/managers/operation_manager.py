@@ -434,14 +434,10 @@ class OperationDepthManager:
     _depth = 0
     payload_converter: PayloadConverter
     should_echo_events: bool = True
-    events_to_echo: set[str]
 
     def __init__(self, config_mgr: ConfigManager) -> None:
         self.payload_converter = PayloadConverter()
-
-        # Ask the config manager for the list of events we want echoed.
-        config_events = config_mgr.get_config_value(EVENTS_TO_ECHO_KEY)
-        self.events_to_echo = set(config_events)
+        self._config_mgr = config_mgr
 
     def __enter__(self) -> Self:
         # Increment depth when entering context
@@ -457,6 +453,10 @@ class OperationDepthManager:
         # Decrement depth when exiting context
         self._depth -= 1
 
+    @property
+    def events_to_echo(self) -> set[str]:
+        return set(self._config_mgr.get_config_value(EVENTS_TO_ECHO_KEY))
+
     def get_depth(self) -> int:
         return self._depth
 
@@ -466,7 +466,8 @@ class OperationDepthManager:
     def request_retained_mode_translation(self, request: RequestPayload) -> str | None:
         if self.should_echo_events:
             request_type = type(request)
-            if (request_type.__name__ in self.events_to_echo) or "*" in self.events_to_echo:
+            events_to_echo = self.events_to_echo
+            if (request_type.__name__ in events_to_echo) or "*" in events_to_echo:
                 retained_mode_str = self.retained_mode_code(request)
                 return retained_mode_str
         return None

@@ -1338,6 +1338,71 @@ class TestConfigManagerBlankValues:
             assert manager.get_config_value("static_server_base_url") == "http://localhost:9999"
 
 
+class TestConfigManagerProcessScopedValues:
+    """`ffmpeg_directory` belongs to the machine, so a project or workspace file cannot set it.
+
+    `install_ffmpeg_resolution` is once-per-process by design, so letting a project or workspace
+    config layer supply this setting would have the engine disagree with itself about which ffmpeg
+    binaries a process already decided to use.
+    """
+
+    def test_ffmpeg_directory_in_workspace_config_is_dropped_with_a_warning(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        workspace_dir = tmp_path
+        config_path = workspace_dir / "griptape_nodes_config.json"
+        config_path.write_text(json.dumps({"ffmpeg_directory": "/studio/ffmpeg"}))
+
+        with patch.dict(os.environ, {}, clear=True), caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+            manager = ConfigManager()
+            manager.load_workspace_config(workspace_dir)
+
+        assert manager.get_config_value("ffmpeg_directory") == ""
+        assert "ffmpeg_directory" not in manager.workspace_config
+        assert any(
+            "Ignored `ffmpeg_directory`" in record.message and str(config_path) in record.message
+            for record in caplog.records
+        )
+
+    def test_ffmpeg_directory_in_project_config_is_dropped_with_a_warning(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        project_dir = tmp_path
+        config_path = project_dir / "griptape_nodes_config.json"
+        config_path.write_text(json.dumps({"ffmpeg_directory": "/studio/ffmpeg"}))
+
+        with patch.dict(os.environ, {}, clear=True), caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+            manager = ConfigManager()
+            manager.load_project_config(project_dir)
+
+        assert manager.get_config_value("ffmpeg_directory") == ""
+        assert manager.value_source("ffmpeg_directory").layer in ("user", "default")
+        assert any("Ignored `ffmpeg_directory`" in record.message for record in caplog.records)
+
+    def test_ffmpeg_directory_drop_warns_once_per_file(self, tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+        """Re-merging the same project repeatedly (every activation) warns only once."""
+        project_dir = tmp_path
+        (project_dir / "griptape_nodes_config.json").write_text(json.dumps({"ffmpeg_directory": "/studio/ffmpeg"}))
+
+        with patch.dict(os.environ, {}, clear=True), caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+            manager = ConfigManager()
+            manager.load_project_config(project_dir)
+            manager.load_configs()
+            manager.load_configs()
+
+        warnings = [record for record in caplog.records if "Ignored `ffmpeg_directory`" in record.message]
+        assert len(warnings) == 1
+
+    def test_ffmpeg_directory_in_user_config_is_not_dropped(self, isolate_user_config: Path) -> None:
+        """Only the project and workspace layers are filtered; the user layer still sets it."""
+        isolate_user_config.write_text(json.dumps({"ffmpeg_directory": "/studio/ffmpeg"}))
+
+        with patch.dict(os.environ, {}, clear=True):
+            manager = ConfigManager()
+
+            assert manager.get_config_value("ffmpeg_directory") == "/studio/ffmpeg"
+
+
 @pytest.mark.skipif(
     platform.system() == "Windows", reason="xdg_base_dirs cannot find XDG_CONFIG_HOME on Windows on GitHub Actions"
 )

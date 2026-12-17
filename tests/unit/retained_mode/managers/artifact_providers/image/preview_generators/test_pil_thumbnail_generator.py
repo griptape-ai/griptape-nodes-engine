@@ -4,10 +4,19 @@ from io import BytesIO
 from pathlib import Path
 
 import pytest
-from PIL import Image, PngImagePlugin, UnidentifiedImageError
+from PIL import Image, ImageCms, PngImagePlugin, UnidentifiedImageError
 from pytest_mock import MockerFixture
 
+from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.retained_mode.engine import Engine
+from griptape_nodes.retained_mode.events.artifact_events import (
+    GeneratePreviewRequest,
+    GeneratePreviewResultSuccess,
+    RegisterArtifactProviderRequest,
+    RegisterArtifactProviderResultSuccess,
+)
+from griptape_nodes.retained_mode.events.project_events import MacroPath
+from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import ImageArtifactProvider
 from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_generators.pil_thumbnail_generator import (
     PILThumbnailGenerator,
 )
@@ -39,17 +48,9 @@ def test_standard_generator_contract(engine: Engine) -> None:
     assert generator.get_parameters() is ThumbnailParameters
     assert generator.params.max_width == 1024  # noqa: PLR2004 - Public default.
     assert generator.params.max_height == 1024  # noqa: PLR2004 - Public default.
-    assert generator.get_supported_source_formats() == {
-        "png",
-        "jpg",
-        "jpeg",
-        "gif",
-        "bmp",
-        "webp",
-        "tiff",
-        "tif",
-        "tga",
-    }
+    expected_source_formats = {"png", "jpg", "jpeg", "gif", "bmp", "webp", "tiff", "tif", "tga"}
+    assert ImageArtifactProvider.get_supported_formats() == expected_source_formats
+    assert generator.get_supported_source_formats() == expected_source_formats
     assert generator.get_supported_preview_formats() == {"png", "jpg", "webp"}
 
 
@@ -286,3 +287,29 @@ def test_invalid_image_leaves_no_files(engine: Engine, tmp_path: Path) -> None:
         generator._encode_thumbnail(b"not an image", tmp_path, preserve_text=False, max_source_pixels=PIXEL_BUDGET)
 
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preserve", [False, True])
+async def test_source_text_policy_preserves_icc_profile(engine: Engine, tmp_path: Path, *, preserve: bool) -> None:
+    """Removing artist text leaves the rendering profile intact."""
+    source = tmp_path / "profile.png"
+    text = PngImagePlugin.PngInfo()
+    text.add_text("artist_note", "keep if enabled")
+    profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    with Image.new("RGB", (8, 4), "red") as image:
+        image.save(source, pnginfo=text, icc_profile=profile)
+    engine.config_manager.set_config_value("preserve_source_metadata_in_thumbnails", preserve)
+    engine.config_manager.set_config_value("auto_inject_workflow_metadata", False)
+    registration = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+    assert isinstance(registration, RegisterArtifactProviderResultSuccess)
+    result = await engine.ahandle_request(
+        GeneratePreviewRequest(
+            macro_path=MacroPath(ParsedMacro(str(source)), {}), artifact_provider_name="Image", format="png"
+        )
+    )
+    assert isinstance(result, GeneratePreviewResultSuccess)
+    assert isinstance(result.paths_to_preview, str)
+    with Image.open(result.paths_to_preview) as image:
+        output_profile = image.info.get("icc_profile")
+    assert output_profile == profile

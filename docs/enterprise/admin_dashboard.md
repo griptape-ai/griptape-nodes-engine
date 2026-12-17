@@ -332,21 +332,47 @@ Attach the template to **access groups** and/or directly to individual **license
 
 The permission list is a catalog of capabilities grouped by category. Each row can be set to **Allow** or **Deny**, or left on **Default** to follow the posture, and most rows can be **scoped to specific resources** (for example, deny only certain libraries rather than all of them):
 
-| Category      | Capability                        | What it controls                                                                                                                 | Scopeable to       |
-| ------------- | --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
-| **Libraries** | Use libraries                     | Loading node libraries.                                                                                                          | Specific libraries |
-| **Libraries** | Use libraries by lifecycle stage  | Loading libraries at specific lifecycle stages (`STABLE`, `BETA`, `ALPHA`, `LABS`, `DEPRECATED`).                                | Lifecycle stages   |
-| **Nodes**     | Use nodes by lifecycle stage      | Using nodes at specific lifecycle stages.                                                                                        | Lifecycle stages   |
-| **Nodes**     | Use nodes that run arbitrary code | Nodes whose library declarations mark them as executing arbitrary Python.                                                        | Not scopeable      |
-| **Projects**  | Use projects                      | Loading and activating projects.                                                                                                 | Specific projects  |
-| **Models**    | Use model providers               | Every model under a provider. Denied models are filtered out of model pickers and blocked from invocation; nodes stay creatable. | Specific providers |
-| **Models**    | Use model families                | Models in specific families (e.g. Claude 4, GPT-4). Same picker filtering and invocation blocking as providers.                  | Specific families  |
-| **Models**    | Use specific models               | Individual models by id. Same picker filtering and invocation blocking.                                                          | Specific models    |
-| **Video**     | Use video codecs                  | Reading and writing video by codec (for example `h264`, `hevc`, `prores`).                                                       | Specific codecs    |
+| Category       | Capability                                                                | What it controls                                                                                                                            | Scopeable to       |
+| -------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------------------ |
+| **Libraries**  | Use libraries                                                             | Loading node libraries.                                                                                                                     | Specific libraries |
+| **Libraries**  | Use libraries by lifecycle stage                                          | Loading libraries at specific lifecycle stages (`STABLE`, `BETA`, `ALPHA`, `LABS`, `DEPRECATED`).                                           | Lifecycle stages   |
+| **Nodes**      | Use nodes by lifecycle stage                                              | Using nodes at specific lifecycle stages.                                                                                                   | Lifecycle stages   |
+| **Nodes**      | Use nodes that run arbitrary code                                         | Nodes whose library declarations mark them as executing arbitrary Python.                                                                   | Not scopeable      |
+| **Projects**   | Use projects                                                              | Loading and activating projects.                                                                                                            | Specific projects  |
+| **Models**     | Use model providers                                                       | Every model under a provider. Denied models are filtered out of model pickers and blocked from invocation; nodes stay creatable.            | Specific providers |
+| **Models**     | Use model families                                                        | Models in specific families (e.g. Claude 4, GPT-4). Same picker filtering and invocation blocking as providers.                             | Specific families  |
+| **Models**     | Use specific models                                                       | Individual models by id. Same picker filtering and invocation blocking.                                                                     | Specific models    |
+| **Video**      | Use video codecs                                                          | Reading and writing video by codec (for example `h264`, `hevc`, `prores`).                                                                  | Specific codecs    |
+| **Provenance** | Record image provenance, Record video provenance, Record audio provenance | What each saved image, video or audio file records about how it was made. These rows have their own choices; see [Provenance](#provenance). | Not scopeable      |
 
 When a template conflicts with another template or access group for the same license keys, affected rows show a warning naming the conflicting templates and keys. For example, one template may allow a capability that an assigned group's template denies. A deny always wins.
 
 ![A builder template showing posture, assignments, and the permission list](../assets/img/enterprise/admin_dashboard-permission_builder.png)
+
+#### Provenance
+
+!!! note "Which plans include it"
+
+    The **Provenance** rows are for the Enterprise plan, which can create and edit permission templates. Professional includes [artifact provenance](../guides/provenance.md) too, but sets it per project from the **Provenance** card in **Manage Projects**; see [Provenance](../guides/projects/gui_guide.md#provenance).
+
+With a plan that includes [artifact provenance](../guides/provenance.md), each artifact a node saves through Griptape Nodes gets a provenance record that, by default, holds the whole workflow. Today that covers images, video and audio; see [What gets a record](../guides/provenance.md#what-gets-a-record). The **Provenance** rows let you record less. There is one row for each kind of file (**Record image provenance**, **Record video provenance** and **Record audio provenance**), and each has three choices:
+
+- **Full workflow:** record the node that made each file, with its settings and the files it was made from, plus the whole workflow. This leaves the record as the plan and the project set it, and adds nothing to the template.
+- **Producing node only:** record the node, its settings and the files it was made from, but not the workflow.
+- **Off:** record nothing for this kind of file.
+
+![The Provenance category with image provenance set to Producing node only, and video and audio at Full workflow](../assets/img/enterprise/admin_dashboard-permission_editor-provenance.png)
+
+These rows start from **Full workflow** and can only lower it:
+
+- **There is no Allow.** Provenance comes with the plan, and no template can turn it on for a plan that doesn't include it.
+- **Production (Deny All) doesn't turn it off.** A template set to **Production (Deny All)** leaves provenance as the plan sets it. Set the rows to **Off** to stop recording.
+- **Limits add up.** When several templates reach the same license key, the lowest choice for each kind of file wins: **Producing node only** in one template and **Off** in another means **Off**.
+- **Projects can't change it.** Once any row is below **Full workflow**, the projects' own [provenance settings](../guides/projects/customization.md#provenance-settings) are ignored, and every kind of file starts at **Full workflow**. A project with nowhere to put records, such as one on a 0.x template, then can't save files that need one. With every row at **Full workflow**, the template adds nothing and each project's settings apply.
+
+Setting all three rows to **Off** stops provenance records. A **Project-scoped** template limits provenance only while the engine works in that project or a project that inherits from it. Its rows still stop every project's own settings from applying, so a project outside its scope records at **Full workflow**.
+
+A save whose record is limited still saves its file. Only the record is smaller, or missing.
 
 #### Compiled Cedar
 

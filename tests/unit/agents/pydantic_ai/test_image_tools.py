@@ -180,7 +180,7 @@ class TestGenerateImage:
         # The request carried the prompt and the model in the driver config.
         body = patch_transport.requests[0].read().decode()
         assert "a red bird" in body
-        assert "gpt-image-1-mini" in body
+        assert "gpt-image-2" in body
 
     async def test_asks_before_spending_credits(
         self, static_files: _FakeStaticFilesManager, patch_transport: _TransportRecorder
@@ -341,7 +341,7 @@ class TestGenerateImageInvokeGate:
         )
 
         def deny_image(checkpoint: AuthorizationCheckpoint) -> CheckpointDenial | None:
-            if checkpoint.attributes.get("id") == "gtc_gpt_image_1_mini":
+            if checkpoint.attributes.get("id") == "gtc_gpt_image_2":
                 return CheckpointDenial(failures=(CheckpointFailure(detail="Image generation is off."),))
             return None
 

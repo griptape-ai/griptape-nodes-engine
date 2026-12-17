@@ -28,8 +28,8 @@ from tests.unit.host_workflow_reads import HostWorkflowRead, HostWorkflowReadRec
 from tests.worker_processes import no_local_worker_processes  # noqa: E402, F401 (an autouse fixture)
 
 # The redirect must be in place before the first test module is imported, earlier than any
-# fixture can run: `agent_manager` and `servers.mcp` build a `ConfigManager` at module
-# level, so merely collecting them wrote to the real XDG state directory and pruned it.
+# fixture can run: `servers.mcp` builds a `ConfigManager` at module level, so merely
+# collecting it wrote to the real XDG state directory and pruned it.
 _session_log_home = tempfile.TemporaryDirectory(prefix="griptape-nodes-test-log-home-")
 _session_log_home_patch = patch.object(engine_dirs, "xdg_state_home", lambda: Path(_session_log_home.name))
 
@@ -125,6 +125,8 @@ _EXTERNAL_ENVIRONMENT_VARS = (
     "GTN_CONFIG_LIBRARY__PROVISIONED_BY",
     "GTN_CONFIG_WORKER__COMMAND_PREFIX",
     "GTN_CONFIG_LIBRARY__SANDBOX_ENABLED",
+    "GTN_CONFIG_LIBRARY__ENVIRONMENTS_DIRECTORY",
+    "GTN_ORCHESTRATOR_LIBRARY_ENVIRONMENTS_DIRECTORY",
 )
 
 
