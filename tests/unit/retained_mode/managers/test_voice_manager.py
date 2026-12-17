@@ -900,7 +900,27 @@ class TestToolsForTheSession:
         assert manager.engine.agent_manager.requested == {  # type: ignore[attr-defined]
             "mcp_server_names": ["notes"],
             "library_mcp_server_names": ["standard"],
+            "compact_tool_schemas": False,
         }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("provider", "compact"),
+        [("elevenlabs", False), ("google_cloud", False), ("openai", True), ("xai", True)],
+    )
+    async def test_sends_compact_tool_schemas_only_to_providers_that_cannot_take_the_full_ones(
+        self, provider: str, *, compact: bool
+    ) -> None:
+        config = {
+            "beta_features.realtime_voice": True,
+            "agent.voice_provider": provider,
+            "agent.voice_google_project": "p",
+        }
+        manager = _manager(config, {"ELEVEN_LABS_API_KEY": "k", "OPENAI_API_KEY": "k", "GROK_API_KEY": "k"})
+
+        await manager.on_handle_start_voice_session_request(StartVoiceSessionRequest(thread_id="t1"))
+
+        assert manager.engine.agent_manager.requested["compact_tool_schemas"] is compact  # type: ignore[attr-defined]
 
 
 class _FakeStorage:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 from types import SimpleNamespace
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 import pytest
 from pydantic_ai import Agent
@@ -29,6 +29,8 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _REPEATED_CALL_NOTE,
     _VOICE_INSTRUCTIONS,
     AgentManager,
+    _compact_tool_schema,
+    _CompactToolSchemas,
     _rehydrate_history,
     _VoiceToolResults,
     _with_accepted_tool_call_ids,
@@ -273,3 +275,84 @@ class TestAVoiceSetupThatFails:
 
         assert manager._active_runs == {}
         assert (lease.entered, lease.exited) == (1, 1)
+
+
+class TestCompactToolSchemas:
+    _SCHEMA: ClassVar[dict[str, Any]] = {
+        "type": "object",
+        "title": "Args",
+        "properties": {
+            "node": {"type": "string", "description": "Name of the node.", "title": "Node"},
+            "options": {"$ref": "#/$defs/Options", "description": "How to place it."},
+            "description": {"type": "object", "properties": {"text": {"type": "string", "description": "Words."}}},
+        },
+        "required": ["node"],
+        "$defs": {
+            "Options": {
+                "type": "object",
+                "description": "Placement choices.",
+                "properties": {
+                    "x": {"type": "number", "description": "Left edge.", "default": 0, "examples": [1]},
+                    "mode": {"enum": ["a", "b"], "title": "Mode", "description": "Which way."},
+                },
+            }
+        },
+    }
+
+    def test_keeps_the_shape_and_the_top_level_descriptions(self) -> None:
+        compact = _compact_tool_schema(self._SCHEMA)
+
+        assert compact["required"] == ["node"]
+        assert compact["properties"]["node"] == {"type": "string", "description": "Name of the node."}
+        assert compact["properties"]["options"] == {"$ref": "#/$defs/Options", "description": "How to place it."}
+        assert compact["$defs"]["Options"]["properties"]["mode"] == {"enum": ["a", "b"]}
+
+    def test_drops_the_prose_below_the_top_level(self) -> None:
+        compact = _compact_tool_schema(self._SCHEMA)
+
+        assert "title" not in compact
+        assert compact["$defs"]["Options"] == {
+            "type": "object",
+            "properties": {"x": {"type": "number"}, "mode": {"enum": ["a", "b"]}},
+        }
+
+    def test_keeps_a_parameter_that_is_itself_called_description(self) -> None:
+        compact = _compact_tool_schema(self._SCHEMA)
+
+        assert compact["properties"]["description"] == {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+        }
+
+    def test_leaves_the_original_schema_alone(self) -> None:
+        before = repr(self._SCHEMA)
+
+        _compact_tool_schema(self._SCHEMA)
+
+        assert repr(self._SCHEMA) == before
+
+    @pytest.mark.asyncio
+    async def test_the_model_sees_the_compact_schema_and_the_tool_still_runs(self) -> None:
+        toolset = FunctionToolset()
+
+        @toolset.tool_plain
+        def place(node: str, x: float = 0) -> str:
+            """Put a node somewhere.
+
+            Args:
+                node: Name of the node.
+                x: Left edge.
+            """
+            return f"{node}@{x}"
+
+        model = TestModel(call_tools=["place"])
+        agent = Agent(model, toolsets=[_CompactToolSchemas(toolset)])
+
+        result = await agent.run("go")
+
+        parameters = model.last_model_request_parameters
+        assert parameters is not None
+        seen = parameters.function_tools[0].parameters_json_schema["properties"]["x"]
+        assert "title" not in seen
+        assert seen["description"] == "Left edge."
+        assert "place" in str(result.all_messages())

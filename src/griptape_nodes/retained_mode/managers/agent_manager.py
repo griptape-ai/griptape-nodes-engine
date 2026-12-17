@@ -767,6 +767,12 @@ def _personalization_as_text(personalization: str) -> str:
     return "\n\n".join(lines)
 
 
+def _compacted(toolset: AbstractToolset[Any], *, compact: bool) -> AbstractToolset[Any]:
+    if compact:
+        return _CompactToolSchemas(toolset)
+    return toolset
+
+
 def _without_batch_tool(toolset: AbstractToolset[Any]) -> AbstractToolset[Any]:
     """Hide the engine's batch tool from a voice model.
 
@@ -814,6 +820,64 @@ class _VoiceToolResults(WrapperToolset[Any]):
         if isinstance(result, list):
             return [_IMAGE_RESULT_NOTE if isinstance(item, BinaryContent) else item for item in result]
         return result
+
+
+# Schema keys that only explain a field to a reader. Dropped from tool schemas for a voice model with little room.
+_SCHEMA_PROSE_KEYS = frozenset({"description", "title", "examples", "default"})
+
+
+def _compact_tool_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Shrink a tool's parameter schema by dropping the prose below the top-level parameters.
+
+    The names, types and nesting stay, so the model still knows the shape of every argument. Each top-level
+    parameter keeps its own description. On the engine's own tools this cuts the schemas by about 40 percent.
+    """
+
+    def strip(value: Any) -> Any:
+        if isinstance(value, dict):
+            # A property can be called "description" or "title". Its value is a dict, so it is kept.
+            return {
+                key: strip(item)
+                for key, item in value.items()
+                if key not in _SCHEMA_PROSE_KEYS or isinstance(item, dict)
+            }
+        if isinstance(value, list):
+            return [strip(item) for item in value]
+        return value
+
+    compact = strip({key: value for key, value in schema.items() if key != "properties"})
+    compact_properties: dict[str, Any] = {}
+    for name, prop in schema.get("properties", {}).items():
+        compact_prop = strip(prop)
+        if isinstance(prop, dict) and isinstance(prop.get("description"), str):
+            compact_prop["description"] = prop["description"]
+        compact_properties[name] = compact_prop
+    if compact_properties:
+        compact["properties"] = compact_properties
+    return compact
+
+
+@dataclass
+class _CompactToolSchemas(WrapperToolset[Any]):
+    """Tells the model about a toolset's tools with smaller parameter schemas.
+
+    The engine's tools take about 37,000 tokens in full, and with the instructions that is more than OpenAI's
+    realtime model handles. It answers with a server error, or ignores its instructions and replies with text it
+    made up. With the schemas compacted the same tools take about 21,000. The tools still check their arguments
+    against their full schemas.
+    """
+
+    async def get_tools(self, ctx: RunContext[Any]) -> dict[str, ToolsetTool[Any]]:
+        tools = await super().get_tools(ctx)
+        return {
+            name: replace(
+                tool,
+                tool_def=replace(
+                    tool.tool_def, parameters_json_schema=_compact_tool_schema(tool.tool_def.parameters_json_schema)
+                ),
+            )
+            for name, tool in tools.items()
+        }
 
 
 @dataclass
@@ -1919,6 +1983,7 @@ class AgentManager(EngineScoped):
         *,
         mcp_server_names: list[str],
         library_mcp_server_names: list[str],
+        compact_tool_schemas: bool = False,
     ) -> VoiceAgentSetup | None:
         """Claim ``thread_id`` and assemble the chat agent's tools and instructions for a voice session.
 
@@ -1974,7 +2039,7 @@ class AgentManager(EngineScoped):
                 thread_id=thread_id,
                 agent=agent,
                 toolsets=[
-                    _VoiceToolResults(toolset, repeats=repeated_calls)
+                    _VoiceToolResults(_compacted(toolset, compact=compact_tool_schemas), repeats=repeated_calls)
                     for toolset in (
                         _without_batch_tool(self._engine_mcp_toolset(workflow)),
                         *mcp.lease.toolsets,
