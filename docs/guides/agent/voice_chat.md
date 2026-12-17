@@ -37,7 +37,7 @@ Google Cloud runs Gemini Live on Vertex AI. It needs no API key. It signs in wit
 1. In the chat settings, choose **Google Cloud** as the provider.
 1. Enter your project ID in **Google Cloud project**, unless it is the project your login or the `GOOGLE_CLOUD_PROJECT` environment variable already names. Change **Google Cloud region** only if you want a region other than `us-central1`.
 
-The default model is `gemini-3.8-live`. Choose another Gemini Live model in the voice model setting if your project has access to one.
+The default model is Gemini 3.8 Live. The **Voice model** setting also offers Gemini Live 2.5 Flash (native audio). Both are listed for `us-central1`. Some regions, such as `global`, have only the second.
 
 ## Talk to the agent
 
