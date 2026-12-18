@@ -11,9 +11,16 @@ from typing import TYPE_CHECKING
 
 from griptape_nodes.exe_types.elements.parameter_types import ParameterMode
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
+from griptape_nodes.retained_mode.managers.editor_canvas import (
+    ADD_INTEGER_LABEL,
+    ADD_PARAMETER_LABEL,
+    EMPTY_GROUP_HEIGHT,
+    EMPTY_GROUP_WIDTH,
+    ITERATIVE_GROUP_TYPES,
+    NODE_CANVAS_MIN_WIDTH,
+)
 from griptape_nodes.retained_mode.managers.flow_layout import (
     NO_WALLS,
-    NODE_CANVAS_MIN_WIDTH,
     BoxSize,
     CanvasPoint,
     GroupInsets,
@@ -33,19 +40,14 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
 if TYPE_CHECKING:
     from griptape_nodes.exe_types.node_types import BaseNode
 
-# The editor's box for a group made with nothing selected (useGroupCreation.ts, resolveGroupGeometry).
-EMPTY_GROUP_SIZE = BoxSize(width=400.0, height=300.0)
+# The editor's box for a group made with nothing selected.
+EMPTY_GROUP_SIZE = BoxSize(width=EMPTY_GROUP_WIDTH, height=EMPTY_GROUP_HEIGHT)
 # Metadata keys naming the parameters a group draws down its left and right walls (SubflowNodeGroup).
 LEFT_WALL_KEY = "left_parameters"
 RIGHT_WALL_KEY = "right_parameters"
 # Metadata keys for a group drawn collapsed, and for showing its connection handles while it is.
 COLLAPSED_KEY = "collapsed"
 SHOW_CONNECTIONS_COLLAPSED_KEY = "showConnectionsCollapsed"
-# Labels of the rows the editor adds to the walls (GroupNode.tsx: renderAddParameter, renderAddIntegerButton).
-ADD_PARAMETER_LABEL = "Add parameter"
-ADD_INTEGER_LABEL = "Add Integer"
-# Loop groups the editor gives an extra "add integer" row on the left wall (GroupNode.tsx, ITERATIVE_GROUP_TYPES).
-ITERATIVE_GROUP_TYPES = frozenset({"ForLoopGroupNode", "ForEachGroupNode"})
 
 
 def node_canvas_size(node: BaseNode) -> BoxSize:

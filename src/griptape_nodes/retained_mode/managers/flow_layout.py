@@ -40,13 +40,26 @@ from dataclasses import dataclass, replace
 from enum import Enum, IntEnum
 from typing import TYPE_CHECKING, TypeGuard
 
+# How the editor draws nodes and groups lives in `editor_canvas`, with the editor files it mirrors. Those
+# values stay importable from here, where they were defined first.
+from griptape_nodes.retained_mode.managers.editor_canvas import (
+    COLLAPSED_GROUP_WIDTH,
+    GROUP_HEADER_HEIGHT,
+    GROUP_PADDING_X,
+    GROUP_PADDING_Y,
+    GROUP_WALL_BOTTOM,
+    GROUP_WALL_HANDLE_CELLS_WIDTH,
+    GROUP_WALL_INSET,
+    GROUP_WALL_LABEL_CHAR_WIDTH,
+    GROUP_WALL_MAX_WIDTH,
+    GROUP_WALL_ROW_HEIGHT,
+    GROUP_WALL_TOP,
+    NODE_CANVAS_MIN_WIDTH,  # noqa: F401 (unused here; still imported from this module)
+)
+
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-# Width the editor draws a node at, at least, before and after it measures it: the editor floors every
-# regular node's width at its NODE_MIN_WIDTH (griptape-vsl-gui src/constants/nodeLayout.ts). Estimating
-# narrower packed nodes and group walls closer than the editor then draws them.
-NODE_CANVAS_MIN_WIDTH = 600.0
 # Height of a node's title bar and padding, used when the editor has not measured the node yet.
 HEADER_HEIGHT = 80.0
 # Height of one visible parameter row, used when the editor has not measured the node yet.
@@ -63,37 +76,14 @@ PLACEMENT_CLEARANCE = 60.0
 # this many squared spots are checked before falling back to sliding down.
 PLACEMENT_SEARCH_COORDINATES = 32
 
-# Space a group leaves around its members, matching the editor's group creation
-# (griptape-vsl-gui src/hooks/useGroupCreation.ts, resolveGroupGeometry): 50 on the left and
-# right, 50 above and below, and a 44 header above the members.
-GROUP_PADDING_X = 50.0
-GROUP_PADDING_Y = 50.0
-GROUP_HEADER_HEIGHT = 44.0
 # Gap between members the engine stacks below the others because they had no position.
 GROUP_MEMBER_GAP = 50.0
 # Gap between a member and the member feeding it when the engine places it beside its feeder. Matches
 # AutoLayoutFlowRequest's default layer_spacing, so a later auto layout keeps the column where it is.
 GROUP_FEEDER_GAP = 250.0
-# A subflow or loop group draws its own parameters as rows down its left and right walls, under the
-# header, matching the editor's group node (griptape-vsl-gui src/components/GroupNode.tsx and
-# GroupNodeWallParameter.tsx: wall rows of 32, starting 16 below the header and ending 8 above the
-# bottom edge, 12 in from the edge, at most 240 wide). A row is a 20 wide handle cell, the label, and
-# another 20 wide handle cell, 4 apart; the inner handle is the one the members' wires attach to.
-GROUP_WALL_TOP = 16.0
-GROUP_WALL_BOTTOM = 8.0
-GROUP_WALL_ROW_HEIGHT = 32.0
-GROUP_WALL_INSET = 12.0
-GROUP_WALL_MAX_WIDTH = 240.0
-GROUP_WALL_HANDLE_CELLS_WIDTH = 2 * 20.0 + 2 * 4.0
-# Width of one label character in the editor's 14 px wall font, rounded up so the estimate is not short.
-GROUP_WALL_LABEL_CHAR_WIDTH = 8.0
 # Space between a wall and the members beside it. Narrower than the layout's column gap, which
 # spaces whole nodes: this only has to let a wire leave a wall handle and reach a member's input.
 GROUP_WALL_GAP = 120.0
-# A collapsed group is drawn this wide with only its header and wall rows, whatever its stored size
-# (griptape-vsl-gui src/constructors/ConstructNode.ts): the wall rows get the walls' top and bottom
-# padding, and a group with empty walls that shows its connections gets one row for those handles.
-COLLAPSED_GROUP_WIDTH = 400.0
 
 
 @dataclass(frozen=True)
