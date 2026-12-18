@@ -7,6 +7,11 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from griptape_nodes.node_library.library_declarations import (
+    LifecycleStage,
+    LifecycleStageNodeProperty,
+    NodeDeclaration,
+)
 from griptape_nodes.node_library.library_registry import (
     CategoryDefinition,
     LibraryMetadata,
@@ -54,17 +59,21 @@ def _clean_registry() -> Generator[None, None, None]:
     LibraryRegistry._clear()
 
 
-def _write_library(
+def _write_library(  # noqa: PLR0913
     directory: Path,
     name: str,
     class_name: str,
     *,
     display_name: str | None = None,
     replacements: list[NodeDeprecationReplacement] | None = None,
+    stage_deprecated: bool = False,
 ) -> Path:
     deprecation = None
     if replacements is not None:
         deprecation = NodeDeprecationMetadata(replacements=replacements)
+    declarations: list[NodeDeclaration] = (
+        [LifecycleStageNodeProperty(stage=LifecycleStage.DEPRECATED)] if stage_deprecated else []
+    )
     schema = LibrarySchema(
         name=name,
         library_schema_version=LibrarySchema.LATEST_SCHEMA_VERSION,
@@ -85,6 +94,7 @@ def _write_library(
                     description="test node",
                     display_name=display_name or class_name,
                     deprecation=deprecation,
+                    declarations=declarations,
                 ),
             )
         ],
@@ -126,6 +136,9 @@ class TestDeprecationReplacementAtLoad:
         info = engine.library_manager.get_library_info_for_attempted_load(str(old))
         assert info.library_name == "Old Library"
         assert _replacement_problems(info) == []
+        # The deprecated node alone doesn't count against its library.
+        assert info.problems == []
+        assert info.fitness == LibraryFitness.GOOD
 
     @pytest.mark.asyncio
     async def test_missing_replacement_is_a_library_problem(self, engine: Engine, tmp_path: Path) -> None:
@@ -308,6 +321,24 @@ class TestDeprecationReplacementFitness:
         assert problems[0].replacement_deprecated
 
     @pytest.mark.asyncio
+    async def test_replacement_deprecated_by_its_lifecycle_stage_is_a_library_problem(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        old = _write_library(
+            tmp_path / "old_lib",
+            "Old Library",
+            "OldNode",
+            replacements=[NodeDeprecationReplacement(library="Older Library", node_type="OlderNode")],
+        )
+        older = _write_library(tmp_path / "older_lib", "Older Library", "OlderNode", stage_deprecated=True)
+
+        await _load(engine, tmp_path, [old, older])
+
+        problems = _replacement_problems(engine.library_manager.get_library_info_for_attempted_load(str(old)))
+        assert len(problems) == 1
+        assert problems[0].replacement_deprecated
+
+    @pytest.mark.asyncio
     async def test_unusable_replacement_alone_makes_the_library_flawed_until_it_resolves(
         self, engine: Engine, tmp_path: Path
     ) -> None:
@@ -321,14 +352,10 @@ class TestDeprecationReplacementFitness:
         await _load(engine, tmp_path, [old])
         library_manager = engine.library_manager
         info = library_manager.get_library_info_for_attempted_load(str(old))
-        # Leave the replacement problem as the library's only one, as when deprecated nodes alone
-        # no longer count against a library.
-        info.problems = _replacement_problems(info)  # type: ignore[assignment]
-        info.fitness = LibraryFitness.GOOD
 
-        library_manager.refresh_deprecation_replacement_problems()
-
-        assert len(_replacement_problems(info)) == 1
+        # The deprecated node itself isn't a problem, so the missing replacement is the only one.
+        assert info.problems == _replacement_problems(info)
+        assert len(info.problems) == 1
         assert info.fitness == LibraryFitness.FLAWED
 
         result = await library_manager.registration.register_library_from_file_request(

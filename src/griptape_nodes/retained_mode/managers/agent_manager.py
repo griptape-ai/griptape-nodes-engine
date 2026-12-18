@@ -372,7 +372,10 @@ def _render_node_type(
             for replacement in metadata.deprecation.replacements:
                 replacement_library = replacement.library_name(library_name)
                 replacement_metadata = libraries.get(replacement_library, {}).get(replacement.node_type)
-                if replacement_metadata is not None and replacement_metadata.deprecation is None:
+                if (
+                    replacement_metadata is not None
+                    and replacement_metadata.deprecation_notice(replacement.node_type) is None
+                ):
                     replacements.append(f"'{replacement.node_type}' from library '{replacement_library}'")
         if replacements:
             label = f"{label} (deprecated, use {' or '.join(replacements)} instead)"

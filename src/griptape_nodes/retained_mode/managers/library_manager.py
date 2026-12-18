@@ -442,8 +442,11 @@ class LibraryManager(EngineScoped):
             library = LibraryRegistry.get_library(name=library_name)
             node_types = set(library.get_registered_nodes())
             node_types_by_library[library_name] = node_types
+            # Deprecated either way (a deprecation entry or its own lifecycle_stage), so not a usable replacement.
             deprecated_node_types_by_library[library_name] = {
-                node_type for node_type in node_types if library.get_node_metadata(node_type).deprecation is not None
+                node_type
+                for node_type in node_types
+                if library.get_node_metadata(node_type).deprecation_notice(node_type) is not None
             }
         for file_path, library_info in self._library_file_path_to_info.items():
             library_info.problems = [

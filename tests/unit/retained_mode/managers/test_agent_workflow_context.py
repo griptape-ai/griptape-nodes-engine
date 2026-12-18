@@ -9,6 +9,7 @@ import pytest
 
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import ControlNode
+from griptape_nodes.node_library.library_declarations import LifecycleStage, LifecycleStageNodeProperty
 from griptape_nodes.node_library.library_registry import (
     LibraryMetadata,
     LibraryRegistry,
@@ -185,6 +186,35 @@ class TestRenderNodeTypes:
         line = _render_node_types(libraries).splitlines()[-1]
 
         assert line == "    - OldLoader (deprecated, do not use for new work): Old loader"
+
+    def test_node_deprecated_only_by_its_lifecycle_stage_names_no_replacement(self) -> None:
+        # No deprecation entry, so there are no replacements to read.
+        libraries = {"Images": {"OldLoader": self._stage_deprecated_metadata("Old loader")}}
+
+        line = _render_node_types(libraries).splitlines()[-1]
+
+        assert line == "    - OldLoader (deprecated, do not use for new work): Old loader"
+
+    def test_replacement_deprecated_by_its_lifecycle_stage_is_not_named(self) -> None:
+        libraries = {
+            "Images": {
+                "OldLoader": self._replaced_metadata(NodeDeprecationReplacement(node_type="OlderLoader")),
+                "OlderLoader": self._stage_deprecated_metadata("Older loader"),
+            }
+        }
+
+        line = _render_node_types(libraries).splitlines()[3]
+
+        assert line == "    - OldLoader (deprecated, do not use for new work): Old loader"
+
+    @staticmethod
+    def _stage_deprecated_metadata(description: str) -> NodeMetadata:
+        return NodeMetadata(
+            category="image",
+            description=description,
+            display_name="",
+            declarations=[LifecycleStageNodeProperty(stage=LifecycleStage.DEPRECATED)],
+        )
 
     @staticmethod
     def _replaced_metadata(*replacements: NodeDeprecationReplacement) -> NodeMetadata:

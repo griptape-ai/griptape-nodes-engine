@@ -212,8 +212,8 @@ workflows keep working, and the editor and agents steer users away from it:
 
 A replacement can live in another library. Once every library has loaded, and again whenever a
 library is registered or unloaded, the engine checks that each replacement's library is loaded and
-registers that node type, and that the replacement isn't deprecated too or the deprecated node
-itself. If a check fails, the deprecated node's library is marked flawed, with a problem in Library
+registers that node type, and that the replacement isn't deprecated too (through `deprecation` or
+its own `lifecycle_stage`) or the deprecated node itself. If a check fails, the deprecated node's library is marked flawed, with a problem in Library
 Management saying what's wrong. The deprecated node still loads either way.
 `replacements` needs library schema `0.16.0`; older engines ignore it.
 

@@ -2,7 +2,8 @@
   manifest metadata, each a `node_type` plus a `library` when it's in another library. Once every
   library has loaded, and whenever one registers or unloads, the engine marks the library flawed
   when a replacement's library isn't loaded, has no such node type, or the replacement is deprecated
-  too or is the deprecated node itself. The workflow deprecation notice
+  too (through `metadata.deprecation` or its own `lifecycle_stage`) or is the deprecated node
+  itself. The workflow deprecation notice
   names the replacements by display name, and the agent's node type list names the ones it can
   create. Library schema `0.16.0`.
   [#6478](https://github.com/griptape-ai/griptape-nodes-engine/issues/6478)
