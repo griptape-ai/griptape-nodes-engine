@@ -18,7 +18,7 @@ from griptape_nodes.drivers.cloud_credentials import MISSING_CREDENTIAL_MESSAGE,
 from griptape_nodes.drivers.storage import StorageBackend
 from griptape_nodes.drivers.storage.griptape_cloud_storage_driver import GriptapeCloudStorageDriver
 from griptape_nodes.drivers.storage.local_storage_driver import FileFingerprint, LocalStorageDriver
-from griptape_nodes.files.path_utils import FilenameParts, canonicalize_for_identity, resolve_workspace_path
+from griptape_nodes.files.path_utils import FilenameParts, resolve_workspace_path
 from griptape_nodes.retained_mode.engine import Engine, EngineScoped
 from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete, ConfigChanged
 from griptape_nodes.retained_mode.events.artifact_events import (
@@ -71,6 +71,7 @@ from griptape_nodes.servers.static import (
     STATIC_SERVER_IDENTITY_PATH,
     STATIC_SERVER_PORT,
     STATIC_SERVER_URL,
+    build_server_identity,
 )
 from griptape_nodes.utils.engine_dirs import engine_config_dir
 from griptape_nodes.utils.url_utils import uri_to_path
@@ -725,6 +726,11 @@ class StaticFilesManager(EngineScoped):
 
         base_url_before = self._static_server_base_url
 
+        # Where the adopted URL came from, so a mismatch warning can give remediation that
+        # matches: clearing the "Static Server Base URL" setting only helps when the setting
+        # supplied the URL.
+        url_came_from_setting = False
+
         # The env var outranks the payload: a parent that set it serves the shared workspace on a
         # port outliving this process. Gated on being a worker, because anywhere else the variable is
         # a leaked shell export and adopting it would point every asset URL at an address nothing
@@ -751,6 +757,7 @@ class StaticFilesManager(EngineScoped):
                 self._static_server_base_url = f"http://{STATIC_SERVER_HOST}:{STATIC_SERVER_PORT}"
             else:
                 self._static_server_base_url = configured_base_url
+                url_came_from_setting = True
             logger.debug("No host reported a static server; assuming %s", self._static_server_base_url)
 
         self._storage_driver.base_url = f"{self._static_server_base_url}{STATIC_SERVER_URL}"
@@ -762,11 +769,12 @@ class StaticFilesManager(EngineScoped):
             threading.Thread(
                 target=self._verify_static_server_identity,
                 args=(self._static_server_base_url,),
+                kwargs={"url_came_from_setting": url_came_from_setting},
                 daemon=True,
                 name="static-server-identity-check",
             ).start()
 
-    def _verify_static_server_identity(self, base_url: str) -> None:
+    def _verify_static_server_identity(self, base_url: str, *, url_came_from_setting: bool = False) -> None:
         """Warn when the server at `base_url` serves a different workspace than this engine.
 
         When two engines run at once, the static server port belongs to whichever bound it first,
@@ -776,8 +784,14 @@ class StaticFilesManager(EngineScoped):
 
         Diagnosis only: the adopted URL stays either way. Anything short of a mismatch answer --
         nothing listening yet (a standalone run mints URLs before any server starts), an older app
-        without the endpoint, or a non-JSON reply from an unrelated program squatting the port --
-        is indistinguishable from a setup that works later, so those log at debug.
+        without the endpoint, a non-JSON or non-identity reply from an unrelated program squatting
+        the port -- is indistinguishable from a setup that works later, so those log at debug.
+
+        Args:
+            base_url: The static server base URL this engine just adopted.
+            url_came_from_setting: Whether the "Static Server Base URL" setting supplied the URL.
+                Decides whether the warning suggests clearing that setting; for a URL from the
+                host, the orchestrator, or the default, the setting is not involved.
         """
         identity_url = f"{base_url}{STATIC_SERVER_IDENTITY_PATH}"
         try:
@@ -800,21 +814,36 @@ class StaticFilesManager(EngineScoped):
         if not isinstance(identity, dict):
             logger.debug("The server at %s answered the identity check with non-identity JSON; skipping it.", base_url)
             return
-
         served_workspace = identity.get("workspace_directory")
-        engine_workspace = str(canonicalize_for_identity(self.config_manager.workspace_path))
-        if served_workspace == engine_workspace:
+        if not isinstance(served_workspace, str) or not served_workspace:
+            # A 200 JSON object without the field is some other program's reply, not a mismatch.
+            logger.debug("The server at %s answered the identity check without a workspace; skipping it.", base_url)
+            return
+
+        # Canonicalize both sides with the same function the server builds its answer with, so a
+        # different spelling of the same workspace (a symlink, macOS /tmp vs /private/tmp) never
+        # reads as a mismatch even if the server sent its path raw.
+        served_identity = build_server_identity(served_workspace)["workspace_directory"]
+        engine_identity = build_server_identity(self.config_manager.workspace_path)["workspace_directory"]
+        if served_identity == engine_identity:
             logger.debug("The static server at %s serves this engine's workspace.", base_url)
             return
 
+        if url_came_from_setting:
+            remedy = (
+                'Close the other engine, or clear the "Static Server Base URL" setting so this '
+                "engine uses its own address, then restart."
+            )
+        else:
+            remedy = "Close the other engine, or give each engine its own ports, then restart."
         logger.warning(
-            "Files and images will not load in the editor: the server at %s is serving a "
-            "different workspace (%s) than this engine's workspace (%s). This usually means "
-            "another engine or app is using that address. Close the other engine, or clear the "
-            '"Static Server Base URL" setting so this engine uses its own address, then restart.',
+            "Files and images may not load in the editor: the server at %s reports a different "
+            "workspace (%s) than this engine's workspace (%s). This usually means another engine "
+            "or app is using that address. %s",
             base_url,
             served_workspace,
-            engine_workspace,
+            engine_identity,
+            remedy,
         )
 
     def _configured_base_url(self) -> str | None:

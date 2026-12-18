@@ -1,6 +1,7 @@
 import logging
 import threading
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -29,6 +30,24 @@ from griptape_nodes.retained_mode.managers.static_files_manager import (
 )
 
 # pyright: reportAttributeAccessIssue=false
+
+
+@pytest.fixture(autouse=True)
+def _no_identity_network() -> Iterator[None]:
+    """Keep the identity check off the network for every test in this module.
+
+    Any test that completes app initialization spawns the identity-check thread, which would GET a
+    real localhost address -- and on a developer machine with the app running, a live server
+    answers after the test finished, logging into some later test's caplog. Stubbing the GET with
+    a refused connection keeps the check on its quiet debug path; the identity-check tests patch
+    the same attribute inside their own `with` blocks, which overrides this stub.
+    """
+    with patch(
+        "griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get",
+        side_effect=httpx2.ConnectError("unit tests must not reach the network"),
+    ):
+        yield
+
 
 # Test data constants
 TEST_FILE_DATA = b"test image content"
@@ -2043,7 +2062,21 @@ class TestStaticFilesManagerIdentityCheck:
         thread_cls.assert_called_once()
         assert thread_cls.call_args.kwargs["target"] == manager._verify_static_server_identity
         assert thread_cls.call_args.kwargs["args"] == ("http://localhost:54321",)
+        # A host-provided URL did not come from the setting, so the warning must not blame it.
+        assert thread_cls.call_args.kwargs["kwargs"] == {"url_came_from_setting": False}
         thread_cls.return_value.start.assert_called_once()
+
+    def test_check_knows_when_the_url_came_from_the_setting(self, manager: StaticFilesManager) -> None:
+        """With no host server, a configured override supplies the URL, and the warning may blame it."""
+        manager.config_manager.get_config_value.side_effect = lambda key, default=None: {
+            "storage_backend": "local",
+            "static_server_base_url": "http://localhost:8124",
+        }.get(key, default)
+
+        with patch("griptape_nodes.retained_mode.managers.static_files_manager.threading.Thread") as thread_cls:
+            manager.on_app_initialization_complete(AppInitializationComplete())
+
+        assert thread_cls.call_args.kwargs["kwargs"] == {"url_came_from_setting": True}
 
     def test_repeat_initialization_with_the_same_url_does_not_recheck(self, manager: StaticFilesManager) -> None:
         with patch("griptape_nodes.retained_mode.managers.static_files_manager.threading.Thread") as thread_cls:
@@ -2067,6 +2100,53 @@ class TestStaticFilesManagerIdentityCheck:
         assert "different workspace" in caplog.text
         assert "/somebody/elses/workspace" in caplog.text
         assert self._engine_workspace(manager) in caplog.text
+        # The URL did not come from the setting, so the remedy must not send the user to it.
+        assert "Static Server Base URL" not in caplog.text
+
+    def test_mismatch_from_the_setting_suggests_clearing_it(
+        self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        response = Mock(status_code=200)
+        response.json.return_value = {"workspace_directory": "/somebody/elses/workspace"}
+
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124", url_came_from_setting=True)
+
+        assert "Static Server Base URL" in caplog.text
+
+    def test_alternate_spelling_of_the_same_workspace_stays_quiet(
+        self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A served path is canonicalized before comparing, so a redundant spelling never false-alarms."""
+        response = Mock(status_code=200)
+        response.json.return_value = {"workspace_directory": "/mock/../mock/workspace/"}
+
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124")
+
+        assert caplog.text == ""
+
+    @pytest.mark.parametrize("identity", [{}, {"pid": 1}, {"workspace_directory": ""}, {"workspace_directory": 7}])
+    def test_reply_without_a_workspace_stays_quiet(
+        self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture, identity: dict
+    ) -> None:
+        """A 200 JSON object without a usable workspace is some other program's reply, not a mismatch."""
+        response = Mock(status_code=200)
+        response.json.return_value = identity
+
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124")
+
+        assert caplog.text == ""
 
     def test_matching_workspace_stays_quiet(
         self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
