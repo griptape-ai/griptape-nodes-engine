@@ -230,7 +230,9 @@ class GetLoopPassSnapshotsResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSu
         passes: One snapshot per pass that ended, in pass order, including passes that failed. Empty
             when the loop hasn't run, or ran no passes. None when its passes ran in another process
             (Isolated Execution in a separate process, or a library's execution environment), which
-            leaves no copies here to keep.
+            leaves no copies here to keep. A loop placed inside another loop's body runs as copies,
+            so its passes are kept in the outer loop's passes (`inner_loop_passes` of the copy that
+            ran it), not under its own name.
     """
 
     passes: list[LoopPassSnapshot] | None

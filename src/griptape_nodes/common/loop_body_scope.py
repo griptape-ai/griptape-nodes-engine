@@ -89,11 +89,17 @@ class LoopPassNodeSnapshot:
             node is named after the copy.
         parameter_values: The value pool the commands' parameter values refer to, by UUID. Each
             value is already encoded, as copied nodes hold them.
+        inner_loop_passes: When the copy runs a loop nested in this one (a loop group, or a
+            Start/End loop's End node), what each pass of that inner loop ran with during this pass.
+            The inner loop's body copies in this pass hold only its last pass's values; these hold
+            every one. Empty for any other copy. None when the inner loop's passes ran in another
+            process.
     """
 
     placed_node_name: str
     node_commands: dict[str, JsonValue]
     parameter_values: dict[str, JsonValue]
+    inner_loop_passes: tuple[LoopPassSnapshot, ...] | None
 
 
 @dataclass(frozen=True)

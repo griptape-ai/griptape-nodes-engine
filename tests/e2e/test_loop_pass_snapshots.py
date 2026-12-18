@@ -54,6 +54,7 @@ LIBRARY_NAME = "Griptape Nodes Library"
 
 START_NODE_NAME = "Loop Start"
 GROUP_NAME = "ForEachGroup"
+INNER_GROUP_NAME = "InnerGroup"
 WHILE_GROUP_NAME = "WhileGroup"
 BODY_NODE_NAME = "Body"
 STEP_NODE_NAME = "Step"
@@ -131,9 +132,8 @@ def _snapshots(engine: Engine, loop_node_name: str) -> list[LoopPassSnapshot]:
 
 
 def _body_value(snapshot: LoopPassSnapshot, parameter_name: str, *, is_output: bool = False) -> object:
-    """The value the pass's one body node held for a parameter when the pass ended."""
-    (node,) = snapshot.nodes
-    assert node.placed_node_name == BODY_NODE_NAME
+    """The value the pass's body node held for a parameter when the pass ended."""
+    (node,) = [node for node in snapshot.nodes if node.placed_node_name == BODY_NODE_NAME]
     commands = node.node_commands["commands"]
     assert isinstance(commands, dict)
     set_value_commands = commands["set_parameter_value_commands"]
@@ -259,6 +259,41 @@ async def test_every_pass_of_a_loop_group_is_kept_with_its_own_values(
         assert snapshot.succeeded
         assert _body_value(snapshot, "text") == index
         assert _body_value(snapshot, "result", is_output=True) == str(index)
+
+
+@pytest.mark.parametrize("outer_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
+@pytest.mark.parametrize("inner_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
+@pytest.mark.asyncio
+async def test_a_loop_inside_a_loop_keeps_every_inner_pass_inside_each_outer_pass(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], outer_mode: str, inner_mode: str
+) -> None:
+    """Each outer pass holds every pass the inner loop ran in it, not just the inner loop's last."""
+    _register_library(engine, materialize_library, GROUP_NODE_FILE, tmp_path)
+    flow_name = _create_flow(engine)
+    with engine.context_manager.flow(flow_name):
+        outer_name = _create_node(engine, "ProbeForEachGroupNode", GROUP_NAME)
+        _set(engine, outer_name, "execution_mode", outer_mode)
+        inner_name = _create_node(engine, "ProbeForEachGroupNode", INNER_GROUP_NAME, parent_group_name=outer_name)
+        _set(engine, inner_name, "execution_mode", inner_mode)
+        body_name = _create_node(engine, "LoopBodyControlNode", BODY_NODE_NAME, parent_group_name=inner_name)
+        _connect(engine, inner_name, "on_each", body_name, "exec_in")
+        _connect(engine, body_name, "exec_out", inner_name, "loop_complete")
+        _connect(engine, inner_name, "index", body_name, "text")
+        _connect(engine, outer_name, "on_each", inner_name, "exec_in")
+        _connect(engine, inner_name, "exec_out", outer_name, "loop_complete")
+
+        await engine.ahandle_request(StartFlowRequest(flow_name=flow_name, flow_node_name=outer_name))
+
+    outer_passes = _snapshots(engine, outer_name)
+    assert [snapshot.loop_pass.index for snapshot in outer_passes] == list(range(len(LOOP_ITEMS)))
+    for outer_pass in outer_passes:
+        (inner_copy,) = [node for node in outer_pass.nodes if node.placed_node_name == INNER_GROUP_NAME]
+        assert inner_copy.inner_loop_passes is not None
+        inner_passes = list(inner_copy.inner_loop_passes)
+        assert [inner.loop_pass.loop_node_name for inner in inner_passes] == [INNER_GROUP_NAME] * len(LOOP_ITEMS)
+        assert [_body_value(inner, "text") for inner in inner_passes] == list(range(len(LOOP_ITEMS)))
+    # The inner loop ran only as copies, so its own name has no passes of its own.
+    assert _snapshots(engine, inner_name) == []
 
 
 @pytest.mark.asyncio

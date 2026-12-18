@@ -3299,6 +3299,7 @@ class NodeExecutor(EngineScoped):
             set_lock_commands_per_node={node_commands.node_uuid: node_commands.lock_node_command},
             serialized_connection_commands=[],
         )
+        inner_loop_passes = self._inner_loop_passes(workflow, copy_name)
         try:
             encoded_commands = encode_commands(commands)
         except ValueEncodeError as error:
@@ -3314,7 +3315,18 @@ class NodeExecutor(EngineScoped):
             node_commands=encoded_commands,
             # The pool already holds encoded values (serialization/values.py).
             parameter_values={str(uuid): value for uuid, value in unique_values.items()},
+            inner_loop_passes=inner_loop_passes,
         )
+
+    def _inner_loop_passes(self, workflow: WorkflowRuntime, copy_name: str) -> tuple[LoopPassSnapshot, ...] | None:
+        """The passes a copy kept, when it runs a loop nested in the pass, before it is deleted with the pass."""
+        copy = workflow.objects.get_as_type(copy_name, BaseNode)
+        if not isinstance(copy, BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup):
+            return ()
+        passes = copy.pass_snapshots.passes()
+        if passes is None:
+            return None
+        return tuple(passes)
 
     def get_parameter_values_from_iterations(
         self,
