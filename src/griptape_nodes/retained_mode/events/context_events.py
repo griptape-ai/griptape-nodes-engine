@@ -164,7 +164,9 @@ class OpenWorkflowRequest(RequestPayload):
     Use when: A client opens a workflow in a tab, reopens the one it had after reconnecting, or
     starts a new one. Name the workflow by `workflow_id` or by `workflow_name`, not both; name
     neither to start a new unsaved workflow. To switch the workflow in a tab, close the open one
-    with CloseWorkflowRequest first. Ignores the envelope's `open_workflow_id`.
+    with CloseWorkflowRequest first. An agent should not do that to reach another open workflow, since a
+    close deletes the nodes of one that is unsaved: use ShowUITargetRequest with `editor.tabs.workflow`
+    to bring its tab forward. Ignores the envelope's `open_workflow_id`.
 
     Args:
         workflow_id: Id of the workflow to open, as ListAllWorkflowsRequest or

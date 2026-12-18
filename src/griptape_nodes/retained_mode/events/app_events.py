@@ -856,7 +856,10 @@ class ShowUITargetRequest(RequestPayload):
             `parameter`, and takes `workflow` the same way.
             `editor.tabs.workflow` brings the tab of an open workflow forward. Needs the arg `workflow`, the
             name its tab shows or its id. Use it to show the user a workflow you cannot switch to yourself,
-            such as an unsaved one. ListUITargetsRequest under `editor.tabs` gives each open workflow.
+            such as an unsaved one. Never close a workflow to reach another: that deletes an unsaved one.
+            Your tools keep acting on the workflow this run started in, so after showing the tab, tell the
+            user to ask again and your next run acts on it. ListUITargetsRequest under `editor.tabs` gives
+            each open workflow.
             `admin.<section>` opens a section of the admin dashboard: license-keys, roles, permission-editor,
             manage-credits, usage-audit, pricing, organizations or api-reference.
         args: Extra values some ids take, as strings, such as `{"node": "Text One"}` or
