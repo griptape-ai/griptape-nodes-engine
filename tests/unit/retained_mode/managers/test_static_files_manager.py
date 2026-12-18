@@ -2132,6 +2132,43 @@ class TestStaticFilesManagerIdentityCheck:
 
         assert caplog.text == ""
 
+    def test_symlink_loop_stays_quiet(self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture) -> None:
+        """On Python 3.12, resolve() raises RuntimeError on a symlink loop; the guard must hold it."""
+        response = Mock(status_code=200)
+        response.json.return_value = {"workspace_directory": "/looped/workspace"}
+
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            patch(
+                "griptape_nodes.retained_mode.managers.static_files_manager.canonicalize_expanded_for_identity",
+                side_effect=RuntimeError("Symlink loop from '/looped/workspace'"),
+            ),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124")
+
+        assert caplog.text == ""
+
+    def test_non_string_setting_does_not_eat_the_warning(
+        self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Malformed config (a non-string setting) reads as unset; the mismatch still warns."""
+        manager.config_manager.get_config_value.side_effect = lambda key, default=None: {
+            "storage_backend": "local",
+            "static_server_base_url": 8124,
+        }.get(key, default)
+        response = Mock(status_code=200)
+        response.json.return_value = {"workspace_directory": "/somebody/elses/workspace"}
+
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124")
+
+        assert "different workspace" in caplog.text
+        assert "Static Server Base URL" not in caplog.text
+
     def test_alternate_spelling_of_the_same_workspace_stays_quiet(
         self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
     ) -> None:

@@ -790,25 +790,29 @@ class StaticFilesManager(EngineScoped):
         # Canonicalize the served path as an ALREADY-EXPANDED value: a companion server sends it
         # canonicalized, and running the full canonicalizer again would expand `~` or `$NAME`
         # inside a real directory name and false-alarm. The engine's own side is raw config, so
-        # it goes through the same builder the server uses. The guard keeps a hostile reply (an
-        # embedded NUL makes resolve() raise) on the quiet path the docstring promises.
+        # it goes through the same builder the server uses. The guard keeps a bad path on the
+        # quiet path the docstring promises: an embedded NUL raises ValueError, and on
+        # Python 3.12 resolve() turns a symlink loop into RuntimeError rather than OSError.
         try:
             served_identity = str(canonicalize_expanded_for_identity(Path(served_workspace)))
-        except (ValueError, OSError):
-            logger.debug("The server at %s answered the identity check with a bad path; skipping it.", base_url)
+            engine_identity = build_server_identity(self.config_manager.workspace_path)["workspace_directory"]
+        except (ValueError, OSError, RuntimeError):
+            logger.debug("A workspace path in the identity check for %s did not resolve; skipping it.", base_url)
             return
-        engine_identity = build_server_identity(self.config_manager.workspace_path)["workspace_directory"]
         if served_identity == engine_identity:
             logger.debug("The static server at %s serves this engine's workspace.", base_url)
             return
 
         # Whatever branch adopted the URL -- the host payload (an app that read the setting
-        # itself), or the engine's own fallback -- when it matches the setting, the setting is
-        # what points here, and clearing it is actionable.
+        # itself), or the engine's own fallback -- when it matches the setting, the setting
+        # names this address. Clearing it fixes the case where an app advertised it, and does
+        # nothing in the engine's own fallback; those are indistinguishable here, so the remedy
+        # offers both actions.
         if self._configured_base_url() == base_url:
             remedy = (
-                'Close the other engine, or clear the "Static Server Base URL" setting so the '
-                "address is chosen automatically, then restart."
+                "Close the other engine, give each engine its own ports, or clear the "
+                '"Static Server Base URL" setting so the address is chosen automatically, '
+                "then restart."
             )
         else:
             remedy = "Close the other engine, or give each engine its own ports, then restart."
@@ -867,7 +871,10 @@ class StaticFilesManager(EngineScoped):
         what gets advertised rather than the address that server binds to.
         """
         configured_base_url = self.config_manager.get_config_value("static_server_base_url")
-        if configured_base_url is None:
+        # The merged config keeps raw values (see _refresh_previews_max_files), so a non-string
+        # here is malformed config, read as unset rather than raised on -- this runs both at
+        # adoption and on the identity-check thread, where a traceback would eat the warning.
+        if not isinstance(configured_base_url, str):
             return None
         return configured_base_url.rstrip("/")
 
