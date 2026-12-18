@@ -131,7 +131,7 @@ With two or more engines running on the same machine, you see lots of weird, see
 Two separate problems stack here:
 
 - **Shared identity.** When `GTN_ENGINE_ID` isn't set, every engine launched on the machine resolves to the same default engine identity. Engines sharing an identity listen for the same requests and share the same session state, so they both try to answer requests meant for one of them. This is what produces the flood of strange errors.
-- **Port conflicts.** The first engine takes the default ports (such as `8124` for the static file server); later engines fall back to other ports, which breaks anything still pointing at the defaults.
+- **Port conflicts.** The first engine takes the default ports (such as `8124` for the static file server); later engines fall back to other ports, which breaks anything still pointing at the defaults. The MCP server doesn't fall back: a second engine on the default `GTN_MCP_SERVER_PORT` fails to start with "Address In Use" instead, so give it its own `GTN_MCP_SERVER_PORT`.
 
 **Fix**
 
