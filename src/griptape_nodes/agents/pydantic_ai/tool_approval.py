@@ -80,12 +80,12 @@ def needs_approval(deps: object, grant_keys: Sequence[str]) -> bool:
     return not approval.granted.issuperset(grant_keys)
 
 
-def needs_workflow_approval(deps: object, grant_keys: Sequence[str], *, opens_workflow: bool = False) -> bool:
+def needs_workflow_approval(deps: object, grant_keys: Sequence[str], *, switches_workflow: bool = False) -> bool:
     """Whether a call to a tool that acts on a workflow must wait for the user.
 
     Like :func:`needs_approval`, except the conversation's grants apply only while the run acts on
     the chat's own workflow, so a grant the user gave there never runs work in another workflow
-    without asking. ``opens_workflow`` marks a call that can move to another workflow before it
+    without asking. ``switches_workflow`` marks a call that can move to another workflow before it
     runs the work, such as a batch holding ``OpenWorkflowRequest``. It asks too, since this check
     happens before the call runs.
 
@@ -95,7 +95,7 @@ def needs_workflow_approval(deps: object, grant_keys: Sequence[str], *, opens_wo
     approval = _approval_deps(deps)
     if not grant_keys:
         return False
-    if opens_workflow or not approval.in_chat_workflow():
+    if switches_workflow or not approval.in_chat_workflow():
         return True
     return not approval.granted.issuperset(grant_keys)
 

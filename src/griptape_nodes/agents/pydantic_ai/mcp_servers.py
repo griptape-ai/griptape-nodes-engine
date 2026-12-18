@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp.client.transports import ClientTransport, SSETransport, StdioTransport, StreamableHttpTransport
 from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.messages import ModelResponse
 
 from griptape_nodes.agents.pydantic_ai.tool_approval import needs_approval, needs_workflow_approval
 
@@ -98,11 +99,25 @@ Each name must be a key of ``servers.mcp.SUPPORTED_REQUEST_EVENTS``; a test hold
 the two in step.
 """
 
-GTN_WORKFLOW_OPENING_REQUESTS: frozenset[str] = frozenset({"OpenWorkflowRequest", "EnsureWorkflowAndFlowRequest"})
+GTN_WORKFLOW_SWITCHING_REQUESTS: frozenset[str] = frozenset(
+    {
+        "OpenWorkflowRequest",
+        "EnsureWorkflowAndFlowRequest",
+        "SetWorkflowContextRequest",
+        "RunWorkflowWithCurrentStateRequest",
+    }
+)
 """Engine MCP tools (bare names) that can move the chat's later calls to another workflow.
 
-A batch holding one of these and a gated request always asks, because its approval is checked
-before the batch runs, while the chat is still in its own workflow.
+Each one's result reports the workflow open after it (``ReportsOpenWorkflow``), and the engine's
+MCP server makes that the conversation's workflow. ``SaveWorkflowRequest`` reports one too, but
+always the workflow it saved, which is the one it acted on, so it is left out. A test holds this
+set to the served requests.
+
+A gated call is checked for approval when it starts, before it reaches the engine, so a switch
+that lands in between would run it in another workflow on a grant given for the chat's own. So a
+gated call asks when a switch sits beside it: another call in the same model response, since
+those run at the same time, or another request in the same batch.
 """
 
 BATCH_TOOL_BARE_NAME = "EventRequestBatch"
@@ -113,6 +128,11 @@ Must equal ``servers.mcp.EVENT_REQUEST_BATCH_TOOL_NAME``; a test holds the two i
 
 GTN_BATCH_TOOL_NAME = f"{GTN_SERVER_NAME}_{BATCH_TOOL_BARE_NAME}"
 """Prefixed name of the engine's batch tool, whose inner requests are gated one by one."""
+
+_GTN_SWITCHING_TOOL_NAMES: frozenset[str] = frozenset(
+    f"{GTN_SERVER_NAME}_{name}" for name in GTN_WORKFLOW_SWITCHING_REQUESTS
+)
+"""The prefixed names the agent calls :data:`GTN_WORKFLOW_SWITCHING_REQUESTS` by."""
 
 GTN_WORKFLOW_ID_HEADER = "X-Griptape-Workflow-Id"
 """Header naming the open workflow the engine's MCP server acts on for an agent run.
@@ -339,20 +359,55 @@ def _gtn_tool_requires_approval(ctx: RunContext[Any], tool_def: ToolDefinition, 
     return needs_workflow_approval(
         ctx.deps,
         grant_keys_for_call(tool_def.name, tool_args),
-        opens_workflow=_batch_opens_workflow(tool_def.name, tool_args),
+        switches_workflow=_batch_switches_beside_gated_request(tool_def.name, tool_args)
+        or _sibling_switches_workflow(ctx),
     )
 
 
-def _batch_opens_workflow(tool_name: str, args: Mapping[str, Any]) -> bool:
-    """Whether a call is the batch tool holding a request that can move to another workflow."""
-    if tool_name != GTN_BATCH_TOOL_NAME:
+def _sibling_switches_workflow(ctx: RunContext[Any]) -> bool:
+    """Whether another call in the model response this call came in can switch workflows.
+
+    See :data:`GTN_WORKFLOW_SWITCHING_REQUESTS` for why that makes a gated call ask.
+    """
+    if not ctx.messages:
         return False
+    response = ctx.messages[-1]
+    if not isinstance(response, ModelResponse):
+        return False
+    for call in response.tool_calls:
+        if call.tool_call_id == ctx.tool_call_id:
+            continue
+        if call.tool_name in _GTN_SWITCHING_TOOL_NAMES:
+            return True
+        batched = _batch_request_types(call.tool_name, call.args_as_dict())
+        if any(request_type in GTN_WORKFLOW_SWITCHING_REQUESTS for request_type in batched):
+            return True
+    return False
+
+
+def _batch_switches_beside_gated_request(tool_name: str, args: Mapping[str, Any]) -> bool:
+    """Whether a call is the batch tool holding a request that can switch workflows and a different, gated one."""
+    request_types = _batch_request_types(tool_name, args)
+    switching = [i for i, request_type in enumerate(request_types) if request_type in GTN_WORKFLOW_SWITCHING_REQUESTS]
+    gated = [i for i, request_type in enumerate(request_types) if request_type in GTN_APPROVAL_REQUIRED_REQUESTS]
+    return any(i != j for i in switching for j in gated)
+
+
+def _batch_request_types(tool_name: str, args: Mapping[str, Any]) -> list[str]:
+    """The request types inside a call to the engine's batch tool, in order; empty for any other call."""
+    if tool_name != GTN_BATCH_TOOL_NAME:
+        return []
     requests = args.get("requests")
     if not isinstance(requests, list):
-        return False
-    return any(
-        isinstance(entry, dict) and entry.get("request_type") in GTN_WORKFLOW_OPENING_REQUESTS for entry in requests
-    )
+        return []
+    request_types: list[str] = []
+    for entry in requests:
+        if not isinstance(entry, dict):
+            continue
+        request_type = entry.get("request_type")
+        if isinstance(request_type, str):
+            request_types.append(request_type)
+    return request_types
 
 
 def _user_tool_requires_approval(ctx: RunContext[Any], tool_def: ToolDefinition, tool_args: dict[str, Any]) -> bool:
@@ -374,7 +429,9 @@ def _library_tool_approval(
     def requires_approval(ctx: RunContext[Any], tool_def: ToolDefinition, tool_args: dict[str, Any]) -> bool:
         if tool_def.name.removeprefix(f"{name}_") in read_only_tools:
             return False
-        return needs_workflow_approval(ctx.deps, grant_keys_for_call(tool_def.name, tool_args))
+        return needs_workflow_approval(
+            ctx.deps, grant_keys_for_call(tool_def.name, tool_args), switches_workflow=_sibling_switches_workflow(ctx)
+        )
 
     return requires_approval
 
