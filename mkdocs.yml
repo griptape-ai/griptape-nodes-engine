@@ -288,6 +288,7 @@ plugins:
           - guides/agent/index.md: Built-in AI assistant with direct workflow access via the Griptape MCP server
           - guides/agent/threads.md: Conversation threads and local storage locations
           - guides/agent/approvals.md: Approving workflow runs, image generation, and MCP tools before the agent uses them
+          - guides/agent/voice_chat.md: Talking to the agent with your microphone (beta), including provider keys, turning it on, and what voice can and cannot do
           - guides/agent/using_in_workflows.md: Using the Agent node in workflows
           - guides/agent/personalization.md: Customizing agent tone, role, and system prompt
           - guides/agent/skills.md: Extending the agent with custom skill files
@@ -379,6 +380,7 @@ plugins:
           - enterprise/disabling_app_updates.md: Turn off desktop app updates on a managed machine with a machine-level policy.json file
         Agent skills:
           - skills/griptape-nodes-workflows/SKILL.md: Build, run, and inspect workflows through the engine's MCP server
+          - skills/workflow-canvas-layout/SKILL.md: Place, move, resize, and arrange nodes on the canvas
         Node libraries:
           - libraries/index.md: Overview of node libraries (installed by default and installable)
           - libraries/*/*.md
@@ -473,6 +475,7 @@ nav:
           - Overview: guides/agent/index.md
           - Threads: guides/agent/threads.md
           - Approvals: guides/agent/approvals.md
+          - Voice Chat (Beta): guides/agent/voice_chat.md
           - Using in Workflows: guides/agent/using_in_workflows.md
           - Customization:
               - Personalization: guides/agent/personalization.md

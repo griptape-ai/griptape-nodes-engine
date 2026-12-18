@@ -7,6 +7,7 @@ plumbing without hitting Griptape Cloud.
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
@@ -868,3 +869,36 @@ async def test_run_without_extras_leaves_the_agent_untouched(tmp_path: Path) -> 
     await runner.run("Go.")
 
     assert seen["instructions"] == "Be concise."
+
+
+@pytest.mark.asyncio
+async def test_the_run_summary_at_info_level_names_the_tools_the_run_called(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The summary line is how a user sees where a reply's time went, so it counts tool calls by name."""
+    workspace = tmp_path / "ws"
+    workspace.mkdir()
+    threads_dir = tmp_path / "threads"
+    requests_made = 0
+
+    async def stream(_messages: list[ModelMessage], _info: AgentInfo) -> AsyncIterator[Any]:
+        nonlocal requests_made
+        requests_made += 1
+        if requests_made == 1:
+            yield {
+                0: DeltaToolCall(name="ping", json_args="{}", tool_call_id="p1"),
+                1: DeltaToolCall(name="ping", json_args="{}", tool_call_id="p2"),
+            }
+            return
+        yield "All done."
+
+    runner = _runner_with_function_model(workspace, threads_dir, stream, extra_tools=[ping])
+
+    with caplog.at_level(logging.INFO, logger="griptape_nodes"):
+        await runner.run("Go.")
+
+    summary = next(record.getMessage() for record in caplog.records if "done in" in record.getMessage())
+    assert "model_requests=2" in summary
+    assert "tool_calls=2" in summary
+    assert "tools=ping x2" in summary
+    assert "All done." not in summary
