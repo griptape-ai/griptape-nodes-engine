@@ -227,8 +227,9 @@ class GetLoopPassSnapshotsResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSu
     """What every pass of the loop's latest run ran with.
 
     Args:
-        passes: One snapshot per pass that ended, in pass order, including passes that failed. Empty
-            when the loop hasn't run, or ran no passes. None when its passes ran in another process
+        passes: One snapshot per pass that delivered its result, in pass order. A pass that failed,
+            or that the skip signal dropped, has none, and the passes around it keep their own
+            indexes. Empty when the loop hasn't run, or no pass delivered its result. None when its passes ran in another process
             (Isolated Execution in a separate process, or a library's execution environment), which
             leaves no copies here to keep. A loop placed inside another loop's body runs as copies,
             so its passes are kept in the outer loop's passes (`inner_loop_passes` of the copy that

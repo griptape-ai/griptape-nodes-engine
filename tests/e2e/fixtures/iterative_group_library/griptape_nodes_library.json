@@ -93,6 +93,15 @@
         "description": "Iterative node group over a fixed list",
         "display_name": "Probe For Each Group"
       }
+    },
+    {
+      "class_name": "FrameGroupNode",
+      "file_path": "iterative_group_nodes.py",
+      "metadata": {
+        "category": "test",
+        "description": "Plain subflow group that runs its contents once",
+        "display_name": "Frame Group"
+      }
     }
   ]
 }

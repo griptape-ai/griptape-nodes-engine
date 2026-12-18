@@ -8,9 +8,10 @@ sends name the canvas node, and so it can leave the engine's own nodes out of th
 any thread (a provenance capture hook, a library's own worker threads) can ask which pass a node is
 running with `GetLoopPassForNodeRequest`. A ContextVar doesn't reach threads a library starts itself.
 
-When a pass ends, `NodeExecutor` keeps what each copy in it ran with, as a `LoopPassSnapshot`, in the
-`LoopPassSnapshots` of the loop node that ran it. The copies are deleted when the loop ends, so this
-is how `GetLoopPassSnapshotsRequest` can say what every pass ran with afterward.
+When a pass delivers its result, `NodeExecutor` keeps what each copy in it held, as a
+`LoopPassSnapshot`, in the `LoopPassSnapshots` of the loop node that ran it. The copies are deleted
+when the loop ends, so this is how `GetLoopPassSnapshotsRequest` can say what every pass ran with
+afterward.
 """
 
 from __future__ import annotations
@@ -72,24 +73,22 @@ class IterationPass:
     Args:
         loop_pass: The pass, with its loop node named as the artist placed it.
         body_node_names: Maps each copy in the flow to the node the artist placed.
-        finished_copy_names: The copies that have run to the end in this pass so far. `NodeExecutor`
-            adds each one as it returns without failing or being cancelled.
     """
 
     loop_pass: LoopPass
     body_node_names: dict[str, str]
-    finished_copy_names: set[str] = field(default_factory=set, compare=False)
 
 
 @dataclass(frozen=True)
 class LoopPassNodeSnapshot:
-    """What one copy in a loop pass ran with, kept once the pass ended.
+    """The values one copy held when its loop pass delivered its result.
+
+    Every copy the pass's result depends on holds the value the pass used, including one resolved in
+    an earlier pass and reused. A copy the result doesn't depend on, such as one on a branch the pass
+    didn't take, holds whatever it held last, which can be an earlier pass's or the canvas's.
 
     Args:
         placed_node_name: The node the artist placed that the copy stands for.
-        finished: True when the copy ran to the end in this pass. False when the pass never reached
-            it, took another branch, or stopped while it ran or before it; its values are then
-            whatever the copy held when the pass ended, which can be an earlier pass's or the canvas's.
         node_commands: The copy as a one-node `SerializedSelectedNodesCommands`, in the plain-data
             layout `encode_commands` writes for copied nodes. `decode_commands` reads it back. Its
             node is named after the copy.
@@ -103,7 +102,6 @@ class LoopPassNodeSnapshot:
     """
 
     placed_node_name: str
-    finished: bool
     node_commands: dict[str, JsonValue]
     parameter_values: dict[str, JsonValue]
     inner_loop_passes: tuple[LoopPassSnapshot, ...] | None
@@ -111,23 +109,23 @@ class LoopPassNodeSnapshot:
 
 @dataclass(frozen=True)
 class LoopPassSnapshot:
-    """What every copy in one loop pass ran with, kept once the pass ended.
+    """What every copy in one loop pass held when the pass delivered its result.
+
+    Only a pass that delivered its result is kept: a pass that failed, or that the skip signal
+    dropped, has none, and the passes around it keep their own indexes.
 
     Args:
         loop_pass: The pass, with its loop node named as the artist placed it.
-        succeeded: False when the pass failed. Its copies are kept as they were when it stopped, and
-            each one's `finished` says whether it ran to the end in this pass.
         nodes: One entry per copy in the pass, leaving out the Start and End nodes the engine adds.
             A copy that fails to serialize is left out, and a warning names it.
     """
 
     loop_pass: LoopPass
-    succeeded: bool
     nodes: tuple[LoopPassNodeSnapshot, ...]
 
 
 class LoopPassSnapshots:
-    """What each pass of a loop's latest run ran with, kept on the loop node until the loop runs again.
+    """The passes of a loop's latest run that delivered their result, kept on the loop node until it runs again.
 
     It lives on the node that runs the loop: a Start/End loop's End node, or the loop group.
     `NodeExecutor` starts a run each time that node runs, before the loop can return early, so an
@@ -148,7 +146,7 @@ class LoopPassSnapshots:
         self._ran_in_another_process = True
 
     def keep(self, snapshot: LoopPassSnapshot) -> None:
-        """Keep a pass that ended. Passes running all at once end in any order."""
+        """Keep a pass that delivered its result. Passes running all at once deliver in any order."""
         self._by_index[snapshot.loop_pass.index] = snapshot
 
     def passes(self) -> list[LoopPassSnapshot] | None:

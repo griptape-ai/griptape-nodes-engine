@@ -14,6 +14,7 @@ from typing import Any
 
 from griptape_nodes.exe_types.core_types import ControlParameterOutput, Parameter, ParameterMode
 from griptape_nodes.exe_types.node_groups.base_iterative_node_group import BaseIterativeNodeGroup
+from griptape_nodes.exe_types.node_groups.subflow_node_group import SubflowNodeGroup
 from griptape_nodes.exe_types.node_types import ControlNode, DataNode, EndNode, StartNode
 
 
@@ -190,3 +191,13 @@ class ProbeForEachGroupNode(BaseIterativeNodeGroup):
 
     def _get_current_item_value(self, iteration_index: int) -> Any:
         return self.ITEMS[iteration_index]
+
+
+class FrameGroupNode(SubflowNodeGroup):
+    """A plain subflow group that runs its contents once, for putting a group inside a loop body."""
+
+    async def aprocess(self) -> None:
+        await self.execute_subflow()
+
+    def process(self) -> Any:
+        pass

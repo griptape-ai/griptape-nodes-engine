@@ -120,9 +120,7 @@ class TestLoopPass:
 
 
 def _snapshot(index: int) -> LoopPassSnapshot:
-    return LoopPassSnapshot(
-        loop_pass=LoopPass(loop_node_name="ForEach", index=index, count=3, item=index), succeeded=True, nodes=()
-    )
+    return LoopPassSnapshot(loop_pass=LoopPass(loop_node_name="ForEach", index=index, count=3, item=index), nodes=())
 
 
 class TestLoopPassSnapshots:

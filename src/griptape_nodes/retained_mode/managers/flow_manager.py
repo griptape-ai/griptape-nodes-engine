@@ -425,15 +425,6 @@ class FlowManager(EngineScoped):
         """
         workflow.flows.iteration_flow_to_pass[iteration_flow_name] = iteration_pass
 
-    def note_copy_finished(self, workflow: WorkflowRuntime, node_name: str) -> None:
-        """Note on the pass its flow is running that a copy ran to the end, when it runs in a loop pass."""
-        flow_name = workflow.nodes.name_to_parent_flow_name.get(node_name)
-        if flow_name is None:
-            return
-        iteration_pass = workflow.flows.iteration_flow_to_pass.get(flow_name)
-        if iteration_pass is not None:
-            iteration_pass.finished_copy_names.add(node_name)
-
     def forget_iteration_flow_pass(self, workflow: WorkflowRuntime, iteration_flow_name: str) -> None:
         """Forget the pass `iteration_flow_name` was running, once that pass has ended."""
         workflow.flows.iteration_flow_to_pass.pop(iteration_flow_name, None)

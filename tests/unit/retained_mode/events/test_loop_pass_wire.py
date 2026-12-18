@@ -57,15 +57,13 @@ class TestGetLoopPassForNodeRequest:
 
 @pytest.mark.parametrize("converter", [converters.client, converters.engine], ids=["client", "engine"])
 def test_a_pass_snapshot_is_sent_with_its_values(converter: converters.EventConverter) -> None:
-    """A pass snapshot reaches a client with its item, its values, and whether it failed."""
+    """A pass snapshot reaches a client with its item and its values."""
     item = ImageUrlArtifact("{inputs}/cat.png")
     snapshot = LoopPassSnapshot(
         loop_pass=LoopPass(loop_node_name="For Each", index=1, count=2, item=item),
-        succeeded=False,
         nodes=(
             LoopPassNodeSnapshot(
                 placed_node_name="Save Image",
-                finished=True,
                 node_commands={"version": 1, "commands": {}},
                 parameter_values={"a1": "{outputs}/cat_1.png"},
                 inner_loop_passes=(),
@@ -81,7 +79,7 @@ def test_a_pass_snapshot_is_sent_with_its_values(converter: converters.EventConv
 
     assert result_json.error is None
     (sent,) = json.loads(result_json.text)["result"]["passes"]
-    assert sent["succeeded"] is False
+    assert sent["loop_pass"]["index"] == 1
     assert sent["nodes"][0]["placed_node_name"] == "Save Image"
     assert sent["nodes"][0]["parameter_values"] == {"a1": "{outputs}/cat_1.png"}
     assert "{inputs}/cat.png" in json.dumps(sent["loop_pass"]["item"])

@@ -2,8 +2,8 @@
 
 Each pass runs copies of the loop's body, and a loop running one pass at a time reuses the same
 copies for every pass, so only the last pass's values are left on the canvas. These tests run real
-loops of each kind and check every pass is kept with its own values, that a second run replaces
-the first, and that a failed pass is kept and marked as failed.
+loops of each kind and check every pass that delivered its result is kept with its own values, that
+a second run replaces the first, and that a pass that failed or was skipped keeps nothing.
 """
 
 from __future__ import annotations
@@ -57,7 +57,9 @@ GROUP_NAME = "ForEachGroup"
 INNER_GROUP_NAME = "InnerGroup"
 WHILE_GROUP_NAME = "WhileGroup"
 BODY_NODE_NAME = "Body"
-AFTER_NODE_NAME = "After"
+CONST_NODE_NAME = "Const"
+FRAME_NODE_NAME = "Frame"
+FILTER_NODE_NAME = "Filter"
 STEP_NODE_NAME = "Step"
 BRANCH_NODE_NAME = "Branch"
 # The Start/End and loop group fixtures both iterate this fixed list.
@@ -163,15 +165,9 @@ def _body_value(
 
 
 class StartEndLoop:
-    """A Start/End loop over the fixture's items, with one body node copying each item.
+    """A Start/End loop over the fixture's items, with one body node copying each item."""
 
-    With `with_after_node`, a second body node runs after it, joined to it by a control wire only, so
-    nothing in the loop sends it data that would unresolve it before a pass.
-    """
-
-    def __init__(
-        self, engine: Engine, *, body_node_type: str, run_in_order: bool, with_after_node: bool = False
-    ) -> None:
+    def __init__(self, engine: Engine, *, body_node_type: str, run_in_order: bool) -> None:
         self.engine = engine
         self.flow_name = _create_flow(engine)
         with engine.context_manager.flow(self.flow_name):
@@ -184,12 +180,8 @@ class StartEndLoop:
             body_name = _create_node(engine, body_node_type, BODY_NODE_NAME)
             _connect(engine, self.start_name, "current_item", body_name, "text")
             _connect(engine, self.start_name, "exec_out", body_name, "exec_in")
-            last_name = body_name
-            if with_after_node:
-                last_name = _create_node(engine, "LoopBodyNode", AFTER_NODE_NAME)
-                _connect(engine, body_name, "exec_out", last_name, "exec_in")
-            _connect(engine, last_name, "exec_out", self.end_name, "add_item")
-            _connect(engine, last_name, "result", self.end_name, "new_item_to_add")
+            _connect(engine, body_name, "exec_out", self.end_name, "add_item")
+            _connect(engine, body_name, "result", self.end_name, "new_item_to_add")
 
     async def run(self) -> None:
         with self.engine.context_manager.flow(self.flow_name):
@@ -213,8 +205,6 @@ async def test_every_pass_of_a_start_end_loop_is_kept_with_its_own_values(
         for index, item in enumerate(LOOP_ITEMS)
     ]
     for snapshot, item in zip(passes, LOOP_ITEMS, strict=True):
-        assert snapshot.succeeded
-        assert _body_node(snapshot).finished
         assert _body_value(snapshot, "text") == item
         assert _body_value(snapshot, "result", is_output=True) == item
     assert _snapshots(engine, loop.start_name) == passes
@@ -241,27 +231,18 @@ async def test_a_second_run_replaces_the_first_runs_passes(
 
 @pytest.mark.parametrize("run_in_order", [True, False])
 @pytest.mark.asyncio
-async def test_a_failed_pass_is_kept_and_marked_failed(
+async def test_a_failed_pass_keeps_nothing_and_the_others_keep_their_indexes(
     tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], *, run_in_order: bool
 ) -> None:
-    """The pass whose body raised is kept with the values it failed on, marked as not succeeded.
-
-    The node after the one that raised never ran in that pass, so it is marked as not finished: the
-    values it holds are another pass's or the canvas's.
-    """
+    """The pass whose body raised delivered no result, so it keeps nothing; the others keep their indexes."""
     _register_library(engine, materialize_library, START_END_NODE_FILE, tmp_path)
-    loop = StartEndLoop(engine, body_node_type="FailOnSecondNode", run_in_order=run_in_order, with_after_node=True)
+    loop = StartEndLoop(engine, body_node_type="FailOnSecondNode", run_in_order=run_in_order)
 
     await loop.run()
 
-    by_item = {snapshot.loop_pass.item: snapshot for snapshot in _snapshots(engine, loop.end_name)}
-    assert by_item["first"].succeeded
-    assert _body_node(by_item["first"], AFTER_NODE_NAME).finished
-    failed = by_item["second"]
-    assert not failed.succeeded
-    assert _body_value(failed, "text") == "second"
-    assert not _body_node(failed).finished
-    assert not _body_node(failed, AFTER_NODE_NAME).finished
+    passes = _snapshots(engine, loop.end_name)
+    assert [(snapshot.loop_pass.index, snapshot.loop_pass.item) for snapshot in passes] == [(0, "first"), (2, "third")]
+    assert [_body_value(snapshot, "text") for snapshot in passes] == ["first", "third"]
 
 
 @pytest.mark.parametrize("execution_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
@@ -286,10 +267,93 @@ async def test_every_pass_of_a_loop_group_is_kept_with_its_own_values(
     assert [snapshot.loop_pass.index for snapshot in passes] == list(range(len(LOOP_ITEMS)))
     for index, snapshot in enumerate(passes):
         assert snapshot.loop_pass.loop_node_name == GROUP_NAME
-        assert snapshot.succeeded
-        assert _body_node(snapshot).finished
         assert _body_value(snapshot, "text") == index
         assert _body_value(snapshot, "result", is_output=True) == str(index)
+
+
+@pytest.mark.parametrize("execution_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
+@pytest.mark.asyncio
+async def test_a_skipped_pass_keeps_nothing_and_the_others_keep_their_indexes(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], execution_mode: str
+) -> None:
+    """A pass that leaves through the skip signal delivers no result, so only the other passes are kept."""
+    _register_library(engine, materialize_library, GROUP_NODE_FILE, tmp_path)
+    flow_name = _create_flow(engine)
+    with engine.context_manager.flow(flow_name):
+        group_name = _create_node(engine, "ProbeForEachGroupNode", GROUP_NAME)
+        _set(engine, group_name, "execution_mode", execution_mode)
+        filter_name = _create_node(engine, "SkipIndexOneControlNode", FILTER_NODE_NAME, parent_group_name=group_name)
+        body_name = _create_node(engine, "LoopBodyControlNode", BODY_NODE_NAME, parent_group_name=group_name)
+        _connect(engine, group_name, "on_each", filter_name, "exec_in")
+        _connect(engine, group_name, "index", filter_name, "index")
+        _connect(engine, filter_name, "keep", body_name, "exec_in")
+        _connect(engine, filter_name, "drop", group_name, "skip_iteration")
+        _connect(engine, body_name, "exec_out", group_name, "loop_complete")
+        _connect(engine, group_name, "index", body_name, "text")
+
+        await engine.ahandle_request(StartFlowRequest(flow_name=flow_name, flow_node_name=group_name))
+
+    passes = _snapshots(engine, group_name)
+    assert [snapshot.loop_pass.index for snapshot in passes] == [0, 2]
+    assert [_body_value(snapshot, "text") for snapshot in passes] == [0, 2]
+
+
+@pytest.mark.parametrize("execution_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
+@pytest.mark.asyncio
+async def test_a_dependency_resolved_once_is_in_every_pass_with_its_value(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], execution_mode: str
+) -> None:
+    """A body node that runs once and feeds every pass is kept in each pass with the value it fed."""
+    _register_library(engine, materialize_library, GROUP_NODE_FILE, tmp_path)
+    flow_name = _create_flow(engine)
+    with engine.context_manager.flow(flow_name):
+        group_name = _create_node(engine, "ProbeForEachGroupNode", GROUP_NAME)
+        _set(engine, group_name, "execution_mode", execution_mode)
+        const_name = _create_node(engine, "DoublerDataNode", CONST_NODE_NAME, parent_group_name=group_name)
+        _set(engine, const_name, "value", 5)
+        body_name = _create_node(engine, "LoopBodyControlNode", BODY_NODE_NAME, parent_group_name=group_name)
+        _connect(engine, group_name, "on_each", body_name, "exec_in")
+        _connect(engine, body_name, "exec_out", group_name, "loop_complete")
+        _connect(engine, const_name, "doubled", body_name, "text")
+
+        await engine.ahandle_request(StartFlowRequest(flow_name=flow_name, flow_node_name=group_name))
+
+    passes = _snapshots(engine, group_name)
+    assert [snapshot.loop_pass.index for snapshot in passes] == list(range(len(LOOP_ITEMS)))
+    for snapshot in passes:
+        assert _body_value(snapshot, "doubled", is_output=True, placed_node_name=CONST_NODE_NAME) == 10  # noqa: PLR2004
+        assert _body_value(snapshot, "text") == 10  # noqa: PLR2004
+
+
+@pytest.mark.parametrize("execution_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
+@pytest.mark.asyncio
+async def test_a_node_inside_a_subflow_group_in_the_body_is_in_every_pass(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], execution_mode: str
+) -> None:
+    """A node inside a plain subflow group in the loop body is kept with each pass's value."""
+    _register_library(engine, materialize_library, GROUP_NODE_FILE, tmp_path)
+    flow_name = _create_flow(engine)
+    with engine.context_manager.flow(flow_name):
+        group_name = _create_node(engine, "ProbeForEachGroupNode", GROUP_NAME)
+        _set(engine, group_name, "execution_mode", execution_mode)
+        step_name = _create_node(engine, "DoublerDataNode", STEP_NODE_NAME, parent_group_name=group_name)
+        frame_name = _create_node(engine, "FrameGroupNode", FRAME_NODE_NAME, parent_group_name=group_name)
+        body_name = _create_node(engine, "LoopBodyControlNode", BODY_NODE_NAME, parent_group_name=frame_name)
+        _connect(engine, group_name, "on_each", frame_name, "group_exec_in")
+        _connect(engine, frame_name, "on_start", body_name, "exec_in")
+        _connect(engine, body_name, "exec_out", frame_name, "group_complete")
+        _connect(engine, frame_name, "group_exec_out", group_name, "loop_complete")
+        _connect(engine, group_name, "index", step_name, "value")
+        _connect(engine, step_name, "doubled", body_name, "text")
+
+        await engine.ahandle_request(StartFlowRequest(flow_name=flow_name, flow_node_name=group_name))
+
+    passes = _snapshots(engine, group_name)
+    assert [snapshot.loop_pass.index for snapshot in passes] == list(range(len(LOOP_ITEMS)))
+    for index, snapshot in enumerate(passes):
+        assert {node.placed_node_name for node in snapshot.nodes} >= {FRAME_NODE_NAME, BODY_NODE_NAME}
+        assert _body_value(snapshot, "text") == 2 * index
+        assert _body_value(snapshot, "result", is_output=True) == str(2 * index)
 
 
 @pytest.mark.parametrize("outer_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
@@ -319,7 +383,6 @@ async def test_a_loop_inside_a_loop_keeps_every_inner_pass_inside_each_outer_pas
     assert [snapshot.loop_pass.index for snapshot in outer_passes] == list(range(len(LOOP_ITEMS)))
     for outer_pass in outer_passes:
         inner_copy = _body_node(outer_pass, INNER_GROUP_NAME)
-        assert inner_copy.finished
         assert inner_copy.inner_loop_passes is not None
         inner_passes = list(inner_copy.inner_loop_passes)
         assert [inner.loop_pass.loop_node_name for inner in inner_passes] == [INNER_GROUP_NAME] * len(LOOP_ITEMS)
@@ -354,9 +417,7 @@ async def test_every_pass_of_a_while_group_is_kept(
         (index, None) for index in range(WHILE_PASSES)
     ]
     for snapshot in passes:
-        assert snapshot.succeeded
         assert {node.placed_node_name for node in snapshot.nodes} == {BRANCH_NODE_NAME, STEP_NODE_NAME}
-        assert all(node.finished for node in snapshot.nodes)
 
 
 @pytest.mark.asyncio

@@ -311,8 +311,6 @@ class NodeExecutor(EngineScoped):
         try:
             await self._run_node(workflow, node)
             outcome = self._outcome_after_return(node)
-            if loop_body_scope is not None and outcome is NodeProcessOutcome.SUCCEEDED:
-                self.engine.flow_manager.note_copy_finished(workflow, node.name)
         except asyncio.CancelledError:
             outcome = NodeProcessOutcome.CANCELLED
             raise
@@ -1322,7 +1320,7 @@ class NodeExecutor(EngineScoped):
 
         return tuple(source_that_reached_end) == source
 
-    async def _execute_loop_iterations_sequentially(  # noqa: PLR0915, C901
+    async def _execute_loop_iterations_sequentially(  # noqa: PLR0912, PLR0915, C901
         self,
         package_result: PackageNodesAsSerializedFlowResultSuccess,
         total_iterations: int,
@@ -1455,14 +1453,9 @@ class NodeExecutor(EngineScoped):
                         start_node=packaged_start_node_name,
                     )
                     start_subflow_result = await workflow.ahandle_request(start_subflow_request)
-                    self._keep_pass_snapshot(
-                        workflow,
-                        end_loop_node.pass_snapshots,
-                        iteration_pass,
-                        succeeded=isinstance(start_subflow_result, StartLocalSubflowResultSuccess),
-                    )
 
-                if not isinstance(start_subflow_result, StartLocalSubflowResultSuccess):
+                pass_succeeded = isinstance(start_subflow_result, StartLocalSubflowResultSuccess)
+                if not pass_succeeded:
                     logger.warning(
                         "Sequential iteration %d failed for loop ending at '%s'. Will attempt to extract partial results. Error: %s",
                         iteration_index,
@@ -1508,6 +1501,10 @@ class NodeExecutor(EngineScoped):
                     )
                     skipped_count += 1
                     continue
+
+                # The pass delivered its result. The next pass reuses these copies, so keep them now.
+                if pass_succeeded:
+                    self._keep_pass_snapshot(workflow, end_loop_node.pass_snapshots, iteration_pass)
 
                 if control_action == IterationControlAction.BREAK:
                     logger.debug(
@@ -2095,7 +2092,9 @@ class NodeExecutor(EngineScoped):
                 )
                 start_subflow_result = await workflow.ahandle_request(start_subflow_request)
                 execution_failed = isinstance(start_subflow_result, StartLocalSubflowResultFailure)
-                self._keep_pass_snapshot(workflow, node.pass_snapshots, iteration_pass, succeeded=not execution_failed)
+                # A failed pass is retried or ends the loop; only a pass that ran through is kept.
+                if not execution_failed:
+                    self._keep_pass_snapshot(workflow, node.pass_snapshots, iteration_pass)
 
             if execution_failed:
                 self._raise_if_while_iteration_ended_early(
@@ -3251,33 +3250,26 @@ class NodeExecutor(EngineScoped):
         workflow: WorkflowRuntime,
         pass_snapshots: LoopPassSnapshots,
         iteration_pass: IterationPass,
-        *,
-        succeeded: bool,
     ) -> None:
-        """Keep what each copy in a pass ran with, for `GetLoopPassSnapshotsRequest`.
+        """Keep what each copy held when a pass delivered its result, for `GetLoopPassSnapshotsRequest`.
 
-        Call it as soon as the pass ends, while its iteration flow still exists: the next pass of a
-        loop running one pass at a time reuses the same copies, and the loop deletes them when it ends.
+        Call it where the loop counts the pass as delivered, before the next pass of a loop running
+        one pass at a time reuses the same copies, and before the loop deletes them when it ends.
 
         Args:
             workflow: The workflow the loop runs in.
             pass_snapshots: The snapshots of the loop node running the pass.
             iteration_pass: The pass, as `_recorded_loop_pass` recorded it.
-            succeeded: Whether the pass finished without failing.
         """
         node_snapshots = []
         for copy_name, placed_node_name in iteration_pass.body_node_names.items():
-            node_snapshot = self._snapshot_pass_node(
-                workflow, copy_name, placed_node_name, finished=copy_name in iteration_pass.finished_copy_names
-            )
+            node_snapshot = self._snapshot_pass_node(workflow, copy_name, placed_node_name)
             if node_snapshot is not None:
                 node_snapshots.append(node_snapshot)
-        pass_snapshots.keep(
-            LoopPassSnapshot(loop_pass=iteration_pass.loop_pass, succeeded=succeeded, nodes=tuple(node_snapshots))
-        )
+        pass_snapshots.keep(LoopPassSnapshot(loop_pass=iteration_pass.loop_pass, nodes=tuple(node_snapshots)))
 
     def _snapshot_pass_node(
-        self, workflow: WorkflowRuntime, copy_name: str, placed_node_name: str, *, finished: bool
+        self, workflow: WorkflowRuntime, copy_name: str, placed_node_name: str
     ) -> LoopPassNodeSnapshot | None:
         """Serialize one copy in a pass as copied nodes are, or None when it can't be."""
         unique_values: dict[SerializedNodeCommands.UniqueParameterValueUUID, Any] = {}
@@ -3316,7 +3308,6 @@ class NodeExecutor(EngineScoped):
             return None
         return LoopPassNodeSnapshot(
             placed_node_name=placed_node_name,
-            finished=finished,
             node_commands=encoded_commands,
             # The pool already holds encoded values (serialization/values.py).
             parameter_values={str(uuid): value for uuid, value in unique_values.items()},
@@ -3602,6 +3593,8 @@ class NodeExecutor(EngineScoped):
                 packaged_start_node_name = self.get_node_parameter_mappings(package_result, "start").node_name
                 # All tasks are created up front so a cancel reaches them; the gate limits how many run.
                 concurrency_gate = self._parallel_iteration_gate(total_iterations)
+                # Each pass's record, so the passes that deliver a result can be kept once all have run.
+                iteration_passes: dict[int, IterationPass] = {}
 
                 async def run_single_iteration(
                     flow_name: str,
@@ -3621,12 +3614,7 @@ class NodeExecutor(EngineScoped):
                                 start_node=start_node_name,
                             )
                             start_subflow_result = await workflow.ahandle_request(start_subflow_request)
-                            self._keep_pass_snapshot(
-                                workflow,
-                                end_loop_node.pass_snapshots,
-                                iteration_pass,
-                                succeeded=isinstance(start_subflow_result, StartLocalSubflowResultSuccess),
-                            )
+                            iteration_passes[iteration_index] = iteration_pass
                             if isinstance(start_subflow_result, StartLocalSubflowResultSuccess):
                                 return failure_trees.IterationOutcome(
                                     iteration_index=iteration_index, succeeded=True, detail=""
@@ -3794,6 +3782,8 @@ class NodeExecutor(EngineScoped):
                     ],
                     package_flow_result_success=package_result,
                 )
+                for iteration_index in sorted(set(successful_iterations) - skipped_iteration_indices):
+                    self._keep_pass_snapshot(workflow, end_loop_node.pass_snapshots, iteration_passes[iteration_index])
 
                 # Add None values for failed iterations that didn't produce any results
                 # (e.g., nested loops may fail but still produce partial output)

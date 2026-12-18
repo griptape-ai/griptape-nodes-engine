@@ -1487,9 +1487,7 @@ class TestPassSnapshotsOfALoopRunElsewhere(LoopIterationFixtures):
         end_node.pass_snapshots = LoopPassSnapshots()
         # A pass from an earlier run in this process, which must not pass for this run's.
         end_node.pass_snapshots.keep(
-            LoopPassSnapshot(
-                loop_pass=LoopPass(loop_node_name="Loop Start", index=0, count=1, item="old"), succeeded=True, nodes=()
-            )
+            LoopPassSnapshot(loop_pass=LoopPass(loop_node_name="Loop Start", index=0, count=1, item="old"), nodes=())
         )
 
         with pytest.raises(_StopAfterDeserializingError):
@@ -1515,9 +1513,7 @@ class TestInnerLoopPassesOfACopy:
         executor = _make_executor()
         inner_group = Mock(spec=BaseIterativeNodeGroup)
         inner_group.pass_snapshots = LoopPassSnapshots()
-        inner_pass = LoopPassSnapshot(
-            loop_pass=LoopPass(loop_node_name="Inner", index=0, count=1, item="a"), succeeded=True, nodes=()
-        )
+        inner_pass = LoopPassSnapshot(loop_pass=LoopPass(loop_node_name="Inner", index=0, count=1, item="a"), nodes=())
         inner_group.pass_snapshots.keep(inner_pass)
         workflow = Mock()
         workflow.objects.get_as_type.return_value = inner_group
