@@ -29,6 +29,7 @@ from mcp.types import (
     Tool,
     ToolAnnotations,
 )
+from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.types import Receive, Scope, Send
 
@@ -456,19 +457,21 @@ def _drop_none_fields(value: dict, payload_type: type | None) -> dict:
 
     Optional fields left unset make up a large share of some responses (a node type description
     is about 40% nulls), and they cost the model tokens without telling it anything; a missing
-    field reads as null. Values typed `DisplayValue` are the user's own data, where a null entry
-    and a missing one differ (a client edits the value and sends it back whole), so their contents
-    are never touched. When the result type is unknown, only the top-level nulls are dropped.
-    Falsy values that are not None (False, 0, "", [], {}) are kept.
+    field reads as null. Nulls are dropped only where a dataclass or pydantic model declares the
+    field. The contents of values typed `DisplayValue`, `Any` or a bare `dict` (parameter values,
+    node metadata, ui_options) are never touched: they can be the user's own data, where a null
+    entry and a missing one differ (a client edits the value and sends it back). When the result
+    type is unknown, only the top-level nulls are dropped. Falsy values that are not None
+    (False, 0, "", [], {}) are kept.
     """
-    hints = _payload_type_hints(payload_type)
+    hints = _schema_type_hints(payload_type)
     if hints is None:
         return {key: item for key, item in value.items() if item is not None}
     return _drop_none_by_hints(value, hints)
 
 
 def _drop_none_by_hints(value: dict, hints: dict[str, Any]) -> dict:
-    """Drop the dataclass fields that are None, recursing into each field by its declared type."""
+    """Drop the declared fields that are None, recursing into each field by its declared type."""
     kept: dict = {}
     for key, item in value.items():
         if item is None:
@@ -481,7 +484,7 @@ def _drop_none_by_hints(value: dict, hints: dict[str, Any]) -> dict:
 
 
 def _drop_none_by_type(value: Any, hint: Any) -> Any:  # noqa: PLR0911
-    """Drop nulls from `value` as far as `hint` says it is schema data, not user data."""
+    """Drop nulls from `value` only as far as `hint` declares its fields."""
     if hint is DisplayValue or hint is Any:
         return value
     args = [arg for arg in typing.get_args(hint) if arg is not type(None)]
@@ -491,28 +494,26 @@ def _drop_none_by_type(value: Any, hint: Any) -> Any:  # noqa: PLR0911
             return value
         return _drop_none_by_type(value, _union_member_for(value, args))
     if isinstance(value, dict):
-        hints = _payload_type_hints(hint if dataclasses.is_dataclass(hint) else None)
+        hints = _schema_type_hints(hint)
         if hints is not None:
             return _drop_none_by_hints(value, hints)
         if origin is dict and len(args) == 2:  # noqa: PLR2004
             return {key: _drop_none_by_type(item, args[1]) for key, item in value.items()}
-        return _drop_none_untyped(value)
-    if isinstance(value, list):
-        item_hint = Any
-        if origin is list and args:
-            item_hint = args[0]
-        elif origin is None:
-            item_hint = dict
-        return [_drop_none_by_type(item, item_hint) for item in value]
+        # A bare `dict` is free-form (node metadata, ui_options): leave it exactly as stored.
+        return value
+    if isinstance(value, list) and origin is list and args:
+        return [_drop_none_by_type(item, args[0]) for item in value]
     return value
 
 
 def _union_member_for(value: Any, members: list[Any]) -> Any:
-    """The union member to read `value` as: its dataclass for a dict, its list type for a list."""
+    """The union member to read `value` as: its schema or mapping type for a dict, its list type for a list."""
     if isinstance(value, dict):
-        dataclass_members = [member for member in members if dataclasses.is_dataclass(member)]
-        if len(dataclass_members) == 1:
-            return dataclass_members[0]
+        dict_members = [
+            member for member in members if typing.get_origin(member) is dict or _schema_type_hints(member) is not None
+        ]
+        if len(dict_members) == 1:
+            return dict_members[0]
         return dict
     if isinstance(value, list):
         for member in members:
@@ -528,22 +529,17 @@ def _holds_display_value(hint: Any) -> bool:
     return any(_holds_display_value(arg) for arg in typing.get_args(hint))
 
 
-def _drop_none_untyped(value: Any) -> Any:
-    """Drop None-valued keys at every depth of plain schema data (e.g. `ui_options`)."""
-    if isinstance(value, dict):
-        return {key: _drop_none_untyped(item) for key, item in value.items() if item is not None}
-    if isinstance(value, list):
-        return [_drop_none_untyped(item) for item in value]
-    return value
-
-
 @functools.cache
-def _payload_type_hints(payload_type: type | None) -> dict[str, Any] | None:
-    """Field type hints of a result dataclass, or None when they can't be read."""
-    if payload_type is None or not dataclasses.is_dataclass(payload_type):
+def _schema_type_hints(schema_type: Any) -> dict[str, Any] | None:
+    """Field type hints of a dataclass or pydantic model, or None for anything else or when they can't be read."""
+    if typing.get_origin(schema_type) is not None or not isinstance(schema_type, type):
+        return None
+    if issubclass(schema_type, BaseModel):
+        return {name: info.annotation for name, info in schema_type.model_fields.items()}
+    if not dataclasses.is_dataclass(schema_type):
         return None
     try:
-        return typing.get_type_hints(payload_type)
+        return typing.get_type_hints(schema_type)
     except NameError:
         # A few payloads annotate fields with names only imported under TYPE_CHECKING.
         return None

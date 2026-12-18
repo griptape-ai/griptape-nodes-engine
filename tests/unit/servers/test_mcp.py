@@ -177,7 +177,48 @@ class TestTrimResponse:
             "ok": True,
             "library": "Probe Library",
             "node_type": "Probe",
-            "parameters": [{"name": "prompt", "type": "str", "ui_options": {"display_name": "Prompt"}}],
+            "parameters": [
+                {"name": "prompt", "type": "str", "ui_options": {"display_name": "Prompt", "placeholder_text": None}}
+            ],
+        }
+
+    def test_keeps_null_entries_inside_node_metadata(self) -> None:
+        # SetNodeMetadataRequest replaces each top-level key whole, so a nested null dropped on the
+        # way out would be lost when the agent edits the dict and writes it back.
+        metadata = {"position": {"x": 0, "y": None}, "custom": {"a": 1, "b": None}, "note": None}
+        for result_type, extra in (
+            ("GetNodeMetadataResultSuccess", {}),
+            ("GetAllNodeInfoResultSuccess", {"node_resolution_state": "UNRESOLVED", "locked": False}),
+        ):
+            raw = {"result_type": result_type, "result": {"metadata": metadata, **extra}}
+
+            trimmed = _trim_response(raw)
+
+            assert trimmed["metadata"] == metadata
+
+    def test_drops_null_fields_of_library_node_metadata(self) -> None:
+        raw = {
+            "result_type": "ListNodeTypesInLibraryResultSuccess",
+            "result": {
+                "node_types": ["Probe"],
+                "node_metadata": {
+                    "Probe": {
+                        "category": "probes",
+                        "description": "A probe",
+                        "display_name": "Probe",
+                        "tags": None,
+                        "icon": None,
+                        "deprecation": None,
+                        "declarations": [],
+                    },
+                },
+            },
+        }
+
+        trimmed = _trim_response(raw)
+
+        assert trimmed["node_metadata"] == {
+            "Probe": {"category": "probes", "description": "A probe", "display_name": "Probe", "declarations": []},
         }
 
     def test_keeps_null_entries_inside_parameter_values(self) -> None:
