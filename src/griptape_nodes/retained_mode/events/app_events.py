@@ -831,9 +831,10 @@ class ShowUITargetRequest(RequestPayload):
     Use when: Telling the user where a menu item, setting, panel, node or parameter is. Also say where it is
     in words, since no editor may be connected to see it.
     Sends ShowUITargetEvent to the connected editors and waits up to 10 seconds for one to answer, so the
-    result says whether it was shown. Canvas targets are looked up in the workflow the request runs in. When
-    the editor has no such part, the failure lists the ids it does have near the one you gave, so retry with
-    one of those. Ask ListUITargetsRequest first when you are unsure of an id.
+    result says whether it was shown. Canvas targets are looked up in the workflow the request runs in, unless
+    you give the arg `workflow`, and the editor brings that workflow's tab forward to show them. When the
+    editor has no such part, the failure lists the ids it does have near the one you gave, so retry with one
+    of those. Ask ListUITargetsRequest first when you are unsure of an id.
 
     Args:
         target: Dotted id of the part to show. Ids start with `editor.` for the editor and `admin.` for the
@@ -849,12 +850,17 @@ class ShowUITargetRequest(RequestPayload):
             `editor.settings.<page>.<setting>` points at one setting, as in
             `editor.settings.editor.auto-save-enabled`.
             `editor.canvas.node` selects and frames a node on the canvas. Needs the arg `node`, the name of
-            the node in the workflow the request runs in.
+            the node. It is looked up in the workflow the request runs in. To point at a node in another open
+            workflow, add the arg `workflow`, the name its tab shows or its id.
             `editor.canvas.node.parameter` points at one parameter of that node. Needs the args `node` and
-            `parameter`.
+            `parameter`, and takes `workflow` the same way.
+            `editor.tabs.workflow` brings the tab of an open workflow forward. Needs the arg `workflow`, the
+            name its tab shows or its id. Use it to show the user a workflow you cannot switch to yourself,
+            such as an unsaved one. ListUITargetsRequest under `editor.tabs` gives each open workflow.
             `admin.<section>` opens a section of the admin dashboard: license-keys, roles, permission-editor,
             manage-credits, usage-audit, pricing, organizations or api-reference.
-        args: Extra values some ids take, as strings, such as `{"node": "Text One"}`
+        args: Extra values some ids take, as strings, such as `{"node": "Text One"}` or
+            `{"node": "Text One", "workflow": "workflow_3"}`
 
     Results: ShowUITargetResultSuccess (an editor showed it) | ShowUITargetResultFailure (no target given, no
         editor answered in time, or the editor has no such part, with the ids near it)
@@ -916,7 +922,8 @@ class ListUITargetsRequest(RequestPayload):
 
     Use when: You are unsure of an id, or want to see what is there before pointing at it. The editor lists
     only what is drawn: a menu's items while it is open, the node rows of a left rail popover while it is open,
-    and the nodes and parameters of the workflow the request runs in. Ask for a prefix, since the whole list is long.
+    and the nodes and parameters of the workflow the request runs in. Under `editor.tabs` it lists every open
+    workflow, each with the `workflow` arg that shows it. Ask for a prefix, since the whole list is long.
     Sends ListUITargetsEvent to the connected editors and waits up to 10 seconds for one to answer.
 
     Args:
