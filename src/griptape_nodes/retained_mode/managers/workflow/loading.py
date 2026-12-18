@@ -69,5 +69,9 @@ def is_loading_workflow() -> bool:
     That makes this the complement of the bubble in LoadProblemFrame.__exit__: exactly one of
     the two names any given problem. A frame that stopped bubbling would have to stop
     answering True here as well, or nothing would report it.
+
+    Read while a saved file's requests run, it says those requests are restoring a saved workflow rather
+    than editing a live one; the node manager uses that to keep a group's saved box and its members'
+    relative positions instead of fitting the group again.
     """
     return len(_load_problem_frames.get()) > 0

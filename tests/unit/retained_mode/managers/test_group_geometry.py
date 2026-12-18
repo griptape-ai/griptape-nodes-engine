@@ -6,6 +6,7 @@ group's top-left corner, the way the editor reads them, so every check here is i
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Any
 
 import pytest
@@ -59,6 +60,7 @@ from griptape_nodes.retained_mode.managers.group_geometry import (
     group_walls,
     node_canvas_size,
 )
+from griptape_nodes.retained_mode.managers.workflow.loading import LoadProblemFrame
 from tests.unit.retained_mode.managers.test_workflow_save_load_roundtrip import (
     _fresh_flow,
     _reload_from_disk,
@@ -92,6 +94,7 @@ class _Scene:
         self.engine = engine
         self.tmp_path = tmp_path
         self.flow_name, self.library_name = _fresh_flow(engine, "group_geometry_workflow", tmp_path)
+        self.last_create: CreateNodeResultSuccess | None = None
 
     def node(self, name: str, x: float | None = None, y: float | None = None, **request: Any) -> str:
         metadata: dict[str, Any] = {"size": {"width": NODE_WIDTH, "height": NODE_HEIGHT}}
@@ -141,6 +144,7 @@ class _Scene:
             )
         )
         assert isinstance(result, CreateNodeResultSuccess), result.result_details
+        self.last_create = result
         return result.node_name
 
 
@@ -194,6 +198,8 @@ class TestCreateGroupWithNodes:
         assert scene.get("G").metadata["expanded_dimensions"] == expected_size
         assert scene.position("A") == INSIDE
         assert scene.position("B") == {"x": INSIDE["x"] + 600.0, "y": INSIDE["y"] + 50.0}
+        assert scene.last_create is not None
+        assert scene.last_create.positions_converted is True
 
     def test_group_created_with_its_own_size_is_left_as_drawn(self, scene: _Scene) -> None:
         # The editor and saved workflows create a group with its size; they place the members themselves.
@@ -205,6 +211,8 @@ class TestCreateGroupWithNodes:
         assert scene.position("G") == drawn["position"]
         assert scene.size("G") == drawn["size"]
         assert scene.position("A") == {"x": 50.0, "y": 94.0}
+        assert scene.last_create is not None
+        assert scene.last_create.positions_converted is False
 
     def test_editor_hears_the_group_box_then_the_add(self, scene: _Scene, monkeypatch: pytest.MonkeyPatch) -> None:
         scene.node("A", 100.0, 200.0)
@@ -232,6 +240,81 @@ class TestCreateGroupWithNodes:
         assert isinstance(group, BaseNodeGroup)
         assert set(group.nodes) == {"A", "B"}
         assert {name: (scene.position(name), scene.size(name)) for name in ("G", "A", "B")} == before
+
+
+class TestMembersPositioned:
+    """`CreateNodeRequest.members_positioned` says whether the caller already placed the group's members."""
+
+    def test_true_adds_the_members_as_they_are_even_without_a_size(self, scene: _Scene) -> None:
+        scene.node("A", 50.0, 94.0)
+
+        scene.group("G", {"position": {"x": 3000.0, "y": 3000.0}}, node_names_to_add=["A"], members_positioned=True)
+
+        assert scene.position("A") == {"x": 50.0, "y": 94.0}
+        assert scene.position("G") == {"x": 3000.0, "y": 3000.0}
+        assert "size" not in scene.get("G").metadata
+        assert scene.last_create is not None
+        assert scene.last_create.positions_converted is False
+
+    def test_false_fits_the_group_even_with_a_size(self, scene: _Scene) -> None:
+        scene.node("A", 100.0, 200.0)
+        drawn = {"position": {"x": 3000.0, "y": 3000.0}, "size": {"width": 500.0, "height": 400.0}}
+
+        scene.group("G", drawn, node_names_to_add=["A"], members_positioned=False)
+
+        assert scene.position("G") == {"x": 100.0 - GROUP_PADDING_X, "y": 200.0 - GROUP_PADDING_Y - GROUP_HEADER_HEIGHT}
+        assert scene.position("A") == INSIDE
+        assert scene.last_create is not None
+        assert scene.last_create.positions_converted is True
+
+    def test_none_without_a_size_fits_the_group(self, scene: _Scene) -> None:
+        scene.node("A", 100.0, 200.0)
+
+        scene.group("G", node_names_to_add=["A"], members_positioned=None)
+
+        assert scene.position("A") == INSIDE
+        assert scene.last_create is not None
+        assert scene.last_create.positions_converted is True
+
+    def test_none_with_a_size_keeps_the_drawn_group(self, scene: _Scene) -> None:
+        scene.node("A", 50.0, 94.0)
+        drawn = {"position": {"x": 3000.0, "y": 3000.0}, "size": {"width": 500.0, "height": 400.0}}
+
+        scene.group("G", drawn, node_names_to_add=["A"], members_positioned=None)
+
+        assert scene.position("A") == {"x": 50.0, "y": 94.0}
+        assert scene.size("G") == drawn["size"]
+        assert scene.last_create is not None
+        assert scene.last_create.positions_converted is False
+
+
+class TestLoadingASavedWorkflow:
+    def test_group_saved_without_a_size_keeps_its_members_and_is_not_refitted(self, scene: _Scene) -> None:
+        # A group made before the engine sized groups, and never resized in the editor, was saved with no size.
+        scene.node("A", 100.0, 200.0)
+        scene.node("B", 700.0, 250.0)
+        scene.group("G", node_names_to_add=["A", "B"])
+        group = scene.get("G")
+        group.metadata.pop("size")
+        group.metadata.pop("expanded_dimensions")
+        before = {name: scene.position(name) for name in ("G", "A", "B")}
+        file_path = _save_flow_to_disk(scene.engine, scene.flow_name, scene.tmp_path, "unsized_group")
+
+        _load_through_the_engine(scene.engine, file_path)
+
+        reloaded = scene.get("G")
+        assert isinstance(reloaded, BaseNodeGroup)
+        assert set(reloaded.nodes) == {"A", "B"}
+        assert {name: scene.position(name) for name in ("G", "A", "B")} == before
+        assert "size" not in reloaded.metadata
+
+
+def _load_through_the_engine(engine: Engine, file_path: str) -> None:
+    """Tear down the live graph and load the saved file the way opening a workflow does."""
+    engine.clear_current_workflow_data()
+    engine.context_manager.push_workflow(file_path=file_path)
+    result = asyncio.run(engine.workflow_manager.run_workflow(file_path, engine.current_workflow_or_none()))
+    assert result.execution_successful, result.execution_details
 
 
 class TestAddNodesToGroup:
@@ -334,10 +417,35 @@ class TestAddNodesToGroup:
         scene.get("A").metadata["position"] = {"x": 5000.0, "y": 5000.0}
 
         # The editor re-sends every member after creating a group or loading a workflow.
-        scene.add("G", "A")
+        result = scene.add("G", "A")
 
         assert scene.position("A") == {"x": 5000.0, "y": 5000.0}
         assert scene.size("G") == size_before
+        assert result.positions_converted is False
+
+    def test_result_says_the_joining_positions_were_converted(self, scene: _Scene) -> None:
+        scene.node("A", 100.0, 200.0)
+        scene.group("G", node_names_to_add=["A"])
+        scene.node("B", 700.0, 250.0)
+
+        result = scene.add("G", "B")
+
+        assert result.positions_converted is True
+        assert scene.position("B") == {"x": INSIDE["x"] + 600.0, "y": INSIDE["y"] + 50.0}
+
+    def test_nodes_added_while_a_workflow_loads_keep_their_positions(self, scene: _Scene) -> None:
+        # A saved file's positions are already relative to the group, and its box is already saved.
+        drawn = {"position": {"x": 3000.0, "y": 3000.0}, "size": {"width": 500.0, "height": 400.0}}
+        scene.group("G", drawn)
+        scene.node("A", 50.0, 94.0)
+
+        with LoadProblemFrame():
+            result = scene.add("G", "A")
+
+        assert result.positions_converted is False
+        assert scene.position("A") == {"x": 50.0, "y": 94.0}
+        assert scene.position("G") == drawn["position"]
+        assert scene.size("G") == drawn["size"]
 
     def test_subflow_group_members_are_fitted_from_their_own_flow(self, scene: _Scene) -> None:
         group = _SubflowGroup("Loop")

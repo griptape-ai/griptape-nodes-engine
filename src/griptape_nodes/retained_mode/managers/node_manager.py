@@ -314,6 +314,7 @@ from griptape_nodes.retained_mode.managers.group_geometry import (
 )
 from griptape_nodes.retained_mode.managers.library_manager import LibraryManager
 from griptape_nodes.retained_mode.managers.run_queue import RunSpec
+from griptape_nodes.retained_mode.managers.workflow.loading import is_loading_workflow
 from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.retained_mode.retained_mode import OffsetSide, calculate_relative_position
 from griptape_nodes.serialization.commands import (
@@ -1124,7 +1125,7 @@ class NodeManager(EngineScoped):
                     # A saved workflow already holds the group's geometry; only live additions are fitted.
                     # The node's own position is already relative to the group; one without a position
                     # goes below the other members.
-                    if not request.initial_setup:
+                    if not request.initial_setup and not is_loading_workflow():
                         self.fit_group(workflow, parent_group, refit=not members_before_add)
 
         # Special handling for paired classes (e.g., create a Start node and it automatically creates a corresponding End node already connected).
@@ -1207,6 +1208,7 @@ class NodeManager(EngineScoped):
                 return CreateNodeResultFailure(result_details=warning_details)
 
         # Handle node_names_to_add for BaseNodeGroup nodes
+        positions_converted = False
         if request.node_names_to_add:
             if isinstance(node, BaseNodeGroup):
                 nodes_to_add = []
@@ -1220,9 +1222,9 @@ class NodeManager(EngineScoped):
                             f"Failed because node was not found."
                         )
                         logger.warning(warning_details)
-                if nodes_to_add and self._create_brings_group_geometry(request):
-                    # The caller drew the group: a saved workflow being loaded, whose members already hold
-                    # positions relative to the group, or the editor, which places the members itself.
+                if nodes_to_add and self._create_keeps_member_positions(request):
+                    # The caller placed the members: a saved workflow being loaded, whose members already hold
+                    # positions relative to the group, or a client such as the editor that placed them itself.
                     # Add them as they are; fitting would read relative positions as canvas positions.
                     try:
                         node.add_nodes_to_group(nodes_to_add)
@@ -1239,7 +1241,9 @@ class NodeManager(EngineScoped):
                             flow_name=parent_flow_name,
                         )
                     )
-                    if add_result.failed():
+                    if isinstance(add_result, AddNodesToNodeGroupResultSuccess):
+                        positions_converted = add_result.positions_converted
+                    else:
                         logger.warning(
                             "Failed to add nodes to NodeGroup '%s': %s", node.name, add_result.result_details
                         )
@@ -1257,6 +1261,7 @@ class NodeManager(EngineScoped):
             parent_flow_name=parent_flow_name,
             parent_group_name=node.parent_group.name if node.parent_group else None,
             paired_node_name=paired_node_name,
+            positions_converted=positions_converted,
             result_details=ResultDetails(message=details, level=log_level),
         )
         STRICT_MODE.attach_violations_to_result(result, state_scope)
@@ -1362,12 +1367,14 @@ class NodeManager(EngineScoped):
             return AddNodesToNodeGroupResultFailure(result_details=details)
 
         # The editor re-sends every member after creating a group or loading a workflow. Those confirm
-        # membership and change nothing, so the group is only fitted when a node actually joined.
+        # membership and change nothing, so the group is only fitted when a node actually joined. A saved
+        # workflow being loaded already holds the group's box and its members' relative positions.
         joined_names = [n.name for n in nodes_added if n.name not in members_before_add]
-        if joined_names:
+        positions_converted = False
+        if joined_names and not is_loading_workflow():
             joined_at = {name: canvas_positions[name] for name in joined_names if name in canvas_positions}
             # An empty group's box surrounds nothing, so it is fitted to its first nodes rather than grown.
-            self.fit_group(workflow, node_group, joined_at, refit=not members_before_add)
+            positions_converted = self.fit_group(workflow, node_group, joined_at, refit=not members_before_add)
 
         node_names_added = [n.name for n in nodes_added]
         details = f"Successfully added nodes '{node_names_added}' to NodeGroup '{request.node_group_name}'"
@@ -1375,6 +1382,7 @@ class NodeManager(EngineScoped):
             result_details=ResultDetails(message=details, level=logging.DEBUG),
             node_names_added=node_names_added,
             node_group_name=request.node_group_name,
+            positions_converted=positions_converted,
         )
 
     def _get_flow_for_remove_operation(
@@ -1491,7 +1499,7 @@ class NodeManager(EngineScoped):
         joined_at: Mapping[str, CanvasPoint] | None = None,
         *,
         refit: bool = False,
-    ) -> None:
+    ) -> bool:
         """Size `group` around its members and store each member's position relative to the group.
 
         A group with no size is fitted around its members. A group with a size only grows, right and down,
@@ -1510,8 +1518,12 @@ class NodeManager(EngineScoped):
             joined_at: Canvas positions of members that just joined, read before they joined. Their stored
                 positions are still absolute, or relative to the group they left.
             refit: Fit the box to the members even when the group already has a size.
+
+        Returns:
+            True when the members' positions were stored relative to the group; False when there was nothing
+            to fit.
         """
-        self._fit_group(workflow, group, joined_at or {}, refit=refit)
+        return self._fit_group(workflow, group, joined_at or {}, refit=refit)
 
     def place_beside_new_feeder(self, workflow: WorkflowRuntime, source: BaseNode, target: BaseNode) -> None:
         """Place `target` beside `source` after they were wired, when the engine stacked `target` for want of a feeder.
@@ -1565,13 +1577,14 @@ class NodeManager(EngineScoped):
         refit: bool,
         reposition: frozenset[str] = frozenset(),
         grow_from: PlacedBox | None = None,
-    ) -> None:
+    ) -> bool:
         """`fit_group`, plus placing the `reposition` members again as if they had no position, growing from `grow_from`.
 
         `grow_from` stands in for the group's current box as the box to grow; it is only used when growing.
+        Returns whether the members' positions were stored, as `fit_group` does.
         """
         if not group.nodes:
-            return
+            return False
 
         group_origin = node_absolute_position(group)
         insets = group_insets(group)
@@ -1609,7 +1622,7 @@ class NodeManager(EngineScoped):
         else:
             new_box = grow_group_box(base_box, member_boxes, insets)
         if new_box is None:
-            return
+            return False
 
         box_changed = new_box != current_box
         if box_changed:
@@ -1631,6 +1644,7 @@ class NodeManager(EngineScoped):
 
         if box_changed and isinstance(group.parent_group, BaseNodeGroup):
             self.fit_group(workflow, group.parent_group)
+        return True
 
     def _store_member_positions(
         self,
@@ -1828,13 +1842,18 @@ class NodeManager(EngineScoped):
                 )
             )
 
-    def _create_brings_group_geometry(self, request: CreateNodeRequest) -> bool:
-        """Whether a group's CreateNodeRequest already says where its box is, so its members are not fitted.
+    def _create_keeps_member_positions(self, request: CreateNodeRequest) -> bool:
+        """Whether a group's CreateNodeRequest adds its node_names_to_add members as they are, without fitting.
 
-        Saved workflows and the editor both create a group with its size in the metadata. Saved
-        workflows do not mark the group's request with initial_setup, so the size is what tells.
+        `members_positioned` decides when the caller sets it. Otherwise a create made while a saved workflow
+        is being loaded, or marked initial_setup, keeps the members' stored positions, which are already
+        relative to the group. Saved files do not mark a group's create with initial_setup, so the load is
+        what covers them. Failing all of those, a size in the metadata is read as a group the caller drew
+        around members it placed, which is what clients did before `members_positioned` existed.
         """
-        if request.initial_setup:
+        if request.members_positioned is not None:
+            return request.members_positioned
+        if request.initial_setup or is_loading_workflow():
             return True
         metadata = request.metadata or {}
         size = group_size_from_metadata(metadata.get("expanded_dimensions"), metadata.get("size"))

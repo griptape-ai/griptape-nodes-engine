@@ -71,6 +71,11 @@ class CreateNodeRequest(RequestPayload):
         node_names_to_add: List of existing node names to add to this node after creation (used by SubflowNodeGroup, defaults to None)
         subflow_name: Subflow name for node groups (if None, a fresh one will be created; used by SubflowNodeGroup, defaults to None)
         parent_group_name: Name of the group node to add this node to after creation (defaults to None)
+        members_positioned: For a group created with node_names_to_add, whether the caller already placed
+            those nodes. True: the engine adds them as they are, reading their positions as relative to the
+            group, and leaves the group's box alone. False: the engine fits the group around them and stores
+            their positions relative to it. None (the default): the engine fits the group unless the
+            metadata gives it a size, or a saved workflow is being loaded.
 
     Results: CreateNodeResultSuccess (with assigned name) | CreateNodeResultFailure (invalid type, missing library, flow not found)
     """
@@ -93,6 +98,8 @@ class CreateNodeRequest(RequestPayload):
     subflow_name: str | None = None
     # Name of the group node to add this node to after creation
     parent_group_name: str | None = None
+    # Whether the caller already placed the node_names_to_add members; None leaves it to the engine
+    members_positioned: bool | None = None
 
 
 @dataclass
@@ -108,6 +115,9 @@ class CreateNodeResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess):
         parent_group_name: Name of the group this node belongs to (None if not in a group)
         paired_node_name: Name of the node created and paired with this one, such as the End node a
             loop Start node creates and connects to itself (None if no paired node was created)
+        positions_converted: True when the engine fitted the new group around its node_names_to_add
+            members and stored their positions relative to the group. False when it added them as they
+            were (see CreateNodeRequest.members_positioned), or the request added no members.
     """
 
     node_name: str
@@ -116,6 +126,7 @@ class CreateNodeResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess):
     parent_flow_name: str | None = None
     parent_group_name: str | None = None
     paired_node_name: str | None = None
+    positions_converted: bool = False
 
 
 @dataclass
@@ -1057,10 +1068,14 @@ class AddNodesToNodeGroupResultSuccess(WorkflowAlteredMixin, ResultPayloadSucces
             group, including any side-effect additions (e.g. the paired End node that is
             automatically pulled in when a BaseIterativeStartNode is grouped).
         node_group_name: Name of the NodeGroup that the nodes were added to.
+        positions_converted: True when the engine fitted the group around the nodes that joined and stored
+            their positions relative to the group. False when no node joined (they were all members
+            already), or a saved workflow is being loaded, whose positions are already relative.
     """
 
     node_names_added: list[str] = field(default_factory=list)
     node_group_name: str = ""
+    positions_converted: bool = False
 
 
 @dataclass
