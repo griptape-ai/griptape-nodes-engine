@@ -443,6 +443,25 @@ A few rules worth knowing:
 - **Engines released before library schema `0.14.0` ignore `beta_features`.** Set
     `library_schema_version` to `0.14.0` or later when you add them.
 
+### Reloading a library in a running engine
+
+Updating a library, switching its ref, and **Refresh Libraries** all load it again in the same engine
+process. Python keeps imported modules for the life of the process, so the engine drops the helper
+packages in your library's own directory (such as `griptape_nodes_library.utils`) before each load,
+and the nodes import their current code. Three limits follow from that:
+
+- **Dependencies stay loaded.** Packages in your library's `.venv` and compiled extension modules are
+    never dropped, so a changed dependency version needs an engine restart.
+- **Open workflows keep the old helpers.** If an open workflow holds nodes from your library, the
+    engine skips the drop, so those nodes and the ones added next share one set of classes (an
+    `isinstance` check on an artifact class would otherwise fail between them). The update result
+    reports `restart_required`, and **Refresh Libraries**, which closes the workflow first, loads the
+    new helpers.
+- **Other libraries keep what they imported.** A library that imports your helpers at module level, for
+    example `from griptape_nodes_library.utils.image_utils import ...`, holds the version it first
+    imported until that library loads again. If the two libraries pass artifact classes between their
+    nodes, update them together and then use **Refresh Libraries**.
+
 ## Library Structure with uv Dependency Management
 
 **Modern Approach**: Use `uv` for fast, reproducible dependency management following the Minimax library pattern.

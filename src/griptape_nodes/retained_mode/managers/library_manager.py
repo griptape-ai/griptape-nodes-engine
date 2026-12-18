@@ -109,10 +109,13 @@ class LibraryManager(EngineScoped):
     _library_file_path_to_info: dict[str, LibraryInfo]
 
     # Libraries whose node modules were already imported when they were unloaded. Python caches
-    # modules process-wide, so re-registering such a library cannot replace the code already in
-    # memory: the helper packages its node files import stay at the version this process first
-    # imported. Only an engine restart clears that, so these names are remembered for the life of
-    # the process and used to explain import failures the artist would otherwise see bare.
+    # modules process-wide, and registering evicts only the packages in the library's own directory,
+    # so re-registering such a library cannot replace everything already in memory: its third-party
+    # dependencies and extension modules stay at the version this process first imported, and so do
+    # the helpers that another library imported at module level (griptape_nodes_library.utils from a
+    # third-party library, say) until that library registers again. Only an engine restart clears that,
+    # so these names are remembered for the life of the process and used to explain import failures the
+    # artist would otherwise see bare.
     _libraries_reloaded_after_import: set[str]
     # Callbacks invoked immediately before all libraries are reloaded.
     _pre_reload_callbacks: list[Callable[[], Awaitable[None]]]
