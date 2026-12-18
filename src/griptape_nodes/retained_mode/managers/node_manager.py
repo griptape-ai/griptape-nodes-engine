@@ -2223,6 +2223,14 @@ class NodeManager(EngineScoped):
                 details = f"Attempted to add Parameter to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because element didn't exist."
                 result = AddParameterToNodeResultFailure(result_details=details)
                 return result
+            # A saved workflow may already hold a shared name or a non-group parent, and it should still load.
+            if not request.initial_setup:
+                if NodeManager._first_ambiguous_name(node, request.parent_element_name) is not None:
+                    details = f"Attempted to add Parameter to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because more than one parameter or group on the node has that name."
+                    return AddParameterToNodeResultFailure(result_details=details)
+                if not isinstance(parent_element, ParameterGroup):
+                    details = f"Attempted to add Parameter to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because that element is not a group."
+                    return AddParameterToNodeResultFailure(result_details=details)
             # Handle ParameterGroup parentage with potential to expand in future to other element types.
             if isinstance(parent_element, ParameterGroup):
                 parent_group = parent_element
@@ -2329,7 +2337,7 @@ class NodeManager(EngineScoped):
         return result
 
     @handles(AddParameterGroupToNodeRequest)
-    def on_add_parameter_group_to_node_request(  # noqa: C901, PLR0911
+    def on_add_parameter_group_to_node_request(  # noqa: C901, PLR0911, PLR0912
         self, request: AddParameterGroupToNodeRequest, workflow: WorkflowRuntime
     ) -> ResultPayload:
         """Handle request to add a ParameterGroup to a node."""
@@ -2371,6 +2379,15 @@ class NodeManager(EngineScoped):
             if parent_element is None:
                 details = f"Attempted to add ParameterGroup '{request.group_name}' to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because parent element didn't exist."
                 return AddParameterGroupToNodeResultFailure(result_details=details)
+
+            # A saved workflow may already hold a shared name, and it should still load.
+            if not request.initial_setup:
+                if NodeManager._first_ambiguous_name(node, request.parent_element_name) is not None:
+                    details = f"Attempted to add ParameterGroup '{request.group_name}' to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because more than one parameter or group on the node has that name."
+                    return AddParameterGroupToNodeResultFailure(result_details=details)
+                if not isinstance(parent_element, ParameterGroup):
+                    details = f"Attempted to add ParameterGroup '{request.group_name}' to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because that element is not a group."
+                    return AddParameterGroupToNodeResultFailure(result_details=details)
 
             if isinstance(parent_element, ParameterGroup):
                 parent_group = parent_element
@@ -5171,6 +5188,16 @@ class NodeManager(EngineScoped):
         return None
 
     @staticmethod
+    def _first_ambiguous_name(node: BaseNode, *names: str | None) -> str | None:
+        """The first of ``names`` that more than one element on ``node`` goes by, hidden ones included.
+
+        Requests name elements, and a name lookup takes the first match, so a shared name could aim the
+        request at the wrong element.
+        """
+        all_names = [element.name for element in node.root_ui_element.find_elements_by_type(BaseNodeElement)]
+        return next((name for name in names if name and all_names.count(name) > 1), None)
+
+    @staticmethod
     def _groups_and_parameters_in_order(container: BaseNodeElement) -> list[ParameterGroup | Parameter]:
         """Every group and parameter under ``container``, each group ahead of what it holds."""
         found: list[ParameterGroup | Parameter] = []
@@ -7186,6 +7213,17 @@ class NodeManager(EngineScoped):
 
         if isinstance(node, ErrorProxyNode):
             details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because the Node's library '{node.original_library_name}' did not load."
+            return MoveElementToPositionResultFailure(result_details=details)
+
+        ambiguous_name = NodeManager._first_ambiguous_name(
+            node,
+            request.element_name,
+            request.destination_group_name,
+            request.before_element_name,
+            request.after_element_name,
+        )
+        if ambiguous_name is not None:
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because more than one parameter or group on the Node is named '{ambiguous_name}', so the move can't tell which one is meant."
             return MoveElementToPositionResultFailure(result_details=details)
 
         element = node.root_ui_element.find_element_by_name(request.element_name)

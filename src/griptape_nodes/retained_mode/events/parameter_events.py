@@ -56,7 +56,8 @@ class AddParameterToNodeRequest(RequestPayload):
         mode_allowed_output: Whether parameter can be used as output
         is_user_defined: Whether this is a user-defined parameter (affects serialization)
         parent_container_name: Name of parent container if nested
-        parent_element_name: Name of parent element if nested
+        parent_element_name: Name of the group to nest in. Refused when it isn't a group or more than one
+            element on the node has that name.
         initial_setup: Skip setup work when loading from file
         settable: Whether parameter can be set directly by the user or not
         allow_variable_substitution: Whether {VAR} tokens in this parameter's value are substituted at execution time
@@ -120,7 +121,7 @@ class AddParameterToNodeResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess
 @dataclass
 @PayloadRegistry.register
 class AddParameterToNodeResultFailure(ResultPayloadFailure):
-    """Parameter addition failed. Common causes: node not found, invalid parameter name, type conflicts."""
+    """Parameter addition failed. Common causes: node not found, invalid parameter name, type conflicts, parent element not a group or its name shared by more than one element."""
 
 
 @dataclass
@@ -166,7 +167,8 @@ class AddParameterGroupToNodeRequest(RequestPayload):
     Args:
         node_name: Name of the node to add group to (None for current context)
         group_name: Name of the new parameter group
-        parent_element_name: Name of parent element if nested (None for root level)
+        parent_element_name: Name of the group to nest in (None for root level). Refused when it isn't a
+            group or more than one element on the node has that name.
         ui_options: UI configuration options (e.g., {"collapsed": True})
         is_user_defined: Whether this is a user-defined group (affects serialization)
         initial_setup: Skip setup work when loading from file
@@ -199,7 +201,7 @@ class AddParameterGroupToNodeResultSuccess(WorkflowAlteredMixin, ResultPayloadSu
 @dataclass
 @PayloadRegistry.register
 class AddParameterGroupToNodeResultFailure(ResultPayloadFailure):
-    """ParameterGroup addition failed. Common causes: node not found, invalid group name, group already exists."""
+    """ParameterGroup addition failed. Common causes: node not found, invalid group name, group already exists, parent element not a group or its name shared by more than one element."""
 
 
 @dataclass
@@ -890,7 +892,8 @@ class MoveElementToPositionRequest(RequestPayload):
     its place in that list, so showing it again later leaves it where it was. The element ends up
     in the neighbor's container, which a destination, if given, must match. With no neighbor and no
     destination, the element stays in the container it is in. Items in a ParameterList move with
-    ReorderParameterListItemRequest.
+    ReorderParameterListItemRequest. Each name in the request must belong to only one element on the
+    node, hidden ones included, or the move is refused, since it could land on the wrong element.
 
     Args:
         element_name: Name of the parameter or group to move
@@ -905,7 +908,7 @@ class MoveElementToPositionRequest(RequestPayload):
         to_top_level: Move the element to the top level of the node. Do not combine with
             destination_group_name.
 
-    Results: MoveElementToPositionResultSuccess (with the new order of the container the element is in) | MoveElementToPositionResultFailure (node, element, group or neighbor not found, more than one of position and the neighbors given, element built in to the node, element placed ahead of a built-in one, element not in a group or at the top level, negative position, group moved into itself)
+    Results: MoveElementToPositionResultSuccess (with the new order of the container the element is in) | MoveElementToPositionResultFailure (node, element, group or neighbor not found, more than one of position and the neighbors given, element built in to the node, element placed ahead of a built-in one, element not in a group or at the top level, negative position, group moved into itself, a name in the request shared by more than one element on the node)
     """
 
     element_name: str
@@ -937,7 +940,8 @@ class MoveElementToPositionResultFailure(ResultPayloadFailure):
     """Element move failed.
 
     Common causes: node not found, node locked, element not found, element is inside a
-    ParameterList or another parameter rather than a group or the top level, position out of range.
+    ParameterList or another parameter rather than a group or the top level, position out of range,
+    a name in the request shared by more than one element on the node.
     """
 
 
