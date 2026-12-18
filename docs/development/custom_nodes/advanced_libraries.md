@@ -441,11 +441,27 @@ Rules for writing a listener:
 - **Don't modify the event.** Other listeners receive the same one.
 - **Exact type matching.** A listener for an event type hears that type only, never its
     subclasses.
+- **Several workflows can run at once.** Your callback hears events from every open workflow.
+    See [Which workflow an event came from](#which-workflow-an-event-came-from).
 
 A pair is malformed when its callback is not callable or its key is not an execution event
 type. A malformed pair is reported as an `ExecutionEventListenerRegistrationProblem` and
 stops the rest of the list from registering, leaving the library `FLAWED`. Pairs
 registered before the bad one stay active, and are still removed when the library unloads.
+
+#### Which workflow an event came from
+
+Call `current_execution_event_workflow_id()` inside your callback. It returns the id of the open
+workflow the event came from, or `None` for an event that belongs to no workflow. Read it in the
+callback itself, not later from a thread you start.
+
+```python
+from griptape_nodes.retained_mode.managers.event_manager import current_execution_event_workflow_id
+
+
+def _on_node_finish(self, event: NodeFinishProcessEvent) -> None:
+    workflow_id = current_execution_event_workflow_id()
+```
 
 ### `get_app_event_listeners`
 

@@ -135,6 +135,10 @@ _active_request_sender: ContextVar[RequestSender | None] = ContextVar(
 
 _active_request_id: ContextVar[str | None] = ContextVar("_event_manager_active_request_id", default=None)
 
+_dispatching_execution_event_workflow_id: ContextVar[str | None] = ContextVar(
+    "_event_manager_dispatching_execution_event_workflow_id", default=None
+)
+
 # The node the current logical chain is rebuilding as a worker's copy, if any. Per chain rather than
 # process-wide, unlike the node-execution refcount: another node's aprocess can run in this process at the
 # same time, and its requests still go to the orchestrator while this chain's are answered here.
@@ -275,6 +279,15 @@ def current_request_sender() -> RequestSender | None:
 def current_request_id() -> str | None:
     """Return the id the client gave the request being dispatched on this task, or None if it gave none."""
     return _active_request_id.get()
+
+
+def current_execution_event_workflow_id() -> str | None:
+    """Return the open workflow of the execution event being handed to listeners, or None.
+
+    Read it in the listener callback itself. It is set only while the callbacks for one event run,
+    and is None for an event that belongs to no workflow and outside a dispatch.
+    """
+    return _dispatching_execution_event_workflow_id.get()
 
 
 def require_request_sender() -> RequestSender:
@@ -2264,9 +2277,11 @@ class EventManager(EngineScoped):
         UI consumer suppresses them (suppression is applied downstream, not here), so
         this feed is deliberately independent of ``should_suppress_event``.
 
-        Most events carry no run identifier, so a subscriber that only wants its own
-        run's events should subscribe immediately before it triggers the run and
-        unsubscribe as soon as the run returns (see
+        Several workflows can run at once, so a subscriber that only wants one workflow's
+        events reads ``current_execution_event_workflow_id()`` in the callback and skips
+        the others. Events carry no run identifier. Within one workflow, a subscriber that
+        only wants its own run's events subscribes immediately before it triggers the run
+        and unsubscribes as soon as the run returns (see
         ``remove_listener_for_execution_event``). The agent payloads are the exception:
         they carry the ``thread_id`` of their conversation, so a subscriber can filter
         on that instead.
@@ -2329,14 +2344,20 @@ class EventManager(EngineScoped):
             if not listener_set:
                 return
             callbacks = list(listener_set)
-        for callback in callbacks:
-            try:
-                callback(payload)
-            except Exception:
-                logging.getLogger("griptape_nodes").exception(
-                    "Execution-event listener for %s raised; continuing event delivery.",
-                    type(payload).__name__,
-                )
+        # The envelope names the workflow even when nothing is bound here, as for an event a worker
+        # relayed, so listeners read it from the envelope rather than from the binding.
+        token = _dispatching_execution_event_workflow_id.set(event.wrapped_event.open_workflow_id)
+        try:
+            for callback in callbacks:
+                try:
+                    callback(payload)
+                except Exception:
+                    logging.getLogger("griptape_nodes").exception(
+                        "Execution-event listener for %s raised; continuing event delivery.",
+                        type(payload).__name__,
+                    )
+        finally:
+            _dispatching_execution_event_workflow_id.reset(token)
 
     def remove_listener_for_app_event(
         self, app_event_type: type[AP], callback: Callable[[AP], None] | Callable[[AP], Awaitable[None]]

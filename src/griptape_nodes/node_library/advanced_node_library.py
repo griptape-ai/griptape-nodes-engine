@@ -284,6 +284,9 @@ class AdvancedNodeLibrary:
 
         **Don't modify the event.** Other listeners receive the same one.
 
+        **Several workflows can run at once.** To learn which open workflow an event belongs to,
+        call ``current_execution_event_workflow_id()`` from ``event_manager`` inside the callback.
+
         Example:
             def get_execution_event_listeners(self):
                 return [
