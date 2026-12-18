@@ -26,6 +26,8 @@ from pydantic import BaseModel, Field
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidHandshake
 
+from griptape_nodes.utils.tls_utils import websocket_ssl_context
+
 if TYPE_CHECKING:
     from griptape_nodes.common.diagnostics.redaction import Redactor
     from griptape_nodes.common.diagnostics.report import DiagnosticsReport
@@ -193,7 +195,7 @@ class CloudConnectionCheck(HealthCheck):
         return urljoin(urlunsplit(parts._replace(scheme=scheme)), self._WEBSOCKET_PATH)
 
     async def _connect_and_disconnect(self, url: str, headers: dict[str, str]) -> None:
-        async with connect(url, additional_headers=headers):
+        async with connect(url, additional_headers=headers, ssl=websocket_ssl_context(url)):
             pass
 
 
