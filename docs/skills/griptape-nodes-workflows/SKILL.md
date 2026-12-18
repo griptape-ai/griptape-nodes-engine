@@ -218,8 +218,13 @@ of them and leaves the rest alone:
 - **Pin one workflow:** an `X-Griptape-Workflow-Id` header in the client's MCP
     configuration makes every call act on that workflow, including each request
     inside `EventRequestBatch`.
+- **Pin a starting workflow and still switch:** add an `X-Griptape-Conversation-Id`
+    header. The workflow header then names where the conversation starts, and a
+    workflow it opens becomes the one its later calls act on.
 - **Close it:** `CloseWorkflowRequest(workflow_id=...)` closes that one workflow
-    and leaves the others open.
+    and leaves the others open. It fails while the workflow has unsaved changes,
+    since closing deletes its nodes: save it with `SaveWorkflowRequest` first, or
+    leave it open. Never close a workflow to reach another one.
 
 If your workflow is closed by someone else, such as the user closing its tab,
 every call that acts on it fails with `WorkflowNotOpenResultFailure`, including

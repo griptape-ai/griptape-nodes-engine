@@ -10,12 +10,13 @@ import asyncio
 import json
 import logging
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import httpx2
 import pytest
@@ -24,7 +25,7 @@ from pydantic_ai.exceptions import ModelHTTPError, ModelRetry
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessage, ModelRequest, UserPromptPart
 
-from griptape_nodes.agents.pydantic_ai.mcp_servers import GTN_WORKFLOW_ID_HEADER
+from griptape_nodes.agents.pydantic_ai.mcp_servers import GTN_CONVERSATION_ID_HEADER, GTN_WORKFLOW_ID_HEADER
 from griptape_nodes.agents.pydantic_ai.mcp_toolset_cache import MCPToolsetCache
 from griptape_nodes.agents.pydantic_ai.runner import (
     AgentRunResult,
@@ -137,6 +138,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
 )
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
+from griptape_nodes.servers import mcp as mcp_module
 from griptape_nodes.servers.mcp import GTN_ENGINE_ACCESS_TOKEN_SECRET, LibraryMCPTools
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, BudgetExceededError, refusal_from_body
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
@@ -463,19 +465,19 @@ class TestLibraryMCPServers:
 
     def test_builds_a_toolset_per_library_with_its_read_only_tools(self, monkeypatch: pytest.MonkeyPatch) -> None:
         manager = self._manager(monkeypatch)
-        built: list[tuple[str, str, frozenset[str], str, str | None]] = []
+        built: list[tuple[str, str, frozenset[str], str, str | None, str | None]] = []
         monkeypatch.setattr(
             f"{_AGENT_MANAGER_MODULE}.streamable_http_library",
-            lambda name, url, read_only, *, token, workflow_id: (
-                built.append((name, url, read_only, token, workflow_id)) or name
+            lambda name, url, read_only, *, token, workflow_id, conversation_id: (
+                built.append((name, url, read_only, token, workflow_id, conversation_id)) or name
             ),
         )
         workflow = MagicMock(spec=WorkflowRuntime, workflow_id="wf-1")
 
-        toolsets = manager._library_toolsets(["acme_render_tools", "acme_render_tools"], workflow)
+        toolsets = manager._library_toolsets(["acme_render_tools", "acme_render_tools"], workflow, "reply-1")
 
         assert toolsets == ["acme_render_tools"]
-        # The library's tools act on the run's workflow and authenticate, like the engine's own.
+        # The library's tools start in the run's workflow, share its conversation and authenticate, like the engine's own.
         assert built == [
             (
                 "acme_render_tools",
@@ -483,6 +485,7 @@ class TestLibraryMCPServers:
                 frozenset({"_ListRendersRequest"}),
                 "engine-token",
                 "wf-1",
+                "reply-1",
             )
         ]
 
@@ -492,7 +495,7 @@ class TestLibraryMCPServers:
         manager = self._manager(monkeypatch)
 
         with caplog.at_level(logging.WARNING):
-            toolsets = manager._library_toolsets(["missing"], None)
+            toolsets = manager._library_toolsets(["missing"], None, "reply-1")
 
         assert toolsets == []
         assert "missing" in caplog.text
@@ -503,7 +506,7 @@ class TestLibraryMCPServers:
         manager._engine = SimpleNamespace(secrets_manager=_FakeSecrets(resolved=None))  # type: ignore[assignment]
 
         with pytest.raises(EngineAccessTokenMissingError, match="Restart the engine"):
-            manager._library_toolsets(["acme_render_tools"], None)
+            manager._library_toolsets(["acme_render_tools"], None, "reply-1")
 
 
 class TestOnHandleListAgentModelsRequest:
@@ -2259,22 +2262,23 @@ class TestEngineMcpToolset:
         monkeypatch.setattr(providers_manager._engine, "_secrets_manager", _FakeSecrets(resolved="engine-token"))
         workflow = WorkflowRuntime("tab-workflow", MagicMock())
 
-        transport = self._transport(providers_manager._engine_mcp_toolset(workflow))
+        transport = self._transport(providers_manager._engine_mcp_toolset(workflow, "reply-1"))
 
         assert transport.url == "http://localhost:1234/mcp/"
         assert transport.headers == {
             "Authorization": "Bearer engine-token",
             GTN_WORKFLOW_ID_HEADER: "tab-workflow",
+            GTN_CONVERSATION_ID_HEADER: "reply-1",
         }
 
-    def test_a_run_from_no_workflow_sends_only_the_token(
+    def test_a_run_from_no_workflow_sends_no_workflow(
         self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         providers_manager._mcp_server_port = 1234
         monkeypatch.setattr(providers_manager._engine, "_secrets_manager", _FakeSecrets(resolved="engine-token"))
 
-        headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
-        assert headers == {"Authorization": "Bearer engine-token"}
+        headers = self._transport(providers_manager._engine_mcp_toolset(None, "reply-1")).headers
+        assert headers == {"Authorization": "Bearer engine-token", GTN_CONVERSATION_ID_HEADER: "reply-1"}
 
     def test_with_no_token_required_and_none_set_the_run_sends_none(
         self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
@@ -2283,15 +2287,94 @@ class TestEngineMcpToolset:
         monkeypatch.setenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "false")
         providers_manager._mcp_server_port = 1234
 
-        headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
-        assert headers == {}
+        headers = self._transport(providers_manager._engine_mcp_toolset(None, "reply-1")).headers
+        assert headers == {GTN_CONVERSATION_ID_HEADER: "reply-1"}
 
     def test_with_no_token_set_but_required_the_run_fails_up_front(self, providers_manager: AgentManager) -> None:
         """The token can go missing even while required: someone clears the secret and the requirement stays on."""
         providers_manager._mcp_server_port = 1234
 
         with pytest.raises(EngineAccessTokenMissingError, match="Restart the engine"):
-            providers_manager._engine_mcp_toolset(None)
+            providers_manager._engine_mcp_toolset(None, "reply-1")
+
+
+class TestActingWorkflow:
+    """A workflow the agent opens stays the one it acts on for the rest of the chat."""
+
+    @pytest.fixture(autouse=True)
+    def no_conversations(self) -> Iterator[None]:
+        with patch.dict(mcp_module._session_workflow_ids, {}, clear=True):
+            yield
+
+    @pytest.fixture
+    def two_open(self, engine: Engine) -> tuple[WorkflowRuntime, WorkflowRuntime]:
+        opened = []
+        for name in ("tab", "other"):
+            entry = engine.workflow_registry.register_unsaved(name, listed=False)
+            opened.append(engine.open_workflow(entry.workflow_id))
+        return opened[0], opened[1]
+
+    def test_a_chat_that_opened_nothing_acts_on_its_own_workflow(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, _ = two_open
+
+        assert providers_manager._acting_workflow("thread-1", tab, resuming=False) is tab
+
+    def test_a_later_message_acts_on_the_workflow_the_agent_opened(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, other = two_open
+        mcp_module._session_workflow_ids["conversation:thread-1"] = other.workflow_id
+
+        acting = providers_manager._acting_workflow("thread-1", tab, resuming=False)
+
+        assert acting is not None
+        assert acting.workflow_id == other.workflow_id
+        assert providers_manager._acting_workflow("thread-2", tab, resuming=False) is tab
+
+    def test_a_new_message_after_the_opened_workflow_closed_starts_back_in_the_chats(
+        self, engine: Engine, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, _ = two_open
+        mcp_module._session_workflow_ids["conversation:thread-1"] = "closed-workflow"
+
+        assert providers_manager._acting_workflow("thread-1", tab, resuming=False) is tab
+        assert mcp_module.conversation_workflow_id("thread-1") is None
+        assert not engine.open_workflows.is_open("closed-workflow")
+
+    def test_a_resumed_reply_keeps_a_closed_workflow_so_its_calls_fail(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, _ = two_open
+        mcp_module._session_workflow_ids["conversation:thread-1"] = "closed-workflow"
+
+        providers_manager._acting_workflow("thread-1", tab, resuming=True)
+
+        assert mcp_module.conversation_workflow_id("thread-1") == "closed-workflow"
+
+    def test_grants_apply_only_while_the_chat_acts_on_its_own_workflow(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, other = two_open
+
+        assert providers_manager._acts_on_chat_workflow("thread-1", tab)
+        mcp_module._session_workflow_ids["conversation:thread-1"] = other.workflow_id
+        assert not providers_manager._acts_on_chat_workflow("thread-1", tab)
+        mcp_module._session_workflow_ids["conversation:thread-1"] = tab.workflow_id
+        assert providers_manager._acts_on_chat_workflow("thread-1", tab)
+
+    def test_the_instructions_name_the_opened_workflow_and_the_tabs(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, other = two_open
+
+        line = providers_manager._workflow_line(other, tab)
+
+        assert other.workflow_id in line
+        assert "'tab'" in line
+        assert tab.workflow_id in line
+        assert providers_manager._workflow_line(tab, tab).count("workflow_id") == 1
 
 
 class TestBuildRunnerCredential:
