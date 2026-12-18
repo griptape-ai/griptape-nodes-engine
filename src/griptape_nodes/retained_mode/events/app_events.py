@@ -885,6 +885,7 @@ class ShowUITargetResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
     """No target was given, no editor answered in time, or the editor has no such part or has not drawn it.
 
     No answer happens with no editor connected or one that does not report back. Say where the part is in words.
+    The same goes for an answer that does not say whether the editor showed it, which is a fault in the editor.
 
     Args:
         alternatives: Ids the editor has near the one asked for, such as the other items of the same menu.
@@ -901,8 +902,10 @@ class ShowUITargetEvent(AppPayload):
 
     The engine does not check `target`. Each editor answers only the ids it owns and ignores the rest, so the
     web editor and a host's own windows can share one event. The one that owns it answers with
-    ReportUITargetAnswerRequest, naming `ask_id`. The envelope names no workflow, since most targets belong to
-    the editor as a whole. `workflow_id` says which workflow canvas targets are in.
+    ReportUITargetAnswerRequest, naming `ask_id`. When two editors own it, such as two windows of the same
+    editor, the engine uses the first answer that says `shown`, and otherwise the first answer. The envelope
+    names no workflow, since most targets belong to the editor as a whole. `workflow_id` says which workflow
+    canvas targets are in.
 
     Args:
         ask_id: Names the question, for the answer
@@ -981,7 +984,8 @@ class ReportUITargetAnswerRequest(RequestPayload):
 
     Args:
         ask_id: The `ask_id` of the question being answered
-        shown: For ShowUITargetEvent, whether the editor showed the target. Left out for ListUITargetsEvent.
+        shown: For ShowUITargetEvent, whether the editor showed the target. Required there: an answer that
+            leaves it out is reported to the agent as a fault in the editor. Left out for ListUITargetsEvent.
         targets: For ListUITargetsEvent, what the editor can show. For a ShowUITargetEvent it could not
             show, the ids it has near the one asked for.
 

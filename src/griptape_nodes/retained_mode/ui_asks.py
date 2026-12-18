@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from griptape_nodes.retained_mode.events.base_events import AppEvent
@@ -24,29 +25,49 @@ if TYPE_CHECKING:
 # part to be drawn (3 seconds) and run whatever opens it, so this has to be longer than that.
 UI_ASK_TIMEOUT_S = 10.0
 
+# How long to keep waiting for another editor once one has answered without settling the question. A second
+# editor shows a part only after it has waited for it to be drawn (3 seconds), so this matches that wait.
+UI_ASK_UNSETTLED_GRACE_S = 3.0
+
+
+@dataclass
+class _Question:
+    """A question being asked: the loop it waits on and the answers that have come in for it."""
+
+    loop: asyncio.AbstractEventLoop
+    answers: asyncio.Queue[ReportUITargetAnswerRequest]
+
 
 class PendingUIAsks:
-    """The questions put to the editors that none has answered yet, by `ask_id`."""
+    """The questions put to the editors that are still waiting for an answer, by `ask_id`."""
 
     def __init__(self) -> None:
-        self._waiting: dict[str, asyncio.Future[ReportUITargetAnswerRequest]] = {}
+        self._waiting: dict[str, _Question] = {}
 
     async def ask(
-        self, event_manager: EventManager, make_event: Callable[[str], AppPayload]
+        self,
+        event_manager: EventManager,
+        make_event: Callable[[str], AppPayload],
+        *,
+        settles: Callable[[ReportUITargetAnswerRequest], bool] | None = None,
     ) -> ReportUITargetAnswerRequest | None:
-        """Send the editors `make_event(ask_id)` and return the first answer, or None when none comes in time.
+        """Send the editors `make_event(ask_id)` and return the answer that settles it, or None when none comes in time.
+
+        By default the first answer settles the question. Pass `settles` when an answer can fall short, as when
+        two editors both own an id and the one without the target answers that it did not show it. The first
+        answer `settles` accepts is returned at once. One it rejects is held, and if no other editor settles the
+        question within `UI_ASK_UNSETTLED_GRACE_S`, the held answer is returned.
 
         Runs on the engine's loop. Whether an editor is connected is not known here, so a question nobody can
         answer waits out the whole timeout.
         """
         ask_id = uuid.uuid4().hex
-        future: asyncio.Future[ReportUITargetAnswerRequest] = asyncio.get_running_loop().create_future()
-        self._waiting[ask_id] = future
+        loop = asyncio.get_running_loop()
+        question = _Question(loop=loop, answers=asyncio.Queue())
+        self._waiting[ask_id] = question
         event_manager.put_event(AppEvent(payload=make_event(ask_id)))
         try:
-            return await asyncio.wait_for(future, timeout=UI_ASK_TIMEOUT_S)
-        except TimeoutError:
-            return None
+            return await self._settled_answer(question, settles)
         finally:
             del self._waiting[ask_id]
 
@@ -56,14 +77,27 @@ class PendingUIAsks:
         Safe from any thread. The question may be waiting on another loop than the one the answer arrives on,
         as a request made from a script's thread does.
         """
-        future = self._waiting.get(answer.ask_id)
-        if future is None or future.done():
+        question = self._waiting.get(answer.ask_id)
+        if question is None:
             return False
-        future.get_loop().call_soon_threadsafe(_settle, future, answer)
+        question.loop.call_soon_threadsafe(question.answers.put_nowait, answer)
         return True
 
-
-def _settle(future: asyncio.Future[ReportUITargetAnswerRequest], answer: ReportUITargetAnswerRequest) -> None:
-    # A second editor can answer between the check in `answer` and this running. The first one stands.
-    if not future.done():
-        future.set_result(answer)
+    @staticmethod
+    async def _settled_answer(
+        question: _Question, settles: Callable[[ReportUITargetAnswerRequest], bool] | None
+    ) -> ReportUITargetAnswerRequest | None:
+        """The first answer that settles the question, else the first answer, else None when the time runs out."""
+        deadline = question.loop.time() + UI_ASK_TIMEOUT_S
+        held: ReportUITargetAnswerRequest | None = None
+        while True:
+            remaining = max(deadline - question.loop.time(), 0)
+            try:
+                answer = await asyncio.wait_for(question.answers.get(), timeout=remaining)
+            except TimeoutError:
+                return held
+            if settles is None or settles(answer):
+                return answer
+            if held is None:
+                held = answer
+                deadline = min(deadline, question.loop.time() + UI_ASK_UNSETTLED_GRACE_S)

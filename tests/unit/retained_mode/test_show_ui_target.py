@@ -44,6 +44,12 @@ def nobody_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ui_asks, "UI_ASK_TIMEOUT_S", 0.05)
 
 
+@pytest.fixture(autouse=True)
+def quick_unsettled_grace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Shorten the wait for a second editor after a failure, so a test of a lone failure is quick."""
+    monkeypatch.setattr(ui_asks, "UI_ASK_UNSETTLED_GRACE_S", 0.05)
+
+
 async def _send(engine: Engine, request: RequestPayload) -> ResultPayload:
     return (await engine.event_manager.ahandle_request(request)).result
 
@@ -190,6 +196,52 @@ class TestShowUITarget:
         assert isinstance(result, ShowUITargetResultSuccess)
         assert isinstance(second, ReportUITargetAnswerResultSuccess)
         assert "ignored" in str(second.result_details)
+
+    @pytest.mark.asyncio
+    async def test_an_editor_that_showed_it_wins_over_one_that_could_not(
+        self, engine: Engine, queue: asyncio.Queue, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Two windows own the id, and the one without the target's workflow answers first. A long grace makes
+        # this fail by timing out, not by luck, if the engine settled on that first answer.
+        monkeypatch.setattr(ui_asks, "UI_ASK_UNSETTLED_GRACE_S", 5.0)
+        asked = asyncio.create_task(_send(engine, ShowUITargetRequest(target="editor.canvas.node")))
+        event = await _next_event(queue, ShowUITargetEvent)
+
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=False))
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=True))
+        result = await asyncio.wait_for(asked, timeout=2)
+        late = await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=False))
+
+        assert isinstance(result, ShowUITargetResultSuccess)
+        assert "ignored" in str(late.result_details)
+
+    @pytest.mark.asyncio
+    async def test_a_failure_stands_when_no_other_editor_shows_it(self, engine: Engine, queue: asyncio.Queue) -> None:
+        nearby = [UITargetInfo(id="editor.panel.chat", label="Chat")]
+        asked = asyncio.create_task(_send(engine, ShowUITargetRequest(target="editor.panel.nope")))
+        event = await _next_event(queue, ShowUITargetEvent)
+
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=False, targets=nearby))
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=False))
+        result = await asked
+
+        assert isinstance(result, ShowUITargetResultFailure)
+        assert result.alternatives == nearby
+
+    @pytest.mark.asyncio
+    async def test_an_answer_that_does_not_say_whether_it_showed_is_a_fault_in_the_editor(
+        self, engine: Engine, queue: asyncio.Queue
+    ) -> None:
+        asked = asyncio.create_task(_send(engine, ShowUITargetRequest(target="editor.panel.chat")))
+
+        event = await _next_event(queue, ShowUITargetEvent)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id))
+        result = await asked
+
+        assert isinstance(result, ShowUITargetResultFailure)
+        assert result.alternatives == []
+        assert "did not say whether it showed it" in str(result.result_details)
+        assert "no such part" not in str(result.result_details)
 
 
 class TestListUITargets:

@@ -1204,6 +1204,8 @@ class Engine:
 
         The id is not checked here, since each editor knows its own. An editor that does not own it ignores it.
         The event names `workflow`, so the editor finds a canvas target such as a node in the caller's workflow.
+        Two editors can both own an id, such as two windows of the same editor, and one may lack the workflow the
+        target is in. An editor that showed it wins over one that could not.
         """
         workflow_id = workflow.workflow_id if workflow is not None else None
         target = request.target.strip()
@@ -1213,6 +1215,7 @@ class Engine:
         answer = await self._ui_asks.ask(
             self._event_manager,
             lambda ask_id: ShowUITargetEvent(ask_id=ask_id, target=target, args=request.args, workflow_id=workflow_id),
+            settles=lambda reply: reply.shown is True,
         )
         if answer is None:
             details = (
@@ -1220,13 +1223,19 @@ class Engine:
                 "be connected, or the one that is does not report back. Tell the user where it is in words."
             )
             return ShowUITargetResultFailure(result_details=details)
-        if answer.shown:
-            return ShowUITargetResultSuccess(result_details=f"The editor showed '{target}'.")
-        details = (
-            f"Attempted to show '{target}' in the editor. Failed because the editor has no such part, or has not "
-            f"drawn it. {self._nearby_ids(answer.targets)}"
-        )
-        return ShowUITargetResultFailure(alternatives=answer.targets, result_details=details)
+        if answer.shown is None:
+            details = (
+                f"Attempted to show '{target}' in the editor. Failed because the editor's answer did not say "
+                "whether it showed it, which is a fault in the editor. Tell the user where it is in words."
+            )
+            return ShowUITargetResultFailure(result_details=details)
+        if not answer.shown:
+            details = (
+                f"Attempted to show '{target}' in the editor. Failed because the editor has no such part, or has "
+                f"not drawn it. {self._nearby_ids(answer.targets)}"
+            )
+            return ShowUITargetResultFailure(alternatives=answer.targets, result_details=details)
+        return ShowUITargetResultSuccess(result_details=f"The editor showed '{target}'.")
 
     @handles(ListUITargetsRequest)
     async def handle_list_ui_targets_request(
@@ -1257,7 +1266,7 @@ class Engine:
         """Pass an editor's answer to the request that is waiting for it.
 
         Nothing waiting is not a failure. Every editor that owns the id answers, so with two windows open the
-        second answer always arrives with nothing waiting, and an editor's failure result is shown to its user
+        second answer usually arrives with nothing waiting, and an editor's failure result is shown to its user
         as an error.
         """
         if not self._ui_asks.answer(request):
