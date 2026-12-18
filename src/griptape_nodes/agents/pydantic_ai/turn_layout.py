@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic_ai.toolsets import WrapperToolset
 
+from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_groups import BaseNodeGroup
 from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.retained_mode.events.flow_events import AutoLayoutFlowRequest
@@ -50,7 +51,6 @@ if TYPE_CHECKING:
     from pydantic_ai.toolsets import ToolsetTool
 
     from griptape_nodes.exe_types.connections import Connections
-    from griptape_nodes.exe_types.flow import ControlFlow
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.base_events import ResultPayload
     from griptape_nodes.retained_mode.managers.flow_layout import BoxSize
@@ -104,12 +104,15 @@ class FlowSnapshot:
     """The nodes of one flow, the members of its groups included, at one moment.
 
     Attributes:
-        flow_name: The flow; None when the workflow had no flow yet, so every node in the flow made later is new.
+        flow_name: The flow's name when the snapshot was taken; None when the workflow had no flow yet, so every
+            node in the flow made later is new.
         nodes: Each node's state.
+        flow: The flow object itself, so a flow renamed during the turn is still found; None with no flow.
     """
 
     flow_name: str | None
     nodes: tuple[NodeState, ...]
+    flow: ControlFlow | None = None
 
     def contains(self, node: BaseNode) -> bool:
         """Whether this exact node object is in the snapshot; another node with its name doesn't count."""
@@ -191,7 +194,7 @@ def take_snapshot(flow: ControlFlow, connections: Connections) -> FlowSnapshot:
         )
         for node in nodes
     )
-    return FlowSnapshot(flow_name=flow.name, nodes=states)
+    return FlowSnapshot(flow_name=flow.name, nodes=states, flow=flow)
 
 
 def created_nodes(before: FlowSnapshot, after: FlowSnapshot) -> list[NodeState]:
@@ -690,7 +693,7 @@ class TurnLayout:
             self._removed = removed
             self._last = after
             return
-        if not await self._place(flow.name, after, to_place, removed):
+        if not await self._place(self._flow_name(flow), after, to_place, removed):
             return
         self._removed = removed
         self._last = take_snapshot(flow, connections)
@@ -718,7 +721,7 @@ class TurnLayout:
             replacement = self._replaced.get(id(state.node))
             if replacement is not None:
                 removed[id(replacement.removed.node)] = replacement.removed
-        if not await self._place(flow.name, after, to_place, removed):
+        if not await self._place(self._flow_name(flow), after, to_place, removed):
             return
         self._removed = {key: state for key, state in removed.items() if key in self._removed}
         self._last = take_snapshot(flow, connections)
@@ -825,6 +828,11 @@ class TurnLayout:
         """The flow the turn works in: the one it started in, else the current one; None when there is none."""
         if not self._workflow.context.has_current_flow():
             return None
+        start_flow = self._start.flow
+        if start_flow is not None:
+            # Found by identity, so a flow renamed during the turn still counts and a new flow under the old
+            # name doesn't.
+            return self._registered(start_flow)
         flow_name = self._start.flow_name
         if flow_name is None:
             flow_name = self._workflow.context.get_current_flow().name
@@ -833,6 +841,21 @@ class TurnLayout:
         except KeyError:
             logger.info("Did not arrange the chat's new nodes because flow '%s' no longer exists.", flow_name)
             return None
+
+    def _flow_name(self, flow: ControlFlow) -> str:
+        """The name the workflow holds `flow` under now. A rename changes this but not `flow.name`."""
+        for name, obj in self._workflow.objects.get_filtered_subset(type=ControlFlow).items():
+            if obj is flow:
+                return name
+        return flow.name
+
+    def _registered(self, flow: ControlFlow) -> ControlFlow | None:
+        """`flow` if the workflow still holds it, under any name; None when it was deleted."""
+        for obj in self._workflow.objects.get_filtered_subset(type=ControlFlow).values():
+            if obj is flow:
+                return flow
+        logger.info("Did not arrange the chat's new nodes because flow '%s' no longer exists.", flow.name)
+        return None
 
     async def _move_to(self, replacement: Replacement, position: CanvasPoint) -> bool:
         """Put the created node at `position`; a group holding it grows to fit. False on failure."""

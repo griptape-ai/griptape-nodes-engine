@@ -37,6 +37,8 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     GROUP_WALL_BOTTOM,
     GROUP_WALL_GAP,
     GROUP_WALL_INSET,
+    GROUP_WALL_ROW_HEIGHT,
+    GROUP_WALL_TOP,
     NODE_CANVAS_MIN_WIDTH,
     BoxSize,
     PlacedBox,
@@ -487,6 +489,31 @@ class TestPlaceBesideFeeder:
 
         assert scene.position("New") == stacked
 
+    def test_wiring_a_later_stacked_node_into_an_earlier_one_puts_the_earlier_one_beside_it(
+        self, scene: _Scene
+    ) -> None:
+        scene.node("Seed", INSIDE["x"], INSIDE["y"])
+        self._sized_group(scene, 3000.0, 2000.0, "Seed")
+        scene.node("B", parent_group_name="G")
+        scene.node("A", parent_group_name="G")
+
+        scene.connect("A", "B")
+
+        a = scene.position("A")
+        assert scene.position("B") == {"x": a["x"] + NODE_WIDTH + GROUP_FEEDER_GAP, "y": a["y"]}
+
+    def test_added_nodes_go_beside_their_feeders_whatever_order_they_are_added_in(self, scene: _Scene) -> None:
+        scene.node("Seed", INSIDE["x"], INSIDE["y"])
+        self._sized_group(scene, 3000.0, 2000.0, "Seed")
+        scene.node("B")
+        scene.node("A")
+        scene.connect("A", "B")
+
+        scene.add("G", "B", "A")
+
+        a = scene.position("A")
+        assert scene.position("B") == {"x": a["x"] + NODE_WIDTH + GROUP_FEEDER_GAP, "y": a["y"]}
+
 
 class TestGrowthKeepsClearOfNeighbors:
     """A group never grows into the user's boxes beside it when another spot avoids them (#6503, S6, D28)."""
@@ -597,6 +624,57 @@ class TestGroupCanvasSize:
 
     def test_empty_unsized_group_uses_the_editor_default(self) -> None:
         assert node_canvas_size(_PlainGroup("G")) == EMPTY_GROUP_SIZE
+
+    def test_collapsed_group_is_its_header_not_its_expanded_size(self) -> None:
+        group = _PlainGroup(
+            "G",
+            metadata={
+                "collapsed": True,
+                "expanded_dimensions": {"width": 900, "height": 700},
+                "size": {"width": 900, "height": 700},
+            },
+        )
+
+        assert node_canvas_size(group) == BoxSize(width=400.0, height=GROUP_HEADER_HEIGHT + GROUP_WALL_BOTTOM)
+
+    def test_collapsed_group_keeps_a_row_per_name_on_its_longer_wall(self) -> None:
+        group = _PlainGroup(
+            "G",
+            metadata={
+                "collapsed": True,
+                "expanded_dimensions": {"width": 900, "height": 700},
+                "left_parameters": ["a", "b", "c"],
+                "right_parameters": ["d"],
+            },
+        )
+
+        assert node_canvas_size(group) == BoxSize(
+            width=400.0, height=GROUP_HEADER_HEIGHT + GROUP_WALL_TOP + 3 * GROUP_WALL_ROW_HEIGHT + GROUP_WALL_BOTTOM
+        )
+
+    def test_collapsed_group_showing_its_connections_has_a_row_for_them(self) -> None:
+        group = _PlainGroup("G", metadata={"collapsed": True, "showConnectionsCollapsed": True})
+
+        assert node_canvas_size(group) == BoxSize(
+            width=400.0, height=GROUP_HEADER_HEIGHT + GROUP_WALL_TOP + GROUP_WALL_ROW_HEIGHT + GROUP_WALL_BOTTOM
+        )
+
+    def test_unsized_group_fits_a_collapsed_member_group_at_its_collapsed_size(self) -> None:
+        inner = _PlainGroup(
+            "Inner",
+            metadata={
+                "position": dict(INSIDE),
+                "collapsed": True,
+                "expanded_dimensions": {"width": 900, "height": 700},
+            },
+        )
+        outer = _PlainGroup("Outer")
+        outer.add_nodes_to_group([inner])
+
+        assert node_canvas_size(outer) == BoxSize(
+            width=400.0 + 2 * GROUP_PADDING_X,
+            height=GROUP_HEADER_HEIGHT + GROUP_WALL_BOTTOM + 2 * GROUP_PADDING_Y + GROUP_HEADER_HEIGHT,
+        )
 
 
 class TestNodeCanvasSize:

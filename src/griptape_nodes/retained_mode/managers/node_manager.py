@@ -548,6 +548,25 @@ class ResolveNodeSpec(RunSpec):
         return ResolveNodeResultFailure(validation_exceptions=[], result_details=details)
 
 
+def _feeders_first(boxes: Sequence[NodeBox], feeder_names_of: Mapping[str, set[str]]) -> list[NodeBox]:
+    """`boxes` with each one after those of them that feed it, otherwise in their given order.
+
+    When the rest all feed each other in a loop, the first of them goes next.
+    """
+    pending = list(boxes)
+    pending_names = {box.name for box in pending}
+    ordered: list[NodeBox] = []
+    while pending:
+        ready = next(
+            (box for box in pending if not (feeder_names_of.get(box.name, set()) & pending_names) - {box.name}),
+            pending[0],
+        )
+        ordered.append(ready)
+        pending.remove(ready)
+        pending_names.discard(ready.name)
+    return ordered
+
+
 class NodeManager(EngineScoped):
     """Creates, moves, and runs a workflow's nodes.
 
@@ -1074,7 +1093,6 @@ class NodeManager(EngineScoped):
                 # may take in more than it was handed (tethered companions, nodes detached from a
                 # previous owner), and the raise denies us its return value.
                 members_before_add = set(parent_group.nodes)
-                joined_at = self._canvas_positions([node])
                 try:
                     parent_group.add_nodes_to_group([node])
                 except Exception as err:
@@ -1104,9 +1122,8 @@ class NodeManager(EngineScoped):
                     log_level = logging.WARNING
                 else:
                     # A saved workflow already holds the group's geometry; only live additions are fitted.
-                    # The node's own position is already relative to the group, so it is not a joined
-                    # canvas position; one without a position goes below the other members.
-                    joined_at.pop(node.name, None)
+                    # The node's own position is already relative to the group; one without a position
+                    # goes below the other members.
                     if not request.initial_setup:
                         self.fit_group(workflow, parent_group, refit=not members_before_add)
 
@@ -1685,9 +1702,10 @@ class NodeManager(EngineScoped):
             placed.append(box)
 
         default_origin = to_absolute(group_content_origin(inputs.insets), inputs.group_origin)
+        feeder_names_of = {box.name: self._feeder_names(workflow, box.name) for box in unplaced}
         stacked: list[str] = []
-        for box in unplaced:
-            feeder_names = self._feeder_names(workflow, box.name)
+        for box in _feeders_first(unplaced, feeder_names_of):
+            feeder_names = feeder_names_of[box.name]
             feeders = [other for other in placed if other.name in feeder_names]
             if feeders:
                 beside = place_beside_feeders(box, feeders, placed, inputs.content)

@@ -44,7 +44,11 @@ from griptape_nodes.retained_mode.events.node_events import (
     DeleteNodeResultSuccess,
     SetNodeMetadataRequest,
 )
-from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
+from griptape_nodes.retained_mode.events.object_events import (
+    ClearAllObjectStateRequest,
+    RenameObjectRequest,
+    RenameObjectResultSuccess,
+)
 from griptape_nodes.retained_mode.managers.flow_layout import (
     GROUP_HEADER_HEIGHT,
     GROUP_PADDING_X,
@@ -785,6 +789,32 @@ class TestArrangeNewNodes:
 
         placed = self._metadata(engine, workflow, ["First", "Second"])
         assert placed["First"]["position"]["x"] < placed["Second"]["position"]["x"]
+
+    @pytest.mark.asyncio
+    async def test_renamed_flow_still_arranges_its_new_nodes(
+        self, monkeypatch: pytest.MonkeyPatch, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        self._create_flow(engine)
+        self._add_node(engine, workflow, "Placed")
+        layout = TurnLayout.begin(engine, workflow)
+        assert layout is not None
+
+        self._add_node(engine, workflow, "New")
+        self._rename(engine, _AGENT_FLOW, "renamed_flow")
+        sent = self._record_requests(monkeypatch, workflow)
+        await layout.arrange_new_nodes()
+
+        layouts = [request for request in sent if isinstance(request, AutoLayoutFlowRequest)]
+        assert [(request.flow_name, request.node_names) for request in layouts] == [("renamed_flow", ["New"])]
+        # The fixture's cleanup looks the flow up by its first name, so put it back.
+        self._rename(engine, "renamed_flow", _AGENT_FLOW)
+
+    @staticmethod
+    def _rename(engine: Engine, old_name: str, new_name: str) -> None:
+        result = engine.handle_request(
+            RenameObjectRequest(object_name=old_name, requested_name=new_name, allow_next_closest_name_available=False)
+        )
+        assert isinstance(result, RenameObjectResultSuccess), result.result_details
 
     @pytest.mark.asyncio
     async def test_gone_flow_is_not_swapped_for_the_current_one(

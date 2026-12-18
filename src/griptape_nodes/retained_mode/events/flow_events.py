@@ -471,8 +471,11 @@ class AutoLayoutFlowResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess):
 
     Args:
         flow_name: Flow that was laid out.
-        positioned_nodes: Final (node_name, x, y) for every node that moved. Ordered by column
-            then by row within a column so callers can reason about the visual shape.
+        positioned_nodes: Final (node_name, x, y) for every node that moved. For a whole-flow
+            layout they are ordered by column, then by row within a column. With `node_names`
+            and other nodes in the flow, they come one connected group of new nodes at a time,
+            ordered by column then row within each group; a group laid out top to bottom counts
+            its on-screen rows as columns. Read positions, not list order, for the visual shape.
     """
 
     flow_name: str

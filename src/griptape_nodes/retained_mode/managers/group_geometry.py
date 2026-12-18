@@ -20,6 +20,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     GroupWall,
     GroupWalls,
     PlacedBox,
+    collapsed_group_size,
     estimate_size,
     fit_group_box,
     group_content_origin,
@@ -38,6 +39,9 @@ EMPTY_GROUP_SIZE = BoxSize(width=400.0, height=300.0)
 # Metadata keys naming the parameters a group draws down its left and right walls (SubflowNodeGroup).
 LEFT_WALL_KEY = "left_parameters"
 RIGHT_WALL_KEY = "right_parameters"
+# Metadata keys for a group drawn collapsed, and for showing its connection handles while it is.
+COLLAPSED_KEY = "collapsed"
+SHOW_CONNECTIONS_COLLAPSED_KEY = "showConnectionsCollapsed"
 # Labels of the rows the editor adds to the walls (GroupNode.tsx: renderAddParameter, renderAddIntegerButton).
 ADD_PARAMETER_LABEL = "Add parameter"
 ADD_INTEGER_LABEL = "Add Integer"
@@ -48,12 +52,14 @@ ITERATIVE_GROUP_TYPES = frozenset({"ForLoopGroupNode", "ForEachGroupNode"})
 def node_canvas_size(node: BaseNode) -> BoxSize:
     """The size `node` takes on the canvas.
 
-    A group uses the size the editor draws it at. A group without one is as big as the box around its
-    members; its parameters say nothing about its size. Any other node uses its measured size, else an
-    estimate from its visible parameters.
+    A collapsed group is its header and wall rows, as the editor draws it; an expanded group is
+    `group_expanded_size`. A node that is not a group uses its measured size, else an estimate from its
+    visible parameters.
     """
     if isinstance(node, BaseNodeGroup):
-        return _group_canvas_size(node)
+        if node.metadata.get(COLLAPSED_KEY) is True:
+            return _collapsed_size(node)
+        return group_expanded_size(node)
     return estimate_size(
         node.metadata.get("size"),
         [parameter.hide for parameter in node.parameters],
@@ -145,6 +151,19 @@ def group_color(node: BaseNode) -> str | None:
     return color
 
 
+def _collapsed_size(group: BaseNodeGroup) -> BoxSize:
+    # The editor counts every name on each wall here, not just the parameters it can draw.
+    rows = max(_wall_name_count(group, LEFT_WALL_KEY), _wall_name_count(group, RIGHT_WALL_KEY))
+    return collapsed_group_size(rows, shows_connections=group.metadata.get(SHOW_CONNECTIONS_COLLAPSED_KEY) is True)
+
+
+def _wall_name_count(group: BaseNode, metadata_key: str) -> int:
+    names = group.metadata.get(metadata_key)
+    if not isinstance(names, list):
+        return 0
+    return len(names)
+
+
 def _wall(labels: list[str]) -> GroupWall:
     if not labels:
         return GroupWall(rows=0, width=0.0)
@@ -169,7 +188,11 @@ def _wall_labels(group: BaseNode, metadata_key: str) -> list[str]:
     return labels
 
 
-def _group_canvas_size(group: BaseNodeGroup) -> BoxSize:
+def group_expanded_size(group: BaseNodeGroup) -> BoxSize:
+    """The size the editor draws `group` at when expanded, which its members are placed in.
+
+    That is its stored size, else the box around its members; its parameters say nothing about its size.
+    """
     stored = group_size_from_metadata(group.metadata.get("expanded_dimensions"), group.metadata.get("size"))
     if stored is not None:
         return stored

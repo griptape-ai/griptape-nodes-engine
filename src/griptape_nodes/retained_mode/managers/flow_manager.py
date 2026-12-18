@@ -162,6 +162,7 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
 )
 from griptape_nodes.retained_mode.managers.group_geometry import (
     group_depth,
+    group_expanded_size,
     group_insets,
     node_absolute_position,
     node_canvas_size,
@@ -2549,7 +2550,8 @@ class FlowManager(EngineScoped):
     ) -> GroupGrowth:
         """`group`'s box and the boxes beside it, relative to the group's top-left like its members' positions."""
         group_origin = node_absolute_position(group)
-        size = node_canvas_size(group)
+        # The members are placed in the expanded box, even while the group is drawn collapsed.
+        size = group_expanded_size(group)
         box = PlacedBox(name=group.name, x=0.0, y=0.0, width=size.width, height=size.height)
         neighbors: list[PlacedBox] = []
         for neighbor in self.engine.node_manager.group_neighbor_boxes(workflow, group):
