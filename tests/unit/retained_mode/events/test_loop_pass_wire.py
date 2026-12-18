@@ -65,6 +65,7 @@ def test_a_pass_snapshot_is_sent_with_its_values(converter: converters.EventConv
         nodes=(
             LoopPassNodeSnapshot(
                 placed_node_name="Save Image",
+                finished=True,
                 node_commands={"version": 1, "commands": {}},
                 parameter_values={"a1": "{outputs}/cat_1.png"},
                 inner_loop_passes=(),

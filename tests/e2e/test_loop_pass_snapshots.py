@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
-from griptape_nodes.common.loop_body_scope import LoopPass, LoopPassSnapshot
+from griptape_nodes.common.loop_body_scope import LoopPass, LoopPassNodeSnapshot, LoopPassSnapshot
 from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeStartNode
 from griptape_nodes.node_library.library_registry import LibraryRegistry
 from griptape_nodes.retained_mode.events.connection_events import (
@@ -57,6 +57,7 @@ GROUP_NAME = "ForEachGroup"
 INNER_GROUP_NAME = "InnerGroup"
 WHILE_GROUP_NAME = "WhileGroup"
 BODY_NODE_NAME = "Body"
+AFTER_NODE_NAME = "After"
 STEP_NODE_NAME = "Step"
 BRANCH_NODE_NAME = "Branch"
 # The Start/End and loop group fixtures both iterate this fixed list.
@@ -131,9 +132,20 @@ def _snapshots(engine: Engine, loop_node_name: str) -> list[LoopPassSnapshot]:
     return result.passes
 
 
-def _body_value(snapshot: LoopPassSnapshot, parameter_name: str, *, is_output: bool = False) -> object:
-    """The value the pass's body node held for a parameter when the pass ended."""
-    (node,) = [node for node in snapshot.nodes if node.placed_node_name == BODY_NODE_NAME]
+def _body_node(snapshot: LoopPassSnapshot, placed_node_name: str = BODY_NODE_NAME) -> LoopPassNodeSnapshot:
+    (node,) = [node for node in snapshot.nodes if node.placed_node_name == placed_node_name]
+    return node
+
+
+def _body_value(
+    snapshot: LoopPassSnapshot,
+    parameter_name: str,
+    *,
+    is_output: bool = False,
+    placed_node_name: str = BODY_NODE_NAME,
+) -> object:
+    """The value a node in the pass's body held for a parameter when the pass ended."""
+    node = _body_node(snapshot, placed_node_name)
     commands = node.node_commands["commands"]
     assert isinstance(commands, dict)
     set_value_commands = commands["set_parameter_value_commands"]
@@ -151,9 +163,14 @@ def _body_value(snapshot: LoopPassSnapshot, parameter_name: str, *, is_output: b
 
 
 class StartEndLoop:
-    """A Start/End loop over the fixture's items, with one body node copying each item."""
+    """A Start/End loop over the fixture's items, with one body node copying each item.
 
-    def __init__(self, engine: Engine, *, body_node_type: str, run_in_order: bool) -> None:
+    With `with_after_node`, a second body node runs after it and copies its result.
+    """
+
+    def __init__(
+        self, engine: Engine, *, body_node_type: str, run_in_order: bool, with_after_node: bool = False
+    ) -> None:
         self.engine = engine
         self.flow_name = _create_flow(engine)
         with engine.context_manager.flow(self.flow_name):
@@ -166,8 +183,13 @@ class StartEndLoop:
             body_name = _create_node(engine, body_node_type, BODY_NODE_NAME)
             _connect(engine, self.start_name, "current_item", body_name, "text")
             _connect(engine, self.start_name, "exec_out", body_name, "exec_in")
-            _connect(engine, body_name, "exec_out", self.end_name, "add_item")
-            _connect(engine, body_name, "result", self.end_name, "new_item_to_add")
+            last_name = body_name
+            if with_after_node:
+                last_name = _create_node(engine, "LoopBodyNode", AFTER_NODE_NAME)
+                _connect(engine, body_name, "exec_out", last_name, "exec_in")
+                _connect(engine, body_name, "result", last_name, "text")
+            _connect(engine, last_name, "exec_out", self.end_name, "add_item")
+            _connect(engine, last_name, "result", self.end_name, "new_item_to_add")
 
     async def run(self) -> None:
         with self.engine.context_manager.flow(self.flow_name):
@@ -192,6 +214,7 @@ async def test_every_pass_of_a_start_end_loop_is_kept_with_its_own_values(
     ]
     for snapshot, item in zip(passes, LOOP_ITEMS, strict=True):
         assert snapshot.succeeded
+        assert _body_node(snapshot).finished
         assert _body_value(snapshot, "text") == item
         assert _body_value(snapshot, "result", is_output=True) == item
     assert _snapshots(engine, loop.start_name) == passes
@@ -221,17 +244,24 @@ async def test_a_second_run_replaces_the_first_runs_passes(
 async def test_a_failed_pass_is_kept_and_marked_failed(
     tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], *, run_in_order: bool
 ) -> None:
-    """The pass whose body raised is kept with the values it failed on, marked as not succeeded."""
+    """The pass whose body raised is kept with the values it failed on, marked as not succeeded.
+
+    The node after the one that raised never ran in that pass, so it is marked as not finished: the
+    values it holds are another pass's or the canvas's.
+    """
     _register_library(engine, materialize_library, START_END_NODE_FILE, tmp_path)
-    loop = StartEndLoop(engine, body_node_type="FailOnSecondNode", run_in_order=run_in_order)
+    loop = StartEndLoop(engine, body_node_type="FailOnSecondNode", run_in_order=run_in_order, with_after_node=True)
 
     await loop.run()
 
     by_item = {snapshot.loop_pass.item: snapshot for snapshot in _snapshots(engine, loop.end_name)}
     assert by_item["first"].succeeded
+    assert _body_node(by_item["first"], AFTER_NODE_NAME).finished
     failed = by_item["second"]
     assert not failed.succeeded
     assert _body_value(failed, "text") == "second"
+    assert not _body_node(failed).finished
+    assert not _body_node(failed, AFTER_NODE_NAME).finished
 
 
 @pytest.mark.parametrize("execution_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
@@ -257,6 +287,7 @@ async def test_every_pass_of_a_loop_group_is_kept_with_its_own_values(
     for index, snapshot in enumerate(passes):
         assert snapshot.loop_pass.loop_node_name == GROUP_NAME
         assert snapshot.succeeded
+        assert _body_node(snapshot).finished
         assert _body_value(snapshot, "text") == index
         assert _body_value(snapshot, "result", is_output=True) == str(index)
 
@@ -287,7 +318,8 @@ async def test_a_loop_inside_a_loop_keeps_every_inner_pass_inside_each_outer_pas
     outer_passes = _snapshots(engine, outer_name)
     assert [snapshot.loop_pass.index for snapshot in outer_passes] == list(range(len(LOOP_ITEMS)))
     for outer_pass in outer_passes:
-        (inner_copy,) = [node for node in outer_pass.nodes if node.placed_node_name == INNER_GROUP_NAME]
+        inner_copy = _body_node(outer_pass, INNER_GROUP_NAME)
+        assert inner_copy.finished
         assert inner_copy.inner_loop_passes is not None
         inner_passes = list(inner_copy.inner_loop_passes)
         assert [inner.loop_pass.loop_node_name for inner in inner_passes] == [INNER_GROUP_NAME] * len(LOOP_ITEMS)
@@ -324,6 +356,7 @@ async def test_every_pass_of_a_while_group_is_kept(
     for snapshot in passes:
         assert snapshot.succeeded
         assert {node.placed_node_name for node in snapshot.nodes} == {BRANCH_NODE_NAME, STEP_NODE_NAME}
+        assert all(node.finished for node in snapshot.nodes)
 
 
 @pytest.mark.asyncio

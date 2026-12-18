@@ -84,6 +84,9 @@ class LoopPassNodeSnapshot:
 
     Args:
         placed_node_name: The node the artist placed that the copy stands for.
+        finished: True when the copy finished running in this pass. False when the pass never
+            reached it, took another branch, or stopped while it ran or before it; its values are then
+            whatever the copy held when the pass ended, which can be an earlier pass's or the canvas's.
         node_commands: The copy as a one-node `SerializedSelectedNodesCommands`, in the plain-data
             layout `encode_commands` writes for copied nodes. `decode_commands` reads it back. Its
             node is named after the copy.
@@ -97,6 +100,7 @@ class LoopPassNodeSnapshot:
     """
 
     placed_node_name: str
+    finished: bool
     node_commands: dict[str, JsonValue]
     parameter_values: dict[str, JsonValue]
     inner_loop_passes: tuple[LoopPassSnapshot, ...] | None
@@ -108,7 +112,8 @@ class LoopPassSnapshot:
 
     Args:
         loop_pass: The pass, with its loop node named as the artist placed it.
-        succeeded: False when the pass failed. Its copies are kept as they were when it stopped.
+        succeeded: False when the pass failed. Its copies are kept as they were when it stopped, and
+            each one's `finished` says whether it ran to the end in this pass.
         nodes: One entry per copy in the pass, leaving out the Start and End nodes the engine adds.
             A copy that fails to serialize is left out, and a warning names it.
     """

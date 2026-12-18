@@ -3292,6 +3292,14 @@ class NodeExecutor(EngineScoped):
                 serialize_result.result_details,
             )
             return None
+        copy = workflow.objects.get_as_type(copy_name, BaseNode)
+        if copy is None:
+            logger.warning(
+                "Loop pass snapshot leaves out '%s' (a copy of '%s'): no node has that name.",
+                copy_name,
+                placed_node_name,
+            )
+            return None
         node_commands = serialize_result.serialized_node_commands
         commands = SerializedSelectedNodesCommands(
             serialized_node_commands=[node_commands],
@@ -3299,7 +3307,6 @@ class NodeExecutor(EngineScoped):
             set_lock_commands_per_node={node_commands.node_uuid: node_commands.lock_node_command},
             serialized_connection_commands=[],
         )
-        inner_loop_passes = self._inner_loop_passes(workflow, copy_name)
         try:
             encoded_commands = encode_commands(commands)
         except ValueEncodeError as error:
@@ -3312,15 +3319,17 @@ class NodeExecutor(EngineScoped):
             return None
         return LoopPassNodeSnapshot(
             placed_node_name=placed_node_name,
+            # Setting the pass's values on its Start node unresolves every copy after it, so only a
+            # copy that ran to the end in this pass is resolved now.
+            finished=copy.state is NodeResolutionState.RESOLVED,
             node_commands=encoded_commands,
             # The pool already holds encoded values (serialization/values.py).
             parameter_values={str(uuid): value for uuid, value in unique_values.items()},
-            inner_loop_passes=inner_loop_passes,
+            inner_loop_passes=self._inner_loop_passes(copy),
         )
 
-    def _inner_loop_passes(self, workflow: WorkflowRuntime, copy_name: str) -> tuple[LoopPassSnapshot, ...] | None:
+    def _inner_loop_passes(self, copy: BaseNode) -> tuple[LoopPassSnapshot, ...] | None:
         """The passes a copy kept, when it runs a loop nested in the pass, before it is deleted with the pass."""
-        copy = workflow.objects.get_as_type(copy_name, BaseNode)
         if not isinstance(copy, BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup):
             return ()
         passes = copy.pass_snapshots.passes()
