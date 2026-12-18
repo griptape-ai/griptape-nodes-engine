@@ -41,6 +41,7 @@ from pydantic_ai.usage import UsageLimits
 
 from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
+    EngineWorkflowTarget,
     grant_keys_for_call,
     streamable_http_library,
     streamable_http_local,
@@ -1282,7 +1283,12 @@ class AgentManager(EngineScoped):
                 ExecutionGriptapeNodeEvent(wrapped_event=ExecutionEvent(payload=payload, open_workflow_id=None))
             )
 
-        library_toolsets = self._library_toolsets(library_mcp_server_names, workflow)
+        workflow_id = None
+        if workflow is not None:
+            workflow_id = workflow.workflow_id
+        # Shared by the engine's tools and the libraries', so a workflow one opens is the one every later call names.
+        target = EngineWorkflowTarget.for_run(workflow_id)
+        library_toolsets = self._library_toolsets(library_mcp_server_names, target)
         # Nothing may sit between this and the `async with` that releases
         # it: a server left with a stray use count is never shut down.
         mcp = await self._acquire_mcp_toolsets(mcp_server_names)
@@ -1294,7 +1300,7 @@ class AgentManager(EngineScoped):
                 cancel_event=active.cancel_event,
                 persist_prompt=persist_prompt,
                 history_rehydrator=_rehydrate_history,
-                extra_toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
+                extra_toolsets=[self._engine_mcp_toolset(target), *mcp.lease.toolsets, *library_toolsets],
                 extra_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
                 extra_headers=attribution_headers,
                 approval=approval,
@@ -1946,18 +1952,15 @@ class AgentManager(EngineScoped):
         """The user's `agent.system_prompt` addition, read live so a Settings write applies to the next run."""
         return self.engine.config_manager.get_config_value("agent.system_prompt", default="")
 
-    def _engine_mcp_toolset(self, workflow: WorkflowRuntime | None) -> AbstractToolset[Any]:
-        """The engine's own MCP server, addressed to `workflow`, for one run.
+    def _engine_mcp_toolset(self, target: EngineWorkflowTarget) -> AbstractToolset[Any]:
+        """The engine's own MCP server, addressed by the run's `target`, for one run.
 
         Built per run because the cached runner is shared by chats about different workflows.
         """
-        workflow_id = None
-        if workflow is not None:
-            workflow_id = workflow.workflow_id
         return streamable_http_local(
             f"http://localhost:{self._mcp_server_port}/mcp/",
             token=self._required_mcp_server_token(),
-            workflow_id=workflow_id,
+            target=target,
         )
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
@@ -2242,8 +2245,8 @@ class AgentManager(EngineScoped):
         )
         return _MCPAttachment(lease=lease, instructions=instructions)
 
-    def _library_toolsets(self, names: list[str], workflow: WorkflowRuntime | None) -> list[AbstractToolset[Any]]:
-        """Build a toolset for each named library MCP server, addressed to `workflow`, skipping names no loaded library serves."""
+    def _library_toolsets(self, names: list[str], target: EngineWorkflowTarget) -> list[AbstractToolset[Any]]:
+        """Build a toolset for each named library MCP server, addressed by the run's `target`, skipping names no loaded library serves."""
         read_only_by_slug: dict[str, set[str]] = {}
         for library in list_library_mcp_tools():
             read_only = read_only_by_slug.setdefault(library.slug, set())
@@ -2255,9 +2258,6 @@ class AgentManager(EngineScoped):
                 "MCP tools, so the agent will run without them. Check the library is loaded.",
                 ", ".join(sorted(unavailable)),
             )
-        workflow_id = None
-        if workflow is not None:
-            workflow_id = workflow.workflow_id
         toolsets: list[AbstractToolset[Any]] = []
         for name in dict.fromkeys(names):
             if name not in read_only_by_slug:
@@ -2269,7 +2269,7 @@ class AgentManager(EngineScoped):
                     self._library_mcp_url(name),
                     read_only,
                     token=self._required_mcp_server_token(),
-                    workflow_id=workflow_id,
+                    target=target,
                 )
             )
         return toolsets

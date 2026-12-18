@@ -24,7 +24,7 @@ from pydantic_ai.exceptions import ModelHTTPError, ModelRetry
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessage, ModelRequest, UserPromptPart
 
-from griptape_nodes.agents.pydantic_ai.mcp_servers import GTN_WORKFLOW_ID_HEADER
+from griptape_nodes.agents.pydantic_ai.mcp_servers import GTN_WORKFLOW_ID_HEADER, EngineServerAuth, EngineWorkflowTarget
 from griptape_nodes.agents.pydantic_ai.mcp_toolset_cache import MCPToolsetCache
 from griptape_nodes.agents.pydantic_ai.runner import (
     AgentRunResult,
@@ -136,7 +136,6 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointFailure,
 )
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH
-from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from griptape_nodes.servers.mcp import GTN_ENGINE_ACCESS_TOKEN_SECRET, LibraryMCPTools
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, BudgetExceededError, refusal_from_body
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
@@ -463,16 +462,14 @@ class TestLibraryMCPServers:
 
     def test_builds_a_toolset_per_library_with_its_read_only_tools(self, monkeypatch: pytest.MonkeyPatch) -> None:
         manager = self._manager(monkeypatch)
-        built: list[tuple[str, str, frozenset[str], str, str | None]] = []
+        built: list[tuple[str, str, frozenset[str], str, EngineWorkflowTarget]] = []
         monkeypatch.setattr(
             f"{_AGENT_MANAGER_MODULE}.streamable_http_library",
-            lambda name, url, read_only, *, token, workflow_id: (
-                built.append((name, url, read_only, token, workflow_id)) or name
-            ),
+            lambda name, url, read_only, *, token, target: built.append((name, url, read_only, token, target)) or name,
         )
-        workflow = MagicMock(spec=WorkflowRuntime, workflow_id="wf-1")
+        target = EngineWorkflowTarget.for_run("wf-1")
 
-        toolsets = manager._library_toolsets(["acme_render_tools", "acme_render_tools"], workflow)
+        toolsets = manager._library_toolsets(["acme_render_tools", "acme_render_tools"], target)
 
         assert toolsets == ["acme_render_tools"]
         # The library's tools act on the run's workflow and authenticate, like the engine's own.
@@ -482,7 +479,7 @@ class TestLibraryMCPServers:
                 "http://localhost:9001/mcp/libraries/acme_render_tools/",
                 frozenset({"_ListRendersRequest"}),
                 "engine-token",
-                "wf-1",
+                target,
             )
         ]
 
@@ -492,7 +489,7 @@ class TestLibraryMCPServers:
         manager = self._manager(monkeypatch)
 
         with caplog.at_level(logging.WARNING):
-            toolsets = manager._library_toolsets(["missing"], None)
+            toolsets = manager._library_toolsets(["missing"], EngineWorkflowTarget())
 
         assert toolsets == []
         assert "missing" in caplog.text
@@ -503,7 +500,7 @@ class TestLibraryMCPServers:
         manager._engine = SimpleNamespace(secrets_manager=_FakeSecrets(resolved=None))  # type: ignore[assignment]
 
         with pytest.raises(EngineAccessTokenMissingError, match="Restart the engine"):
-            manager._library_toolsets(["acme_render_tools"], None)
+            manager._library_toolsets(["acme_render_tools"], EngineWorkflowTarget())
 
 
 class TestOnHandleListAgentModelsRequest:
@@ -2241,7 +2238,7 @@ class TestRunnerCacheKeyLiveState:
 
 
 class TestEngineMcpToolset:
-    """Each run reaches the engine's MCP server addressed to the workflow the run was sent from."""
+    """Each run reaches the engine's MCP server addressed by the run's workflow target."""
 
     @staticmethod
     def _transport(toolset: object) -> StreamableHttpTransport:
@@ -2252,17 +2249,25 @@ class TestEngineMcpToolset:
         assert isinstance(transport, StreamableHttpTransport)
         return transport
 
+    @classmethod
+    def _sent_headers(cls, toolset: object) -> dict[str, str]:
+        auth = cls._transport(toolset).auth
+        assert isinstance(auth, EngineServerAuth)
+        request = next(auth.auth_flow(httpx2.Request("POST", "http://localhost/mcp/")))
+        return {
+            name: request.headers[name] for name in ("Authorization", GTN_WORKFLOW_ID_HEADER) if name in request.headers
+        }
+
     def test_names_the_run_workflow_in_the_header(
         self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         providers_manager._mcp_server_port = 1234
         monkeypatch.setattr(providers_manager._engine, "_secrets_manager", _FakeSecrets(resolved="engine-token"))
-        workflow = WorkflowRuntime("tab-workflow", MagicMock())
 
-        transport = self._transport(providers_manager._engine_mcp_toolset(workflow))
+        toolset = providers_manager._engine_mcp_toolset(EngineWorkflowTarget.for_run("tab-workflow"))
 
-        assert transport.url == "http://localhost:1234/mcp/"
-        assert transport.headers == {
+        assert self._transport(toolset).url == "http://localhost:1234/mcp/"
+        assert self._sent_headers(toolset) == {
             "Authorization": "Bearer engine-token",
             GTN_WORKFLOW_ID_HEADER: "tab-workflow",
         }
@@ -2273,7 +2278,7 @@ class TestEngineMcpToolset:
         providers_manager._mcp_server_port = 1234
         monkeypatch.setattr(providers_manager._engine, "_secrets_manager", _FakeSecrets(resolved="engine-token"))
 
-        headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
+        headers = self._sent_headers(providers_manager._engine_mcp_toolset(EngineWorkflowTarget.for_run(None)))
         assert headers == {"Authorization": "Bearer engine-token"}
 
     def test_with_no_token_required_and_none_set_the_run_sends_none(
@@ -2283,7 +2288,7 @@ class TestEngineMcpToolset:
         monkeypatch.setenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "false")
         providers_manager._mcp_server_port = 1234
 
-        headers = self._transport(providers_manager._engine_mcp_toolset(None)).headers
+        headers = self._sent_headers(providers_manager._engine_mcp_toolset(EngineWorkflowTarget.for_run(None)))
         assert headers == {}
 
     def test_with_no_token_set_but_required_the_run_fails_up_front(self, providers_manager: AgentManager) -> None:
@@ -2291,7 +2296,7 @@ class TestEngineMcpToolset:
         providers_manager._mcp_server_port = 1234
 
         with pytest.raises(EngineAccessTokenMissingError, match="Restart the engine"):
-            providers_manager._engine_mcp_toolset(None)
+            providers_manager._engine_mcp_toolset(EngineWorkflowTarget.for_run(None))
 
 
 class TestBuildRunnerCredential:
