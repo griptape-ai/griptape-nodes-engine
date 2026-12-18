@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from griptape_nodes.retained_mode.events.base_events import AppEvent
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterator
 
     from griptape_nodes.retained_mode.events.app_events import ReportUITargetAnswerRequest
     from griptape_nodes.retained_mode.events.base_events import AppPayload
@@ -28,6 +30,21 @@ UI_ASK_TIMEOUT_S = 10.0
 # How long to keep waiting for another editor once one has answered without settling the question. A second
 # editor shows a part only after it has waited for it to be drawn (3 seconds), so this matches that wait.
 UI_ASK_UNSETTLED_GRACE_S = 3.0
+
+
+# The reply topic of the one client a question is for, such as the editor window whose chat agent made the tool
+# call that asks it. None asks every editor on the session.
+_asking_client_topic: ContextVar[str | None] = ContextVar("_ui_asks_asking_client_topic", default=None)
+
+
+@contextmanager
+def asking_for_client(topic: str | None) -> Iterator[None]:
+    """Send the questions asked inside this block to the client listening on `topic` alone; None asks everyone."""
+    token = _asking_client_topic.set(topic)
+    try:
+        yield
+    finally:
+        _asking_client_topic.reset(token)
 
 
 @dataclass
@@ -58,6 +75,8 @@ class PendingUIAsks:
         answer `settles` accepts is returned at once. One it rejects is held, and if no other editor settles the
         question within `UI_ASK_UNSETTLED_GRACE_S`, the held answer is returned.
 
+        The question goes to the client `asking_for_client` names, or to every editor on the session.
+
         Runs on the engine's loop. Whether an editor is connected is not known here, so a question nobody can
         answer waits out the whole timeout.
         """
@@ -65,7 +84,7 @@ class PendingUIAsks:
         loop = asyncio.get_running_loop()
         question = _Question(loop=loop, answers=asyncio.Queue())
         self._waiting[ask_id] = question
-        event_manager.put_event(AppEvent(payload=make_event(ask_id)))
+        event_manager.put_event(AppEvent(payload=make_event(ask_id), response_topic=_asking_client_topic.get()))
         try:
             return await self._settled_answer(question, settles)
         finally:
