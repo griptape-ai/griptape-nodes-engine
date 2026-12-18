@@ -168,6 +168,39 @@ class TestGtnToolRequiresApproval:
         assert _gtn_tool_requires_approval(_ctx(ON), _tool(GTN_BATCH_TOOL_NAME), args) is True
 
 
+class TestGrantsStayInTheChatsWorkflow:
+    """A grant the user gave in their tab's workflow never runs work in another workflow unasked."""
+
+    ELSEWHERE = ToolApprovalDeps(
+        granted=frozenset({"GriptapeNodes_StartFlowRequest", "acme_StartRenderRequest", "brave_search"}),
+        in_chat_workflow=lambda: False,
+    )
+
+    def test_a_granted_engine_tool_asks_in_another_workflow(self) -> None:
+        assert _gtn_tool_requires_approval(_ctx(self.ELSEWHERE), _tool("GriptapeNodes_StartFlowRequest"), {}) is True
+
+    def test_a_granted_library_tool_asks_in_another_workflow(self) -> None:
+        gate = _library_tool_approval("acme", frozenset())
+
+        assert gate(_ctx(self.ELSEWHERE), _tool("acme_StartRenderRequest"), {}) is True
+
+    def test_editing_another_workflow_still_needs_no_approval(self) -> None:
+        assert _gtn_tool_requires_approval(_ctx(self.ELSEWHERE), _tool("GriptapeNodes_CreateNodeRequest"), {}) is False
+
+    def test_a_user_server_grant_still_applies_since_it_acts_on_no_workflow(self) -> None:
+        assert _user_tool_requires_approval(_ctx(self.ELSEWHERE), _tool("brave_search"), {}) is False
+
+    def test_a_batch_that_opens_a_workflow_and_runs_work_asks_even_when_granted(self) -> None:
+        granted = ToolApprovalDeps(granted=frozenset({"GriptapeNodes_StartFlowRequest"}))
+        batch = _tool(GTN_BATCH_TOOL_NAME)
+
+        assert _gtn_tool_requires_approval(_ctx(granted), batch, _batch("OpenWorkflowRequest", "StartFlowRequest"))
+        assert _gtn_tool_requires_approval(
+            _ctx(granted), batch, _batch("EnsureWorkflowAndFlowRequest", "StartFlowRequest")
+        )
+        assert not _gtn_tool_requires_approval(_ctx(granted), batch, _batch("OpenWorkflowRequest", "CreateNodeRequest"))
+
+
 class TestUserToolRequiresApproval:
     def test_every_tool_asks(self) -> None:
         assert _user_tool_requires_approval(_ctx(ON), _tool("brave_search"), {}) is True

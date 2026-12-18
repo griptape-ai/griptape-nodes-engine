@@ -2353,6 +2353,17 @@ class TestActingWorkflow:
 
         assert mcp_module.conversation_workflow_id("thread-1") == "closed-workflow"
 
+    def test_grants_apply_only_while_the_chat_acts_on_its_own_workflow(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, other = two_open
+
+        assert providers_manager._acts_on_chat_workflow("thread-1", tab)
+        mcp_module._session_workflow_ids["conversation:thread-1"] = other.workflow_id
+        assert not providers_manager._acts_on_chat_workflow("thread-1", tab)
+        mcp_module._session_workflow_ids["conversation:thread-1"] = tab.workflow_id
+        assert providers_manager._acts_on_chat_workflow("thread-1", tab)
+
     def test_the_instructions_name_the_opened_workflow_and_the_tabs(
         self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:

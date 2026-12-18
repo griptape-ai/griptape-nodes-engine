@@ -20,6 +20,7 @@ Streaming tokens come straight off Pydantic AI's text deltas via the runner's
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import mimetypes
@@ -1084,7 +1085,9 @@ class AgentManager(EngineScoped):
             library_mcp_server_names=request.library_mcp_servers,
             prompt=composed.live,
             persist_prompt=composed.persist,
-            approval=ToolApprovalDeps(granted=granted),
+            approval=ToolApprovalDeps(
+                granted=granted, in_chat_workflow=functools.partial(self._acts_on_chat_workflow, thread_id, workflow)
+            ),
             deferred_tool_results=deferred_tool_results,
             workflow=workflow,
         )
@@ -1175,7 +1178,10 @@ class AgentManager(EngineScoped):
                 library_mcp_server_names=config.library_mcp_servers,
                 prompt=None,
                 persist_prompt=None,
-                approval=ToolApprovalDeps(granted=plan.granted),
+                approval=ToolApprovalDeps(
+                    granted=plan.granted,
+                    in_chat_workflow=functools.partial(self._acts_on_chat_workflow, thread_id, workflow),
+                ),
                 deferred_tool_results=plan.results,
                 workflow=workflow,
             )
@@ -1347,6 +1353,16 @@ class AgentManager(EngineScoped):
         if not resuming:
             forget_conversation_workflow(thread_id)
         return chat_workflow
+
+    def _acts_on_chat_workflow(self, thread_id: str, chat_workflow: WorkflowRuntime | None) -> bool:
+        """Whether the chat's tool calls act on the workflow the chat is in, which the user's tab shows.
+
+        A chat in no workflow has no tab to keep its grants to, so its calls count as in it anywhere.
+        """
+        opened_id = conversation_workflow_id(thread_id)
+        if opened_id is None or chat_workflow is None:
+            return True
+        return opened_id == chat_workflow.workflow_id
 
     async def _workflow_context(
         self, workflow: WorkflowRuntime | None, chat_workflow: WorkflowRuntime | None

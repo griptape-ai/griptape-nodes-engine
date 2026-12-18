@@ -43,7 +43,7 @@ from typing import TYPE_CHECKING, Any
 from fastmcp.client.transports import ClientTransport, SSETransport, StdioTransport, StreamableHttpTransport
 from pydantic_ai.mcp import MCPToolset
 
-from griptape_nodes.agents.pydantic_ai.tool_approval import needs_approval
+from griptape_nodes.agents.pydantic_ai.tool_approval import needs_approval, needs_workflow_approval
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -96,6 +96,13 @@ open workflow, including the user's other tabs. Every other engine tool only rea
 workflow and runs without asking.
 Each name must be a key of ``servers.mcp.SUPPORTED_REQUEST_EVENTS``; a test holds
 the two in step.
+"""
+
+GTN_WORKFLOW_OPENING_REQUESTS: frozenset[str] = frozenset({"OpenWorkflowRequest", "EnsureWorkflowAndFlowRequest"})
+"""Engine MCP tools (bare names) that can move the chat's later calls to another workflow.
+
+A batch holding one of these and a gated request always asks, because its approval is checked
+before the batch runs, while the chat is still in its own workflow.
 """
 
 BATCH_TOOL_BARE_NAME = "EventRequestBatch"
@@ -329,7 +336,23 @@ def _gtn_tool_requires_approval(ctx: RunContext[Any], tool_def: ToolDefinition, 
     bare_name = tool_def.name.removeprefix(f"{GTN_SERVER_NAME}_")
     if tool_def.name != GTN_BATCH_TOOL_NAME and bare_name not in GTN_APPROVAL_REQUIRED_REQUESTS:
         return False
-    return needs_approval(ctx.deps, grant_keys_for_call(tool_def.name, tool_args))
+    return needs_workflow_approval(
+        ctx.deps,
+        grant_keys_for_call(tool_def.name, tool_args),
+        opens_workflow=_batch_opens_workflow(tool_def.name, tool_args),
+    )
+
+
+def _batch_opens_workflow(tool_name: str, args: Mapping[str, Any]) -> bool:
+    """Whether a call is the batch tool holding a request that can move to another workflow."""
+    if tool_name != GTN_BATCH_TOOL_NAME:
+        return False
+    requests = args.get("requests")
+    if not isinstance(requests, list):
+        return False
+    return any(
+        isinstance(entry, dict) and entry.get("request_type") in GTN_WORKFLOW_OPENING_REQUESTS for entry in requests
+    )
 
 
 def _user_tool_requires_approval(ctx: RunContext[Any], tool_def: ToolDefinition, tool_args: dict[str, Any]) -> bool:
@@ -351,7 +374,7 @@ def _library_tool_approval(
     def requires_approval(ctx: RunContext[Any], tool_def: ToolDefinition, tool_args: dict[str, Any]) -> bool:
         if tool_def.name.removeprefix(f"{name}_") in read_only_tools:
             return False
-        return needs_approval(ctx.deps, grant_keys_for_call(tool_def.name, tool_args))
+        return needs_workflow_approval(ctx.deps, grant_keys_for_call(tool_def.name, tool_args))
 
     return requires_approval
 
