@@ -7317,26 +7317,22 @@ class NodeManager(EngineScoped):
         if reference_node is not None and reference_node.parent_group is not None:
             parent_group_name = reference_node.parent_group.name
 
+        # Created at its position, so a group it joins holds it there instead of growing to stack it below.
+        new_position = calculate_relative_position(
+            reference_position, reference_size, offset_side, conversion.offset_x, conversion.offset_y, swap=False
+        )
         create_result = workflow.handle_request(
             CreateNodeRequest(
                 node_name=new_node_name,
                 node_type=conversion.node_type,
                 specific_library_name=conversion.library,
                 parent_group_name=parent_group_name,
+                metadata={"position": new_position},
             )
         )
         if not isinstance(create_result, CreateNodeResultSuccess):
             return create_result
         created_node_name = create_result.node_name
-
-        new_position = calculate_relative_position(
-            reference_position, reference_size, offset_side, conversion.offset_x, conversion.offset_y, swap=False
-        )
-        set_metadata_result = workflow.handle_request(
-            SetNodeMetadataRequest(node_name=created_node_name, metadata={"position": new_position})
-        )
-        if not isinstance(set_metadata_result, SetNodeMetadataResultSuccess):
-            return set_metadata_result
 
         lock_result = workflow.handle_request(SetLockNodeStateRequest(node_name=reference_node_name, lock=True))
         if not isinstance(lock_result, SetLockNodeStateResultSuccess):
@@ -7496,6 +7492,15 @@ class NodeManager(EngineScoped):
         # Preserve parent group membership
         parent_group_name = node.parent_group.name if node.parent_group else None
 
+        # TODO: (griptape-nodes) Don't rely on manually copying metadata fields. https://github.com/griptape-ai/griptape-nodes-engine/issues/2862
+        # Copy only position and size from original node's metadata to preserve layout.
+        # We don't copy the full metadata because it contains instance-specific data that shouldn't be transferred.
+        # They go in with the create, so a group the node rejoins holds it at its old spot instead of growing.
+        artifact_metadata = all_info_result.metadata
+        layout_metadata = {
+            key: copy.deepcopy(artifact_metadata[key]) for key in ("position", "size") if key in artifact_metadata
+        }
+
         # FAILURE CHECK: Create new node with temporary name
         temp_node_name = f"{node_name}_temp"
         create_node_request = CreateNodeRequest(
@@ -7504,6 +7509,7 @@ class NodeManager(EngineScoped):
             node_name=temp_node_name,
             override_parent_flow_name=parent_flow_name,
             parent_group_name=parent_group_name,
+            metadata=layout_metadata,
             create_error_proxy_on_failure=False,
         )
         create_result = self.on_create_node_request(create_node_request, workflow)
@@ -7511,16 +7517,6 @@ class NodeManager(EngineScoped):
             details = f"Attempted to reset Node '{node_name}'. Failed to create new node of type '{node_type}'."
             return ResetNodeToDefaultsResultFailure(result_details=details)
         new_node_name = create_result.node_name
-
-        # TODO: (griptape-nodes) Don't rely on manually copying metadata fields. https://github.com/griptape-ai/griptape-nodes-engine/issues/2862
-        # Copy only position and size from original node's metadata to preserve layout.
-        # We don't copy the full metadata because it contains instance-specific data that shouldn't be transferred.
-        artifact_metadata = all_info_result.metadata
-        new_node = self.get_node_by_name_in(workflow, new_node_name)
-        if "position" in artifact_metadata:
-            new_node.metadata["position"] = copy.deepcopy(artifact_metadata["position"])
-        if "size" in artifact_metadata:
-            new_node.metadata["size"] = copy.deepcopy(artifact_metadata["size"])
 
         # NON-FATAL: Attempt to reconnect connections
         failed_incoming: list[IncomingConnection] = []

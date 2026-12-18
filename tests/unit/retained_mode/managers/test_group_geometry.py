@@ -25,7 +25,14 @@ from griptape_nodes.retained_mode.events.node_events import (
     CreateNodeResultSuccess,
     RemoveNodeFromNodeGroupRequest,
     RemoveNodeFromNodeGroupResultSuccess,
+    ResetNodeToDefaultsRequest,
+    ResetNodeToDefaultsResultSuccess,
     SetNodeMetadataResultSuccess,
+)
+from griptape_nodes.retained_mode.events.parameter_events import (
+    ConversionConfig,
+    MigrateParameterRequest,
+    MigrateParameterResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.flow_layout import (
     DEFAULT_GROUP_INSETS,
@@ -359,6 +366,58 @@ class TestCreateNodeInGroup:
         below = INSIDE["y"] + NODE_HEIGHT + GROUP_MEMBER_GAP
         assert scene.position("Later") == {"x": INSIDE["x"], "y": below}
         assert scene.size("G")["height"] == height_before + NODE_HEIGHT + GROUP_MEMBER_GAP
+
+    def test_resetting_a_member_to_defaults_leaves_the_group_and_the_node_where_they_were(self, scene: _Scene) -> None:
+        scene.node("A", 1000.0, 1000.0)
+        scene.node("B", 1600.0, 1000.0)
+        scene.group("G", node_names_to_add=["A", "B"])
+        group_box = (scene.position("G"), scene.size("G"))
+        position_before = scene.position("A")
+
+        result = scene.engine.handle_request(ResetNodeToDefaultsRequest(node_name="A"))
+
+        assert isinstance(result, ResetNodeToDefaultsResultSuccess), result.result_details
+        assert scene.get("A").parent_group is scene.get("G")
+        assert scene.position("A") == position_before
+        assert scene.size("A") == {"width": NODE_WIDTH, "height": NODE_HEIGHT}
+        assert (scene.position("G"), scene.size("G")) == group_box
+
+    def test_a_migration_conversion_node_goes_beside_its_node_instead_of_below_the_members(self, scene: _Scene) -> None:
+        scene.node("A", 1000.0, 1000.0)
+        scene.node("C", 2000.0, 1000.0)
+        scene.group("G", node_names_to_add=["A", "C"])
+        # A feeder, so the migration converts the connection instead of copying a value onto the locked node.
+        scene.connect("C", "A")
+        group_box = (scene.position("G"), scene.size("G"))
+        a_position = scene.position("A")
+
+        result = scene.engine.handle_request(
+            MigrateParameterRequest(
+                source_node_name="A",
+                target_node_name="A",
+                source_parameter_name="value",
+                target_parameter_name="value2",
+                input_conversion=ConversionConfig(
+                    library=scene.library_name,
+                    node_type="RoundTripNode",
+                    input_parameter="value",
+                    output_parameter="value",
+                    offset_side="right",
+                    offset_x=100,
+                    offset_y=-int(NODE_HEIGHT) // 2,
+                ),
+            )
+        )
+
+        assert isinstance(result, MigrateParameterResultSuccess), result.result_details
+        converter = "A_value_input_converter"
+        assert scene.get(converter).parent_group is scene.get("G")
+        assert scene.position(converter) == {"x": a_position["x"] + NODE_WIDTH + 100, "y": a_position["y"]}
+        # The group grows only by what the converter, beside A, reaches past A's bottom edge.
+        reaches_past = max(0.0, node_canvas_size(scene.get(converter)).height - NODE_HEIGHT)
+        group_position, group_size = group_box
+        assert scene.position("G") == group_position
+        assert scene.size("G") == {"width": group_size["width"], "height": group_size["height"] + reaches_past}
 
 
 # Right of a feeder at the content origin, one feeder gap away, top-aligned with it.
