@@ -1506,3 +1506,22 @@ class TestPassSnapshotsOfALoopRunElsewhere(LoopIterationFixtures):
             )
 
         assert end_node.pass_snapshots.passes() is None
+
+
+class TestInnerLoopPassesOfACopy:
+    """A loop nested in a pass hands its passes to that pass once, so a later pass can't reuse them."""
+
+    def test_a_copy_that_runs_a_loop_gives_its_passes_to_one_pass_only(self) -> None:
+        executor = _make_executor()
+        inner_group = Mock(spec=BaseIterativeNodeGroup)
+        inner_group.pass_snapshots = LoopPassSnapshots()
+        inner_pass = LoopPassSnapshot(
+            loop_pass=LoopPass(loop_node_name="Inner", index=0, count=1, item="a"), succeeded=True, nodes=()
+        )
+        inner_group.pass_snapshots.keep(inner_pass)
+        workflow = Mock()
+        workflow.objects.get_as_type.return_value = inner_group
+
+        assert executor._inner_loop_passes(workflow, "Inner_1") == (inner_pass,)
+        # The next outer pass stopped before the inner loop ran again.
+        assert executor._inner_loop_passes(workflow, "Inner_1") == ()

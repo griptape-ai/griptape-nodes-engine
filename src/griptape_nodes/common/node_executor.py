@@ -311,6 +311,8 @@ class NodeExecutor(EngineScoped):
         try:
             await self._run_node(workflow, node)
             outcome = self._outcome_after_return(node)
+            if loop_body_scope is not None and outcome is NodeProcessOutcome.SUCCEEDED:
+                self.engine.flow_manager.note_copy_finished(workflow, node.name)
         except asyncio.CancelledError:
             outcome = NodeProcessOutcome.CANCELLED
             raise
@@ -3265,7 +3267,9 @@ class NodeExecutor(EngineScoped):
         """
         node_snapshots = []
         for copy_name, placed_node_name in iteration_pass.body_node_names.items():
-            node_snapshot = self._snapshot_pass_node(workflow, copy_name, placed_node_name)
+            node_snapshot = self._snapshot_pass_node(
+                workflow, copy_name, placed_node_name, finished=copy_name in iteration_pass.finished_copy_names
+            )
             if node_snapshot is not None:
                 node_snapshots.append(node_snapshot)
         pass_snapshots.keep(
@@ -3273,7 +3277,7 @@ class NodeExecutor(EngineScoped):
         )
 
     def _snapshot_pass_node(
-        self, workflow: WorkflowRuntime, copy_name: str, placed_node_name: str
+        self, workflow: WorkflowRuntime, copy_name: str, placed_node_name: str, *, finished: bool
     ) -> LoopPassNodeSnapshot | None:
         """Serialize one copy in a pass as copied nodes are, or None when it can't be."""
         unique_values: dict[SerializedNodeCommands.UniqueParameterValueUUID, Any] = {}
@@ -3292,14 +3296,6 @@ class NodeExecutor(EngineScoped):
                 serialize_result.result_details,
             )
             return None
-        copy = workflow.objects.get_as_type(copy_name, BaseNode)
-        if copy is None:
-            logger.warning(
-                "Loop pass snapshot leaves out '%s' (a copy of '%s'): no node has that name.",
-                copy_name,
-                placed_node_name,
-            )
-            return None
         node_commands = serialize_result.serialized_node_commands
         commands = SerializedSelectedNodesCommands(
             serialized_node_commands=[node_commands],
@@ -3307,6 +3303,7 @@ class NodeExecutor(EngineScoped):
             set_lock_commands_per_node={node_commands.node_uuid: node_commands.lock_node_command},
             serialized_connection_commands=[],
         )
+        inner_loop_passes = self._inner_loop_passes(workflow, copy_name)
         try:
             encoded_commands = encode_commands(commands)
         except ValueEncodeError as error:
@@ -3319,20 +3316,24 @@ class NodeExecutor(EngineScoped):
             return None
         return LoopPassNodeSnapshot(
             placed_node_name=placed_node_name,
-            # Setting the pass's values on its Start node unresolves every copy after it, so only a
-            # copy that ran to the end in this pass is resolved now.
-            finished=copy.state is NodeResolutionState.RESOLVED,
+            finished=finished,
             node_commands=encoded_commands,
             # The pool already holds encoded values (serialization/values.py).
             parameter_values={str(uuid): value for uuid, value in unique_values.items()},
-            inner_loop_passes=self._inner_loop_passes(copy),
+            inner_loop_passes=inner_loop_passes,
         )
 
-    def _inner_loop_passes(self, copy: BaseNode) -> tuple[LoopPassSnapshot, ...] | None:
-        """The passes a copy kept, when it runs a loop nested in the pass, before it is deleted with the pass."""
+    def _inner_loop_passes(self, workflow: WorkflowRuntime, copy_name: str) -> tuple[LoopPassSnapshot, ...] | None:
+        """The passes a copy kept, when it runs a loop nested in the pass, before it is deleted with the pass.
+
+        The copy's store is emptied once read: a loop running one pass at a time reuses the copy, and a
+        later pass that stops before reaching it must not carry this pass's inner passes again.
+        """
+        copy = workflow.objects.get_as_type(copy_name, BaseNode)
         if not isinstance(copy, BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup):
             return ()
         passes = copy.pass_snapshots.passes()
+        copy.pass_snapshots.start_run()
         if passes is None:
             return None
         return tuple(passes)

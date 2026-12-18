@@ -72,10 +72,13 @@ class IterationPass:
     Args:
         loop_pass: The pass, with its loop node named as the artist placed it.
         body_node_names: Maps each copy in the flow to the node the artist placed.
+        finished_copy_names: The copies that have run to the end in this pass so far. `NodeExecutor`
+            adds each one as it returns without failing or being cancelled.
     """
 
     loop_pass: LoopPass
     body_node_names: dict[str, str]
+    finished_copy_names: set[str] = field(default_factory=set, compare=False)
 
 
 @dataclass(frozen=True)
@@ -84,8 +87,8 @@ class LoopPassNodeSnapshot:
 
     Args:
         placed_node_name: The node the artist placed that the copy stands for.
-        finished: True when the copy finished running in this pass. False when the pass never
-            reached it, took another branch, or stopped while it ran or before it; its values are then
+        finished: True when the copy ran to the end in this pass. False when the pass never reached
+            it, took another branch, or stopped while it ran or before it; its values are then
             whatever the copy held when the pass ended, which can be an earlier pass's or the canvas's.
         node_commands: The copy as a one-node `SerializedSelectedNodesCommands`, in the plain-data
             layout `encode_commands` writes for copied nodes. `decode_commands` reads it back. Its

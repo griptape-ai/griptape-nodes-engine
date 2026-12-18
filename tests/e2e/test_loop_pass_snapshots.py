@@ -165,7 +165,8 @@ def _body_value(
 class StartEndLoop:
     """A Start/End loop over the fixture's items, with one body node copying each item.
 
-    With `with_after_node`, a second body node runs after it and copies its result.
+    With `with_after_node`, a second body node runs after it, joined to it by a control wire only, so
+    nothing in the loop sends it data that would unresolve it before a pass.
     """
 
     def __init__(
@@ -187,7 +188,6 @@ class StartEndLoop:
             if with_after_node:
                 last_name = _create_node(engine, "LoopBodyNode", AFTER_NODE_NAME)
                 _connect(engine, body_name, "exec_out", last_name, "exec_in")
-                _connect(engine, body_name, "result", last_name, "text")
             _connect(engine, last_name, "exec_out", self.end_name, "add_item")
             _connect(engine, last_name, "result", self.end_name, "new_item_to_add")
 
