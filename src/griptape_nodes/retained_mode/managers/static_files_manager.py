@@ -18,7 +18,7 @@ from griptape_nodes.drivers.cloud_credentials import MISSING_CREDENTIAL_MESSAGE,
 from griptape_nodes.drivers.storage import StorageBackend
 from griptape_nodes.drivers.storage.griptape_cloud_storage_driver import GriptapeCloudStorageDriver
 from griptape_nodes.drivers.storage.local_storage_driver import FileFingerprint, LocalStorageDriver
-from griptape_nodes.files.path_utils import FilenameParts, resolve_workspace_path
+from griptape_nodes.files.path_utils import FilenameParts, canonicalize_expanded_for_identity, resolve_workspace_path
 from griptape_nodes.retained_mode.engine import Engine, EngineScoped
 from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete, ConfigChanged
 from griptape_nodes.retained_mode.events.artifact_events import (
@@ -726,11 +726,6 @@ class StaticFilesManager(EngineScoped):
 
         base_url_before = self._static_server_base_url
 
-        # Where the adopted URL came from, so a mismatch warning can give remediation that
-        # matches: clearing the "Static Server Base URL" setting only helps when the setting
-        # supplied the URL.
-        url_came_from_setting = False
-
         # The env var outranks the payload: a parent that set it serves the shared workspace on a
         # port outliving this process. Gated on being a worker, because anywhere else the variable is
         # a leaked shell export and adopting it would point every asset URL at an address nothing
@@ -757,7 +752,6 @@ class StaticFilesManager(EngineScoped):
                 self._static_server_base_url = f"http://{STATIC_SERVER_HOST}:{STATIC_SERVER_PORT}"
             else:
                 self._static_server_base_url = configured_base_url
-                url_came_from_setting = True
             logger.debug("No host reported a static server; assuming %s", self._static_server_base_url)
 
         self._storage_driver.base_url = f"{self._static_server_base_url}{STATIC_SERVER_URL}"
@@ -769,12 +763,11 @@ class StaticFilesManager(EngineScoped):
             threading.Thread(
                 target=self._verify_static_server_identity,
                 args=(self._static_server_base_url,),
-                kwargs={"url_came_from_setting": url_came_from_setting},
                 daemon=True,
                 name="static-server-identity-check",
             ).start()
 
-    def _verify_static_server_identity(self, base_url: str, *, url_came_from_setting: bool = False) -> None:
+    def _verify_static_server_identity(self, base_url: str) -> None:
         """Warn when the server at `base_url` serves a different workspace than this engine.
 
         When two engines run at once, the static server port belongs to whichever bound it first,
@@ -789,50 +782,33 @@ class StaticFilesManager(EngineScoped):
 
         Args:
             base_url: The static server base URL this engine just adopted.
-            url_came_from_setting: Whether the "Static Server Base URL" setting supplied the URL.
-                Decides whether the warning suggests clearing that setting; for a URL from the
-                host, the orchestrator, or the default, the setting is not involved.
         """
-        identity_url = f"{base_url}{STATIC_SERVER_IDENTITY_PATH}"
-        try:
-            response = httpx2.get(identity_url, timeout=2.0)
-        except httpx2.HTTPError:
-            logger.debug("No static server answered at %s; skipping the workspace identity check.", identity_url)
-            return
-        if response.status_code != HTTPStatus.OK:
-            logger.debug(
-                "The static server at %s does not support the identity check (HTTP %s); skipping it.",
-                base_url,
-                response.status_code,
-            )
-            return
-        try:
-            identity = response.json()
-        except ValueError:
-            logger.debug("The server at %s did not answer the identity check with JSON; skipping it.", base_url)
-            return
-        if not isinstance(identity, dict):
-            logger.debug("The server at %s answered the identity check with non-identity JSON; skipping it.", base_url)
-            return
-        served_workspace = identity.get("workspace_directory")
-        if not isinstance(served_workspace, str) or not served_workspace:
-            # A 200 JSON object without the field is some other program's reply, not a mismatch.
-            logger.debug("The server at %s answered the identity check without a workspace; skipping it.", base_url)
+        served_workspace = self._served_workspace_at(base_url)
+        if served_workspace is None:
             return
 
-        # Canonicalize both sides with the same function the server builds its answer with, so a
-        # different spelling of the same workspace (a symlink, macOS /tmp vs /private/tmp) never
-        # reads as a mismatch even if the server sent its path raw.
-        served_identity = build_server_identity(served_workspace)["workspace_directory"]
+        # Canonicalize the served path as an ALREADY-EXPANDED value: a companion server sends it
+        # canonicalized, and running the full canonicalizer again would expand `~` or `$NAME`
+        # inside a real directory name and false-alarm. The engine's own side is raw config, so
+        # it goes through the same builder the server uses. The guard keeps a hostile reply (an
+        # embedded NUL makes resolve() raise) on the quiet path the docstring promises.
+        try:
+            served_identity = str(canonicalize_expanded_for_identity(Path(served_workspace)))
+        except (ValueError, OSError):
+            logger.debug("The server at %s answered the identity check with a bad path; skipping it.", base_url)
+            return
         engine_identity = build_server_identity(self.config_manager.workspace_path)["workspace_directory"]
         if served_identity == engine_identity:
             logger.debug("The static server at %s serves this engine's workspace.", base_url)
             return
 
-        if url_came_from_setting:
+        # Whatever branch adopted the URL -- the host payload (an app that read the setting
+        # itself), or the engine's own fallback -- when it matches the setting, the setting is
+        # what points here, and clearing it is actionable.
+        if self._configured_base_url() == base_url:
             remedy = (
-                'Close the other engine, or clear the "Static Server Base URL" setting so this '
-                "engine uses its own address, then restart."
+                'Close the other engine, or clear the "Static Server Base URL" setting so the '
+                "address is chosen automatically, then restart."
             )
         else:
             remedy = "Close the other engine, or give each engine its own ports, then restart."
@@ -845,6 +821,44 @@ class StaticFilesManager(EngineScoped):
             engine_identity,
             remedy,
         )
+
+    def _served_workspace_at(self, base_url: str) -> str | None:
+        """The workspace the server at `base_url` reports serving, or None when it can't say.
+
+        Every None is an inconclusive answer, logged at debug per `_verify_static_server_identity`:
+        nothing listening, an app without the endpoint (404), a non-JSON or non-identity reply, or
+        an identity reply without a usable `workspace_directory`.
+
+        Args:
+            base_url: The static server base URL to ask.
+        """
+        identity_url = f"{base_url}{STATIC_SERVER_IDENTITY_PATH}"
+        try:
+            response = httpx2.get(identity_url, timeout=2.0)
+        except httpx2.HTTPError:
+            logger.debug("No static server answered at %s; skipping the workspace identity check.", identity_url)
+            return None
+        if response.status_code != HTTPStatus.OK:
+            logger.debug(
+                "The static server at %s does not support the identity check (HTTP %s); skipping it.",
+                base_url,
+                response.status_code,
+            )
+            return None
+        try:
+            identity = response.json()
+        except ValueError:
+            logger.debug("The server at %s did not answer the identity check with JSON; skipping it.", base_url)
+            return None
+        if not isinstance(identity, dict):
+            logger.debug("The server at %s answered the identity check with non-identity JSON; skipping it.", base_url)
+            return None
+        served_workspace = identity.get("workspace_directory")
+        if not isinstance(served_workspace, str) or not served_workspace:
+            # A 200 JSON object without the field is some other program's reply, not a mismatch.
+            logger.debug("The server at %s answered the identity check without a workspace; skipping it.", base_url)
+            return None
+        return served_workspace
 
     def _configured_base_url(self) -> str | None:
         """Return the configured static server base URL, normalized, or None when unset.

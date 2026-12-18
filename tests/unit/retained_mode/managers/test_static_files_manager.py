@@ -38,15 +38,20 @@ def _no_identity_network() -> Iterator[None]:
 
     Any test that completes app initialization spawns the identity-check thread, which would GET a
     real localhost address -- and on a developer machine with the app running, a live server
-    answers after the test finished, logging into some later test's caplog. Stubbing the GET with
-    a refused connection keeps the check on its quiet debug path; the identity-check tests patch
-    the same attribute inside their own `with` blocks, which overrides this stub.
+    answers after the test finished, logging into some later test's caplog. The GET is stubbed
+    with a refused connection, and any spawned check threads are joined BEFORE the stub lapses, so
+    a thread can never read the real `httpx2.get` after teardown. (Patching `threading.Thread`
+    globally instead would deadlock the async tests, whose worker threads also go through it.)
+    The identity-check tests patch the same attribute inside their own `with` blocks.
     """
     with patch(
         "griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get",
         side_effect=httpx2.ConnectError("unit tests must not reach the network"),
     ):
         yield
+        for thread in threading.enumerate():
+            if thread.name == "static-server-identity-check":
+                thread.join(timeout=5)
 
 
 # Test data constants
@@ -2062,21 +2067,7 @@ class TestStaticFilesManagerIdentityCheck:
         thread_cls.assert_called_once()
         assert thread_cls.call_args.kwargs["target"] == manager._verify_static_server_identity
         assert thread_cls.call_args.kwargs["args"] == ("http://localhost:54321",)
-        # A host-provided URL did not come from the setting, so the warning must not blame it.
-        assert thread_cls.call_args.kwargs["kwargs"] == {"url_came_from_setting": False}
         thread_cls.return_value.start.assert_called_once()
-
-    def test_check_knows_when_the_url_came_from_the_setting(self, manager: StaticFilesManager) -> None:
-        """With no host server, a configured override supplies the URL, and the warning may blame it."""
-        manager.config_manager.get_config_value.side_effect = lambda key, default=None: {
-            "storage_backend": "local",
-            "static_server_base_url": "http://localhost:8124",
-        }.get(key, default)
-
-        with patch("griptape_nodes.retained_mode.managers.static_files_manager.threading.Thread") as thread_cls:
-            manager.on_app_initialization_complete(AppInitializationComplete())
-
-        assert thread_cls.call_args.kwargs["kwargs"] == {"url_came_from_setting": True}
 
     def test_repeat_initialization_with_the_same_url_does_not_recheck(self, manager: StaticFilesManager) -> None:
         with patch("griptape_nodes.retained_mode.managers.static_files_manager.threading.Thread") as thread_cls:
@@ -2103,9 +2094,18 @@ class TestStaticFilesManagerIdentityCheck:
         # The URL did not come from the setting, so the remedy must not send the user to it.
         assert "Static Server Base URL" not in caplog.text
 
-    def test_mismatch_from_the_setting_suggests_clearing_it(
+    def test_mismatch_at_the_configured_url_suggests_clearing_the_setting(
         self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
     ) -> None:
+        """The remedy names the setting when the setting names the mismatched address.
+
+        That holds however the URL was adopted, including via an app's payload when the app read
+        the setting itself -- the griptape-ai/griptape-vsl-gui#3740 configuration.
+        """
+        manager.config_manager.get_config_value.side_effect = lambda key, default=None: {
+            "storage_backend": "local",
+            "static_server_base_url": "http://localhost:8124",
+        }.get(key, default)
         response = Mock(status_code=200)
         response.json.return_value = {"workspace_directory": "/somebody/elses/workspace"}
 
@@ -2113,9 +2113,24 @@ class TestStaticFilesManagerIdentityCheck:
             patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
             caplog.at_level(logging.WARNING, logger="griptape_nodes"),
         ):
-            manager._verify_static_server_identity("http://localhost:8124", url_came_from_setting=True)
+            manager._verify_static_server_identity("http://localhost:8124")
 
         assert "Static Server Base URL" in caplog.text
+
+    def test_reply_with_an_unresolvable_path_stays_quiet(
+        self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A hostile or corrupt reply (an embedded NUL breaks resolve()) must not warn or crash the thread."""
+        response = Mock(status_code=200)
+        response.json.return_value = {"workspace_directory": "/bad\x00path"}
+
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:8124")
+
+        assert caplog.text == ""
 
     def test_alternate_spelling_of_the_same_workspace_stays_quiet(
         self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
