@@ -200,6 +200,8 @@ class DeprecatedNodeNotice(BaseModel):
     display_name: str
     deprecation_message: str | None = None
     removal_version: str | None = None
+    # As declared in the manifest; a replacement without a library is in the deprecated node's own library.
+    replacements: list[NodeDeprecationReplacement] = Field(default_factory=list)
 
 
 class NodeMetadata(BaseModel):
@@ -241,6 +243,7 @@ class NodeMetadata(BaseModel):
         if self.deprecation is not None:
             notice.deprecation_message = self.deprecation.deprecation_message
             notice.removal_version = self.deprecation.removal_version
+            notice.replacements = list(self.deprecation.replacements)
         return notice
 
 
