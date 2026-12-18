@@ -1408,6 +1408,7 @@ class NodeExecutor(EngineScoped):
                     end_loop_node.name,
                 )
                 self._forget_control_source_that_reached_end(workflow, end_node_mapping, node_name_mappings)
+                self._forget_inner_loop_passes(workflow, loop_body_scope)
 
                 # Set input values for this iteration
                 parameter_values = parameter_values_per_iteration[iteration_index]
@@ -2068,6 +2069,7 @@ class NodeExecutor(EngineScoped):
                 node._before_loop_iteration(iteration, flow_name)
 
             self._forget_control_source_that_reached_end(workflow, end_node_mapping, node_name_mappings)
+            self._forget_inner_loop_passes(workflow, loop_body_scope)
 
             await self._set_while_iteration_parameters(
                 workflow,
@@ -3295,7 +3297,6 @@ class NodeExecutor(EngineScoped):
             set_lock_commands_per_node={node_commands.node_uuid: node_commands.lock_node_command},
             serialized_connection_commands=[],
         )
-        inner_loop_passes = self._inner_loop_passes(workflow, copy_name)
         try:
             encoded_commands = encode_commands(commands)
         except ValueEncodeError as error:
@@ -3311,23 +3312,36 @@ class NodeExecutor(EngineScoped):
             node_commands=encoded_commands,
             # The pool already holds encoded values (serialization/values.py).
             parameter_values={str(uuid): value for uuid, value in unique_values.items()},
-            inner_loop_passes=inner_loop_passes,
+            inner_loop_passes=self._inner_loop_passes(workflow, copy_name),
         )
 
     def _inner_loop_passes(self, workflow: WorkflowRuntime, copy_name: str) -> tuple[LoopPassSnapshot, ...] | None:
-        """The passes a copy kept, when it runs a loop nested in the pass, before it is deleted with the pass.
-
-        The copy's store is emptied once read: a loop running one pass at a time reuses the copy, and a
-        later pass that stops before reaching it must not carry this pass's inner passes again.
-        """
-        copy = workflow.objects.get_as_type(copy_name, BaseNode)
-        if not isinstance(copy, BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup):
+        """The passes a copy kept, when it runs a loop nested in the pass, before it is deleted with the pass."""
+        pass_snapshots = self._nested_loop_pass_snapshots(workflow, copy_name)
+        if pass_snapshots is None:
             return ()
-        passes = copy.pass_snapshots.passes()
-        copy.pass_snapshots.start_run()
+        passes = pass_snapshots.passes()
         if passes is None:
             return None
         return tuple(passes)
+
+    def _forget_inner_loop_passes(self, workflow: WorkflowRuntime, loop_body_scope: LoopBodyScope) -> None:
+        """Empty the passes each loop copy in a pass kept, before a pass of a loop running one at a time.
+
+        The pass reuses the copies of the pass before it. A nested loop the pass doesn't reach would
+        otherwise still hold the passes it ran in an earlier pass.
+        """
+        for copy_name in loop_body_scope.canvas_node_names:
+            pass_snapshots = self._nested_loop_pass_snapshots(workflow, copy_name)
+            if pass_snapshots is not None:
+                pass_snapshots.start_run()
+
+    def _nested_loop_pass_snapshots(self, workflow: WorkflowRuntime, copy_name: str) -> LoopPassSnapshots | None:
+        """The snapshots of a copy that runs a loop nested in the pass, or None when it doesn't run one."""
+        copy = workflow.objects.get_as_type(copy_name, BaseNode)
+        if not isinstance(copy, BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup):
+            return None
+        return copy.pass_snapshots
 
     def get_parameter_values_from_iterations(
         self,

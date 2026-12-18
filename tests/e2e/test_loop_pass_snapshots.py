@@ -392,6 +392,44 @@ async def test_a_loop_inside_a_loop_keeps_every_inner_pass_inside_each_outer_pas
 
 
 @pytest.mark.asyncio
+async def test_an_outer_pass_that_goes_around_the_inner_loop_carries_no_inner_passes(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path]
+) -> None:
+    """An outer pass that never reaches the inner loop carries none of an earlier pass's inner passes.
+
+    Passes run one at a time reuse the inner loop's copy. Pass 1 runs the inner loop and is then
+    skipped, so it isn't kept; pass 2 goes around the inner loop.
+    """
+    _register_library(engine, materialize_library, GROUP_NODE_FILE, tmp_path)
+    flow_name = _create_flow(engine)
+    with engine.context_manager.flow(flow_name):
+        outer_name = _create_node(engine, "ProbeForEachGroupNode", GROUP_NAME)
+        _set(engine, outer_name, "execution_mode", ONE_AT_A_TIME)
+        around_name = _create_node(engine, "DropIndexTwoControlNode", BRANCH_NODE_NAME, parent_group_name=outer_name)
+        inner_name = _create_node(engine, "ProbeForEachGroupNode", INNER_GROUP_NAME, parent_group_name=outer_name)
+        body_name = _create_node(engine, "LoopBodyControlNode", BODY_NODE_NAME, parent_group_name=inner_name)
+        filter_name = _create_node(engine, "SkipIndexOneControlNode", FILTER_NODE_NAME, parent_group_name=outer_name)
+        _connect(engine, inner_name, "on_each", body_name, "exec_in")
+        _connect(engine, body_name, "exec_out", inner_name, "loop_complete")
+        _connect(engine, inner_name, "index", body_name, "text")
+        _connect(engine, outer_name, "on_each", around_name, "exec_in")
+        _connect(engine, outer_name, "index", around_name, "index")
+        _connect(engine, around_name, "keep", inner_name, "exec_in")
+        _connect(engine, around_name, "drop", outer_name, "loop_complete")
+        _connect(engine, inner_name, "exec_out", filter_name, "exec_in")
+        _connect(engine, outer_name, "index", filter_name, "index")
+        _connect(engine, filter_name, "keep", outer_name, "loop_complete")
+        _connect(engine, filter_name, "drop", outer_name, "skip_iteration")
+
+        await engine.ahandle_request(StartFlowRequest(flow_name=flow_name, flow_node_name=outer_name))
+
+    outer_passes = _snapshots(engine, outer_name)
+    assert [snapshot.loop_pass.index for snapshot in outer_passes] == [0, 2]
+    inner_copies = [_body_node(snapshot, INNER_GROUP_NAME) for snapshot in outer_passes]
+    assert [len(inner_copy.inner_loop_passes or ()) for inner_copy in inner_copies] == [len(LOOP_ITEMS), 0]
+
+
+@pytest.mark.asyncio
 async def test_every_pass_of_a_while_group_is_kept(
     tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path]
 ) -> None:

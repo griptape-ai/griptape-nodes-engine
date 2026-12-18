@@ -75,6 +75,7 @@ from griptape_nodes.retained_mode.managers.flow_manager import FlowManager
 from griptape_nodes.retained_mode.managers.node_manager import NodeManager
 from griptape_nodes.retained_mode.runtime.context import WorkflowContextStack
 from griptape_nodes.retained_mode.runtime.nodes import WorkflowNodes
+from griptape_nodes.retained_mode.runtime.objects import WorkflowObjects
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 WHILE_TOTAL_ITERATIONS = 5
@@ -883,6 +884,9 @@ def _holding_workflow() -> Mock:
     workflow.nodes.parent_flow_name.return_value = "Holding_flow"
     workflow.context = Mock(spec=WorkflowContextStack)
     workflow.context.has_current_flow.return_value = False
+    # No copy in these loops runs a nested loop.
+    workflow.objects = Mock(spec=WorkflowObjects)
+    workflow.objects.get_as_type.return_value = None
     workflow.ahandle_request = AsyncMock(spec=WorkflowRuntime.ahandle_request)
     return workflow
 
@@ -1507,17 +1511,32 @@ class TestPassSnapshotsOfALoopRunElsewhere(LoopIterationFixtures):
 
 
 class TestInnerLoopPassesOfACopy:
-    """A loop nested in a pass hands its passes to that pass once, so a later pass can't reuse them."""
+    """A loop nested in a pass gives that pass its passes, and the next pass starts it empty."""
 
-    def test_a_copy_that_runs_a_loop_gives_its_passes_to_one_pass_only(self) -> None:
-        executor = _make_executor()
+    def _inner_group_with_a_pass(self) -> tuple[Mock, LoopPassSnapshot]:
         inner_group = Mock(spec=BaseIterativeNodeGroup)
         inner_group.pass_snapshots = LoopPassSnapshots()
         inner_pass = LoopPassSnapshot(loop_pass=LoopPass(loop_node_name="Inner", index=0, count=1, item="a"), nodes=())
         inner_group.pass_snapshots.keep(inner_pass)
+        return inner_group, inner_pass
+
+    def test_reading_the_passes_of_a_copy_leaves_them_in_place(self) -> None:
+        executor = _make_executor()
+        inner_group, inner_pass = self._inner_group_with_a_pass()
         workflow = Mock()
         workflow.objects.get_as_type.return_value = inner_group
 
         assert executor._inner_loop_passes(workflow, "Inner_1") == (inner_pass,)
-        # The next outer pass stopped before the inner loop ran again.
+        assert executor._inner_loop_passes(workflow, "Inner_1") == (inner_pass,)
+
+    def test_a_new_pass_empties_each_loop_copy_it_reuses(self) -> None:
+        executor = _make_executor()
+        inner_group, _ = self._inner_group_with_a_pass()
+        body = Mock()
+        workflow = Mock()
+        workflow.objects.get_as_type.side_effect = lambda name, _type: {"Inner_1": inner_group, "Body_1": body}[name]
+        scope = LoopBodyScope(canvas_node_names={"Inner_1": "Inner", "Body_1": "Body"}, engine_node_names=frozenset())
+
+        executor._forget_inner_loop_passes(workflow, scope)
+
         assert executor._inner_loop_passes(workflow, "Inner_1") == ()

@@ -70,6 +70,8 @@ class LoopBodyControlNode(ControlNode):
 class SkipIndexOneControlNode(ControlNode):
     """A loop filter: sends control out ``drop`` on index 1 and out ``keep`` otherwise."""
 
+    DROP_INDEX = 1
+
     def __init__(self, name: str, metadata: dict | None = None) -> None:
         super().__init__(name, metadata=metadata)
         self.add_parameter(ControlParameterOutput(name="keep"))
@@ -88,9 +90,15 @@ class SkipIndexOneControlNode(ControlNode):
         return None
 
     def get_next_control_output(self) -> Parameter | None:
-        if self.get_parameter_value("index") == 1:
+        if self.get_parameter_value("index") == self.DROP_INDEX:
             return self.get_parameter_by_name("drop")
         return self.get_parameter_by_name("keep")
+
+
+class DropIndexTwoControlNode(SkipIndexOneControlNode):
+    """A loop filter: sends control out ``drop`` on index 2 and out ``keep`` otherwise."""
+
+    DROP_INDEX = 2
 
 
 class CounterControlNode(ControlNode):
