@@ -25,7 +25,11 @@ from pydantic_ai.exceptions import ModelHTTPError, ModelRetry
 from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessage, ModelRequest, UserPromptPart
 
-from griptape_nodes.agents.pydantic_ai.mcp_servers import GTN_CONVERSATION_ID_HEADER, GTN_WORKFLOW_ID_HEADER
+from griptape_nodes.agents.pydantic_ai.mcp_servers import (
+    GTN_CLIENT_TOPIC_HEADER,
+    GTN_CONVERSATION_ID_HEADER,
+    GTN_WORKFLOW_ID_HEADER,
+)
 from griptape_nodes.agents.pydantic_ai.mcp_toolset_cache import MCPToolsetCache
 from griptape_nodes.agents.pydantic_ai.runner import (
     AgentRunResult,
@@ -468,7 +472,7 @@ class TestLibraryMCPServers:
         built: list[tuple[str, str, frozenset[str], str, str | None, str | None]] = []
         monkeypatch.setattr(
             f"{_AGENT_MANAGER_MODULE}.streamable_http_library",
-            lambda name, url, read_only, *, token, workflow_id, conversation_id: (
+            lambda name, url, read_only, *, token, workflow_id, conversation_id, client_topic: (  # noqa: ARG005
                 built.append((name, url, read_only, token, workflow_id, conversation_id)) or name
             ),
         )
@@ -2279,6 +2283,18 @@ class TestEngineMcpToolset:
 
         headers = self._transport(providers_manager._engine_mcp_toolset(None, "reply-1")).headers
         assert headers == {"Authorization": "Bearer engine-token", GTN_CONVERSATION_ID_HEADER: "reply-1"}
+
+    def test_the_run_names_the_client_whose_request_started_it(
+        self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The editor window that sent the message gets the run's questions to the editor."""
+        monkeypatch.setenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "false")
+        providers_manager._mcp_server_port = 1234
+        topic = "sessions/s1/clients/window-2/response"
+        monkeypatch.setattr(f"{AgentManager.__module__}.current_response_topic", lambda: topic)
+
+        headers = self._transport(providers_manager._engine_mcp_toolset(None, "reply-1")).headers
+        assert headers == {GTN_CONVERSATION_ID_HEADER: "reply-1", GTN_CLIENT_TOPIC_HEADER: topic}
 
     def test_with_no_token_required_and_none_set_the_run_sends_none(
         self, providers_manager: AgentManager, monkeypatch: pytest.MonkeyPatch

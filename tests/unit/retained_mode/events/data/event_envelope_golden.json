@@ -129,6 +129,7 @@
   },
   "AppEvent": {
     "open_workflow_id": null,
+    "response_topic": null,
     "event_type": "AppEvent",
     "payload_type": "AppInitializationComplete",
     "payload": {

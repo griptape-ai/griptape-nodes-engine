@@ -199,6 +199,7 @@ def test_serialized_key_order_puts_payload_last() -> None:
     ]
     assert list(converters.engine.unstructure(_events()["AppEvent"])) == [
         "open_workflow_id",
+        "response_topic",
         "event_type",
         "payload_type",
         "payload",

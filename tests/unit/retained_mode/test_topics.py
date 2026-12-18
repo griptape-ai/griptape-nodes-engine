@@ -7,6 +7,7 @@ from griptape_nodes.retained_mode.topics import (
     default_response_topic,
     engine_id_of_response_topic,
     engine_response_topic,
+    is_client_response_topic,
 )
 
 
@@ -28,6 +29,25 @@ class TestClientResponseTopic:
 
     def test_stands_alone_with_no_session(self) -> None:
         assert client_response_topic(None, "c1") == "clients/c1/response"
+
+
+class TestIsClientResponseTopic:
+    def test_a_client_topic_of_the_session_is_one(self) -> None:
+        assert is_client_response_topic(client_response_topic("s1", "c1"), "s1")
+
+    @pytest.mark.parametrize(
+        "topic",
+        [
+            "sessions/s2/clients/c1/response",
+            "sessions/s1/response",
+            "sessions/s1/clients//response",
+            "sessions/s1/clients/c1/x/response",
+            "clients/c1/response",
+            "sessions/s1/clients/c1/request",
+        ],
+    )
+    def test_any_other_topic_is_not(self, topic: str) -> None:
+        assert not is_client_response_topic(topic, "s1")
 
 
 class TestDefaultResponseTopic:
