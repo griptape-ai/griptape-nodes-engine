@@ -14,6 +14,7 @@ from typing import Any
 
 from griptape_nodes.exe_types.core_types import ControlParameterOutput, Parameter, ParameterMode
 from griptape_nodes.exe_types.node_groups.base_iterative_node_group import BaseIterativeNodeGroup
+from griptape_nodes.exe_types.node_groups.subflow_node_group import SubflowNodeGroup
 from griptape_nodes.exe_types.node_types import ControlNode, DataNode, EndNode, StartNode
 
 
@@ -69,6 +70,8 @@ class LoopBodyControlNode(ControlNode):
 class SkipIndexOneControlNode(ControlNode):
     """A loop filter: sends control out ``drop`` on index 1 and out ``keep`` otherwise."""
 
+    DROP_INDEX = 1
+
     def __init__(self, name: str, metadata: dict | None = None) -> None:
         super().__init__(name, metadata=metadata)
         self.add_parameter(ControlParameterOutput(name="keep"))
@@ -87,9 +90,15 @@ class SkipIndexOneControlNode(ControlNode):
         return None
 
     def get_next_control_output(self) -> Parameter | None:
-        if self.get_parameter_value("index") == 1:
+        if self.get_parameter_value("index") == self.DROP_INDEX:
             return self.get_parameter_by_name("drop")
         return self.get_parameter_by_name("keep")
+
+
+class DropIndexTwoControlNode(SkipIndexOneControlNode):
+    """A loop filter: sends control out ``drop`` on index 2 and out ``keep`` otherwise."""
+
+    DROP_INDEX = 2
 
 
 class CounterControlNode(ControlNode):
@@ -190,3 +199,13 @@ class ProbeForEachGroupNode(BaseIterativeNodeGroup):
 
     def _get_current_item_value(self, iteration_index: int) -> Any:
         return self.ITEMS[iteration_index]
+
+
+class FrameGroupNode(SubflowNodeGroup):
+    """A plain subflow group that runs its contents once, for putting a group inside a loop body."""
+
+    async def aprocess(self) -> None:
+        await self.execute_subflow()
+
+    def process(self) -> Any:
+        pass

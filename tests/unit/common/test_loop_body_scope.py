@@ -6,6 +6,8 @@ import pytest
 
 from griptape_nodes.common.loop_body_scope import (
     LoopPass,
+    LoopPassSnapshot,
+    LoopPassSnapshots,
     current_loop_body_scope,
     entered_loop_body_scope,
     loop_body_scope_for,
@@ -115,3 +117,36 @@ class TestLoopPass:
         assert records[LoopPass(loop_node_name="ForEach", index=1, count=2, item={"key": "villain", "value": 4})] == (
             "villain.png"
         )
+
+
+def _snapshot(index: int) -> LoopPassSnapshot:
+    return LoopPassSnapshot(loop_pass=LoopPass(loop_node_name="ForEach", index=index, count=3, item=index), nodes=())
+
+
+class TestLoopPassSnapshots:
+    def test_passes_come_back_in_pass_order_whatever_order_they_ended_in(self) -> None:
+        snapshots = LoopPassSnapshots()
+        snapshots.start_run()
+
+        for index in (2, 0, 1):
+            snapshots.keep(_snapshot(index))
+
+        assert snapshots.passes() == [_snapshot(0), _snapshot(1), _snapshot(2)]
+
+    def test_starting_a_run_forgets_the_last_runs_passes(self) -> None:
+        snapshots = LoopPassSnapshots()
+        snapshots.keep(_snapshot(0))
+
+        snapshots.start_run()
+
+        assert snapshots.passes() == []
+
+    def test_a_run_in_another_process_has_no_passes_until_the_next_run(self) -> None:
+        snapshots = LoopPassSnapshots()
+        snapshots.keep(_snapshot(0))
+
+        snapshots.mark_ran_in_another_process()
+        assert snapshots.passes() is None
+
+        snapshots.start_run()
+        assert snapshots.passes() == []

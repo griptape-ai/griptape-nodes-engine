@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from griptape_nodes.common.loop_body_scope import LoopPassForNode
 from griptape_nodes.common.node_executor import NodeExecutor
-from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeStartNode
+from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeEndNode, BaseIterativeStartNode
 from griptape_nodes.exe_types.connections import value_on_connection
 from griptape_nodes.exe_types.core_types import (
     Parameter,
@@ -26,7 +26,12 @@ from griptape_nodes.exe_types.core_types import (
 )
 from griptape_nodes.exe_types.elements.parameter_types import accepts_incoming_type
 from griptape_nodes.exe_types.flow import ControlFlow
-from griptape_nodes.exe_types.node_groups import BaseNodeGroup, SubflowNodeGroup
+from griptape_nodes.exe_types.node_groups import (
+    BaseIterativeNodeGroup,
+    BaseNodeGroup,
+    BaseWhileNodeGroup,
+    SubflowNodeGroup,
+)
 from griptape_nodes.exe_types.node_types import (
     BaseNode,
     ErrorProxyNode,
@@ -72,6 +77,9 @@ from griptape_nodes.retained_mode.events.execution_events import (
     GetLoopPassForNodeRequest,
     GetLoopPassForNodeResultFailure,
     GetLoopPassForNodeResultSuccess,
+    GetLoopPassSnapshotsRequest,
+    GetLoopPassSnapshotsResultFailure,
+    GetLoopPassSnapshotsResultSuccess,
     InvolvedNodesEvent,
     ListRunsRequest,
     ListRunsResultSuccess,
@@ -1874,6 +1882,32 @@ class FlowManager(EngineScoped):
         else:
             details = f"Node '{node_name}' is running in pass {loop_pass.passes[-1].index + 1} of '{loop_pass.passes[-1].loop_node_name}'."
         return GetLoopPassForNodeResultSuccess(loop_pass=loop_pass, result_details=details)
+
+    @handles(GetLoopPassSnapshotsRequest)
+    def on_get_loop_pass_snapshots_request(
+        self, request: GetLoopPassSnapshotsRequest, workflow: WorkflowRuntime
+    ) -> ResultPayload:
+        node_name = request.node_name
+        node = workflow.objects.get_as_type(node_name, BaseNode)
+        if node is None:
+            details = f"Attempted to find what each pass of loop '{node_name}' ran with. Failed because no node with that name exists."
+            return GetLoopPassSnapshotsResultFailure(result_details=details)
+        # A Start/End loop's passes are kept on its End node, which runs the loop.
+        if isinstance(node, BaseIterativeStartNode):
+            if node.end_node is None:
+                details = f"Attempted to find what each pass of loop '{node_name}' ran with. Failed because it has no End node."
+                return GetLoopPassSnapshotsResultFailure(result_details=details)
+            node = node.end_node
+        if not isinstance(node, BaseIterativeEndNode | BaseIterativeNodeGroup | BaseWhileNodeGroup):
+            details = f"Attempted to find what each pass of loop '{node_name}' ran with. Failed because '{node_name}' isn't a loop."
+            return GetLoopPassSnapshotsResultFailure(result_details=details)
+
+        passes = node.pass_snapshots.passes()
+        if passes is None:
+            details = f"The passes of loop '{node_name}' ran in another process, so none were kept."
+        else:
+            details = f"Found {len(passes)} passes of loop '{node_name}'."
+        return GetLoopPassSnapshotsResultSuccess(passes=passes, result_details=details)
 
     @handles(StartLocalSubflowRequest)
     async def on_start_local_subflow_request(  # noqa: C901, PLR0911

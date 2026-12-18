@@ -5,6 +5,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
+from griptape_nodes.common.loop_body_scope import LoopPassSnapshots
 from griptape_nodes.exe_types.core_types import (
     ControlParameterInput,
     Parameter,
@@ -60,6 +61,8 @@ class BaseWhileNodeGroup(SubflowNodeGroup):
         # Initialize loop state
         self._current_iteration = 0
         self._max_iterations_value = DEFAULT_MAX_ITERATIONS
+        # What each pass of the latest run ran with, for GetLoopPassSnapshotsRequest.
+        self.pass_snapshots = LoopPassSnapshots()
 
         # Max iterations parameter (property, shown in group settings)
         self.max_iterations = Parameter(
