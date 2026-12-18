@@ -229,9 +229,9 @@ class GetLoopPassSnapshotsResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSu
     Args:
         passes: One snapshot per pass that delivered its result, in pass order. A pass that failed,
             or that the skip signal dropped, has none, and the passes around it keep their own
-            indexes. Empty when the loop hasn't run, or no pass delivered its result. None when its passes ran in another process
-            (Isolated Execution in a separate process, or a library's execution environment), which
-            leaves no copies here to keep. A loop placed inside another loop's body runs as copies,
+            indexes. Empty when the loop hasn't run, or no pass delivered its result. None when its
+            passes ran in another process (Isolated Execution in a separate process, or a library's
+            execution environment), which leaves no copies here to keep. A loop placed inside another loop's body runs as copies,
             so its passes are kept in the outer loop's passes (`inner_loop_passes` of the copy that
             ran it), not under its own name.
     """

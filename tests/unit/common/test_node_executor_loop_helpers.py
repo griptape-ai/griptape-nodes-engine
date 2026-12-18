@@ -33,7 +33,13 @@ import pytest
 
 from griptape_nodes.common import failure_trees
 from griptape_nodes.common.failure_trees import IterationFailure, IterationOutcome
-from griptape_nodes.common.loop_body_scope import LoopBodyScope, LoopPass, LoopPassSnapshot, LoopPassSnapshots
+from griptape_nodes.common.loop_body_scope import (
+    IterationPass,
+    LoopBodyScope,
+    LoopPass,
+    LoopPassSnapshot,
+    LoopPassSnapshots,
+)
 from griptape_nodes.common.node_executor import IterationControlAction, NodeExecutor
 from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeEndNode, BaseIterativeStartNode
 from griptape_nodes.exe_types.node_groups.base_iterative_node_group import BaseIterativeNodeGroup
@@ -68,6 +74,8 @@ from griptape_nodes.retained_mode.events.node_events import (
     ListConnectionsForNodeResultSuccess,
     NodeDependencies,
     SerializedNodeCommands,
+    SerializeNodeToCommandsResultFailure,
+    SerializeNodeToCommandsResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
@@ -77,6 +85,7 @@ from griptape_nodes.retained_mode.runtime.context import WorkflowContextStack
 from griptape_nodes.retained_mode.runtime.nodes import WorkflowNodes
 from griptape_nodes.retained_mode.runtime.objects import WorkflowObjects
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
+from griptape_nodes.serialization.values import ValueEncodeError
 
 WHILE_TOTAL_ITERATIONS = 5
 
@@ -1508,6 +1517,49 @@ class TestPassSnapshotsOfALoopRunElsewhere(LoopIterationFixtures):
             )
 
         assert end_node.pass_snapshots.passes() is None
+
+
+class TestACopyLeftOutOfItsPass:
+    """A copy that can't be kept is left out with a warning, and the pass is kept without it."""
+
+    _PASS = IterationPass(
+        loop_pass=LoopPass(loop_node_name="For Each", index=0, count=1, item="a"),
+        body_node_names={"Bad_1": "Bad"},
+    )
+
+    def _keep(self, executor: NodeExecutor, workflow: Mock) -> list[LoopPassSnapshot]:
+        pass_snapshots = LoopPassSnapshots()
+        executor._keep_pass_snapshot(workflow, pass_snapshots, self._PASS)
+        passes = pass_snapshots.passes()
+        assert passes is not None
+        return passes
+
+    def test_a_copy_that_fails_to_serialize_is_left_out(self, caplog: pytest.LogCaptureFixture) -> None:
+        workflow = Mock()
+        workflow.handle_request.return_value = SerializeNodeToCommandsResultFailure(result_details="no such node")
+
+        with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+            passes = self._keep(_make_executor(), workflow)
+
+        assert [(kept.loop_pass.index, kept.nodes) for kept in passes] == [(0, ())]
+        assert "'Bad_1' (a copy of 'Bad')" in caplog.text
+
+    def test_a_copy_holding_a_value_with_no_plain_form_is_left_out(self, caplog: pytest.LogCaptureFixture) -> None:
+        workflow = Mock()
+        workflow.handle_request.return_value = Mock(
+            spec=SerializeNodeToCommandsResultSuccess,
+            serialized_node_commands=Mock(spec=SerializedNodeCommands, node_uuid="uuid", lock_node_command=None),
+            set_parameter_value_commands=[],
+        )
+
+        with (
+            patch("griptape_nodes.common.node_executor.encode_commands", side_effect=ValueEncodeError("a socket")),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            passes = self._keep(_make_executor(), workflow)
+
+        assert [(kept.loop_pass.index, kept.nodes) for kept in passes] == [(0, ())]
+        assert "'Bad_1' (a copy of 'Bad')" in caplog.text
 
 
 class TestInnerLoopPassesOfACopy:

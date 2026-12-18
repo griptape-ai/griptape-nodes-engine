@@ -111,8 +111,7 @@ class LoopPassNodeSnapshot:
 class LoopPassSnapshot:
     """What every copy in one loop pass held when the pass delivered its result.
 
-    Only a pass that delivered its result is kept: a pass that failed, or that the skip signal
-    dropped, has none, and the passes around it keep their own indexes.
+    Which passes are kept is described on `GetLoopPassSnapshotsResultSuccess.passes`.
 
     Args:
         loop_pass: The pass, with its loop node named as the artist placed it.
@@ -150,7 +149,7 @@ class LoopPassSnapshots:
         self._by_index[snapshot.loop_pass.index] = snapshot
 
     def passes(self) -> list[LoopPassSnapshot] | None:
-        """The latest run's passes in pass order, or None when they ran in another process."""
+        """The latest run's passes in pass order, or None when `mark_ran_in_another_process` was called this run."""
         if self._ran_in_another_process:
             return None
         # Copied first: a capture hook may ask from its own thread while a pass is being kept.
