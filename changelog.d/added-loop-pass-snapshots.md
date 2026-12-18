@@ -1,0 +1,6 @@
+- `GetLoopPassSnapshotsRequest` returns what every pass of a loop's latest run ran with: each copy
+  of the loop body serialized as copied nodes are, with its parameter values, and whether the pass
+  failed. Each pass's copies are deleted when the loop ends, and only the last pass's values are
+  left on the canvas, so a provenance capture hook saving after a loop can use it to record every
+  pass.
+  [#6581](https://github.com/griptape-ai/griptape-nodes-engine/issues/6581)

@@ -7,6 +7,10 @@ sends name the canvas node, and so it can leave the engine's own nodes out of th
 `NodeExecutor` also records each pass on the flow that runs it, as an `IterationPass`, so code on
 any thread (a provenance capture hook, a library's own worker threads) can ask which pass a node is
 running with `GetLoopPassForNodeRequest`. A ContextVar doesn't reach threads a library starts itself.
+
+When a pass ends, `NodeExecutor` keeps what each copy in it ran with, as a `LoopPassSnapshot`, in the
+`LoopPassSnapshots` of the loop node that ran it. The copies are deleted when the loop ends, so this
+is how `GetLoopPassSnapshotsRequest` can say what every pass ran with afterward.
 """
 
 from __future__ import annotations
@@ -18,7 +22,7 @@ from typing import TYPE_CHECKING
 
 # Imported at runtime: the event converters read `LoopPass.item`'s annotation to send it as a display
 # value, the way events modules import it (pyproject.toml exempts those from TC001).
-from griptape_nodes.serialization.values import DisplayValue  # noqa: TC001
+from griptape_nodes.serialization.values import DisplayValue, JsonValue  # noqa: TC001
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Mapping
@@ -72,6 +76,74 @@ class IterationPass:
 
     loop_pass: LoopPass
     body_node_names: dict[str, str]
+
+
+@dataclass(frozen=True)
+class LoopPassNodeSnapshot:
+    """What one copy in a loop pass ran with, kept once the pass ended.
+
+    Args:
+        placed_node_name: The node the artist placed that the copy stands for.
+        node_commands: The copy as a one-node `SerializedSelectedNodesCommands`, in the plain-data
+            layout `encode_commands` writes for copied nodes. `decode_commands` reads it back. Its
+            node is named after the copy.
+        parameter_values: The value pool the commands' parameter values refer to, by UUID. Each
+            value is already encoded, as copied nodes hold them.
+    """
+
+    placed_node_name: str
+    node_commands: dict[str, JsonValue]
+    parameter_values: dict[str, JsonValue]
+
+
+@dataclass(frozen=True)
+class LoopPassSnapshot:
+    """What every copy in one loop pass ran with, kept once the pass ended.
+
+    Args:
+        loop_pass: The pass, with its loop node named as the artist placed it.
+        succeeded: False when the pass failed. Its copies are kept as they were when it stopped.
+        nodes: One entry per copy in the pass, leaving out the Start and End nodes the engine adds.
+            A copy that fails to serialize is left out, and a warning names it.
+    """
+
+    loop_pass: LoopPass
+    succeeded: bool
+    nodes: tuple[LoopPassNodeSnapshot, ...]
+
+
+class LoopPassSnapshots:
+    """What each pass of a loop's latest run ran with, kept on the loop node until the loop runs again.
+
+    It lives on the node that runs the loop: a Start/End loop's End node, or the loop group.
+    `NodeExecutor` starts a run each time that node runs, before the loop can return early, so an
+    empty run or a rerun never shows the passes of an earlier one. Held in memory only.
+    """
+
+    def __init__(self) -> None:
+        self._by_index: dict[int, LoopPassSnapshot] = {}
+        self._ran_in_another_process = False
+
+    def start_run(self) -> None:
+        """Forget the passes of the previous run."""
+        self._by_index = {}
+        self._ran_in_another_process = False
+
+    def mark_ran_in_another_process(self) -> None:
+        """Note that this run's passes run in another process, so no copies of them exist here."""
+        self._ran_in_another_process = True
+
+    def keep(self, snapshot: LoopPassSnapshot) -> None:
+        """Keep a pass that ended. Passes running all at once end in any order."""
+        self._by_index[snapshot.loop_pass.index] = snapshot
+
+    def passes(self) -> list[LoopPassSnapshot] | None:
+        """The latest run's passes in pass order, or None when they ran in another process."""
+        if self._ran_in_another_process:
+            return None
+        # Copied first: a capture hook may ask from its own thread while a pass is being kept.
+        by_index = self._by_index.copy()
+        return [by_index[index] for index in sorted(by_index)]
 
 
 @dataclass(frozen=True)

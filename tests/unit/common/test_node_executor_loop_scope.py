@@ -15,6 +15,7 @@ from griptape_nodes.common.loop_body_scope import (
     IterationPass,
     LoopBodyScope,
     LoopPass,
+    LoopPassSnapshots,
     current_loop_body_scope,
     entered_loop_body_scope,
     loop_body_scope_for,
@@ -43,6 +44,7 @@ def _make_package_result() -> MagicMock:
 def _make_while_node() -> MagicMock:
     node = MagicMock(spec=BaseWhileNodeGroup)
     node.name = "RetryGroup"
+    node.pass_snapshots = LoopPassSnapshots()
     node._get_max_iterations.return_value = 2
     node._current_iteration = 0
     node.execution_environment = MagicMock()

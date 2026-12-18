@@ -5,12 +5,14 @@ import json
 import pytest
 from griptape.artifacts import ImageUrlArtifact
 
-from griptape_nodes.common.loop_body_scope import LoopPass, LoopPassForNode
+from griptape_nodes.common.loop_body_scope import LoopPass, LoopPassForNode, LoopPassNodeSnapshot, LoopPassSnapshot
 from griptape_nodes.retained_mode.events import converters
 from griptape_nodes.retained_mode.events.base_events import EventResultSuccess
 from griptape_nodes.retained_mode.events.execution_events import (
     GetLoopPassForNodeRequest,
     GetLoopPassForNodeResultSuccess,
+    GetLoopPassSnapshotsRequest,
+    GetLoopPassSnapshotsResultSuccess,
 )
 
 
@@ -51,3 +53,38 @@ class TestLoopPassItemOnTheWire:
 class TestGetLoopPassForNodeRequest:
     def test_the_pass_is_not_broadcast_by_default(self) -> None:
         assert GetLoopPassForNodeRequest(node_name="Save Image_1").broadcast_result is False
+
+
+@pytest.mark.parametrize("converter", [converters.client, converters.engine], ids=["client", "engine"])
+def test_a_pass_snapshot_is_sent_with_its_values(converter: converters.EventConverter) -> None:
+    """A pass snapshot reaches a client with its item, its values, and whether it failed."""
+    item = ImageUrlArtifact("{inputs}/cat.png")
+    snapshot = LoopPassSnapshot(
+        loop_pass=LoopPass(loop_node_name="For Each", index=1, count=2, item=item),
+        succeeded=False,
+        nodes=(
+            LoopPassNodeSnapshot(
+                placed_node_name="Save Image",
+                node_commands={"version": 1, "commands": {}},
+                parameter_values={"a1": "{outputs}/cat_1.png"},
+            ),
+        ),
+    )
+    event = EventResultSuccess(
+        request=GetLoopPassSnapshotsRequest(node_name="For Each"),
+        result=GetLoopPassSnapshotsResultSuccess(result_details="ok", passes=[snapshot]),
+    )
+
+    result_json = converter.dumps_result(event)
+
+    assert result_json.error is None
+    (sent,) = json.loads(result_json.text)["result"]["passes"]
+    assert sent["succeeded"] is False
+    assert sent["nodes"][0]["placed_node_name"] == "Save Image"
+    assert sent["nodes"][0]["parameter_values"] == {"a1": "{outputs}/cat_1.png"}
+    assert "{inputs}/cat.png" in json.dumps(sent["loop_pass"]["item"])
+
+
+class TestGetLoopPassSnapshotsRequest:
+    def test_the_passes_are_not_broadcast_by_default(self) -> None:
+        assert GetLoopPassSnapshotsRequest(node_name="For Each").broadcast_result is False

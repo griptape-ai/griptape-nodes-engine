@@ -6,6 +6,7 @@ from abc import abstractmethod
 from enum import StrEnum
 from typing import Any, NamedTuple
 
+from griptape_nodes.common.loop_body_scope import LoopPassSnapshots
 from griptape_nodes.exe_types.core_types import (
     ControlParameterInput,
     ControlParameterOutput,
@@ -625,6 +626,8 @@ class BaseIterativeEndNode(BaseNode):
 
         # End node manages its own results list
         self._results_list: list[Any] = []
+        # What each pass of the latest run ran with, for GetLoopPassSnapshotsRequest.
+        self.pass_snapshots = LoopPassSnapshots()
 
         # Connection tracking for validation
         self._connected_parameters: set[str] = set()

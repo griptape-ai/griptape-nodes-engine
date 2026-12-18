@@ -1,0 +1,308 @@
+"""After a loop runs, `GetLoopPassSnapshotsRequest` returns what every pass ran with (#6581).
+
+Each pass runs copies of the loop's body, and a loop running one pass at a time reuses the same
+copies for every pass, so only the last pass's values are left on the canvas. These tests run real
+loops of each kind and check every pass is kept with its own values, that a second run replaces
+the first, and that a failed pass is kept and marked as failed.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import pytest
+
+from griptape_nodes.common.loop_body_scope import LoopPass, LoopPassSnapshot
+from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeStartNode
+from griptape_nodes.node_library.library_registry import LibraryRegistry
+from griptape_nodes.retained_mode.events.connection_events import (
+    CreateConnectionRequest,
+    CreateConnectionResultSuccess,
+)
+from griptape_nodes.retained_mode.events.execution_events import (
+    GetLoopPassSnapshotsRequest,
+    GetLoopPassSnapshotsResultFailure,
+    GetLoopPassSnapshotsResultSuccess,
+    StartFlowRequest,
+)
+from griptape_nodes.retained_mode.events.flow_events import CreateFlowRequest, CreateFlowResultSuccess
+from griptape_nodes.retained_mode.events.library_events import (
+    RegisterLibraryFromFileRequest,
+    RegisterLibraryFromFileResultSuccess,
+)
+from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest, CreateNodeResultSuccess
+from griptape_nodes.retained_mode.events.parameter_events import (
+    SetParameterValueRequest,
+    SetParameterValueResultSuccess,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+    from griptape_nodes.retained_mode.engine import Engine
+
+# Timeout with thread dump.
+pytestmark = pytest.mark.timeout(300, method="thread")
+
+FIXTURES_DIR = Path(__file__).parent / "fixtures"
+START_END_NODE_FILE = FIXTURES_DIR / "loop_library" / "loop_nodes.py"
+GROUP_NODE_FILE = FIXTURES_DIR / "iterative_group_library" / "iterative_group_nodes.py"
+WHILE_NODE_FILE = FIXTURES_DIR / "loop_branch_library" / "loop_branch_nodes.py"
+# The packager asks for its StartFlow/EndFlow endpoints from a library with this name.
+LIBRARY_NAME = "Griptape Nodes Library"
+
+START_NODE_NAME = "Loop Start"
+GROUP_NAME = "ForEachGroup"
+WHILE_GROUP_NAME = "WhileGroup"
+BODY_NODE_NAME = "Body"
+STEP_NODE_NAME = "Step"
+BRANCH_NODE_NAME = "Branch"
+# The Start/End and loop group fixtures both iterate this fixed list.
+LOOP_ITEMS = ("first", "second", "third")
+# A While group runs once, then repeats up to its `max_iterations`.
+WHILE_REPEATS = 2
+WHILE_PASSES = WHILE_REPEATS + 1
+ONE_AT_A_TIME = "Run Group Items One at a Time"
+ALL_AT_ONCE = "Run Group Items All at Once"
+
+
+def _register_library(
+    engine: Engine, materialize_library: Callable[..., Path], node_file: Path, tmp_path: Path
+) -> None:
+    library_json = materialize_library(
+        tmp_path / "library",
+        template=node_file.parent / "griptape_nodes_library.json",
+        node_file=node_file,
+        name=LIBRARY_NAME,
+    )
+    register_result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
+    assert isinstance(register_result, RegisterLibraryFromFileResultSuccess), register_result
+
+
+def _create_flow(engine: Engine) -> str:
+    engine.context_manager.push_workflow(workflow_name="loop_pass_snapshots_wf")
+    flow_result = engine.handle_request(
+        CreateFlowRequest(parent_flow_name=None, flow_name="LoopFlow", set_as_new_context=False)
+    )
+    assert isinstance(flow_result, CreateFlowResultSuccess), flow_result
+    return flow_result.flow_name
+
+
+def _create_node(engine: Engine, node_type: str, node_name: str, parent_group_name: str | None = None) -> str:
+    # An iterative Start node creates its End node beside it, which needs a position to offset from.
+    result = engine.handle_request(
+        CreateNodeRequest(
+            node_type=node_type,
+            specific_library_name=LIBRARY_NAME,
+            node_name=node_name,
+            parent_group_name=parent_group_name,
+            metadata={"position": {"x": 0, "y": 0}},
+        )
+    )
+    assert isinstance(result, CreateNodeResultSuccess), result
+    return result.node_name
+
+
+def _set(engine: Engine, node_name: str, parameter_name: str, value: object) -> None:
+    result = engine.handle_request(
+        SetParameterValueRequest(node_name=node_name, parameter_name=parameter_name, value=value)
+    )
+    assert isinstance(result, SetParameterValueResultSuccess), result
+
+
+def _connect(engine: Engine, source_node: str, source_param: str, target_node: str, target_param: str) -> None:
+    result = engine.handle_request(
+        CreateConnectionRequest(
+            source_node_name=source_node,
+            source_parameter_name=source_param,
+            target_node_name=target_node,
+            target_parameter_name=target_param,
+        )
+    )
+    assert isinstance(result, CreateConnectionResultSuccess), result
+
+
+def _snapshots(engine: Engine, loop_node_name: str) -> list[LoopPassSnapshot]:
+    result = engine.handle_request(GetLoopPassSnapshotsRequest(node_name=loop_node_name))
+    assert isinstance(result, GetLoopPassSnapshotsResultSuccess), result
+    assert result.passes is not None, "the passes ran in this process, so they should be kept"
+    return result.passes
+
+
+def _body_value(snapshot: LoopPassSnapshot, parameter_name: str, *, is_output: bool = False) -> object:
+    """The value the pass's one body node held for a parameter when the pass ended."""
+    (node,) = snapshot.nodes
+    assert node.placed_node_name == BODY_NODE_NAME
+    commands = node.node_commands["commands"]
+    assert isinstance(commands, dict)
+    set_value_commands = commands["set_parameter_value_commands"]
+    assert isinstance(set_value_commands, dict)
+    (node_set_value_commands,) = set_value_commands.values()
+    assert isinstance(node_set_value_commands, list)
+    for entry in node_set_value_commands:
+        assert isinstance(entry, dict)
+        command = entry["set_parameter_value_command"]
+        assert isinstance(command, dict)
+        if command["parameter_name"] == parameter_name and command["is_output"] == is_output:
+            return node.parameter_values[str(entry["unique_value_uuid"])]
+    msg = f"The snapshot holds no value for '{parameter_name}'."
+    raise AssertionError(msg)
+
+
+class StartEndLoop:
+    """A Start/End loop over the fixture's items, with one body node copying each item."""
+
+    def __init__(self, engine: Engine, *, body_node_type: str, run_in_order: bool) -> None:
+        self.engine = engine
+        self.flow_name = _create_flow(engine)
+        with engine.context_manager.flow(self.flow_name):
+            self.start_name = _create_node(engine, "LoopStartNode", START_NODE_NAME)
+            start_node = engine.node_manager.get_node_by_name(self.start_name)
+            assert isinstance(start_node, BaseIterativeStartNode), start_node
+            assert start_node.end_node is not None, "The Start node did not create its End node."
+            self.end_name = start_node.end_node.name
+            _set(engine, self.start_name, "run_in_order", run_in_order)
+            body_name = _create_node(engine, body_node_type, BODY_NODE_NAME)
+            _connect(engine, self.start_name, "current_item", body_name, "text")
+            _connect(engine, self.start_name, "exec_out", body_name, "exec_in")
+            _connect(engine, body_name, "exec_out", self.end_name, "add_item")
+            _connect(engine, body_name, "result", self.end_name, "new_item_to_add")
+
+    async def run(self) -> None:
+        with self.engine.context_manager.flow(self.flow_name):
+            await self.engine.ahandle_request(StartFlowRequest(flow_name=self.flow_name))
+
+
+@pytest.mark.parametrize("run_in_order", [True, False])
+@pytest.mark.asyncio
+async def test_every_pass_of_a_start_end_loop_is_kept_with_its_own_values(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], *, run_in_order: bool
+) -> None:
+    """Each pass keeps the item it ran with, asked for by either the End node or the Start node."""
+    _register_library(engine, materialize_library, START_END_NODE_FILE, tmp_path)
+    loop = StartEndLoop(engine, body_node_type="LoopBodyNode", run_in_order=run_in_order)
+
+    await loop.run()
+
+    passes = _snapshots(engine, loop.end_name)
+    assert [snapshot.loop_pass for snapshot in passes] == [
+        LoopPass(loop_node_name=START_NODE_NAME, index=index, count=len(LOOP_ITEMS), item=item)
+        for index, item in enumerate(LOOP_ITEMS)
+    ]
+    for snapshot, item in zip(passes, LOOP_ITEMS, strict=True):
+        assert snapshot.succeeded
+        assert _body_value(snapshot, "text") == item
+        assert _body_value(snapshot, "result", is_output=True) == item
+    assert _snapshots(engine, loop.start_name) == passes
+
+
+@pytest.mark.asyncio
+async def test_a_second_run_replaces_the_first_runs_passes(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A loop's passes are from its latest run only, even when that run has fewer passes."""
+    _register_library(engine, materialize_library, START_END_NODE_FILE, tmp_path)
+    loop = StartEndLoop(engine, body_node_type="LoopBodyNode", run_in_order=True)
+    await loop.run()
+    assert len(_snapshots(engine, loop.end_name)) == len(LOOP_ITEMS)
+
+    start_class = LibraryRegistry.get_library(LIBRARY_NAME).get_node_class("LoopStartNode")
+    monkeypatch.setattr(start_class, "ITEMS", ("only",))
+    await loop.run()
+
+    passes = _snapshots(engine, loop.end_name)
+    assert [snapshot.loop_pass.item for snapshot in passes] == ["only"]
+    assert _body_value(passes[0], "text") == "only"
+
+
+@pytest.mark.parametrize("run_in_order", [True, False])
+@pytest.mark.asyncio
+async def test_a_failed_pass_is_kept_and_marked_failed(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], *, run_in_order: bool
+) -> None:
+    """The pass whose body raised is kept with the values it failed on, marked as not succeeded."""
+    _register_library(engine, materialize_library, START_END_NODE_FILE, tmp_path)
+    loop = StartEndLoop(engine, body_node_type="FailOnSecondNode", run_in_order=run_in_order)
+
+    await loop.run()
+
+    by_item = {snapshot.loop_pass.item: snapshot for snapshot in _snapshots(engine, loop.end_name)}
+    assert by_item["first"].succeeded
+    failed = by_item["second"]
+    assert not failed.succeeded
+    assert _body_value(failed, "text") == "second"
+
+
+@pytest.mark.parametrize("execution_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])
+@pytest.mark.asyncio
+async def test_every_pass_of_a_loop_group_is_kept_with_its_own_values(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], execution_mode: str
+) -> None:
+    """Each pass of a loop group keeps the index its body ran with."""
+    _register_library(engine, materialize_library, GROUP_NODE_FILE, tmp_path)
+    flow_name = _create_flow(engine)
+    with engine.context_manager.flow(flow_name):
+        group_name = _create_node(engine, "ProbeForEachGroupNode", GROUP_NAME)
+        _set(engine, group_name, "execution_mode", execution_mode)
+        body_name = _create_node(engine, "LoopBodyControlNode", BODY_NODE_NAME, parent_group_name=group_name)
+        _connect(engine, group_name, "on_each", body_name, "exec_in")
+        _connect(engine, body_name, "exec_out", group_name, "loop_complete")
+        _connect(engine, group_name, "index", body_name, "text")
+
+        await engine.ahandle_request(StartFlowRequest(flow_name=flow_name, flow_node_name=group_name))
+
+    passes = _snapshots(engine, group_name)
+    assert [snapshot.loop_pass.index for snapshot in passes] == list(range(len(LOOP_ITEMS)))
+    for index, snapshot in enumerate(passes):
+        assert snapshot.loop_pass.loop_node_name == GROUP_NAME
+        assert snapshot.succeeded
+        assert _body_value(snapshot, "text") == index
+        assert _body_value(snapshot, "result", is_output=True) == str(index)
+
+
+@pytest.mark.asyncio
+async def test_every_pass_of_a_while_group_is_kept(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path]
+) -> None:
+    """A While group's passes are kept with no count, since it doesn't know how many it will run."""
+    _register_library(engine, materialize_library, WHILE_NODE_FILE, tmp_path)
+    flow_name = _create_flow(engine)
+    with engine.context_manager.flow(flow_name):
+        group_name = _create_node(engine, "ProbeWhileGroupNode", WHILE_GROUP_NAME)
+        _set(engine, group_name, "max_iterations", WHILE_REPEATS)
+        branch_name = _create_node(engine, "BranchNode", BRANCH_NODE_NAME, parent_group_name=group_name)
+        _set(engine, branch_name, "take", "yes")
+        step_name = _create_node(engine, "StepNode", STEP_NODE_NAME, parent_group_name=group_name)
+        _connect(engine, branch_name, "yes", step_name, "exec_in")
+        _connect(engine, step_name, "exec_out", group_name, "continue_loop")
+        _connect(engine, branch_name, "no", group_name, "done")
+        type(engine.node_manager.get_node_by_name(branch_name)).runs.clear()  # type: ignore[attr-defined]
+        type(engine.node_manager.get_node_by_name(step_name)).runs.clear()  # type: ignore[attr-defined]
+
+        await engine.ahandle_request(StartFlowRequest(flow_name=flow_name))
+
+    passes = _snapshots(engine, group_name)
+    assert [(snapshot.loop_pass.index, snapshot.loop_pass.count) for snapshot in passes] == [
+        (index, None) for index in range(WHILE_PASSES)
+    ]
+    for snapshot in passes:
+        assert snapshot.succeeded
+        assert {node.placed_node_name for node in snapshot.nodes} == {BRANCH_NODE_NAME, STEP_NODE_NAME}
+
+
+@pytest.mark.asyncio
+async def test_a_loop_that_has_not_run_has_no_passes_and_other_nodes_fail(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path]
+) -> None:
+    """A loop yet to run has no passes; a node that isn't a loop, or doesn't exist, is a failure."""
+    _register_library(engine, materialize_library, START_END_NODE_FILE, tmp_path)
+    loop = StartEndLoop(engine, body_node_type="LoopBodyNode", run_in_order=True)
+
+    assert _snapshots(engine, loop.end_name) == []
+    not_a_loop = engine.handle_request(GetLoopPassSnapshotsRequest(node_name=BODY_NODE_NAME))
+    assert isinstance(not_a_loop, GetLoopPassSnapshotsResultFailure), not_a_loop
+    assert "isn't a loop" in str(not_a_loop.result_details)
+    unknown = engine.handle_request(GetLoopPassSnapshotsRequest(node_name="No Such Node"))
+    assert isinstance(unknown, GetLoopPassSnapshotsResultFailure), unknown
+    assert "no node with that name exists" in str(unknown.result_details)

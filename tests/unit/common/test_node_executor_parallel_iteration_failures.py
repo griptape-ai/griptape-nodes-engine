@@ -10,6 +10,7 @@ import pytest
 
 from griptape_nodes.common import failure_trees, node_executor
 from griptape_nodes.common.failure_trees import IterationFailure
+from griptape_nodes.common.loop_body_scope import LoopPassSnapshots
 from griptape_nodes.common.node_executor import NodeExecutor
 from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeEndNode, BaseIterativeStartNode
 from griptape_nodes.retained_mode.engine import Engine
@@ -74,6 +75,7 @@ class TestExecuteLoopIterationsLocally:
         end_loop_node = Mock(spec=BaseIterativeEndNode)
         end_loop_node.name = "Loop End"
         end_loop_node._require_workflow.return_value = workflow
+        end_loop_node.pass_snapshots = LoopPassSnapshots()
         end_loop_node.start_node = Mock(spec=BaseIterativeStartNode)
         end_loop_node.start_node.name = "Loop Start"
         end_loop_node.start_node.get_pass_items.return_value = []

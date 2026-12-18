@@ -20,6 +20,8 @@ from griptape_nodes.common.loop_body_scope import (
     IterationPass,
     LoopBodyScope,
     LoopPass,
+    LoopPassNodeSnapshot,
+    LoopPassSnapshot,
     current_loop_body_scope,
     entered_loop_body_scope,
     loop_body_scope_for,
@@ -109,6 +111,9 @@ from griptape_nodes.retained_mode.events.node_events import (
     CreateNodeResultSuccess,
     DeserializeNodeFromCommandsResultFailure,
     DeserializeNodeFromCommandsResultSuccess,
+    SerializedSelectedNodesCommands,
+    SerializeNodeToCommandsRequest,
+    SerializeNodeToCommandsResultSuccess,
     SetLockNodeStateResultFailure,
     SetLockNodeStateResultSuccess,
 )
@@ -141,12 +146,16 @@ from griptape_nodes.retained_mode.managers.event_manager import (
     EventTranslationContext,
 )
 from griptape_nodes.retained_mode.variable_types import VariableScope
+from griptape_nodes.serialization.commands import encode_commands
+from griptape_nodes.serialization.values import ValueEncodeError
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from griptape_nodes.common.directed_graph import DirectedGraph
+    from griptape_nodes.common.loop_body_scope import LoopPassSnapshots
     from griptape_nodes.exe_types.connections import Connections
+    from griptape_nodes.retained_mode.events.node_events import SerializedNodeCommands
     from griptape_nodes.retained_mode.managers.event_manager import EventManager
     from griptape_nodes.retained_mode.managers.library_manager import LibraryManager
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -1434,7 +1443,7 @@ class NodeExecutor(EngineScoped):
                     item=self._pass_item(pass_items, iteration_index),
                 )
                 with (
-                    self._recorded_loop_pass(workflow, flow_name, loop_body_scope, loop_pass),
+                    self._recorded_loop_pass(workflow, flow_name, loop_body_scope, loop_pass) as iteration_pass,
                     EventTranslationContext(event_manager, reverse_node_mapping),
                     entered_loop_body_scope(loop_body_scope),
                     EventSuppressionContext(event_manager, LOOP_EVENTS_TO_SUPPRESS),
@@ -1444,6 +1453,12 @@ class NodeExecutor(EngineScoped):
                         start_node=packaged_start_node_name,
                     )
                     start_subflow_result = await workflow.ahandle_request(start_subflow_request)
+                    self._keep_pass_snapshot(
+                        workflow,
+                        end_loop_node.pass_snapshots,
+                        iteration_pass,
+                        succeeded=isinstance(start_subflow_result, StartLocalSubflowResultSuccess),
+                    )
 
                 if not isinstance(start_subflow_result, StartLocalSubflowResultSuccess):
                     logger.warning(
@@ -1742,6 +1757,8 @@ class NodeExecutor(EngineScoped):
             execution_type: The execution environment type
         """
         workflow = node._require_workflow()
+        # Before any return, so an empty run doesn't show the previous run's passes.
+        node.pass_snapshots.start_run()
         # Validate start node exists
         if node.start_node is None:
             msg = f"BaseIterativeEndNode '{node.name}' has no start_node reference"
@@ -1870,6 +1887,8 @@ class NodeExecutor(EngineScoped):
             node: The BaseWhileNodeGroup to execute
         """
         workflow = node._require_workflow()
+        # Before any return, so an empty run doesn't show the previous run's passes.
+        node.pass_snapshots.start_run()
         node._initialize_loop_data()
         max_iterations = node._get_max_iterations()
 
@@ -2063,7 +2082,7 @@ class NodeExecutor(EngineScoped):
             # A While loop doesn't know how many passes it will run, and its passes have no item.
             loop_pass = LoopPass(loop_node_name=node.name, index=iteration, count=None, item=None)
             with (
-                self._recorded_loop_pass(workflow, flow_name, loop_body_scope, loop_pass),
+                self._recorded_loop_pass(workflow, flow_name, loop_body_scope, loop_pass) as iteration_pass,
                 EventTranslationContext(event_manager, reverse_node_mapping),
                 entered_loop_body_scope(loop_body_scope),
                 EventSuppressionContext(event_manager, LOOP_EVENTS_TO_SUPPRESS),
@@ -2073,8 +2092,8 @@ class NodeExecutor(EngineScoped):
                     start_node=packaged_start_node_name,
                 )
                 start_subflow_result = await workflow.ahandle_request(start_subflow_request)
-
-            execution_failed = isinstance(start_subflow_result, StartLocalSubflowResultFailure)
+                execution_failed = isinstance(start_subflow_result, StartLocalSubflowResultFailure)
+                self._keep_pass_snapshot(workflow, node.pass_snapshots, iteration_pass, succeeded=not execution_failed)
 
             if execution_failed:
                 self._raise_if_while_iteration_ended_early(
@@ -2518,6 +2537,8 @@ class NodeExecutor(EngineScoped):
             node: The BaseIterativeNodeGroup to execute
         """
         workflow = node._require_workflow()
+        # Before any return, so an empty run doesn't show the previous run's passes.
+        node.pass_snapshots.start_run()
         # Initialize iteration data to determine total iterations
         node._initialize_iteration_data()
 
@@ -3196,12 +3217,12 @@ class NodeExecutor(EngineScoped):
     @contextmanager
     def _recorded_loop_pass(
         self, workflow: WorkflowRuntime, flow_name: str, loop_body_scope: LoopBodyScope, loop_pass: LoopPass
-    ) -> Iterator[None]:
+    ) -> Iterator[IterationPass]:
         """Record on an iteration flow the pass it runs, for `GetLoopPassForNodeRequest`, while the pass runs.
 
         Enter it before the pass's scope, so `current_loop_body_scope` is the pass this loop is
         nested in, if any. There, the loop node is the outer pass's copy, so it is recorded under
-        the node the artist placed.
+        the node the artist placed. Yields the recorded pass, for `_keep_pass_snapshot`.
 
         Args:
             workflow: The workflow the loop runs in.
@@ -3219,9 +3240,81 @@ class NodeExecutor(EngineScoped):
         iteration_pass = IterationPass(loop_pass=loop_pass, body_node_names=dict(loop_body_scope.canvas_node_names))
         self.engine.flow_manager.record_iteration_flow_pass(workflow, flow_name, iteration_pass)
         try:
-            yield
+            yield iteration_pass
         finally:
             self.engine.flow_manager.forget_iteration_flow_pass(workflow, flow_name)
+
+    def _keep_pass_snapshot(
+        self,
+        workflow: WorkflowRuntime,
+        pass_snapshots: LoopPassSnapshots,
+        iteration_pass: IterationPass,
+        *,
+        succeeded: bool,
+    ) -> None:
+        """Keep what each copy in a pass ran with, for `GetLoopPassSnapshotsRequest`.
+
+        Call it as soon as the pass ends, while its iteration flow still exists: the next pass of a
+        loop running one pass at a time reuses the same copies, and the loop deletes them when it ends.
+
+        Args:
+            workflow: The workflow the loop runs in.
+            pass_snapshots: The snapshots of the loop node running the pass.
+            iteration_pass: The pass, as `_recorded_loop_pass` recorded it.
+            succeeded: Whether the pass finished without failing.
+        """
+        node_snapshots = []
+        for copy_name, placed_node_name in iteration_pass.body_node_names.items():
+            node_snapshot = self._snapshot_pass_node(workflow, copy_name, placed_node_name)
+            if node_snapshot is not None:
+                node_snapshots.append(node_snapshot)
+        pass_snapshots.keep(
+            LoopPassSnapshot(loop_pass=iteration_pass.loop_pass, succeeded=succeeded, nodes=tuple(node_snapshots))
+        )
+
+    def _snapshot_pass_node(
+        self, workflow: WorkflowRuntime, copy_name: str, placed_node_name: str
+    ) -> LoopPassNodeSnapshot | None:
+        """Serialize one copy in a pass as copied nodes are, or None when it can't be."""
+        unique_values: dict[SerializedNodeCommands.UniqueParameterValueUUID, Any] = {}
+        serialize_result = workflow.handle_request(
+            SerializeNodeToCommandsRequest(
+                node_name=copy_name,
+                unique_parameter_uuid_to_values=unique_values,
+                serialize_all_parameter_values=True,
+            )
+        )
+        if not isinstance(serialize_result, SerializeNodeToCommandsResultSuccess):
+            logger.warning(
+                "Loop pass snapshot leaves out '%s' (a copy of '%s'): it failed to serialize. %s",
+                copy_name,
+                placed_node_name,
+                serialize_result.result_details,
+            )
+            return None
+        node_commands = serialize_result.serialized_node_commands
+        commands = SerializedSelectedNodesCommands(
+            serialized_node_commands=[node_commands],
+            set_parameter_value_commands={node_commands.node_uuid: serialize_result.set_parameter_value_commands},
+            set_lock_commands_per_node={node_commands.node_uuid: node_commands.lock_node_command},
+            serialized_connection_commands=[],
+        )
+        try:
+            encoded_commands = encode_commands(commands)
+        except ValueEncodeError as error:
+            logger.warning(
+                "Loop pass snapshot leaves out '%s' (a copy of '%s'): a value has no plain-data form. %s",
+                copy_name,
+                placed_node_name,
+                error,
+            )
+            return None
+        return LoopPassNodeSnapshot(
+            placed_node_name=placed_node_name,
+            node_commands=encoded_commands,
+            # The pool already holds encoded values (serialization/values.py).
+            parameter_values={str(uuid): value for uuid, value in unique_values.items()},
+        )
 
     def get_parameter_values_from_iterations(
         self,
@@ -3498,7 +3591,7 @@ class NodeExecutor(EngineScoped):
                     """Run a single iteration flow and report whether it finished, and why not."""
                     async with concurrency_gate:
                         with (
-                            self._recorded_loop_pass(workflow, flow_name, loop_body_scope, loop_pass),
+                            self._recorded_loop_pass(workflow, flow_name, loop_body_scope, loop_pass) as iteration_pass,
                             entered_loop_body_scope(loop_body_scope),
                         ):
                             start_subflow_request = StartLocalSubflowRequest(
@@ -3506,6 +3599,12 @@ class NodeExecutor(EngineScoped):
                                 start_node=start_node_name,
                             )
                             start_subflow_result = await workflow.ahandle_request(start_subflow_request)
+                            self._keep_pass_snapshot(
+                                workflow,
+                                end_loop_node.pass_snapshots,
+                                iteration_pass,
+                                succeeded=isinstance(start_subflow_result, StartLocalSubflowResultSuccess),
+                            )
                             if isinstance(start_subflow_result, StartLocalSubflowResultSuccess):
                                 return failure_trees.IterationOutcome(
                                     iteration_index=iteration_index, succeeded=True, detail=""
@@ -3747,6 +3846,8 @@ class NodeExecutor(EngineScoped):
         Returns:
             Tuple of (iteration_results, successful_iterations, last_iteration_values)
         """
+        # The passes' copies exist only in the other process, so there is nothing here to keep.
+        end_loop_node.pass_snapshots.mark_ran_in_another_process()
         # if it's isolated execution, we aren't republishing it in a library.
         # So our original package is what is running, and we can count on using these mappings
         if execution_type == ISOLATED_EXECUTION:

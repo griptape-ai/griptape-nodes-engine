@@ -25,6 +25,7 @@ These tests cover small, near-pure helpers that decide loop control flow:
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
@@ -32,12 +33,12 @@ import pytest
 
 from griptape_nodes.common import failure_trees
 from griptape_nodes.common.failure_trees import IterationFailure, IterationOutcome
-from griptape_nodes.common.loop_body_scope import LoopBodyScope
+from griptape_nodes.common.loop_body_scope import LoopBodyScope, LoopPass, LoopPassSnapshot, LoopPassSnapshots
 from griptape_nodes.common.node_executor import IterationControlAction, NodeExecutor
 from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeEndNode, BaseIterativeStartNode
 from griptape_nodes.exe_types.node_groups.base_iterative_node_group import BaseIterativeNodeGroup
 from griptape_nodes.exe_types.node_groups.base_while_node_group import BaseWhileNodeGroup
-from griptape_nodes.exe_types.node_types import LOCAL_EXECUTION
+from griptape_nodes.exe_types.node_types import ISOLATED_EXECUTION, LOCAL_EXECUTION
 from griptape_nodes.exe_types.param_components.progress_bar_component import ProgressBarComponent
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.base_events import ResultDetail, ResultDetails
@@ -1001,6 +1002,7 @@ class TestIterationFlowOwner(LoopIterationFixtures):
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
         end_node.get_pass_items.return_value = []
+        end_node.pass_snapshots = LoopPassSnapshots()
 
         with pytest.raises(_StopAfterDeserializingError):
             await executor._execute_loop_iterations_locally(
@@ -1026,6 +1028,7 @@ class TestExecuteLoopIterationsSequentially(LoopIterationFixtures):
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
         end_node.get_pass_items.return_value = []
+        end_node.pass_snapshots = LoopPassSnapshots()
         return await executor._execute_loop_iterations_sequentially(
             package_result=package_result,
             total_iterations=self.SEQUENTIAL_ITERATIONS,
@@ -1156,6 +1159,7 @@ class TestExecuteLoopIterationsLocally(LoopIterationFixtures):
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
         end_node.get_pass_items.return_value = []
+        end_node.pass_snapshots = LoopPassSnapshots()
         return await executor._execute_loop_iterations_locally(
             package_result=package_result,
             total_iterations=self.PARALLEL_ITERATIONS,
@@ -1185,6 +1189,7 @@ class TestExecuteLoopIterationsLocally(LoopIterationFixtures):
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
         end_node.get_pass_items.return_value = []
+        end_node.pass_snapshots = LoopPassSnapshots()
 
         await executor._execute_loop_iterations_locally(
             package_result=package_result,
@@ -1390,6 +1395,7 @@ class TestRunWhileLoopIterations:
         node = Mock(spec=BaseWhileNodeGroup)
         node.name = "While"
         node._require_workflow.return_value = workflow
+        node.pass_snapshots = LoopPassSnapshots()
         return await executor._run_while_loop_iterations(
             node=node,
             flow_name="flow",
@@ -1462,3 +1468,41 @@ class TestRunWhileLoopIterations:
         assert await self._run(executor, workflow) is False
 
         assert workflow.ahandle_request.await_count == 2  # noqa: PLR2004
+
+
+class TestPassSnapshotsOfALoopRunElsewhere(LoopIterationFixtures):
+    """A loop whose passes run in another process has none of their copies here to keep."""
+
+    @pytest.mark.asyncio
+    async def test_a_loop_run_in_another_process_keeps_no_passes(
+        self, executor: NodeExecutor, package_result: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(
+            executor,
+            "get_node_parameter_mappings",
+            Mock(spec=NodeExecutor.get_node_parameter_mappings, side_effect=_StopAfterDeserializingError),
+        )
+        end_node = Mock(spec=BaseIterativeEndNode)
+        end_node.name = "Loop End"
+        end_node.pass_snapshots = LoopPassSnapshots()
+        # A pass from an earlier run in this process, which must not pass for this run's.
+        end_node.pass_snapshots.keep(
+            LoopPassSnapshot(
+                loop_pass=LoopPass(loop_node_name="Loop Start", index=0, count=1, item="old"), succeeded=True, nodes=()
+            )
+        )
+
+        with pytest.raises(_StopAfterDeserializingError):
+            await executor._execute_loop_iterations_via_subprocess(
+                package_result=package_result,
+                total_iterations=1,
+                parameter_values_per_iteration={0: {}},
+                end_loop_node=end_node,
+                workflow_path=tmp_path / "loop.py",
+                workflow_result=None,
+                file_name_prefix="loop",
+                execution_type=ISOLATED_EXECUTION,
+                run_sequentially=True,
+            )
+
+        assert end_node.pass_snapshots.passes() is None

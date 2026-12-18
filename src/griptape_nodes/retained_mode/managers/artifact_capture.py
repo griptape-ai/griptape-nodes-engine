@@ -30,7 +30,9 @@ hook writes its own records with a plain-path `WriteFileRequest` that sets neith
 
 A save from inside a loop comes from a copy of the node the artist placed, one copy per pass
 (`Save Image_2` for `Save Image`). Send `GetLoopPassForNodeRequest` with the saving node's name to
-learn the placed node and which pass of each loop around it made the file.
+learn the placed node and which pass of each loop around it made the file. A save after a loop has
+finished can send `GetLoopPassSnapshotsRequest` with the loop's name to learn what every pass of its
+latest run ran with, since the copies are gone by then.
 
 The hook is installed on one engine's `EventManager`, so it sees only that engine's writes. A library
 worker answers its file writes in its own engine, so saves from nodes running in a worker never reach
