@@ -49,6 +49,7 @@ from tests.unit.agents.pydantic_ai.test_tool_approval import ScriptedModel, Tool
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from griptape_nodes.agents.pydantic_ai.mcp_servers import EngineWorkflowTarget
     from griptape_nodes.agents.pydantic_ai.runner import PydanticAgentRunner
     from griptape_nodes.retained_mode.events.agent_events import RunAgentRequestArtifact
 
@@ -158,10 +159,10 @@ class TestRunWorkflow:
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
-        addressed: list[WorkflowRuntime | None] = []
+        addressed: list[str | None] = []
 
-        def engine_toolset(workflow: WorkflowRuntime | None) -> FunctionToolset:
-            addressed.append(workflow)
+        def engine_toolset(target: EngineWorkflowTarget) -> FunctionToolset:
+            addressed.append(target.workflow_id)
             return FunctionToolset()
 
         monkeypatch.setattr(harness.manager, "_engine_mcp_toolset", engine_toolset)
@@ -171,7 +172,7 @@ class TestRunWorkflow:
         await harness.send(thread_id, "Run the flow.", workflow)
         await harness.resolve(thread_id, workflow, c1="approve_once")
 
-        assert addressed == [workflow, workflow]
+        assert addressed == ["tab-workflow", "tab-workflow"]
 
 
 @pytest.mark.asyncio
