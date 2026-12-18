@@ -271,9 +271,9 @@ _AGENT_INSTRUCTIONS_BASE = (
     "model look at, describe, or critique an image, use a node with such an input, such as DescribeImage, "
     "which answers a prompt about the images it is given, even when the user calls it an agent. Text "
     "inputs, such as an Agent's prompt or additional_context, receive an image only as text.\n"
-    "  6. The engine arranges the nodes you create when you finish. Call "
-    "GriptapeNodes_AutoLayoutFlowRequest only when the user asks to re-arrange the workflow, and never "
-    "move nodes the user placed otherwise.\n"
+    "  6. In a workflow that is already open, the engine arranges the nodes you create when you finish. "
+    "There, call GriptapeNodes_AutoLayoutFlowRequest only when the user asks to re-arrange the workflow, "
+    "and never move nodes the user placed otherwise.\n"
     "  7. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
     "  8. Make independent tool calls in parallel when they cannot go in one batch.\n"
     "  9. When the task is done, reply with a short summary of what you did, including the names of any "
@@ -289,7 +289,9 @@ _IMAGE_TOOL_INSTRUCTION = (
 
 _NO_WORKFLOW_INSTRUCTION = (
     "No workflow is open in this chat yet. Call GriptapeNodes_EnsureWorkflowAndFlowRequest before creating nodes: "
-    "it opens a new workflow with a flow. Later calls act on that workflow."
+    "it opens a new workflow with a flow. Later calls act on that workflow. The engine does not arrange the nodes "
+    "of a workflow opened during this turn, so when the build is done, arrange it with one "
+    "GriptapeNodes_AutoLayoutFlowRequest for its flow."
 )
 
 _NO_FLOW_INSTRUCTION = "No flow is open yet. Call GriptapeNodes_EnsureWorkflowAndFlowRequest before creating nodes."
