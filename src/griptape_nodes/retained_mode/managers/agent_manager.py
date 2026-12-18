@@ -364,14 +364,16 @@ def _render_node_type(
     library_name: str, node_type: str, metadata: NodeMetadata, libraries: Mapping[str, Mapping[str, NodeMetadata]]
 ) -> str:
     label = node_type
-    if metadata.deprecation is not None:
+    if metadata.deprecation_notice(node_type) is not None:
+        # A node deprecated only by its lifecycle_stage has no deprecation entry, so no replacements.
         # Name only the listed replacements that aren't deprecated themselves, so the agent can use them.
         replacements = []
-        for replacement in metadata.deprecation.replacements:
-            replacement_library = replacement.library_name(library_name)
-            replacement_metadata = libraries.get(replacement_library, {}).get(replacement.node_type)
-            if replacement_metadata is not None and replacement_metadata.deprecation is None:
-                replacements.append(f"'{replacement.node_type}' from library '{replacement_library}'")
+        if metadata.deprecation is not None:
+            for replacement in metadata.deprecation.replacements:
+                replacement_library = replacement.library_name(library_name)
+                replacement_metadata = libraries.get(replacement_library, {}).get(replacement.node_type)
+                if replacement_metadata is not None and replacement_metadata.deprecation is None:
+                    replacements.append(f"'{replacement.node_type}' from library '{replacement_library}'")
         if replacements:
             label = f"{label} (deprecated, use {' or '.join(replacements)} instead)"
         else:
