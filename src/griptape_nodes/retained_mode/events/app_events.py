@@ -975,7 +975,7 @@ class ReportUITargetAnswerRequest(RequestPayload):
         targets: For ListUITargetsEvent, what the editor can show. For a ShowUITargetEvent it could not
             show, the ids it has near the one asked for.
 
-    Results: ReportUITargetAnswerResultSuccess (recorded) | ReportUITargetAnswerResultFailure (nothing was waiting)
+    Results: ReportUITargetAnswerResultSuccess, whether the answer was passed on or nothing was waiting for it
     """
 
     ask_id: str
@@ -986,10 +986,8 @@ class ReportUITargetAnswerRequest(RequestPayload):
 @dataclass
 @PayloadRegistry.register
 class ReportUITargetAnswerResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
-    """The answer was passed to the request that was waiting for it."""
+    """The answer was passed to the request that was waiting for it, or was ignored because nothing was.
 
-
-@dataclass
-@PayloadRegistry.register
-class ReportUITargetAnswerResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
-    """Nothing was waiting for the answer, because it came after the wait ended or another editor answered first."""
+    Nothing waiting is not a failure, since with two editors open the second answer always finds nothing waiting.
+    The result details say which it was.
+    """

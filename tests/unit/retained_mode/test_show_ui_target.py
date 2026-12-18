@@ -12,7 +12,6 @@ from griptape_nodes.retained_mode.events.app_events import (
     ListUITargetsResultFailure,
     ListUITargetsResultSuccess,
     ReportUITargetAnswerRequest,
-    ReportUITargetAnswerResultFailure,
     ReportUITargetAnswerResultSuccess,
     ShowUITargetEvent,
     ShowUITargetRequest,
@@ -143,7 +142,8 @@ class TestShowUITarget:
         assert "in words" in str(result.result_details)
         event = await _next_event(queue, ShowUITargetEvent)
         late = await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, shown=True))
-        assert isinstance(late, ReportUITargetAnswerResultFailure)
+        assert isinstance(late, ReportUITargetAnswerResultSuccess)
+        assert "ignored" in str(late.result_details)
 
     @pytest.mark.asyncio
     async def test_the_target_is_trimmed(self, engine: Engine, queue: asyncio.Queue) -> None:
@@ -188,7 +188,8 @@ class TestShowUITarget:
 
         assert isinstance(first, ReportUITargetAnswerResultSuccess)
         assert isinstance(result, ShowUITargetResultSuccess)
-        assert isinstance(second, ReportUITargetAnswerResultFailure)
+        assert isinstance(second, ReportUITargetAnswerResultSuccess)
+        assert "ignored" in str(second.result_details)
 
 
 class TestListUITargets:
@@ -230,11 +231,14 @@ class TestListUITargets:
 
 class TestAnswers:
     @pytest.mark.asyncio
-    async def test_an_answer_nothing_is_waiting_for_fails(self, engine: Engine) -> None:
+    async def test_an_answer_nothing_is_waiting_for_is_ignored_and_not_a_failure(self, engine: Engine) -> None:
+        # A failure result is shown to the editor's user as an error, and a second window always answers late.
         result = await _send(engine, ReportUITargetAnswerRequest(ask_id="not-a-question", shown=True))
 
-        assert isinstance(result, ReportUITargetAnswerResultFailure)
+        assert isinstance(result, ReportUITargetAnswerResultSuccess)
+        assert result.succeeded()
         assert "not-a-question" in str(result.result_details)
+        assert "ignored" in str(result.result_details)
 
 
 class TestWorkflowScope:

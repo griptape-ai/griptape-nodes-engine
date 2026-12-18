@@ -46,7 +46,6 @@ from griptape_nodes.retained_mode.events.app_events import (
     OpenWorkflowInfo,
     OpenWorkflowState,
     ReportUITargetAnswerRequest,
-    ReportUITargetAnswerResultFailure,
     ReportUITargetAnswerResultSuccess,
     SessionHeartbeatRequest,
     SessionHeartbeatResultFailure,
@@ -1255,13 +1254,18 @@ class Engine:
 
     @handles(ReportUITargetAnswerRequest)
     def handle_report_ui_target_answer_request(self, request: ReportUITargetAnswerRequest) -> ResultPayload:
-        """Pass an editor's answer to the request that is waiting for it."""
+        """Pass an editor's answer to the request that is waiting for it.
+
+        Nothing waiting is not a failure. Every editor that owns the id answers, so with two windows open the
+        second answer always arrives with nothing waiting, and an editor's failure result is shown to its user
+        as an error.
+        """
         if not self._ui_asks.answer(request):
             details = (
-                f"Attempted to record the answer to question '{request.ask_id}'. Failed because nothing is waiting "
-                "for it, which happens when the answer came after the wait ended or another editor answered first."
+                f"Nothing is waiting for question '{request.ask_id}', so the answer was ignored. That happens when "
+                "it came after the wait ended or another editor answered first."
             )
-            return ReportUITargetAnswerResultFailure(result_details=details)
+            return ReportUITargetAnswerResultSuccess(result_details=details)
         return ReportUITargetAnswerResultSuccess(result_details="Recorded the editor's answer.")
 
     @staticmethod
