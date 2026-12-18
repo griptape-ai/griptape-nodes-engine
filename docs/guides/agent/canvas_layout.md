@@ -16,6 +16,8 @@ The editor measures a node only after it draws it. Until then, the engine places
 
 The agent re-arranges your whole workflow only when you ask for that, for example "re-arrange the workflow". If you ask it to "clean up" or "tidy", it asks first, or tidies only the nodes it added or the part you named. It never moves your nodes or groups to make room.
 
+The agent makes groups, colors them, or adds notes only when you ask it to. A request like "build an ad workflow" gets plain nodes.
+
 If a node the agent added still overlaps something when it's done, the agent's reply ends with a sentence that names it.
 
 ## What the check finds

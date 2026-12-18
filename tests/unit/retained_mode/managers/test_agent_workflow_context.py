@@ -97,8 +97,15 @@ class TestAgentInstructions:
         assert "Create each group together with its nodes" in instructions
         assert "node_names_to_add, no size and no position" in instructions
         assert "Never make empty groups" in instructions
-        assert "A note or comment on the canvas is a Note node" in instructions
+        assert "It is a Note node: put it in the group it describes" in instructions
         assert "GriptapeNodes_GetCanvasLayoutRequest" in instructions
+
+    def test_base_instructions_group_color_and_annotate_only_when_asked(self) -> None:
+        """Without this the agent put fresh builds into colored groups and added notes nobody asked for."""
+        instructions = _build_agent_instructions(include_image_tool=False)
+
+        assert "Make groups or color them only when the user asks for it" in instructions
+        assert "Add a note only when the user asks for a note or comment" in instructions
 
     def test_run_instructions_put_the_node_types_first_and_the_flow_last(self) -> None:
         composed = _compose_run_instructions(_WorkflowContext(node_types="NODE TYPES", flow="FLOW"), "RULES")
