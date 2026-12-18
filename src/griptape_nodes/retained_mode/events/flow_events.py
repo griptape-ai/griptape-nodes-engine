@@ -271,7 +271,7 @@ class GetFlowSummaryResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure)
 @dataclass
 @PayloadRegistry.register
 class ListFlowsInCurrentContextRequest(RequestPayload, GraphAccessMixin):
-    pass
+    """List the flows inside the flow at the top of the current context."""
 
 
 @dataclass
