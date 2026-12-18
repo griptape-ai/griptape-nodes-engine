@@ -76,6 +76,11 @@ def _flow(nodes: list[FlowSummaryNode], connections: list[FlowSummaryConnection]
 
 
 class TestAgentInstructions:
+    def test_leaves_arranging_to_the_engine_only_in_an_open_workflow(self) -> None:
+        instructions = _build_agent_instructions(include_image_tool=False)
+
+        assert "In a workflow that is already open, the engine arranges the nodes you create" in instructions
+
     def test_base_instructions_point_at_the_given_context_and_batching(self) -> None:
         instructions = _build_agent_instructions(include_image_tool=False)
 
@@ -197,6 +202,8 @@ class TestWorkflowContext:
         assert f"Library '{_LIBRARY_NAME}':\n  text:\n    - _ContextNode: Holds a prompt" in context.node_types
         assert context.flow == _NO_WORKFLOW_INSTRUCTION
         assert "EnsureWorkflowAndFlowRequest" in context.flow
+        # The engine only arranges nodes in a workflow open when the turn started, so the agent arranges this build.
+        assert "AutoLayoutFlowRequest" in context.flow
 
     @pytest.mark.asyncio
     async def test_a_workflow_with_no_flow_says_to_create_one(self, engine: Engine, chat_manager: AgentManager) -> None:
