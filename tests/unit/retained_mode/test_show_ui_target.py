@@ -7,6 +7,10 @@ import pytest
 
 from griptape_nodes.retained_mode import ui_asks
 from griptape_nodes.retained_mode.events.app_events import (
+    HideUITargetEvent,
+    HideUITargetRequest,
+    HideUITargetResultFailure,
+    HideUITargetResultSuccess,
     ListUITargetsEvent,
     ListUITargetsRequest,
     ListUITargetsResultFailure,
@@ -244,6 +248,88 @@ class TestShowUITarget:
         assert "no such part" not in str(result.result_details)
 
 
+class TestHideUITarget:
+    @pytest.mark.asyncio
+    async def test_it_reports_what_the_editor_closed(self, engine: Engine, queue: asyncio.Queue) -> None:
+        asked = asyncio.create_task(_send(engine, HideUITargetRequest(target="  editor.settings ")))
+
+        event = await _next_event(queue, HideUITargetEvent)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, closed=["editor.settings"]))
+        result = await asked
+
+        assert event.target == "editor.settings"
+        assert isinstance(result, HideUITargetResultSuccess)
+        assert result.closed == ["editor.settings"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("target", [None, "", "   "])
+    async def test_no_target_closes_everything_the_agent_opened(
+        self, engine: Engine, queue: asyncio.Queue, target: str | None
+    ) -> None:
+        asked = asyncio.create_task(_send(engine, HideUITargetRequest(target=target)))
+
+        event = await _next_event(queue, HideUITargetEvent)
+        closed = ["editor.menu.file", "editor.settings"]
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, closed=closed))
+        result = await asked
+
+        assert event.target is None
+        assert isinstance(result, HideUITargetResultSuccess)
+        assert result.closed == closed
+
+    @pytest.mark.asyncio
+    async def test_a_part_that_was_not_open_is_a_success_that_closed_nothing(
+        self, engine: Engine, queue: asyncio.Queue
+    ) -> None:
+        asked = asyncio.create_task(_send(engine, HideUITargetRequest(target="editor.settings")))
+
+        event = await _next_event(queue, HideUITargetEvent)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, closed=[]))
+        result = await asked
+
+        assert isinstance(result, HideUITargetResultSuccess)
+        assert result.closed == []
+        assert "was not open" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_a_part_the_editor_cannot_close_fails_with_the_ids_near_it(
+        self, engine: Engine, queue: asyncio.Queue
+    ) -> None:
+        nearby = [UITargetInfo(id="editor.settings", label="Settings")]
+        asked = asyncio.create_task(_send(engine, HideUITargetRequest(target="editor.settings.nope")))
+
+        event = await _next_event(queue, HideUITargetEvent)
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, targets=nearby))
+        result = await asked
+
+        assert isinstance(result, HideUITargetResultFailure)
+        assert result.alternatives == nearby
+        assert "editor.settings (Settings)" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_it_fails_when_no_editor_answers(self, engine: Engine, nobody_answers: None) -> None:  # noqa: ARG002
+        result = await _send(engine, HideUITargetRequest(target="editor.settings"))
+
+        assert isinstance(result, HideUITargetResultFailure)
+        assert "no editor answered" in str(result.result_details)
+
+    @pytest.mark.asyncio
+    async def test_an_editor_that_closed_something_wins_over_one_that_had_nothing_open(
+        self, engine: Engine, queue: asyncio.Queue, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A long grace makes this fail by timing out, not by luck, if the engine settled on the first answer.
+        monkeypatch.setattr(ui_asks, "UI_ASK_UNSETTLED_GRACE_S", 5.0)
+        asked = asyncio.create_task(_send(engine, HideUITargetRequest()))
+        event = await _next_event(queue, HideUITargetEvent)
+
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, closed=[]))
+        await _send(engine, ReportUITargetAnswerRequest(ask_id=event.ask_id, closed=["editor.menu.file"]))
+        result = await asyncio.wait_for(asked, timeout=2)
+
+        assert isinstance(result, HideUITargetResultSuccess)
+        assert result.closed == ["editor.menu.file"]
+
+
 class TestListUITargets:
     @pytest.mark.asyncio
     async def test_it_returns_what_the_editor_says_it_can_show(self, engine: Engine, queue: asyncio.Queue) -> None:
@@ -338,14 +424,19 @@ class TestWiring:
     ) -> None:
         assert engine.event_manager.get_scope_for_request_type(request_type) is RequestScope.OPTIONAL_WORKFLOW
 
-    def test_the_editors_answer_needs_no_workflow(self, engine: Engine) -> None:
-        assert engine.event_manager.get_scope_for_request_type(ReportUITargetAnswerRequest) is RequestScope.HOST
+    @pytest.mark.parametrize("request_type", [ReportUITargetAnswerRequest, HideUITargetRequest])
+    def test_the_editors_answer_and_closing_need_no_workflow(
+        self, engine: Engine, request_type: type[RequestPayload]
+    ) -> None:
+        assert engine.event_manager.get_scope_for_request_type(request_type) is RequestScope.HOST
 
     def test_the_mcp_server_offers_show_and_list_but_not_the_editors_answer(self) -> None:
         assert ENGINE_TOOLS["ShowUITargetRequest"].request_type is ShowUITargetRequest
         assert ENGINE_TOOLS["ListUITargetsRequest"].request_type is ListUITargetsRequest
+        assert ENGINE_TOOLS["HideUITargetRequest"].request_type is HideUITargetRequest
         assert "ReportUITargetAnswerRequest" not in ENGINE_TOOLS
 
     def test_listing_is_read_only_and_showing_is_not(self) -> None:
         assert "ListUITargetsRequest" in READ_ONLY_ENGINE_REQUESTS
         assert "ShowUITargetRequest" not in READ_ONLY_ENGINE_REQUESTS
+        assert "HideUITargetRequest" not in READ_ONLY_ENGINE_REQUESTS

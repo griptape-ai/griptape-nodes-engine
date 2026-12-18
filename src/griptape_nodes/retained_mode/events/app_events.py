@@ -906,6 +906,69 @@ class ShowUITargetEvent(AppPayload):
 
 @dataclass
 @PayloadRegistry.register
+class HideUITargetRequest(RequestPayload):
+    """Close a part of the editor that is open, such as one ShowUITargetRequest opened.
+
+    Use when: Tidying up after showing the user something, or clearing a menu, Settings page or popover that
+    covers the next thing to show. Sends HideUITargetEvent to the editor and waits up to 10 seconds for it to
+    answer.
+
+    Args:
+        target: Dotted id of the part to close, as ShowUITargetRequest takes it. Closing a part inside a menu,
+            Settings or a popover closes what it is in. Left out, the editor closes everything the agent opened
+            that is still open, newest first.
+
+    Results: HideUITargetResultSuccess (the editor closed it, or it was not open) | HideUITargetResultFailure (no
+        editor answered in time, or the editor has no such part or cannot close it, with the ids near it)
+    """
+
+    target: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
+class HideUITargetResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """The editor closed what was asked, or it was not open.
+
+    Args:
+        closed: The ids the editor closed. Empty when nothing asked about was open.
+    """
+
+    closed: list[str] = field(default_factory=list)
+
+
+@dataclass
+@PayloadRegistry.register
+class HideUITargetResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """No editor answered in time, or the editor has no such part or cannot close it.
+
+    Args:
+        alternatives: Ids the editor has near the one asked for. Empty when no editor answered or it named none.
+    """
+
+    alternatives: list[UITargetInfo] = field(default_factory=list)
+
+
+@dataclass
+@PayloadRegistry.register
+class HideUITargetEvent(AppPayload):
+    """Ask the editor to close a part of the interface.
+
+    Goes where ShowUITargetEvent goes, and the editor answers with ReportUITargetAnswerRequest, naming `ask_id`
+    and setting `closed`. The engine uses the first answer that closed something, and otherwise the first answer.
+
+    Args:
+        ask_id: Names the question, for the answer
+        target: Dotted id of the part to close, such as `editor.settings`. None closes everything the agent
+            opened that is still open.
+    """
+
+    ask_id: str
+    target: str | None = None
+
+
+@dataclass
+@PayloadRegistry.register
 class ListUITargetsRequest(RequestPayload):
     """List the parts of the editor that can be shown right now, to find the id for ShowUITargetRequest.
 
@@ -965,14 +1028,16 @@ class ListUITargetsEvent(AppPayload):
 @dataclass
 @PayloadRegistry.register
 class ReportUITargetAnswerRequest(RequestPayload):
-    """An editor's answer to ShowUITargetEvent or ListUITargetsEvent. Sent by editors, not by agents.
+    """An editor's answer to ShowUITargetEvent, HideUITargetEvent or ListUITargetsEvent. Sent by editors, not by agents.
 
     Args:
         ask_id: The `ask_id` of the question being answered
         shown: For ShowUITargetEvent, whether the editor showed the target. Required there: an answer that
-            leaves it out is reported to the agent as a fault in the editor. Left out for ListUITargetsEvent.
-        targets: For ListUITargetsEvent, what the editor can show. For a ShowUITargetEvent it could not
-            show, the ids it has near the one asked for.
+            leaves it out is reported to the agent as a fault in the editor. Left out for the others.
+        targets: For ListUITargetsEvent, what the editor can show. For a ShowUITargetEvent or
+            HideUITargetEvent it could not act on, the ids it has near the one asked for.
+        closed: For HideUITargetEvent, the ids the editor closed, empty when none was open. None when the
+            editor has no such part or cannot close it. Left out for the others.
 
     Results: ReportUITargetAnswerResultSuccess, whether the answer was passed on or nothing was waiting for it
     """
@@ -980,6 +1045,7 @@ class ReportUITargetAnswerRequest(RequestPayload):
     ask_id: str
     shown: bool | None = None
     targets: list[UITargetInfo] = field(default_factory=list)
+    closed: list[str] | None = None
 
 
 @dataclass
