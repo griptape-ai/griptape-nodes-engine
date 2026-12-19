@@ -9,11 +9,13 @@ import pytest
 
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import ControlNode
+from griptape_nodes.node_library.library_declarations import LifecycleStage, LifecycleStageNodeProperty
 from griptape_nodes.node_library.library_registry import (
     LibraryMetadata,
     LibraryRegistry,
     LibrarySchema,
     NodeDeprecationMetadata,
+    NodeDeprecationReplacement,
     NodeMetadata,
 )
 from griptape_nodes.retained_mode.events.flow_events import (
@@ -117,6 +119,111 @@ class TestRenderNodeTypes:
             "  edit:",
             "    - Blur: Blurs",
         ]
+
+    def test_deprecated_node_type_names_its_replacement(self) -> None:
+        libraries = {
+            "Images": {
+                "OldLoader": self._replaced_metadata(NodeDeprecationReplacement(library="Media", node_type="LoadImage"))
+            },
+            "Media": {"LoadImage": _metadata("image", "Loads an image")},
+        }
+
+        lines = _render_node_types(libraries).splitlines()
+
+        assert "    - OldLoader (deprecated, use 'LoadImage' from library 'Media' instead): Old loader" in lines
+
+    def test_replacement_without_a_library_is_in_the_deprecated_nodes_library(self) -> None:
+        libraries = {
+            "Images": {
+                "OldLoader": self._replaced_metadata(NodeDeprecationReplacement(node_type="LoadImage")),
+                "LoadImage": _metadata("image", "Loads an image"),
+            }
+        }
+
+        lines = _render_node_types(libraries).splitlines()
+
+        assert "    - OldLoader (deprecated, use 'LoadImage' from library 'Images' instead): Old loader" in lines
+
+    def test_every_listed_replacement_is_named(self) -> None:
+        libraries = {
+            "Video": {
+                "Seedance": self._replaced_metadata(
+                    NodeDeprecationReplacement(node_type="Seedance20"),
+                    NodeDeprecationReplacement(node_type="Seedance25"),
+                    NodeDeprecationReplacement(node_type="NotListed"),
+                ),
+                "Seedance20": _metadata("video", "2.0"),
+                "Seedance25": _metadata("video", "2.5"),
+            }
+        }
+
+        line = _render_node_types(libraries).splitlines()[3]
+
+        assert line == (
+            "    - Seedance (deprecated, use 'Seedance20' from library 'Video' or "
+            "'Seedance25' from library 'Video' instead): Old loader"
+        )
+
+    def test_deprecated_replacement_is_not_named(self) -> None:
+        libraries = {
+            "Images": {
+                "OldLoader": self._replaced_metadata(NodeDeprecationReplacement(node_type="OlderLoader")),
+                "OlderLoader": _metadata("image", "Older loader", deprecated=True),
+            }
+        }
+
+        line = _render_node_types(libraries).splitlines()[3]
+
+        assert line == "    - OldLoader (deprecated, do not use for new work): Old loader"
+
+    def test_replacement_that_is_not_listed_is_not_named(self) -> None:
+        libraries = {
+            "Images": {
+                "OldLoader": self._replaced_metadata(NodeDeprecationReplacement(library="Media", node_type="LoadImage"))
+            }
+        }
+
+        line = _render_node_types(libraries).splitlines()[-1]
+
+        assert line == "    - OldLoader (deprecated, do not use for new work): Old loader"
+
+    def test_node_deprecated_only_by_its_lifecycle_stage_names_no_replacement(self) -> None:
+        # No deprecation entry, so there are no replacements to read.
+        libraries = {"Images": {"OldLoader": self._stage_deprecated_metadata("Old loader")}}
+
+        line = _render_node_types(libraries).splitlines()[-1]
+
+        assert line == "    - OldLoader (deprecated, do not use for new work): Old loader"
+
+    def test_replacement_deprecated_by_its_lifecycle_stage_is_not_named(self) -> None:
+        libraries = {
+            "Images": {
+                "OldLoader": self._replaced_metadata(NodeDeprecationReplacement(node_type="OlderLoader")),
+                "OlderLoader": self._stage_deprecated_metadata("Older loader"),
+            }
+        }
+
+        line = _render_node_types(libraries).splitlines()[3]
+
+        assert line == "    - OldLoader (deprecated, do not use for new work): Old loader"
+
+    @staticmethod
+    def _stage_deprecated_metadata(description: str) -> NodeMetadata:
+        return NodeMetadata(
+            category="image",
+            description=description,
+            display_name="",
+            declarations=[LifecycleStageNodeProperty(stage=LifecycleStage.DEPRECATED)],
+        )
+
+    @staticmethod
+    def _replaced_metadata(*replacements: NodeDeprecationReplacement) -> NodeMetadata:
+        return NodeMetadata(
+            category="image",
+            description="Old loader",
+            display_name="",
+            deprecation=NodeDeprecationMetadata(replacements=list(replacements)),
+        )
 
     def test_long_description_is_cut(self) -> None:
         libraries = {"L": {"Wordy": _metadata("c", "word " * 100)}}

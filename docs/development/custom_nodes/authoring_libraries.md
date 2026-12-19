@@ -110,7 +110,7 @@ Bundle nodes into libraries for sharing. Create `griptape_nodes_library.json`:
 - **beta_features**: Experimental features users can turn on from the editor's Beta Features page. See [Beta Features](#beta-features) below.
 - **widgets**: Register custom JS widget components (see [Custom Widgets](custom_widgets.md))
 - **categories**: Group nodes in UI with colors and icons
-- **nodes**: List node classes, file paths, and metadata
+- **nodes**: List node classes, file paths, and metadata. A node's `metadata.deprecation` marks it deprecated; see [Deprecating a Node](#deprecating-a-node) below.
 - **advanced_library_path**: Optional Python file declaring an `AdvancedNodeLibrary` subclass, for libraries that need to run code at load and unload, own a request type, or register node types the manifest does not list (see [Advanced Libraries](advanced_libraries.md))
 - **workflow_nodes**: Nodes generated from saved workflow files instead of Python classes. See [Nodes From Workflow Files](#nodes-from-workflow-files) below.
 - **workflows**: Template workflow files
@@ -183,6 +183,40 @@ workflow picker under your library as soon as the library loads, next to the wor
 `workflows` list. To make it a template, set `is_template = true` in its metadata header. To keep a
 workflow that only exists to back a node out of the picker, set `is_internal = true` instead.
 
+### Deprecating a Node
+
+Mark a node deprecated with a `deprecation` block in its `metadata`. The node still loads, so existing
+workflows keep working, and the editor and agents steer users away from it:
+
+```jsonc
+"metadata": {
+  "category": "image",
+  "description": "Loads an image",
+  "display_name": "Load Image (Legacy)",
+  "deprecation": {
+    "deprecation_message": "Superseded by a node that also reads image metadata.",
+    "removal_version": "2.0.0",
+    "replacements": [
+      { "node_type": "LoadImage" },
+      { "library": "Media Library", "node_type": "ReadImageWithMetadata" }
+    ]
+  }
+}
+```
+
+| Field                 | Meaning                                                                                                                                                                                                           |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `deprecation_message` | Optional text shown with the deprecation notice, such as why the node is deprecated. The notice names the `replacements` itself.                                                                                  |
+| `removal_version`     | Optional version in which the node will be removed.                                                                                                                                                               |
+| `replacements`        | Optional nodes to use instead. Each gives its `node_type` (the class name, or a workflow node's `node_type`) and, when it's registered in another library, that `library` name. Messages show its `display_name`. |
+
+A replacement can live in another library. Once every library has loaded, and again whenever a
+library is registered or unloaded, the engine checks that each replacement's library is loaded and
+registers that node type, and that the replacement isn't deprecated too (through `deprecation` or
+its own `lifecycle_stage`) or the deprecated node itself. If a check fails, the deprecated node's library is marked flawed, with a problem in Library
+Management saying what's wrong. The deprecated node still loads either way.
+`replacements` needs library schema `0.16.0`; older engines ignore it.
+
 ### Library and Node Declarations
 
 Declarations attach typed metadata to a library or to an individual node. Each entry in a `declarations` array is an object with a `type` discriminator that selects a declaration class. Today's vocabulary covers a lifecycle-stage property, a library-level model catalog with per-node references, and an arbitrary-Python-execution property; future engine releases add more declaration types under the same field.
@@ -226,11 +260,11 @@ To retire a node, keep it in the manifest so saved workflows still open, and add
 }
 ```
 
-Both fields are optional. Use the message to name the replacement. The editor shows it in the node's Deprecated badge and on its docs page.
+All fields are optional. Name what to use instead with `replacements` (see [Deprecating a Node](#deprecating-a-node) above) rather than in the message. The editor shows the message in the node's Deprecated badge and on its docs page.
 
 A node-level `lifecycle_stage` of `DEPRECATED` also marks the node deprecated, with no message. Prefer `deprecation`, since it tells artists what to use instead.
 
-The engine sends deprecated nodes in the `deprecated_nodes` list of `LoadLibraryMetadataFromFileResultSuccess`, not in the library's problems. A library whose only issue is deprecated nodes loads as healthy, and clients can show its deprecated nodes as a notice instead of an error. A node that only inherits a deprecated library's stage isn't listed, because the library's own stage already says so.
+The engine sends deprecated nodes in the `deprecated_nodes` list of `LoadLibraryMetadataFromFileResultSuccess`, not in the library's problems. A library whose only issue is deprecated nodes loads as healthy, and clients can show its deprecated nodes as a notice instead of an error. Each entry carries the node's `replacements` as declared in its manifest. A node that only inherits a deprecated library's stage isn't listed, because the library's own stage already says so.
 
 #### `model_catalog`
 

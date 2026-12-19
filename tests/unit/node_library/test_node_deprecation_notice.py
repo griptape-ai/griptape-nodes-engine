@@ -16,6 +16,7 @@ from griptape_nodes.node_library.library_registry import (
     LibrarySchema,
     NodeDefinition,
     NodeDeprecationMetadata,
+    NodeDeprecationReplacement,
     NodeMetadata,
     WorkflowNodeDefinition,
 )
@@ -81,6 +82,18 @@ class TestDeprecationNotice:
             node_type="OldNode", display_name="Old Node"
         )
 
+    def test_notice_carries_the_replacements(self) -> None:
+        replacements = [
+            NodeDeprecationReplacement(node_type="NewNode"),
+            NodeDeprecationReplacement(library="Other Library", node_type="OtherNode"),
+        ]
+        metadata = _node_metadata("Old Node", deprecation=NodeDeprecationMetadata(replacements=replacements))
+
+        notice = metadata.deprecation_notice("OldNode")
+
+        assert notice is not None
+        assert notice.replacements == replacements
+
     def test_other_stages_give_no_notice(self) -> None:
         metadata = _node_metadata("Labs Node", declarations=[LifecycleStageNodeProperty(stage=LifecycleStage.LABS)])
 
@@ -134,7 +147,15 @@ class TestDeprecationIsNotALibraryProblem:
         assert engine.version_compatibility_manager.check_library_version_compatibility(schema) == []
 
     def test_load_result_carries_the_deprecated_nodes(self, engine: Engine, tmp_path: Path) -> None:
-        schema = _schema([_node("ByMetadata", deprecation=NodeDeprecationMetadata(deprecation_message="Use New."))])
+        replacement = NodeDeprecationReplacement(node_type="New")
+        schema = _schema(
+            [
+                _node(
+                    "ByMetadata",
+                    deprecation=NodeDeprecationMetadata(deprecation_message="Use New.", replacements=[replacement]),
+                )
+            ]
+        )
         manifest = tmp_path / "griptape_nodes_library.json"
         manifest.write_text(json.dumps(schema.model_dump(mode="json")))
 
@@ -144,5 +165,10 @@ class TestDeprecationIsNotALibraryProblem:
 
         assert isinstance(result, LoadLibraryMetadataFromFileResultSuccess)
         assert result.deprecated_nodes == [
-            DeprecatedNodeNotice(node_type="ByMetadata", display_name="ByMetadata", deprecation_message="Use New.")
+            DeprecatedNodeNotice(
+                node_type="ByMetadata",
+                display_name="ByMetadata",
+                deprecation_message="Use New.",
+                replacements=[replacement],
+            )
         ]
