@@ -37,3 +37,7 @@ An **Approve for conversation** choice applies only to the thread you made it in
 While a thread has approvals, an **Allowed in this chat** line under the model picker lists them. Click **Reset** on that line to take them all back; the agent asks again from then on.
 
 When the agent sends several actions together in one step, approving that step for the conversation approves each of the actions in it on its own. For example, approving a step that starts a flow means later requests to start a flow in the same thread run without asking, whether or not they come bundled with other actions.
+
+## When the agent works in another workflow
+
+When you ask the agent to work in another workflow, the approval card names it, such as "Runs in 'Untitled', not the workflow you're viewing". Approvals for the conversation apply only in the workflow your tab shows, so this card offers only **Approve once** and **Deny**, and the agent asks each time it runs something there.

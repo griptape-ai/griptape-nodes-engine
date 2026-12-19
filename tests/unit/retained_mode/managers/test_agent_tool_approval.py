@@ -12,7 +12,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
@@ -44,6 +44,7 @@ from griptape_nodes.retained_mode.events.budget_events import GetAttributionCont
 from griptape_nodes.retained_mode.events.mcp_events import GetEnabledMCPServersResultSuccess
 from griptape_nodes.retained_mode.managers.agent_manager import AgentManager, ComposedPrompt
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
+from griptape_nodes.servers import mcp as mcp_module
 from tests.unit.agents.pydantic_ai.test_tool_approval import ScriptedModel, ToolGate, runner_with
 
 if TYPE_CHECKING:
@@ -186,7 +187,13 @@ class TestPausing:
 
         assert harness.ran == []
         assert result.output["pending_approvals"] == [
-            {"tool_call_id": "c1", "tool_name": START, "args": '{"flow_name": "main"}', "grant_keys": [START]}
+            {
+                "tool_call_id": "c1",
+                "tool_name": START,
+                "args": '{"flow_name": "main"}',
+                "grant_keys": [START],
+                "workflow_name": None,
+            }
         ]
         assert result.output["cancelled"] is False
         assert result.output["truncated"] is False
@@ -616,6 +623,53 @@ class TestResolving:
 
         assert isinstance(result, RunAgentResultSuccess), result
         assert continued_with == [("griptape_cloud", None)]
+
+
+@pytest.mark.asyncio
+class TestInAnotherWorkflow:
+    """Cards for calls in a workflow the agent moved to name it, and chat-wide grants don't reach them."""
+
+    @pytest.fixture(autouse=True)
+    def routed_elsewhere(self) -> Any:
+        with patch.dict(mcp_module._session_workflow_ids, {}, clear=True):
+            yield
+
+    @staticmethod
+    def _harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: ScriptedModel) -> tuple[_Harness, str]:
+        harness = _Harness(tmp_path, monkeypatch, model)
+        harness.manager._engine.open_workflows = SimpleNamespace(  # type: ignore[attr-defined]
+            is_open=lambda _workflow_id: True, get=lambda workflow_id: WorkflowRuntime(workflow_id, MagicMock())
+        )
+        thread_id = harness.thread()
+        mcp_module._session_workflow_ids[f"conversation:{thread_id}"] = "Untitled"
+        return harness, thread_id
+
+    async def test_the_card_names_the_workflow_the_call_runs_in(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harness, thread_id = self._harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")]))
+
+        result = await harness.send(thread_id, "Run the flow.", WorkflowRuntime("tab", MagicMock()))
+
+        assert [card["workflow_name"] for card in result.output["pending_approvals"]] == ["Untitled"]
+
+    async def test_approve_for_conversation_there_grants_nothing_and_approves_no_sibling(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        batch_args = {"requests": [{"request_type": "StartFlowRequest", "request": {}}]}
+        model = ScriptedModel([(START, {}, "c1"), (BATCH, batch_args, "c2")], "All done.")
+        harness, thread_id = self._harness(tmp_path, monkeypatch, model)
+        tab = WorkflowRuntime("tab", MagicMock())
+        await harness.send(thread_id, "Run everything.", tab)
+
+        left_out = await harness.resolve(thread_id, tab, c1="approve_for_conversation")
+        assert isinstance(left_out, RunAgentResultFailure)
+        assert "still waiting for you to approve or deny" in left_out.error["message"]
+
+        result = await harness.resolve(thread_id, tab, c1="approve_for_conversation", c2="approve_once")
+        assert isinstance(result, RunAgentResultSuccess)
+        assert sorted(harness.ran) == ["EventRequestBatch", "StartFlowRequest"]
+        assert harness.storage.get_thread_metadata(thread_id).tool_grants == []
 
 
 def _rewrite_runs(harness: _Harness, thread_id: str, **changes: Any) -> None:

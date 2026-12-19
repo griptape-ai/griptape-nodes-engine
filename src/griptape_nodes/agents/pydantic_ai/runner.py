@@ -153,12 +153,15 @@ class PendingApproval:
         tool_name: Name of the tool the agent wants to call.
         args: JSON of the call's arguments, truncated like ``ToolCall.args``.
         grant_keys: What approving this call for the whole conversation grants.
+        workflow_name: The workflow the call runs in when the agent moved to one other than the
+            chat's own, which the user's tab shows. None when it runs in the chat's own.
     """
 
     tool_call_id: str
     tool_name: str
     args: str
     grant_keys: list[str]
+    workflow_name: str | None = None
 
 
 @dataclass

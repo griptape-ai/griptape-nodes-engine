@@ -231,7 +231,7 @@ class GetFlowSummaryRequest(RequestPayload, GraphAccessMixin):
     For a parameter's full details, follow up with GetAllNodeInfoRequest.
 
     Args:
-        flow_name: Name of the flow to summarize (None for the current context flow)
+        flow_name: Name of the flow to summarize (None or empty for the current context flow)
 
     Results: GetFlowSummaryResultSuccess (with the summary) | GetFlowSummaryResultFailure (flow not found, no current context)
     """
