@@ -27,7 +27,9 @@ from griptape_nodes.exe_types.elements.parameter_types import accepts_incoming_t
 from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_groups import BaseNodeGroup, SubflowNodeGroup
 from griptape_nodes.exe_types.node_types import (
+    NODE_DEFAULT_SIZE,
     BaseNode,
+    Connection,
     ErrorProxyNode,
     NodeResolutionState,
     StartNode,
@@ -144,12 +146,20 @@ from griptape_nodes.retained_mode.managers.event_manager import current_request_
 from griptape_nodes.retained_mode.managers.flow.packaging import FlowPackaging
 from griptape_nodes.retained_mode.managers.flow.serialization import FlowSerialization
 from griptape_nodes.retained_mode.managers.flow.summary import FlowSummarizer
+from griptape_nodes.retained_mode.managers.flow_layout import (
+    LayoutEdge,
+    LayoutSpacing,
+    NodeBox,
+    PlacedBox,
+    estimate_size,
+    layout_nodes,
+)
 from griptape_nodes.retained_mode.managers.run_queue import Run, RunSpec, RunState
 from griptape_nodes.retained_mode.managers.settings import WorkflowExecutionMode
 from griptape_nodes.retained_mode.request_handlers import handles
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterator
+    from collections.abc import Callable, Iterable, Iterator
 
     from griptape_nodes.exe_types.connections import Connections
     from griptape_nodes.retained_mode.engine import Engine
@@ -231,6 +241,70 @@ class QueueItem(NamedTuple):
 
     node: BaseNode
     dag_execution_type: DagExecutionType
+
+
+def _layout_box(node: BaseNode) -> NodeBox:
+    """The node's canvas size for auto-layout: measured by the editor, else estimated."""
+    size = estimate_size(
+        node.metadata.get("size"),
+        [parameter.hide for parameter in node.parameters],
+        NODE_DEFAULT_SIZE["width"],
+    )
+    return NodeBox(name=node.name, width=size.width, height=size.height)
+
+
+def _fixed_layout_box(node: BaseNode) -> PlacedBox:
+    """A node auto-layout must not move, at its saved position (the canvas origin when it has none)."""
+    box = _layout_box(node)
+    x = 0.0
+    y = 0.0
+    position = node.metadata.get("position")
+    if isinstance(position, dict):
+        raw_x = position.get("x")
+        raw_y = position.get("y")
+        if isinstance(raw_x, (int, float)) and not isinstance(raw_x, bool):
+            x = float(raw_x)
+        if isinstance(raw_y, (int, float)) and not isinstance(raw_y, bool):
+            y = float(raw_y)
+    return PlacedBox(name=node.name, x=x, y=y, width=box.width, height=box.height)
+
+
+def _layout_edges(connections: Iterable[Connection], top_level: dict[str, BaseNode]) -> list[LayoutEdge]:
+    """Wires between top-level nodes, with a wire touching a group's child drawn to the group instead."""
+    edges: list[LayoutEdge] = []
+    for connection in connections:
+        source = _top_level_owner(connection.source_node, top_level)
+        target = _top_level_owner(connection.target_node, top_level)
+        if source is None or target is None or source is target:
+            continue
+        source_port = 0
+        if source is connection.source_node:
+            source_port = _parameter_index(source, connection.source_parameter)
+        target_port = 0
+        if target is connection.target_node:
+            target_port = _parameter_index(target, connection.target_parameter)
+        edges.append(
+            LayoutEdge(source=source.name, target=target.name, source_port=source_port, target_port=target_port)
+        )
+    return edges
+
+
+def _top_level_owner(node: BaseNode, top_level: dict[str, BaseNode]) -> BaseNode | None:
+    """The node itself, or the outermost group holding it, when that is one of the nodes being arranged."""
+    current = node
+    while current.parent_group is not None:
+        current = current.parent_group
+    if top_level.get(current.name) is not current:
+        return None
+    return current
+
+
+def _parameter_index(node: BaseNode, parameter: Parameter) -> int:
+    """Where the parameter sits in the node's list, top to bottom; 0 when it isn't found."""
+    for index, candidate in enumerate(node.parameters):
+        if candidate is parameter:
+            return index
+    return 0
 
 
 class FlowManager(EngineScoped):
@@ -2219,17 +2293,12 @@ class FlowManager(EngineScoped):
     async def on_auto_layout_flow_request(  # noqa: C901, PLR0912
         self, request: AutoLayoutFlowRequest, workflow: WorkflowRuntime
     ) -> ResultPayload:
-        """Assign editor positions to every node in a flow by topological column layout.
+        """Arrange nodes in a flow so data reads left to right; the layout math is in `flow_layout`.
 
-        Algorithm (Kahn-ish): walk the data+control edges internal to this flow, compute a
-        layer per node as the longest path from any source (node with no incoming edges),
-        then place layers as columns (x = origin_x + layer * layer_spacing) and siblings
-        within a layer as rows (y = origin_y + row_index * row_spacing). Writes
-        `node.metadata['position'] = {'x', 'y'}` for each node, preserving other metadata
-        keys.
-
-        Cycles should not occur in a well-formed flow. If one is detected, nodes that
-        couldn't be topologically ordered are parked at layer 0 and a warning is logged.
+        Every top-level node is a box with its measured or estimated size. The requested nodes
+        (all of them when `node_names` is None) are laid out; the rest stay put and the laid-out
+        nodes are kept clear of them. Children of a group are never moved: their positions are
+        relative to the group, and subflow children run inside their group's own subflow.
         """
         flow_name = request.flow_name
         if not flow_name:
@@ -2248,77 +2317,76 @@ class FlowManager(EngineScoped):
             details = f"Attempted to auto-layout flow '{flow_name}'. Failed because: {err}"
             return AutoLayoutFlowResultFailure(result_details=details)
 
-        node_names = list(flow.nodes.keys())
-        if not node_names:
+        if request.node_names is not None:
+            unknown_names = [name for name in request.node_names if name not in flow.nodes]
+            if unknown_names:
+                quoted = ", ".join(f"'{name}'" for name in unknown_names)
+                details = (
+                    f"Attempted to auto-layout {quoted} in flow '{flow_name}'. Failed because the flow has "
+                    "no node with that name. No nodes were moved."
+                )
+                return AutoLayoutFlowResultFailure(result_details=details)
+
+        if not flow.nodes:
             return AutoLayoutFlowResultSuccess(
                 flow_name=flow_name,
                 positioned_nodes=[],
                 result_details=f"Flow '{flow_name}' has no nodes; nothing to lay out.",
             )
 
-        # Build directed edges restricted to this flow so sub-flows and other workflow state
-        # do not contaminate the topological ordering.
-        node_name_set = set(node_names)
-        incoming: dict[str, set[str]] = {name: set() for name in node_names}
-        outgoing: dict[str, set[str]] = {name: set() for name in node_names}
-        for connection in workflow.flows.connections.connections.values():
-            src = connection.source_node.name
-            tgt = connection.target_node.name
-            if src in node_name_set and tgt in node_name_set and src != tgt:
-                outgoing[src].add(tgt)
-                incoming[tgt].add(src)
+        candidates = self.exclude_subflow_group_children(list(flow.nodes.values()))
+        top_level = {node.name: node for node in candidates if node.parent_group is None}
+        if request.node_names is None:
+            names_to_move = sorted(top_level)
+            skipped_names = sorted(node.name for node in candidates if node.parent_group is not None)
+        else:
+            requested = set(request.node_names)
+            names_to_move = sorted(requested & top_level.keys())
+            skipped_names = sorted(requested - top_level.keys())
 
-        # Kahn's topological sort with layer assignment. `layer[n]` is the longest path from
-        # any source to n, which gives a column that lines up fan-out naturally.
-        layer: dict[str, int] = dict.fromkeys(node_names, 0)
-        in_degree = {name: len(incoming[name]) for name in node_names}
-        ready = [name for name in node_names if in_degree[name] == 0]
-        ready.sort()  # stable layer ordering across runs
-        visited = 0
-        while ready:
-            name = ready.pop(0)
-            visited += 1
-            for child in sorted(outgoing[name]):
-                layer[child] = max(layer[child], layer[name] + 1)
-                in_degree[child] -= 1
-                if in_degree[child] == 0:
-                    ready.append(child)
+        moving = set(names_to_move)
+        boxes = [_layout_box(top_level[name]) for name in names_to_move]
+        fixed = [_fixed_layout_box(node) for name, node in sorted(top_level.items()) if name not in moving]
+        edges = _layout_edges(workflow.flows.connections.connections.values(), top_level)
+        spacing = LayoutSpacing(
+            origin_x=request.origin_x,
+            origin_y=request.origin_y,
+            layer_spacing=request.layer_spacing,
+            row_spacing=request.row_spacing,
+        )
+        layout = layout_nodes(boxes, edges, spacing, fixed)
 
-        if visited < len(node_names):
+        if layout.unordered:
             logger.warning(
-                "Auto-layout detected a cycle in flow '%s'; %d node(s) could not be ordered and stay at layer 0.",
+                "Auto-layout detected a cycle in flow '%s'; %d node(s) could not be ordered and stay in the first column.",
                 flow_name,
-                len(node_names) - visited,
+                len(layout.unordered),
             )
 
-        layers: dict[int, list[str]] = {}
-        for name in node_names:
-            layers.setdefault(layer[name], []).append(name)
-
         positioned: list[NodePosition] = []
-        for layer_idx in sorted(layers.keys()):
-            for row_idx, name in enumerate(sorted(layers[layer_idx])):
-                x = request.origin_x + layer_idx * request.layer_spacing
-                y = request.origin_y + row_idx * request.row_spacing
-                # Dispatch the position update through workflow.ahandle_request so the
-                # per-node SetNodeMetadataResultSuccess event is broadcast to subscribers.
-                # The editor listens on that event to move nodes on the canvas live; mutating
-                # node.metadata directly here would update the engine state but leave the UI
-                # stale until a reload.
-                set_metadata_result = await workflow.ahandle_request(
-                    SetNodeMetadataRequest(node_name=name, metadata={"position": {"x": x, "y": y}})
+        for placed in layout.placed:
+            # Dispatch the position update through workflow.ahandle_request so the
+            # per-node SetNodeMetadataResultSuccess event is broadcast to subscribers.
+            # The editor listens on that event to move nodes on the canvas live; mutating
+            # node.metadata directly here would update the engine state but leave the UI
+            # stale until a reload.
+            set_metadata_result = await workflow.ahandle_request(
+                SetNodeMetadataRequest(node_name=placed.name, metadata={"position": {"x": placed.x, "y": placed.y}})
+            )
+            if not isinstance(set_metadata_result, SetNodeMetadataResultSuccess):
+                logger.warning(
+                    "Auto-layout failed to update position for node '%s' in flow '%s': %s",
+                    placed.name,
+                    flow_name,
+                    set_metadata_result.result_details,
                 )
-                if not isinstance(set_metadata_result, SetNodeMetadataResultSuccess):
-                    logger.warning(
-                        "Auto-layout failed to update position for node '%s' in flow '%s': %s",
-                        name,
-                        flow_name,
-                        set_metadata_result.result_details,
-                    )
-                    continue
-                positioned.append(NodePosition(node_name=name, x=x, y=y))
+                continue
+            positioned.append(NodePosition(node_name=placed.name, x=placed.x, y=placed.y))
 
-        details = f"Laid out {len(positioned)} node(s) in flow '{flow_name}' across {len(layers)} layer(s)."
+        details = f"Laid out {len(positioned)} node(s) in flow '{flow_name}' across {layout.layer_count} column(s)."
+        if skipped_names:
+            quoted = ", ".join(f"'{name}'" for name in skipped_names)
+            details += f" Left {quoted} where they are because they are inside a group."
         return AutoLayoutFlowResultSuccess(
             flow_name=flow_name,
             positioned_nodes=positioned,
