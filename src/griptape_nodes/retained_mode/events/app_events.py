@@ -843,9 +843,10 @@ class ShowUITargetRequest(RequestPayload):
         target: Dotted id of the part to show. It starts with the surface, `editor.`, then the area, such as
             `editor.menu`, `editor.panel`, `editor.sidebar`, `editor.settings` or `editor.canvas`, then the
             part, as in `editor.menu.file.save-as` or `editor.settings.editor.auto-save-enabled`.
-            `editor.canvas.*` ids point at nodes and parameters of the workflow the request runs in. When the
-            user is viewing another workflow, the editor brings this one's tab forward first, so tell them it
-            will switch. The show fails when that workflow isn't open in their editor.
+            `editor.canvas` is the workflow the request runs in, and `editor.canvas.*` ids point at its nodes
+            and parameters. When the user is viewing another workflow, the editor brings this one's tab
+            forward first, so show `editor.canvas` to switch them to it when they ask. The show fails when
+            that workflow isn't open in their editor.
         args: Extra values some ids take, as strings, such as `{"node": "Text One", "parameter": "text"}`
             for `editor.canvas.node.parameter`. ListUITargetsRequest gives the args each id takes.
 
