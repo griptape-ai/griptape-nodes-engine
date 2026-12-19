@@ -897,12 +897,12 @@ class VoiceManager(EngineScoped):
             return _explain_google_cloud_failure(error, text)
         if _AUTH_FAILURE.search(text):
             return (
-                f"{provider_label} refused the API key. Check that the secret {secret_name} holds a valid "
-                f"{provider_label} key that is allowed to use realtime voice. ({text})"
+                f"{provider_label} refused the API key. Check that your configured {provider_label} key is valid "
+                f"and allowed to use realtime voice."
             )
         if isinstance(error, OSError):
-            return f"{provider_label} could not be reached. Check your internet connection and try again. ({text})"
-        return f"{provider_label} could not start the call. ({text})"
+            return f"{provider_label} could not be reached. Check your internet connection and try again."
+        return f"{provider_label} could not start the call."
 
 
 def _fixed_voice_names(provider: RealtimeProviderID) -> list[str] | None:
