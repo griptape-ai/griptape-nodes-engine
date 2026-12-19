@@ -18,7 +18,10 @@ from griptape_nodes.retained_mode.events.connection_events import (
 from griptape_nodes.retained_mode.events.flow_events import CreateFlowRequest, CreateFlowResultSuccess
 from griptape_nodes.retained_mode.events.parameter_events import (
     AddParameterGroupToNodeRequest,
+    AddParameterGroupToNodeResultFailure,
+    AddParameterGroupToNodeResultSuccess,
     AddParameterToNodeRequest,
+    AddParameterToNodeResultFailure,
     AddParameterToNodeResultSuccess,
     AlterElementEvent,
     MoveElementToPositionRequest,
@@ -28,6 +31,9 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     RenameParameterGroupRequest,
     RenameParameterGroupResultFailure,
     RenameParameterGroupResultSuccess,
+    RenameParameterRequest,
+    RenameParameterResultFailure,
+    RenameParameterResultSuccess,
 )
 
 
@@ -621,6 +627,194 @@ class TestRefusedMoves:
         items = node.get_parameter_by_name("items")
         assert isinstance(items, ParameterList)
         assert [row.name for row in items.get_child_parameters()] == rows
+
+
+class _SharedNameNode(BaseNode):
+    """A hidden parameter and a group, both added by the user, share the name `shared`."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name=name)
+        self.add_parameter(
+            Parameter(
+                name="shared",
+                type="str",
+                tooltip="",
+                allowed_modes={ParameterMode.PROPERTY},
+                private=True,
+                user_defined=True,
+            )
+        )
+        for parameter_name in ("p", "q"):
+            self.add_parameter(
+                Parameter(
+                    name=parameter_name,
+                    type="str",
+                    tooltip="",
+                    allowed_modes={ParameterMode.PROPERTY},
+                    user_defined=True,
+                )
+            )
+        with ParameterGroup(name="shared", user_defined=True) as group:
+            Parameter(name="z", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY}, user_defined=True)
+        self.add_node_element(group)
+
+    def process(self) -> None:
+        return None
+
+
+class TestSharedNames:
+    """The editor doesn't show hidden elements, so it can't tell when a name it sends is shared with one."""
+
+    def test_a_move_into_a_shared_name_is_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _SharedNameNode(name="Node"), flow_name)
+
+        result = _move(engine, "p", destination_group_name="shared")
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert "'shared'" in str(result.result_details)
+        assert _top_level_names(node) == ["shared", "p", "q", "shared"]
+
+    def test_moving_an_element_with_a_shared_name_is_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _SharedNameNode(name="Node"), flow_name)
+
+        result = _move(engine, "shared", before="p")
+
+        assert isinstance(result, MoveElementToPositionResultFailure)
+        assert _top_level_names(node) == ["shared", "p", "q", "shared"]
+
+    def test_a_neighbor_with_a_shared_name_is_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _SharedNameNode(name="Node"), flow_name)
+
+        assert isinstance(_move(engine, "p", before="shared"), MoveElementToPositionResultFailure)
+        assert isinstance(_move(engine, "p", after="shared"), MoveElementToPositionResultFailure)
+        assert _top_level_names(node) == ["shared", "p", "q", "shared"]
+
+    def test_names_used_once_still_move(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _SharedNameNode(name="Node"), flow_name)
+
+        result = _move(engine, "q", before="p")
+
+        assert isinstance(result, MoveElementToPositionResultSuccess), result.result_details
+        assert _top_level_names(node) == ["shared", "q", "p", "shared"]
+
+    def test_adding_into_a_shared_name_is_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _SharedNameNode(name="Node"), flow_name)
+
+        group = engine.handle_request(
+            AddParameterGroupToNodeRequest(node_name="Node", group_name="inner", parent_element_name="shared")
+        )
+        parameter = engine.handle_request(
+            AddParameterToNodeRequest(
+                node_name="Node", parameter_name="new", type="str", tooltip="", parent_element_name="shared"
+            )
+        )
+
+        assert isinstance(group, AddParameterGroupToNodeResultFailure)
+        assert isinstance(parameter, AddParameterToNodeResultFailure)
+        assert node.get_element_by_name_and_type("inner") is None
+        assert node.get_parameter_by_name("new") is None
+
+
+class TestAddingIntoAParent:
+    def test_a_parent_that_is_a_parameter_is_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        group = engine.handle_request(
+            AddParameterGroupToNodeRequest(node_name="Node", group_name="inner", parent_element_name="a")
+        )
+        parameter = engine.handle_request(
+            AddParameterToNodeRequest(
+                node_name="Node", parameter_name="new", type="str", tooltip="", parent_element_name="a"
+            )
+        )
+
+        assert isinstance(group, AddParameterGroupToNodeResultFailure)
+        assert "not a group" in str(group.result_details)
+        assert isinstance(parameter, AddParameterToNodeResultFailure)
+        assert "not a group" in str(parameter.result_details)
+        assert _top_level_names(node) == ["a", "b", "c", "settings", "items"]
+
+    def test_a_parent_group_still_takes_the_new_element(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        group = engine.handle_request(
+            AddParameterGroupToNodeRequest(node_name="Node", group_name="inner", parent_element_name="settings")
+        )
+        parameter = engine.handle_request(
+            AddParameterToNodeRequest(
+                node_name="Node", parameter_name="new", type="str", tooltip="", parent_element_name="settings"
+            )
+        )
+
+        assert isinstance(group, AddParameterGroupToNodeResultSuccess), group.result_details
+        assert isinstance(parameter, AddParameterToNodeResultSuccess), parameter.result_details
+        assert _group_names(node) == ["x", "y", "inner", "new"]
+
+    def test_loading_a_saved_workflow_keeps_the_old_fallback(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        parameter = engine.handle_request(
+            AddParameterToNodeRequest(
+                node_name="Node",
+                parameter_name="new",
+                type="str",
+                tooltip="",
+                parent_element_name="a",
+                initial_setup=True,
+            )
+        )
+
+        assert isinstance(parameter, AddParameterToNodeResultSuccess), parameter.result_details
+        assert "new" in _top_level_names(node)
+
+
+class TestNotCreatingSharedNames:
+    """A name the editor can't aim a request at is one the engine shouldn't hand out in the first place."""
+
+    def test_a_parameter_named_like_a_group_gets_a_numbered_name(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = engine.handle_request(
+            AddParameterToNodeRequest(node_name="Node", parameter_name="settings", type="str", tooltip="")
+        )
+
+        assert isinstance(result, AddParameterToNodeResultSuccess), result.result_details
+        assert result.parameter_name == "settings_1"
+        assert _top_level_names(node) == ["a", "b", "c", "settings", "items", "settings_1"]
+
+    def test_loading_a_saved_workflow_keeps_the_name_it_saved(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = engine.handle_request(
+            AddParameterToNodeRequest(
+                node_name="Node", parameter_name="settings", type="str", tooltip="", initial_setup=True
+            )
+        )
+
+        assert isinstance(result, AddParameterToNodeResultSuccess), result.result_details
+        assert result.parameter_name == "settings"
+        assert _top_level_names(node) == ["a", "b", "c", "settings", "items", "settings"]
+
+    def test_renaming_a_parameter_to_a_group_name_is_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = engine.handle_request(
+            RenameParameterRequest(node_name="Node", parameter_name="a", new_parameter_name="settings")
+        )
+
+        assert isinstance(result, RenameParameterResultFailure)
+        assert "'settings'" in str(result.result_details)
+        assert _top_level_names(node) == ["a", "b", "c", "settings", "items"]
+
+    def test_renaming_a_parameter_to_a_free_name_still_works(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = engine.handle_request(
+            RenameParameterRequest(node_name="Node", parameter_name="a", new_parameter_name="renamed")
+        )
+
+        assert isinstance(result, RenameParameterResultSuccess), result.result_details
+        assert _top_level_names(node) == ["renamed", "b", "c", "settings", "items"]
 
 
 class TestNodeWhoseLibraryDidNotLoad:
