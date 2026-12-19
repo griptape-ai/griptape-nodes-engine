@@ -423,11 +423,17 @@ def _plan_tool_approvals(
     waiting: Sequence[ToolCallPart],
     decisions: Sequence[ToolApprovalDecision],
     granted: frozenset[str],
+    *,
+    in_chat_workflow: bool,
 ) -> _ApprovalPlan:
     """Turn the user's decisions on a paused turn into answers for every waiting call.
 
     "Approve for conversation" grants are applied first, so a call the user left
     undecided still runs when those grants now cover all of its grant keys.
+
+    When the calls resume in another workflow than the chat's own, grants don't apply there,
+    so "Approve for conversation" approves only its own call and grants nothing, and every
+    call needs its own answer.
 
     Raises:
         ValueError: A decision names a call the turn is not waiting on, or is not
@@ -453,7 +459,7 @@ def _plan_tool_approvals(
 
     updated_grants = set(granted)
     for tool_call_id, choice in decided.items():
-        if choice == TOOL_APPROVAL_APPROVE_FOR_CONVERSATION:
+        if choice == TOOL_APPROVAL_APPROVE_FOR_CONVERSATION and in_chat_workflow:
             call = waiting_by_id[tool_call_id]
             updated_grants.update(grant_keys_for_call(call.tool_name, call.args_as_dict()))
 
@@ -462,7 +468,7 @@ def _plan_tool_approvals(
         choice = decided.get(call.tool_call_id)
         if choice is None:
             grant_keys = grant_keys_for_call(call.tool_name, call.args_as_dict())
-            if not grant_keys or not updated_grants.issuperset(grant_keys):
+            if not in_chat_workflow or not grant_keys or not updated_grants.issuperset(grant_keys):
                 msg = (
                     f"Attempted to continue the conversation. Failed because '{call.tool_name}' is still waiting "
                     "for you to approve or deny it."
@@ -1100,7 +1106,7 @@ class AgentManager(EngineScoped):
                 result.thread_id, title=textwrap.shorten(request.input, width=50, placeholder="...")
             )
         return self._finish_turn(
-            result,
+            self._name_other_workflow(result, workflow),
             provider_name=request.provider_name,
             model_name=request.model_name,
             mcp_server_names=request.additional_mcp_servers,
@@ -1145,7 +1151,12 @@ class AgentManager(EngineScoped):
 
         granted_before = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
         try:
-            plan = _plan_tool_approvals(waiting, request.decisions, granted_before)
+            plan = _plan_tool_approvals(
+                waiting,
+                request.decisions,
+                granted_before,
+                in_chat_workflow=self._acts_on_chat_workflow(thread_id, workflow),
+            )
         except ValueError as e:
             details = str(e)
             return RunAgentResultFailure(error={"message": details}, result_details=details)
@@ -1189,7 +1200,7 @@ class AgentManager(EngineScoped):
             # Explained for the provider the turn ran on, which the handler that would catch it doesn't know.
             return self._agent_run_failure(e, config.provider_name)
         return self._finish_turn(
-            result,
+            self._name_other_workflow(result, workflow),
             provider_name=config.provider_name,
             model_name=config.model_name,
             mcp_server_names=config.mcp_servers,
@@ -1363,6 +1374,27 @@ class AgentManager(EngineScoped):
         if opened_id is None or chat_workflow is None:
             return True
         return opened_id == chat_workflow.workflow_id
+
+    def _name_other_workflow(self, result: AgentRunResult, chat_workflow: WorkflowRuntime | None) -> AgentRunResult:
+        """`result` with its waiting calls naming the workflow they run in, when it isn't the chat's own.
+
+        Every waiting call resumes in the same workflow, the one the conversation is routed to.
+        """
+        workflow_name = self._other_workflow_name(result.thread_id, chat_workflow)
+        if workflow_name is None:
+            return result
+        named = [replace(pending, workflow_name=workflow_name) for pending in result.pending_approvals]
+        return replace(result, pending_approvals=named)
+
+    def _other_workflow_name(self, thread_id: str, chat_workflow: WorkflowRuntime | None) -> str | None:
+        """The name of the workflow the chat's tool calls act on when it isn't the chat's own; else None."""
+        opened_id = conversation_workflow_id(thread_id)
+        if opened_id is None or self._acts_on_chat_workflow(thread_id, chat_workflow):
+            return None
+        if not self.engine.open_workflows.is_open(opened_id):
+            # Closed since the agent opened it, so its id is all that is left to name it by.
+            return opened_id
+        return self.engine.open_workflow_info(self.engine.open_workflows.get(opened_id)).display_name
 
     async def _workflow_context(
         self, workflow: WorkflowRuntime | None, chat_workflow: WorkflowRuntime | None
