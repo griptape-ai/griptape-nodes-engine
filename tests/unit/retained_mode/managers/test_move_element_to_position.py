@@ -31,6 +31,9 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     RenameParameterGroupRequest,
     RenameParameterGroupResultFailure,
     RenameParameterGroupResultSuccess,
+    RenameParameterRequest,
+    RenameParameterResultFailure,
+    RenameParameterResultSuccess,
 )
 
 
@@ -763,6 +766,55 @@ class TestAddingIntoAParent:
 
         assert isinstance(parameter, AddParameterToNodeResultSuccess), parameter.result_details
         assert "new" in _top_level_names(node)
+
+
+class TestNotCreatingSharedNames:
+    """A name the editor can't aim a request at is one the engine shouldn't hand out in the first place."""
+
+    def test_a_parameter_named_like_a_group_gets_a_numbered_name(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = engine.handle_request(
+            AddParameterToNodeRequest(node_name="Node", parameter_name="settings", type="str", tooltip="")
+        )
+
+        assert isinstance(result, AddParameterToNodeResultSuccess), result.result_details
+        assert result.parameter_name == "settings_1"
+        assert _top_level_names(node) == ["a", "b", "c", "settings", "items", "settings_1"]
+
+    def test_loading_a_saved_workflow_keeps_the_name_it_saved(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = engine.handle_request(
+            AddParameterToNodeRequest(
+                node_name="Node", parameter_name="settings", type="str", tooltip="", initial_setup=True
+            )
+        )
+
+        assert isinstance(result, AddParameterToNodeResultSuccess), result.result_details
+        assert result.parameter_name == "settings"
+        assert _top_level_names(node) == ["a", "b", "c", "settings", "items", "settings"]
+
+    def test_renaming_a_parameter_to_a_group_name_is_refused(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = engine.handle_request(
+            RenameParameterRequest(node_name="Node", parameter_name="a", new_parameter_name="settings")
+        )
+
+        assert isinstance(result, RenameParameterResultFailure)
+        assert "'settings'" in str(result.result_details)
+        assert _top_level_names(node) == ["a", "b", "c", "settings", "items"]
+
+    def test_renaming_a_parameter_to_a_free_name_still_works(self, engine: Engine, flow_name: str) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = engine.handle_request(
+            RenameParameterRequest(node_name="Node", parameter_name="a", new_parameter_name="renamed")
+        )
+
+        assert isinstance(result, RenameParameterResultSuccess), result.result_details
+        assert _top_level_names(node) == ["renamed", "b", "c", "settings", "items"]
 
 
 class TestNodeWhoseLibraryDidNotLoad:

@@ -41,7 +41,9 @@ class AddParameterToNodeRequest(RequestPayload):
 
     Args:
         node_name: Name of the node to add parameter to (None for current context)
-        parameter_name: Name of the new parameter (None for auto-generated)
+        parameter_name: Name of the new parameter (None for auto-generated). A number is appended
+            (`name_1`) when a parameter or group on the node already has the name. The name used
+            comes back as parameter_name in the result.
         default_value: Default value for the parameter
         tooltip: General tooltip text or structured tooltip
         tooltip_as_input: Tooltip when parameter is used as input
@@ -660,7 +662,8 @@ class RenameParameterRequest(RequestPayload):
 
     Args:
         parameter_name: Current name of the parameter
-        new_parameter_name: New name for the parameter
+        new_parameter_name: New name for the parameter. Refused when a parameter or group on the node
+            already has that name.
         node_name: Name of the node containing the parameter (None for current context)
         initial_setup: Skip setup work when loading from file
 

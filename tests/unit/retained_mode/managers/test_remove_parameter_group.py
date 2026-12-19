@@ -85,6 +85,7 @@ def _add_group(engine: Engine, group_name: str, parent_element_name: str | None 
 
 
 def _add_parameter(engine: Engine, parameter_name: str, parent_element_name: str) -> None:
+    """Add a parameter the way a saved workflow replays it, the one way left to share a name with a group."""
     result = engine.handle_request(
         AddParameterToNodeRequest(
             node_name="Node",
@@ -93,6 +94,7 @@ def _add_parameter(engine: Engine, parameter_name: str, parent_element_name: str
             tooltip="",
             parent_element_name=parent_element_name,
             is_user_defined=True,
+            initial_setup=True,
         )
     )
     assert isinstance(result, AddParameterToNodeResultSuccess), result.result_details

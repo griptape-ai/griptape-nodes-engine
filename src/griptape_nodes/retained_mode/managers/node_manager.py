@@ -2132,21 +2132,22 @@ class NodeManager(EngineScoped):
         result = ListParametersOnNodeResultSuccess(parameter_names=ret_list, result_details=details)
         return result
 
-    def generate_unique_parameter_name(self, node: BaseNode, base_name: str) -> str:
+    def generate_unique_parameter_name(self, node: BaseNode, base_name: str, *, initial_setup: bool = False) -> str:
         """Generate a unique parameter name for a node by appending a number if needed.
 
         Args:
-            node: The node to check for existing parameter names
+            node: The node to check for existing parameter and group names
             base_name: The desired base name for the parameter
+            initial_setup: True while loading a saved workflow, when only parameter names count
 
         Returns:
-            A unique parameter name that doesn't conflict with existing parameters
+            A unique parameter name that doesn't conflict with existing parameters or groups
         """
-        if node.get_parameter_by_name(base_name) is None:
+        if not NodeManager._element_name_in_use(node, base_name, initial_setup=initial_setup):
             return base_name
 
         counter = 1
-        while node.get_parameter_by_name(f"{base_name}_{counter}") is not None:
+        while NodeManager._element_name_in_use(node, f"{base_name}_{counter}", initial_setup=initial_setup):
             counter += 1
         return f"{base_name}_{counter}"
 
@@ -2245,7 +2246,9 @@ class NodeManager(EngineScoped):
             # Not allowed to have a parameter with no name, so we'll give it a default name
             requested_parameter_name = "parameter"
 
-        final_param_name = self.generate_unique_parameter_name(node, requested_parameter_name)
+        final_param_name = self.generate_unique_parameter_name(
+            node, requested_parameter_name, initial_setup=request.initial_setup
+        )
 
         # Let's see if the Parameter is properly formed.
         # If a Parameter is intended for Control, it needs to have that be the exclusive type.
@@ -5188,6 +5191,17 @@ class NodeManager(EngineScoped):
         return None
 
     @staticmethod
+    def _element_name_in_use(node: BaseNode, name: str, *, initial_setup: bool) -> bool:
+        """Whether a parameter or group on ``node`` already goes by ``name``, hidden ones included.
+
+        Only parameters count while loading a saved workflow. It may already hold a parameter and a group
+        that share a name, and replaying it has to keep both names as saved.
+        """
+        if initial_setup:
+            return node.get_parameter_by_name(name) is not None
+        return node.get_element_by_name_and_type(name) is not None
+
+    @staticmethod
     def _first_ambiguous_name(node: BaseNode, *names: str | None) -> str | None:
         """The first of ``names`` that more than one element on ``node`` goes by, hidden ones included.
 
@@ -6263,8 +6277,8 @@ class NodeManager(EngineScoped):
             return RenameParameterResultFailure(result_details=details)
 
         # Check for duplicate names
-        if node.does_name_exist(request.new_parameter_name):
-            details = f"Failed to rename Parameter '{request.parameter_name}' to '{request.new_parameter_name}'. A Parameter with that name already exists."
+        if NodeManager._element_name_in_use(node, request.new_parameter_name, initial_setup=request.initial_setup):
+            details = f"Failed to rename Parameter '{request.parameter_name}' to '{request.new_parameter_name}'. A parameter or group on Node '{node_name}' already has that name."
             return RenameParameterResultFailure(result_details=details)
 
         # Get all connections for this node
