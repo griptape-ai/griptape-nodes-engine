@@ -342,6 +342,7 @@ plugins:
           - guides/mcp/servers/exa.md
           - guides/mcp/servers/fetch.md
           - guides/mcp/servers/filesystem.md
+          - guides/mcp/servers/health-vietnam.md
           - guides/mcp/servers/maya.md
           - guides/mcp/servers/time.md
         External services:
@@ -533,6 +534,7 @@ nav:
               - Exa: guides/mcp/servers/exa.md
               - Fetch: guides/mcp/servers/fetch.md
               - Filesystem: guides/mcp/servers/filesystem.md
+              - Health Vietnam: guides/mcp/servers/health-vietnam.md
               - Maya: guides/mcp/servers/maya.md
               - Time: guides/mcp/servers/time.md
       - Integrations:
