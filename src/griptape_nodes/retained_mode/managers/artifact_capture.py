@@ -34,6 +34,10 @@ A write with neither `provenance` nor `file_metadata` is never captured, and nei
 appended bytes cannot be taken back, and the media files that get records are never appended to. A `File` or `FileDestination` built on a `MacroPath` always sends `file_metadata`, so a
 hook writes its own records with a plain-path `WriteFileRequest` that sets neither.
 
+A save from inside a loop comes from a copy of the node the artist placed, one copy per pass
+(`Save Image_2` for `Save Image`). Send `GetLoopPassForNodeRequest` with the saving node's name to
+learn the placed node and which pass of each loop around it made the file.
+
 The hook is installed on the engine the artist works in. A library worker writes files in its own
 engine, straight into the shared workspace, and forwards each step to that engine, whose
 `WorkerManager` calls the hook with the workflow the node ran in. Such a call passes `node_values`,
