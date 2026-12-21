@@ -10,25 +10,23 @@ By default the engine listens on:
 http://localhost:8125/mcp/
 ```
 
-The transport is **Streamable HTTP**. The trailing slash is recommended; the server redirects `/mcp` to `/mcp/` for clients that drop it.
-
-When the engine starts, it logs the actual bound address, for example:
-
-```
-INFO MCP server listening at http://127.0.0.1:8125/mcp/
-```
+The transport is **Streamable HTTP**. The trailing slash is recommended; the server also answers at `/mcp` for clients that drop it.
 
 ## Token
 
-Griptape Nodes only accepts connections from apps you've set up, so no other program on your
-computer can control it. Every request must carry a token, sent as an `Authorization` header:
+Griptape Nodes only accepts connections from apps you've set up. Every request must carry a token,
+sent as an `Authorization` header:
 
 ```
 Authorization: Bearer <token>
 ```
 
+The same token admits a connection to the engine's other direct transports, `websocket_direct`
+and `http_direct`, not only MCP — see [Credentials](../transports.md#credentials).
+
 The easiest way to set one up is in the editor: open **Settings > MCP Servers**, and under
-**Connect Other Apps** click **Generate Token**. The same section shows the address and token, and
+**Connect Other Apps** copy the token the engine created (**Generate Token** appears only when
+there is none). The same section shows the address and token, and
 **Copy Config** buttons copy a ready-made configuration for Claude Code, Cursor, VS Code, or
 Claude Desktop. A new token works at once, without restarting the engine.
 
@@ -38,13 +36,25 @@ saved secret, and the editor can't change it. Any long random string works, for 
 output of `openssl rand -hex 32`. Keep it private: anything that has the token can drive the
 engine.
 
-Until a token is set, external clients can't connect: the engine makes up a token each time it
-starts that only the editor's own chat agent knows. A request without the right token gets
-`401 Unauthorized`.
+When Griptape Nodes Desktop runs this engine, Desktop sets the token itself: Connect Other Apps
+shows it read-only, and in Desktop's own window links to Desktop's
+[Settings > Engine Access Token](../desktop/app_settings.md#engine-access-token), where
+**Regenerate** restarts the engine — any workflow running on it stops, and any app still using the
+old token needs the new one before it can reconnect.
 
-For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false` to turn the check
-off. Any program on your machine can then drive the engine, so only do this when you trust
-everything that runs there.
+If no token is set, the engine creates one the first time it starts and saves it as the
+`GTN_ENGINE_ACCESS_TOKEN` secret, so Connect Other Apps always has one to show — unless
+`GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`, in which case none is created. The editor's own chat
+agent uses the same token. A request without the right token gets `401 Unauthorized`. A web page
+can't connect either: the server sends no CORS headers, so a browser won't let a page read its
+responses, and it refuses a browser request outright unless it comes from a Griptape Nodes editor
+or an origin listed in `transport_allowed_origins`.
+
+For a client that can't send headers, set `GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false`. MCP and the
+other direct transports then accept a request without the token that reaches the engine through
+loopback, including through a local proxy or tunnel (for MCP, only one whose `Host` is `localhost`
+or a loopback address); one that arrives any other way still needs it. Any program on your machine can then drive the engine, so only do this when
+you trust everything that runs there.
 
 ## Library tools
 
@@ -72,21 +82,20 @@ http://localhost:8125/mcp/?libraries=acme_render_tools,paint_composite_tools
 
 The server is controlled by environment variables:
 
-| Variable                          | Default        | Description                                                              |
-| --------------------------------- | -------------- | ------------------------------------------------------------------------ |
-| `GTN_MCP_SERVER_HOST`             | `localhost`    | Interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN. |
-| `GTN_MCP_SERVER_PORT`             | `8125`         | TCP port. Set to `0` to let the OS assign a free port.                   |
-| `GTN_MCP_SERVER_LOG_LEVEL`        | `ERROR`        | uvicorn log level for the MCP server.                                    |
-| `GTN_ENGINE_ACCESS_TOKEN`         | new each start | The token clients send. See [Token](#token).                             |
-| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`         | Set to `false` to accept requests without the token.                     |
+| Variable                          | Default      | Description                                                                                                                       |
+| --------------------------------- | ------------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `GTN_MCP_SERVER_HOST`             | `localhost`  | IPv4 interface to bind. Use `127.0.0.1` to be explicit, or `0.0.0.0` for LAN.                                                     |
+| `GTN_MCP_SERVER_PORT`             | `8125`       | TCP port. Each engine on the computer needs its own.                                                                              |
+| `GTN_ENGINE_ACCESS_TOKEN`         | created once | The token clients send to this server, `websocket_direct`, and `http_direct`. See [Token](#token).                                |
+| `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` | `true`       | Set to `false` to accept requests without the token that arrive through loopback, on this server and the other direct transports. |
 
-The engine reads every variable except `GTN_ENGINE_ACCESS_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from. An entry in a `.env` file or on the Secrets page has no effect.
+The engine reads every variable except `GTN_ENGINE_ACCESS_TOKEN` and `GTN_REQUIRE_ENGINE_ACCESS_TOKEN` when it starts, before it loads `.env` files, so set them in the environment the engine is launched from; an entry in a `.env` file or on the Secrets page has no effect. Those two can also come from a `.env` file or the Secrets page. Restart the engine after changing `GTN_REQUIRE_ENGINE_ACCESS_TOKEN`.
 
-If the configured port is already in use, the engine falls back to an OS-assigned port. Check the startup log to see the actual URL.
+The engine listens on exactly this address. If the port is already in use, usually by another engine, the engine stops at startup with an "Address In Use" message. To run more than one engine on a computer, give each its own port, such as `GTN_MCP_SERVER_PORT=8135`, and point that engine's MCP clients at it.
 
 !!! warning "Local-only by default"
 
-    The engine binds to `localhost`, which means only processes on the same machine can reach it. When bound to `localhost`, the server also refuses requests addressed to any other host name, which stops web pages from reaching it through DNS rebinding. Bound to `0.0.0.0` or another interface, the token is the only protection, and it travels unencrypted over plain HTTP. Only expose the port on a network you trust.
+    The engine binds to `localhost`, which means only processes on the same machine can reach it. The server refuses browser requests from pages other than the Griptape Nodes editors and the origins in `transport_allowed_origins`, which stops web pages from reaching it, through DNS rebinding or otherwise. Bound to `0.0.0.0` or another interface, the token is the only protection, and it travels unencrypted over plain HTTP. Only expose the port on a network you trust.
 
 ## Client configuration
 
@@ -193,7 +202,7 @@ The inspector also has a browser UI:
 npx -y @modelcontextprotocol/inspector
 ```
 
-Paste `http://localhost:8125/mcp/` into the URL field, pick **Streamable HTTP** as the transport, and add the `Authorization` header. If the connection fails with `TypeError: NetworkError when attempting to fetch resource`, it's almost always CORS: the engine's MCP server does not currently emit `Access-Control-Allow-Origin` headers, so cross-origin browser fetches are blocked. Use the CLI command above instead, or run the inspector with browser security relaxed.
+Paste `http://localhost:8125/mcp/` into the URL field, pick **Streamable HTTP** as the transport, and add the `Authorization` header. If the connection fails with `403 Origin not allowed` or a network error, the browser is calling the server directly. The server refuses that origin and sends no CORS headers, so adding it to `transport_allowed_origins` doesn't help. Use the CLI command above instead.
 
 ## Choose the workflow
 

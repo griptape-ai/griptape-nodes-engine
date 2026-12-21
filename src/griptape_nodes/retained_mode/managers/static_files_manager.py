@@ -801,7 +801,8 @@ class StaticFilesManager(EngineScoped):
             existing_file_policy: How to handle existing files. When None, uses the policy from the
                 save_static_file situation.
                 - OVERWRITE: Replace existing file content
-                - CREATE_NEW: Auto-generate unique filename (e.g., file_1.txt, file_2.txt)
+                - CREATE_NEW: Keep existing files; the new name follows the situation macro's index
+                  slot (file_001.txt with the default template; file_1.txt when the macro has none)
                 - FAIL: Raise FileExistsError if file exists
             skip_metadata_injection: If True, skip automatic workflow metadata injection.
 

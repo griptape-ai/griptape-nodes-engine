@@ -1,19 +1,133 @@
 """Unit tests for workflow_metadata.py provenance collection functions."""
 
+import dataclasses
 import logging
+import threading
+from collections import OrderedDict
 from datetime import UTC, datetime
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple, Self
 from unittest.mock import Mock, patch
 
 import pytest
+from griptape.artifacts import (
+    AudioArtifact,
+    BlobArtifact,
+    BooleanArtifact,
+    ErrorArtifact,
+    GenericArtifact,
+    ImageArtifact,
+    ImageUrlArtifact,
+    JsonArtifact,
+    ListArtifact,
+    TextArtifact,
+    VideoUrlArtifact,
+)
+from pydantic import BaseModel, ConfigDict
 
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.retained_mode.file_metadata.workflow_metadata import (
     _collect_workflow_info,
+    artifact_summary_line,
     collect_sidecar_provenance,
     collect_workflow_metadata,
     parameter_values_for_metadata,
 )
+from griptape_nodes.serialization.values import UndecodedValue, register_value_codec
+
+KB = 1024
+MB = 1024 * 1024
+
+
+class SceneDescription:
+    """Stands in for an object a node library defines, which has no plain-data form."""
+
+
+@dataclasses.dataclass
+class Shot:
+    """A library-defined dataclass holding an artifact."""
+
+    image: ImageArtifact
+    label: str
+
+
+class Take(BaseModel):
+    """A pydantic model whose dump fails on the artifact it holds."""
+
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    image: ImageArtifact
+
+
+@register_value_codec
+class Credentials(dict):
+    """A dict subclass whose codec leaves its token out."""
+
+    def to_state(self) -> dict[str, Any]:
+        return {"user": self["user"]}
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> Self:
+        return cls(state)
+
+
+@dataclasses.dataclass
+class ClientConfig:
+    """A library-defined dataclass that keeps its key out of its text."""
+
+    endpoint: str
+    client: Any
+    api_key: str = dataclasses.field(repr=False, default="sk-test")
+
+
+@register_value_codec
+class Settings(dict):
+    """A dict subclass whose codec fails when its model is missing."""
+
+    def to_state(self) -> dict[str, Any]:
+        return {"model": self["model"]}
+
+    @classmethod
+    def from_state(cls, state: dict[str, Any]) -> Self:
+        return cls(state)
+
+
+class Span(NamedTuple):
+    start: int
+    end: int
+
+
+class Frames(tuple):
+    """A subclass of a tuple with no codec of its own, which a saved workflow can't save."""
+
+    __slots__ = ()
+
+
+class Tags(frozenset):
+    """A subclass of a frozenset with no codec of its own, which a saved workflow can't save."""
+
+    __slots__ = ()
+
+
+class Label(str):
+    """A subclass of text with no codec of its own."""
+
+    __slots__ = ()
+
+
+def _metadata_value_of(value: Any) -> Any:
+    """What parameter_values_for_metadata records for one parameter holding `value`."""
+    param, _ = _make_param("value")
+    node = Mock()
+    # A Mock answers truthy to everything; this value is not a parked key.
+    node.local_objects.contains_a_parked_object.return_value = False
+    node.parameters = [param]
+    node._get_raw_parameter_value.return_value = value
+
+    result = parameter_values_for_metadata("my_node", node)
+
+    assert result is not None
+    return result.values["value"]
 
 
 def _make_param(
@@ -180,6 +294,211 @@ class TestParameterValuesOf:
         assert result is not None
         assert result.values == {"prompt": "new prompt", "model": "gpt-4"}
         assert result.omitted == ["password"]
+
+
+class TestArtifactSummaryLine:
+    def test_artifact_without_bytes_has_no_size(self) -> None:
+        assert artifact_summary_line(TextArtifact("a prompt", name="prompt.txt")) == "TextArtifact 'prompt.txt'"
+
+    def test_artifact_named_by_its_id_is_its_type_alone(self) -> None:
+        assert artifact_summary_line(TextArtifact("a prompt")) == "TextArtifact"
+
+    def test_long_name_is_cut_to_200_characters(self) -> None:
+        blob = BlobArtifact(b"x", name="n" * 300)
+
+        assert artifact_summary_line(blob) == f"BlobArtifact '{'n' * 199}…' (1 bytes)"
+
+    def test_name_of_200_characters_is_kept_whole(self) -> None:
+        blob = BlobArtifact(b"x", name="n" * 200)
+
+        assert artifact_summary_line(blob) == f"BlobArtifact '{'n' * 200}' (1 bytes)"
+
+
+class TestMetadataFormOfValues:
+    def test_artifact_holding_bytes_is_one_line_with_its_name_and_size(self) -> None:
+        image = ImageArtifact(b"x" * 300 * KB, format="png", width=512, height=512, name="render.png")
+
+        assert _metadata_value_of(image) == "ImageArtifact 'render.png' (300 KB)"
+
+    def test_artifact_named_by_its_id_leaves_the_name_out(self) -> None:
+        blob = BlobArtifact(b"x" * 100 * KB)
+        assert blob.name == blob.id
+
+        assert _metadata_value_of(blob) == "BlobArtifact (100 KB)"
+
+    @pytest.mark.parametrize(
+        ("size_bytes", "size_text"),
+        [(500, "500 bytes"), (KB, "1 KB"), (MB - 1, "1023 KB"), (MB, "1.0 MB"), (5 * MB // 2, "2.5 MB")],
+    )
+    def test_size_is_written_in_the_largest_unit_under_its_value(self, size_bytes: int, size_text: str) -> None:
+        audio = AudioArtifact(b"x" * size_bytes, format="wav", name="take.wav")
+
+        assert _metadata_value_of(audio) == f"AudioArtifact 'take.wav' ({size_text})"
+
+    @pytest.mark.parametrize("artifact_type", [ImageUrlArtifact, VideoUrlArtifact])
+    def test_url_artifact_is_its_path(self, artifact_type: type) -> None:
+        assert _metadata_value_of(artifact_type("{outputs}/render.png")) == "{outputs}/render.png"
+
+    @pytest.mark.parametrize(
+        ("artifact", "value"),
+        [
+            (TextArtifact("a red fox", name="prompt.txt"), "a red fox"),
+            (JsonArtifact({"seed": 7}), {"seed": 7}),
+            (BooleanArtifact(value=True), True),
+            (ErrorArtifact("boom"), "boom"),
+        ],
+    )
+    def test_artifact_without_bytes_is_its_value(self, artifact: Any, value: Any) -> None:
+        assert _metadata_value_of(artifact) == value
+
+    def test_generic_artifact_is_the_short_form_of_what_it_wraps(self) -> None:
+        image = ImageArtifact(b"x" * 300 * KB, format="png", width=1, height=1, name="render.png")
+
+        assert _metadata_value_of(GenericArtifact(image)) == "ImageArtifact 'render.png' (300 KB)"
+
+    def test_generic_artifact_holding_itself_ends_at_its_type_name(self) -> None:
+        wrapper: GenericArtifact[Any] = GenericArtifact(None)
+        wrapper.value = wrapper
+
+        assert _metadata_value_of(wrapper) == "GenericArtifact"
+
+    def test_value_with_no_plain_data_form_is_its_type_name(self) -> None:
+        assert _metadata_value_of(SceneDescription()) == "SceneDescription"
+
+    def test_list_artifact_is_a_list_of_its_items_short_forms(self) -> None:
+        images = ListArtifact([ImageArtifact(b"x" * 100 * KB, format="png", width=1, height=1, name="a.png")] * 3)
+
+        assert _metadata_value_of(images) == ["ImageArtifact 'a.png' (100 KB)"] * 3
+
+    def test_list_tuple_and_dict_keep_their_shape_with_each_item_shortened(self) -> None:
+        image = ImageArtifact(b"x" * 2 * KB, format="png", width=1, height=1, name="a.png")
+        value = {"shots": [image, (SceneDescription(), 3)], "label": "hero"}
+
+        assert _metadata_value_of(value) == {
+            "shots": ["ImageArtifact 'a.png' (2 KB)", ["SceneDescription", 3]],
+            "label": "hero",
+        }
+
+    def test_list_holding_itself_ends_at_its_type_name(self) -> None:
+        value: list[Any] = ["a"]
+        value.append(value)
+
+        assert _metadata_value_of(value) == ["a", "list"]
+
+    def test_the_same_list_twice_keeps_its_shape_both_times(self) -> None:
+        shots = [SceneDescription()]
+
+        assert _metadata_value_of([shots, shots]) == [["SceneDescription"], ["SceneDescription"]]
+
+    @pytest.mark.parametrize(
+        ("value", "line"), [(b"x" * 3 * KB, "bytes (3 KB)"), (bytearray(5), "bytearray (5 bytes)")]
+    )
+    def test_bytes_on_their_own_are_their_type_and_size(self, value: bytes | bytearray, line: str) -> None:
+        assert _metadata_value_of(value) == line
+
+    def test_dict_with_keys_that_are_not_text_keeps_its_shape_with_text_keys(self) -> None:
+        image = ImageArtifact(b"x" * 2 * KB, format="png", width=1, height=1, name="a.png")
+
+        assert _metadata_value_of({1: image}) == {"1": "ImageArtifact 'a.png' (2 KB)"}
+
+    def test_dict_key_that_is_an_object_is_its_type_name(self) -> None:
+        assert _metadata_value_of({SceneDescription(): 1}) == {"SceneDescription": 1}
+
+    def test_dict_key_that_is_bytes_is_its_type_and_size(self) -> None:
+        assert _metadata_value_of({b"x" * 2 * KB: 1}) == {"bytes (2 KB)": 1}
+
+    def test_dict_key_with_a_short_form_that_is_not_text_is_its_json_text(self) -> None:
+        assert _metadata_value_of({Span(start=1, end=4): "a"}) == {'{"start": 1, "end": 4}': "a"}
+
+    def test_subclass_of_a_container_keeps_its_shape(self) -> None:
+        value = OrderedDict(scene=SceneDescription())
+
+        assert _metadata_value_of(value) == {"scene": "SceneDescription"}
+
+    def test_undecoded_value_keeps_the_encoding_it_arrived_as(self) -> None:
+        data = {"$type": "some_library.nodes:Scene", "shots": 3}
+
+        assert _metadata_value_of(UndecodedValue(data, reason="not loaded here")) == data
+
+    def test_object_with_a_codec_is_the_state_it_saves(self) -> None:
+        assert _metadata_value_of(Path("render.png")) == "render.png"
+
+    def test_object_with_a_codec_has_the_artifacts_in_its_state_shortened(self) -> None:
+        image = ImageArtifact(b"x" * 300 * KB, format="png", width=1, height=1, name="render.png")
+
+        assert _metadata_value_of(Shot(image=image, label="hero")) == {
+            "image": "ImageArtifact 'render.png' (300 KB)",
+            "label": "hero",
+        }
+
+    def test_object_whose_codec_fails_is_its_type_name(self) -> None:
+        assert _metadata_value_of(Take(image=ImageArtifact(b"x", format="png", width=1, height=1))) == "Take"
+
+    def test_dict_subclass_with_a_codec_is_the_state_its_codec_saves(self) -> None:
+        assert _metadata_value_of(Credentials(user="ana", token="s3cr3t")) == {"user": "ana"}  # noqa: S106 test value
+
+    def test_dict_subclass_whose_codec_fails_is_its_type_name(self) -> None:
+        assert _metadata_value_of(Settings(api_key="sk-test")) == "Settings"
+
+    def test_named_tuple_is_its_fields(self) -> None:
+        assert _metadata_value_of(Span(start=1, end=4)) == {"start": 1, "end": 4}
+
+    def test_object_with_a_part_that_cannot_be_saved_is_its_type_name(self) -> None:
+        config = ClientConfig(endpoint="https://example.com", client=threading.Lock())
+
+        assert _metadata_value_of(config) == "ClientConfig"
+
+    def test_object_holding_one_with_a_part_that_cannot_be_saved_is_its_type_name(self) -> None:
+        inner = ClientConfig(endpoint="https://example.com", client=threading.Lock())
+        outer = ClientConfig(endpoint="https://example.org", client=[inner])
+
+        assert _metadata_value_of(outer) == "ClientConfig"
+
+    def test_object_beside_one_with_a_part_that_cannot_be_saved_is_its_state(self) -> None:
+        config = ClientConfig(endpoint="https://example.com", client=threading.Lock())
+
+        assert _metadata_value_of([config, Span(start=1, end=4)]) == ["ClientConfig", {"start": 1, "end": 4}]
+
+    @pytest.mark.parametrize(
+        "client",
+        [
+            pytest.param({SceneDescription: 1}, id="dict keyed by a class"),
+            pytest.param(Frames((1, 2)), id="subclass of a tuple"),
+            pytest.param(Tags({"hero"}), id="subclass of a frozenset"),
+        ],
+    )
+    def test_object_holding_a_part_the_workflow_cannot_save_is_its_type_name(self, client: Any) -> None:
+        assert _metadata_value_of(ClientConfig(endpoint="https://example.com", client=client)) == "ClientConfig"
+
+    def test_object_whose_class_is_defined_in_a_function_is_its_type_name(self) -> None:
+        @dataclasses.dataclass
+        class LocalConfig:
+            endpoint: str
+
+        assert _metadata_value_of(LocalConfig(endpoint="https://example.com")) == "LocalConfig"
+
+    def test_object_holding_a_list_that_holds_itself_is_its_type_name(self) -> None:
+        looped: list[Any] = ["a"]
+        looped.append(looped)
+
+        assert _metadata_value_of(ClientConfig(endpoint="https://example.com", client=looped)) == "ClientConfig"
+
+    def test_wrapped_object_with_a_part_that_cannot_be_saved_is_its_type_name(self) -> None:
+        config = ClientConfig(endpoint="https://example.com", client=threading.Lock())
+
+        assert _metadata_value_of(GenericArtifact(config)) == "ClientConfig"
+
+    def test_set_is_a_list_of_its_items(self) -> None:
+        assert _metadata_value_of({3}) == [3]
+
+    def test_set_has_its_items_shortened_and_sorted(self) -> None:
+        assert _metadata_value_of(frozenset({b"x" * 2 * KB, "a", 1})) == ["a", "bytes (2 KB)", 1]
+
+    def test_infinite_float_is_its_text(self) -> None:
+        assert _metadata_value_of(float("inf")) == "inf"
+
+    def test_subclass_of_text_is_its_text(self) -> None:
+        assert _metadata_value_of(Label("hero")) == "hero"
 
 
 def _make_workflow(

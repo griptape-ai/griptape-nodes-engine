@@ -8,7 +8,7 @@ of a node it loads never meets the orchestrator's node of the same name. `simula
   any worker, and hands it to `SimulatedWorker.route_to_worker`. That passes it through the channel's wire form and
   has the worker engine answer it as the worker's end of the channel does.
 - Requests the worker's node code sends while it runs are forwarded by the worker's real `RemoteHandler`s, as the
-  same envelope a real worker sends, through the orchestrator's real worker request gate, and answered by the
+  same envelope a real worker sends, through the orchestrator's real request gate, and answered by the
   orchestrator engine as the orchestrator's end of the channel does. Sync sends from node code reach the forwarder
   on a loop of its own, as they do in a worker.
 

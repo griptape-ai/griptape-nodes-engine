@@ -61,8 +61,8 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
 )
 from griptape_nodes.retained_mode.managers.event_manager import (
     RemoteWorkerSecretAnswer,
+    RequestGateDecision,
     WorkerOrigin,
-    WorkerRequestGateDecision,
     _active_worker_origin,
     read_forwarded_result,
 )
@@ -152,12 +152,12 @@ def artist() -> Engine:
 def serving() -> Engine:
     """The serving engine. Its own gate and hook deny everything, so any use of them would show."""
     engine = Engine()
-    engine.event_manager.add_worker_request_gate(_refuse_on_the_serving_engine)
+    engine.event_manager.add_request_gate(_refuse_on_the_serving_engine)
     engine.event_manager.add_authorization_hook(_deny_on_the_serving_engine)
     return engine
 
 
-def _refuse_on_the_serving_engine(_envelope: dict) -> WorkerRequestGateDecision:
+def _refuse_on_the_serving_engine(_envelope: dict) -> RequestGateDecision:
     msg = "The serving engine's gate must not screen a remote worker's request."
     raise AssertionError(msg)
 
@@ -276,12 +276,12 @@ class TestTheArtistsEngineAdmitsTheWorkersRequests:
     async def test_a_request_reaches_the_artists_gate_as_its_own_type_and_runs_there(self, artist: Engine) -> None:
         seen: list[dict] = []
 
-        def allow(envelope: dict) -> WorkerRequestGateDecision:
+        def allow(envelope: dict) -> RequestGateDecision:
             seen.append(envelope)
-            return WorkerRequestGateDecision(forward=envelope, denials=[])
+            return RequestGateDecision(forward=envelope, denials=[])
 
         artist.event_manager.assign_manager_to_request_type(RemoteProbeRequest, _answer_as("artist"))
-        artist.event_manager.add_worker_request_gate(allow)
+        artist.event_manager.add_request_gate(allow)
 
         result = await _from_the_worker(artist, RemoteProbeRequest())
 
@@ -300,8 +300,8 @@ class TestTheArtistsEngineAdmitsTheWorkersRequests:
             return RemoteProbeResultSuccess(answered_by="artist", result_details="ok")
 
         artist.event_manager.assign_manager_to_request_type(RemoteProbeRequest, handle)
-        artist.event_manager.add_worker_request_gate(
-            lambda _envelope: WorkerRequestGateDecision(forward=None, denials=["not on this license"])
+        artist.event_manager.add_request_gate(
+            lambda _envelope: RequestGateDecision(forward=None, denials=["not on this license"])
         )
 
         result = await _from_the_worker(artist, RemoteProbeRequest())
@@ -324,9 +324,7 @@ class TestTheArtistsEngineAdmitsTheWorkersRequests:
             return RemoteProbeResultSuccess(answered_by="artist", result_details="ok")
 
         artist.event_manager.assign_manager_to_request_type(RemoteProbeRequest, handle)
-        artist.event_manager.add_worker_request_gate(
-            lambda envelope: WorkerRequestGateDecision(forward=envelope, denials=[])
-        )
+        artist.event_manager.add_request_gate(lambda envelope: RequestGateDecision(forward=envelope, denials=[]))
 
         result = await _from_the_worker(artist, RemoteProbeRequest())
 
@@ -338,7 +336,7 @@ class TestTheArtistsEngineAdmitsTheWorkersRequests:
     async def test_a_request_relayed_by_an_engine_that_does_not_run_the_worker_is_refused(self, artist: Engine) -> None:
         gate = MagicMock(side_effect=AssertionError("must not run"))
         artist.event_manager.assign_manager_to_request_type(RemoteProbeRequest, _answer_as("artist"))
-        artist.event_manager.add_worker_request_gate(gate)
+        artist.event_manager.add_request_gate(gate)
 
         result = await _from_the_worker(artist, RemoteProbeRequest(), sent_by="some-other-engine")
 
@@ -604,13 +602,13 @@ class TestTheServingEngineCarriesTheWorker:
     ) -> None:
         seen: list[str] = []
 
-        def allow(envelope: dict) -> WorkerRequestGateDecision:
+        def allow(envelope: dict) -> RequestGateDecision:
             seen.append(envelope["payload"]["request_type"])
-            return WorkerRequestGateDecision(forward=envelope, denials=[])
+            return RequestGateDecision(forward=envelope, denials=[])
 
         artist.event_manager.assign_manager_to_request_type(RemoteProbeRequest, _answer_as("artist"))
         serving.event_manager.assign_manager_to_request_type(RemoteProbeRequest, _answer_as("serving"))
-        artist.event_manager.add_worker_request_gate(allow)
+        artist.event_manager.add_request_gate(allow)
         _carry(serving, pair.serving, artist)
         _start_worker(pair.worker)
 
@@ -798,11 +796,11 @@ class TestAServedWorkerStillStartingWaitsOnTheArtist:
     async def test_its_questions_wait_without_a_bound_until_its_hello_is_accepted_and_with_one_after(
         self, pair: _Pair, serving: Engine, artist: Engine
     ) -> None:
-        def allow(envelope: dict) -> WorkerRequestGateDecision:
-            return WorkerRequestGateDecision(forward=envelope, denials=[])
+        def allow(envelope: dict) -> RequestGateDecision:
+            return RequestGateDecision(forward=envelope, denials=[])
 
         artist.event_manager.assign_manager_to_request_type(RemoteProbeRequest, _answer_as("artist"))
-        artist.event_manager.add_worker_request_gate(allow)
+        artist.event_manager.add_request_gate(allow)
         to_the_artist = _link(artist, sender_engine_id=_SERVING)
         waited: list[tuple[str, float | None]] = []
 
