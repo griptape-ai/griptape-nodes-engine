@@ -3,7 +3,7 @@
 Every channel body is a dict with a ``type``. A request travels as the wire envelope a client's
 request arrives in (``{"type": "EventRequest", "topic", "payload"}``), so the engine applies the same
 license wire policy to a worker's requests that it applies to its clients' (see
-``EventManager.add_worker_request_gate``). The other types are what only a worker sends.
+``EventManager.add_request_gate``). The other types are what only a worker sends.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from griptape_nodes.retained_mode.events.worker_events import (
 if TYPE_CHECKING:
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.base_events import EventResult
-    from griptape_nodes.retained_mode.managers.event_manager import ResultContext
+    from griptape_nodes.retained_mode.managers.event_manager import ResultContext, WorkerOrigin
 
 # Requests, in either direction, as the wire envelope.
 EVENT_REQUEST = "EventRequest"
@@ -112,16 +112,20 @@ def read_event_request(envelope: dict[str, Any]) -> EventRequest:
     return event_request
 
 
-async def answer_event_request(engine: Engine, event_request: EventRequest) -> dict[str, Any]:
+async def answer_event_request(
+    engine: Engine, event_request: EventRequest, worker_origin: WorkerOrigin | None = None
+) -> dict[str, Any]:
     """Have `engine` handle a request that arrived over a channel, and return its result as the wire carries it.
 
     The envelope's `open_workflow_id` names the workflow the request runs in, as it does for a client.
+    `worker_origin` is the worker at the channel's other end, when that is one of `engine`'s workers.
     """
     result_context: ResultContext = {
         "request_id": event_request.request_id,
         "response_topic": event_request.response_topic,
         "sender": None,
         "open_workflow_id": event_request.open_workflow_id,
+        "worker_origin": worker_origin,
     }
     with engine_scope(engine):
         result_event = await engine.event_manager.ahandle_request(event_request.request, result_context=result_context)

@@ -1,11 +1,11 @@
 [project]
 name = "griptape-nodes-engine"
-version = "0.118.0"
+version = "0.121.0"
 description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.12.0, <3.16"
 dependencies = [
-  "griptape>=1.10.2",
+  "griptape>=1.14.1",
   "pydantic>=2.10.6",
   "python-dotenv>=1.0.1",
   "xdg-base-dirs>=6.0.2",
@@ -16,8 +16,6 @@ dependencies = [
   "tomlkit>=0.13.2",
   # TODO: https://github.com/griptape-ai/griptape-nodes-engine/issues/833
   "uv>=0.6.16",
-  "fastapi>=0.115.12",
-  "uvicorn>=0.34.2",
   "packaging>=25.0",
   "json-repair>=0.46.1",
   # 2.x is required, not just preferred: servers/mcp.py uses the constructor-registered

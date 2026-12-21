@@ -86,6 +86,7 @@ from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import (
     SituationMetadata,
     SituationPolicy,
 )
+from griptape_nodes.retained_mode.managers.artifact_capture import PathOnAnotherMachine
 from griptape_nodes.retained_mode.managers.artifact_providers import (
     AudioArtifactProvider,
     BaseArtifactPreviewGenerator,
@@ -114,6 +115,11 @@ from griptape_nodes.retained_mode.managers.artifact_providers.utils import (
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointDenial
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
+from griptape_nodes.retained_mode.managers.settings import (
+    IMAGE_PROCESSING_BACKEND_KEY,
+    PILLOW_BACKEND,
+    coerce_image_processing_backend,
+)
 from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.utils.async_utils import to_thread
 from griptape_nodes.utils.ffmpeg_cache import install_ffmpeg_resolution
@@ -288,15 +294,17 @@ class ArtifactManager(EngineScoped):
         """
         return self._provider_for_format(Path(file_name).suffix.lstrip(".").lower())
 
-    def artifact_kind_for_path(self, file_path: Path) -> str | None:
+    def artifact_kind_for_path(self, file_path: Path | PathOnAnotherMachine) -> str | None:
         """The kind of artifact `file_path` holds, judged by its extension, or None when no provider claims it.
+
+        A `PathOnAnotherMachine` is judged by its file name, as that computer writes it.
 
         The kind is the claiming provider's friendly name, lowercased: ``"image"``, ``"video"`` or
         ``"audio"`` for the built-in providers. These are the keys of a project's provenance
         ``per_artifact_type`` table. When several providers claim the extension, the same one
         wins as in every other provider lookup here (`_provider_class_for_format`).
         """
-        provider_class = self._provider_class_for_format(file_path.suffix.lstrip(".").lower())
+        provider_class = self._provider_class_for_format(Path(file_path.name).suffix.lstrip(".").lower())
         if provider_class is None:
             return None
         return provider_class.get_friendly_name().lower()
@@ -469,7 +477,12 @@ class ArtifactManager(EngineScoped):
         # Register default providers (order matters: Image, Video, Audio)
         # Generator settings are now registered automatically via _register_provider_settings()
         failures = []
-        image_provider_class = get_image_artifact_provider_class()
+        image_processing_backend = self.engine.config_manager.get_config_value(
+            IMAGE_PROCESSING_BACKEND_KEY, default=PILLOW_BACKEND
+        )
+        image_provider_class = get_image_artifact_provider_class(
+            coerce_image_processing_backend(image_processing_backend)
+        )
         for provider_class in [image_provider_class, VideoArtifactProvider, AudioArtifactProvider]:
             request = RegisterArtifactProviderRequest(provider_class=provider_class)
             result = self.on_handle_register_artifact_provider_request(request)

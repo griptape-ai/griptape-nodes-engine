@@ -289,8 +289,8 @@ class SecretsManager:
         needs the same values, to scrub them out of log text.
         """
         return merge_env_file_values(
-            global_values=self._read_env_file(ENV_VAR_PATH),
-            workspace_values=self._read_env_file(self.workspace_env_path),
+            global_values=self.read_env_file(ENV_VAR_PATH),
+            workspace_values=self.read_env_file(self.workspace_env_path),
         )
 
     def _load_env_files_into_environ(self) -> None:
@@ -316,7 +316,7 @@ class SecretsManager:
                 continue
             self._install_managed(key, value)
 
-    def _read_env_file(self, path: Path) -> dict[str, str]:
+    def read_env_file(self, path: Path) -> dict[str, str]:
         """Return one .env file's contents, or nothing when there is no file there.
 
         ``None`` values from ``dotenv_values`` -- a bare ``FOO`` with no ``=`` -- are
