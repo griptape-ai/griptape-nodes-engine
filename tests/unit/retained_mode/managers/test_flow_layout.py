@@ -90,6 +90,14 @@ class TestOrdering:
         assert assignment.layer_of == {"A": 0, "B": 0, "Other": 1, "Start": 0}
         assert assignment.unordered == ["A", "B"]
 
+    def test_edges_naming_unknown_nodes_are_skipped(self) -> None:
+        edges = [LayoutEdge("A", "B"), LayoutEdge("A", "Ghost"), LayoutEdge("Ghost", "B")]
+
+        assignment = assign_layers(["A", "B"], edges)
+
+        assert assignment.layer_of == {"A": 0, "B": 1}
+        assert assignment.unordered == []
+
 
 class TestCoordinates:
     def test_mixed_heights_never_overlap_and_keep_the_gaps(self) -> None:
