@@ -2325,7 +2325,7 @@ class TestActingWorkflow:
         self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
         tab, other = two_open
-        mcp_module._session_workflow_ids["conversation:thread-1"] = other.workflow_id
+        mcp_module._session_workflow_ids[mcp_module._conversation_key_for("thread-1")] = other.workflow_id
 
         acting = providers_manager._acting_workflow("thread-1", tab, resuming=False)
 
@@ -2337,7 +2337,7 @@ class TestActingWorkflow:
         self, engine: Engine, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
         tab, _ = two_open
-        mcp_module._session_workflow_ids["conversation:thread-1"] = "closed-workflow"
+        mcp_module._session_workflow_ids[mcp_module._conversation_key_for("thread-1")] = "closed-workflow"
 
         assert providers_manager._acting_workflow("thread-1", tab, resuming=False) is tab
         assert mcp_module.conversation_workflow_id("thread-1") is None
@@ -2347,7 +2347,7 @@ class TestActingWorkflow:
         self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
         tab, _ = two_open
-        mcp_module._session_workflow_ids["conversation:thread-1"] = "closed-workflow"
+        mcp_module._session_workflow_ids[mcp_module._conversation_key_for("thread-1")] = "closed-workflow"
 
         providers_manager._acting_workflow("thread-1", tab, resuming=True)
 
@@ -2359,9 +2359,9 @@ class TestActingWorkflow:
         tab, other = two_open
 
         assert providers_manager._acts_on_chat_workflow("thread-1", tab)
-        mcp_module._session_workflow_ids["conversation:thread-1"] = other.workflow_id
+        mcp_module._session_workflow_ids[mcp_module._conversation_key_for("thread-1")] = other.workflow_id
         assert not providers_manager._acts_on_chat_workflow("thread-1", tab)
-        mcp_module._session_workflow_ids["conversation:thread-1"] = tab.workflow_id
+        mcp_module._session_workflow_ids[mcp_module._conversation_key_for("thread-1")] = tab.workflow_id
         assert providers_manager._acts_on_chat_workflow("thread-1", tab)
 
     def test_the_instructions_name_the_opened_workflow_and_the_tabs(

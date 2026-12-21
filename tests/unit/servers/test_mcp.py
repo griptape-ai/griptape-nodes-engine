@@ -1426,6 +1426,23 @@ class TestConversationSwitchesWorkflow:
         assert "canvas" not in first.flows.name_to_parent_name
 
     @pytest.mark.asyncio
+    async def test_the_agent_manager_reads_back_the_workflow_a_conversation_opened(
+        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        """The agent manager asks `conversation_workflow_id`, so it must find what a call's header recorded."""
+        first, second = two_open
+        assert mcp_module.conversation_workflow_id("reply-1") is None
+
+        await call_tool(
+            self._agent(first, "reply-1", "engine-tools"),
+            CallToolRequestParams(name="OpenWorkflowRequest", arguments={"workflow_id": second.workflow_id}),
+        )
+
+        assert mcp_module.conversation_workflow_id("reply-1") == second.workflow_id
+        mcp_module.forget_conversation_workflow("reply-1")
+        assert mcp_module.conversation_workflow_id("reply-1") is None
+
+    @pytest.mark.asyncio
     async def test_another_conversation_stays_in_its_own_start(
         self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
@@ -1538,7 +1555,10 @@ class TestCloseKeepsUnsavedWork:
         )
 
         assert not _payload(result)["ok"]
-        assert "Sketch" in result.content[0].text  # type: ignore[union-attr]
+        text = result.content[0].text  # type: ignore[union-attr]
+        assert "Sketch" in text
+        # A workflow that was saved and then edited is not "never saved", so the message doesn't claim it.
+        assert "never saved" not in text
         assert not changed.closed
 
     @pytest.mark.asyncio

@@ -683,12 +683,12 @@ def _raise_if_policy_denies(served: ServedTool) -> None:
 
 def conversation_workflow_id(conversation_id: str) -> str | None:
     """The workflow a conversation opened (`CONVERSATION_ID_HEADER`), or None when it has opened none."""
-    return _session_workflow_ids.get(f"conversation:{conversation_id}")
+    return _session_workflow_ids.get(_conversation_key_for(conversation_id))
 
 
 def forget_conversation_workflow(conversation_id: str) -> None:
     """Send a conversation's later calls back to the workflow its header names."""
-    _session_workflow_ids.pop(f"conversation:{conversation_id}", None)
+    _session_workflow_ids.pop(_conversation_key_for(conversation_id), None)
 
 
 def _workflow_id_for_sender(sender: ToolCallSender) -> str | None:
@@ -730,7 +730,7 @@ def _forget_session_workflow_the_session_closed(
     # A header-only call keeps no workflow of its own, but its session may have kept one before it sent a header.
     key = _conversation_key(sender)
     if key is None and sender.session_id is not None:
-        key = f"session:{sender.session_id}"
+        key = _session_key_for(sender.session_id)
     if key is None:
         return
     if not isinstance(request, (CloseWorkflowRequest, ClearAllObjectStateRequest)) or not result.succeeded():
@@ -748,12 +748,22 @@ def _forget_session_workflow_the_session_closed(
 def _conversation_key(sender: ToolCallSender) -> str | None:
     """What a call's conversation is remembered by, or None when its header alone decides its workflow."""
     if sender.conversation_id is not None:
-        return f"conversation:{sender.conversation_id}"
+        return _conversation_key_for(sender.conversation_id)
     if sender.header_workflow_id is not None:
         return None
     if sender.session_id is None:
         return None
-    return f"session:{sender.session_id}"
+    return _session_key_for(sender.session_id)
+
+
+def _conversation_key_for(conversation_id: str) -> str:
+    """The `_session_workflow_ids` key of a conversation, which the agent manager reads through `conversation_workflow_id`."""
+    return f"conversation:{conversation_id}"
+
+
+def _session_key_for(session_id: str) -> str:
+    """The `_session_workflow_ids` key of an MCP session that sends no conversation id."""
+    return f"session:{session_id}"
 
 
 def _refusal_to_discard_unsaved_work(request: RequestPayload) -> ResultPayload | None:
@@ -782,8 +792,8 @@ def _refusal_to_discard_unsaved_work(request: RequestPayload) -> ResultPayload |
         if not unsaved:
             return None
         details = (
-            "Attempted to close every open workflow. Failed because these have changes that aren't saved, some never saved at all, "
-            f"and closing them would delete that work: {', '.join(unsaved)}. Save "
+            "Attempted to close every open workflow. Failed because these have changes that aren't saved, and "
+            f"closing them would delete that work: {', '.join(unsaved)}. Save "
             "them with SaveWorkflowRequest first, or ask the user to close their tabs."
         )
         return ClearAllObjectStateResultFailure(result_details=details)
