@@ -10,16 +10,22 @@ be planned or written, the save fails with `provenance_write_failed`. Capture is
 the write rather than run after it, because a failed capture must stop an overwrite before it
 replaces the prior file, or remove a file the write just created. The order of calls for one write:
 
-1. `plan_capture`, before any bytes move. None records nothing; an exception fails the save.
+1. `plan_capture`, before any bytes move. None records nothing; an exception fails the save. The
+   plan names the id the record will be written under.
 2. `capture_artifact_save`, before the replace for an overwrite, and after the write otherwise.
-3. `rollback_capture`, when a capture made before the write is followed by a write that fails or
-   is cancelled before its bytes land.
+3. `rollback_capture`, once, when the save does not keep its file after `capture_artifact_save` was
+   called: the capture failed, raised or was cancelled, or the write after it failed or was
+   cancelled before its bytes landed.
+
+Rollback finds the record from the plan's `record_id` and the write's facts alone, never from the
+capture's result, so it also removes a record that was written by a capture that then reported a
+failure, raised, or never returned. A record that was never written makes it a no-op.
 
 A save cancelled during its write (once or repeatedly) waits for the write to finish, then keeps the
 rule that no record outlives its save and no save keeps a file without its record: an overwrite
 that landed keeps the record captured for it, and a new file that landed is removed before its
-capture runs. A post-write capture that is cancelled removes the file the write created too. A
-capture cancelled partway must clean up any record files it wrote before re-raising.
+capture runs. A post-write capture that is cancelled removes the file the write created too, and
+rolls back.
 
 Which writes reach the hook: one whose request carries `provenance`, and one that carries only
 `file_metadata` (a sidecar request). Either way, only for a file an artifact provider claims
@@ -43,11 +49,12 @@ method counts as that step failing; see `FileWriter` for each step.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from pathlib import Path
 
     from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent, ProvenanceWriteDetails
@@ -59,13 +66,15 @@ class ProvenanceCapturePlan:
     """What the record for one save holds, resolved before any bytes move.
 
     A plan that would record nothing is None instead, so `capture_policy` is never
-    `no_provenance_recorded`.
+    `no_provenance_recorded`. `record_id` is the id the hook writes this save's record under; it is
+    minted with the plan so `rollback_capture` can find the record whatever the capture returned.
 
     Raises:
         ValueError: If `capture_policy` is `no_provenance_recorded`.
     """
 
     capture_policy: ProvenanceCapturePolicy
+    record_id: str
 
     def __post_init__(self) -> None:
         if self.capture_policy == ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED:
@@ -81,12 +90,13 @@ class ArtifactWriteFacts:
     """What the write pipeline knows about the artifact being captured.
 
     `final_file_path` is the path after the collision walk and extension coercion.
-    `final_content_bytes` is exactly what lands on disk.
+    `content_hash` is `hash_content` of exactly the bytes that land on disk, and `size_bytes` their length.
     `extension_coerced_from` is the requested suffix when the bytes forced a rename, else None.
     """
 
     final_file_path: Path
-    final_content_bytes: bytes
+    content_hash: str
+    size_bytes: int
     extension_coerced_from: str | None = None
 
 
@@ -133,10 +143,20 @@ class ArtifactCaptureHook(Protocol):
         provenance: ProvenanceContent,
         plan: ProvenanceCapturePlan,
         workflow: WorkflowRuntime | None,
+        *,
+        node_values: Mapping[str, Any] | None = None,
     ) -> ProvenanceCaptureResult:
-        """Record the save described by `facts`. Report a failure in the result rather than raising."""
+        """Record the save described by `facts` under `plan.record_id`. Report a failure in the result rather than raising.
+
+        `node_values` are the producing node's parameter values by name, when the node ran somewhere
+        other than `workflow` and `workflow`'s copy of it may hold older ones. The record uses them
+        in place of that copy's values for the parameters they name. None means `workflow`'s node is
+        current.
+        """
         raise NotImplementedError
 
-    async def rollback_capture(self, details: ProvenanceWriteDetails, workflow: WorkflowRuntime | None) -> None:
-        """Remove a record captured before a write that then failed. Best effort."""
+    async def rollback_capture(
+        self, plan: ProvenanceCapturePlan, facts: ArtifactWriteFacts, workflow: WorkflowRuntime | None
+    ) -> None:
+        """Remove the record `plan.record_id` names for the save `facts` describes, if it was written. Best effort."""
         raise NotImplementedError
