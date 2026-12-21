@@ -599,12 +599,13 @@ async def _handle_request_on_engine_loop(call: ToolCall, sender: ToolCallSender)
     _raise_if_policy_denies(call.served)
     request_payload = _admit_through_request_gates(call.build())
     result_payload = _refusal_to_discard_unsaved_work(request_payload)
+    acted_on = _workflow_id_for_sender(sender)
     if result_payload is None:
-        result_context = ResultContext(open_workflow_id=_workflow_id_for_sender(sender))
+        result_context = ResultContext(open_workflow_id=acted_on)
         result_payload = await GriptapeNodes.get_instance().ahandle_request(
             request_payload, result_context=result_context
         )
-    _remember_session_workflow(sender, result_payload)
+    _remember_session_workflow(sender, result_payload, acted_on)
     _forget_session_workflow_the_session_closed(sender, request_payload, result_payload)
     if result_payload.succeeded():
         result_event: EventResultSuccess | EventResultFailure = EventResultSuccess(
@@ -703,8 +704,11 @@ def _workflow_id_for_sender(sender: ToolCallSender) -> str | None:
     return workflow_id
 
 
-def _remember_session_workflow(sender: ToolCallSender, result: ResultPayload) -> None:
-    """Make the workflow open after a call (`ReportsOpenWorkflow`) its conversation's workflow.
+def _remember_session_workflow(sender: ToolCallSender, result: ResultPayload, acted_on: str | None) -> None:
+    """Make the workflow open after a call (`ReportsOpenWorkflow`) its conversation's workflow, when it moved there.
+
+    `acted_on` is the workflow the call ran in. A save or run there reports it too, but moves nothing, and
+    must not pin the conversation to it while the user's tab goes elsewhere.
 
     Forgets the least recently used conversations beyond `_MAX_SESSION_WORKFLOWS`.
     """
@@ -712,6 +716,8 @@ def _remember_session_workflow(sender: ToolCallSender, result: ResultPayload) ->
     if key is None:
         return
     if not result.succeeded() or not isinstance(result, ReportsOpenWorkflow) or result.open_workflow is None:
+        return
+    if result.open_workflow.workflow_id == acted_on:
         return
     _session_workflow_ids[key] = result.open_workflow.workflow_id
     _session_workflow_ids.move_to_end(key)

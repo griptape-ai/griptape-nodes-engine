@@ -2364,6 +2364,32 @@ class TestActingWorkflow:
         mcp_module._session_workflow_ids[mcp_module._conversation_key_for("thread-1")] = tab.workflow_id
         assert providers_manager._acts_on_chat_workflow("thread-1", tab)
 
+    @pytest.mark.asyncio
+    async def test_a_resumed_reply_is_told_its_workflow_closed_instead_of_being_shown_the_chats(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, _ = two_open
+        mcp_module._session_workflow_ids[mcp_module._conversation_key_for("thread-1")] = "closed-workflow"
+        closed = providers_manager._closed_workflow_id("thread-1")
+
+        context = await providers_manager._workflow_context(tab, tab, closed_workflow_id=closed)
+
+        assert closed == "closed-workflow"
+        assert "closed-workflow" in context.workflow
+        assert "has since closed" in context.workflow
+        assert "GriptapeNodes_OpenWorkflowRequest" in context.workflow
+        # The chat's own workflow is named as the tab, and its flow isn't presented as the target.
+        assert "Your tool calls act on" not in context.workflow
+        assert context.flow == ""
+
+    def test_an_open_or_unopened_workflow_is_not_closed(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        _, other = two_open
+        assert providers_manager._closed_workflow_id("thread-1") is None
+        mcp_module._session_workflow_ids[mcp_module._conversation_key_for("thread-1")] = other.workflow_id
+        assert providers_manager._closed_workflow_id("thread-1") is None
+
     def test_the_instructions_name_the_opened_workflow_and_the_tabs(
         self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:

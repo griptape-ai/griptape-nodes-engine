@@ -1426,6 +1426,26 @@ class TestConversationSwitchesWorkflow:
         assert "canvas" not in first.flows.name_to_parent_name
 
     @pytest.mark.asyncio
+    async def test_a_call_that_stays_in_its_workflow_does_not_pin_the_conversation_there(
+        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        """A save or run in the chat's own workflow reports it too, but the user's tab can still move on."""
+        first, second = two_open
+        stayed = await call_tool(
+            self._agent(first, "reply-1", "engine-tools"),
+            CallToolRequestParams(name="EnsureWorkflowAndFlowRequest", arguments={}),
+        )
+        assert _payload(stayed)["ok"], stayed
+        assert mcp_module.conversation_workflow_id("reply-1") is None
+
+        # The next message of the same chat comes from the other tab.
+        result = await call_tool(self._agent(second, "reply-1", "engine-tools"), _create_flow_call("canvas"))
+
+        assert _payload(result)["ok"], result
+        assert "canvas" in second.flows.name_to_parent_name
+        assert "canvas" not in first.flows.name_to_parent_name
+
+    @pytest.mark.asyncio
     async def test_the_agent_manager_reads_back_the_workflow_a_conversation_opened(
         self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
