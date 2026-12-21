@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeGuard
+
+from griptape.artifacts import BaseArtifact
 
 from griptape_nodes.exe_types.core_types import ParameterMode
 from griptape_nodes.exe_types.node_types import BaseNode
@@ -13,9 +16,19 @@ from griptape_nodes.retained_mode.events.flow_events import (
     SerializeFlowToCommandsResultSuccess,
 )
 from griptape_nodes.serialization.commands import encode_commands
-from griptape_nodes.serialization.values import ValueEncodeError, dump_json, encode_for_display
+from griptape_nodes.serialization.values import (
+    JsonValue,
+    Unencodable,
+    ValueEncodeError,
+    codec_state,
+    dump_json,
+    try_encode,
+    untag,
+)
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
@@ -26,6 +39,11 @@ METADATA_NAMESPACE = "gtn_"
 
 # Metadata key for storing flow commands
 FLOW_COMMANDS_KEY = f"{METADATA_NAMESPACE}flow_commands"
+
+_BYTES_PER_KB = 1024
+_BYTES_PER_MB = 1024 * 1024
+# Long enough for a file name or a path, short enough to read at a glance.
+_SUMMARY_NAME_CHARS = 200
 
 
 class ParameterValueCollection(NamedTuple):
@@ -70,12 +88,20 @@ def _serialize_flow(workflow: WorkflowRuntime, flow_name: str | None = None) -> 
     return text
 
 
-def parameter_values_for_metadata(node_name: str, node: BaseNode | None) -> ParameterValueCollection | None:
+def parameter_values_for_metadata(
+    node_name: str, node: BaseNode | None, parameter_value_overrides: Mapping[str, Any] | None = None
+) -> ParameterValueCollection | None:
     """Collect current parameter values from a node's INPUT and PROPERTY parameters.
 
     Parameters marked exclude_from_metadata=True are excluded from the returned values and listed
     in the omitted field instead, so callers can surface the omission without revealing
     the value.
+
+    `parameter_value_overrides` holds values by parameter name to report in place of the node's own,
+    such as those of a copy of the node that ran elsewhere. Each is reported under the same rules.
+
+    Each value is recorded in a short form for a person to read, never to rebuild the value from:
+    see `_metadata_form`.
 
     Returns:
         ParameterValueCollection with serialized values and omitted exclude_from_metadata parameter names,
@@ -99,7 +125,10 @@ def parameter_values_for_metadata(node_name: str, node: BaseNode | None) -> Para
             omitted.append(param.name)
             continue
 
-        value = node._get_raw_parameter_value(param.name)
+        if parameter_value_overrides is not None and param.name in parameter_value_overrides:
+            value = parameter_value_overrides[param.name]
+        else:
+            value = node._get_raw_parameter_value(param.name)
         if value is None:
             continue
         # A key into one process's memory is dead on reload, and this feeds image sidecar and PNG
@@ -109,9 +138,151 @@ def parameter_values_for_metadata(node_name: str, node: BaseNode | None) -> Para
             omitted.append(param.name)
             continue
 
-        values[param.name] = encode_for_display(value)
+        values[param.name] = _metadata_form(value, _Walk())
 
     return ParameterValueCollection(values=values, omitted=omitted)
+
+
+class _Walk:
+    """What a walk through one parameter value has seen so far."""
+
+    def __init__(self) -> None:
+        # The ids of the values being walked, so one that holds itself ends at its type's name.
+        self.entered: set[int] = set()
+        # Whether the walk is inside an object already found to have a saveable form, so every part of
+        # it has one too.
+        self.inside_saveable_object = False
+
+
+def _metadata_form(value: Any, walk: _Walk) -> JsonValue:
+    """The short form of a parameter value for a saved file's metadata.
+
+    - An artifact holding bytes becomes its `artifact_summary_line`, such as
+      "ImageArtifact 'render.png' (300 KB)", and bytes on their own become "bytes (300 KB)".
+    - Any other artifact becomes the short form of its value: a URL artifact its path, a text
+      artifact its text, a list artifact a list.
+    - A list, tuple or dict keeps its shape, each item in its short form. A dict key that is not
+      text becomes its short form's text; when two keys have the same text, the later one is kept.
+    - A set becomes a list of its items' short forms, sorted.
+    - Any other object becomes the short form of the state its codec saves, such as a dataclass's
+      fields, so an artifact inside it is shortened too. A griptape object's state is what its
+      `to_dict()` saves, which already holds any artifact inside it in full. An object with a part
+      that can't be saved becomes its type's name, as the saved workflow leaves it out.
+    - A value with no plain-data form, or one that holds itself, becomes its type's name.
+    """
+    if isinstance(value, BaseArtifact) and isinstance(value.value, bytes):
+        return artifact_summary_line(value)
+    if isinstance(value, (bytes, bytearray)):
+        return f"{type(value).__name__} ({_size_text(len(value))})"
+    if _is_plain_scalar(value):
+        return value
+    if id(value) in walk.entered:
+        return type(value).__name__
+    walk.entered.add(id(value))
+    form = _parts_form(value, walk)
+    walk.entered.discard(id(value))
+    return form
+
+
+def _parts_form(value: Any, walk: _Walk) -> JsonValue:
+    """The short form of a value that is not plain data, built from the short forms of its parts."""
+    if isinstance(value, BaseArtifact):
+        return _metadata_form(value.value, walk)
+    # Before the container checks, so a list or dict subclass with a codec saves only what its codec does.
+    try:
+        state = codec_state(value)
+    except ValueEncodeError:
+        # A saved workflow leaves out a value whose codec fails, so its parts aren't recorded either.
+        return type(value).__name__
+    if not isinstance(state, Unencodable):
+        return _codec_state_form(value, state, walk)
+    return _codecless_form(value, walk)
+
+
+def _codecless_form(value: Any, walk: _Walk) -> JsonValue:
+    """The short form of a value whose class has no codec: a container, or a value the encoder handles."""
+    if isinstance(value, dict):
+        return {_key_text(key, walk): _metadata_form(item, walk) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return _items_form(value, walk)
+    # Anything else: a subclass of a plain type, or a value with no plain-data form at all.
+    encoded = try_encode(value)
+    if isinstance(encoded, Unencodable):
+        return type(value).__name__
+    return untag(encoded)
+
+
+def _codec_state_form(value: Any, state: Any, walk: _Walk) -> JsonValue:
+    """The short form of an object's codec state, or its type's name when a saved workflow can't save it.
+
+    A saved workflow leaves out an object with a part it can't save, so the metadata does too. Its
+    state may hold a field the object keeps out of its text, such as a key marked `repr=False`, and
+    recording that state part by part would put the field in a file meant to be shared.
+    """
+    if walk.inside_saveable_object:
+        return _metadata_form(state, walk)
+    # The workflow encoder decides, so the two can't disagree. Only the outermost object is encoded: once
+    # it has a saveable form, so does every part of it, and each part's bytes are encoded once.
+    if isinstance(try_encode(value), Unencodable):
+        return type(value).__name__
+    walk.inside_saveable_object = True
+    form = _metadata_form(state, walk)
+    walk.inside_saveable_object = False
+    return form
+
+
+def _key_text(key: Any, walk: _Walk) -> str:
+    """A dict key as text: its short form, or that form's JSON text when it is not text itself."""
+    form = _metadata_form(key, walk)
+    if isinstance(form, str):
+        return form
+    return dump_json(form)
+
+
+def _items_form(value: list | tuple | set | frozenset, walk: _Walk) -> list[JsonValue]:
+    """The short forms of a list's, tuple's or set's items, in order."""
+    forms = [_metadata_form(item, walk) for item in value]
+    if isinstance(value, (set, frozenset)):
+        # A set has no order of its own, so its items are sorted to record the same set the same way.
+        forms.sort(key=dump_json)
+    return forms
+
+
+def _is_plain_scalar(value: Any) -> TypeGuard[bool | int | float | str | None]:
+    """Whether `value` is None, or exactly a bool, int, text or finite float."""
+    if value is None or type(value) in (bool, int, str):
+        return True
+    return type(value) is float and math.isfinite(value)
+
+
+def artifact_summary_line(artifact: BaseArtifact) -> str:
+    """One line naming an artifact for a person to read, such as "ImageArtifact 'render.png' (300 KB)".
+
+    It gives the artifact's type, its name when it has one of its own (cut to 200 characters), and its
+    size when it holds bytes. Saved-file metadata and provenance records describe an artifact with
+    this line, so the same artifact reads the same way in both.
+    """
+    parts = [type(artifact).__name__]
+    # An artifact nobody named takes its random id as its name, which tells a reader nothing.
+    if artifact.name and artifact.name != artifact.id:
+        parts.append(f"'{_cut_name(artifact.name)}'")
+    if isinstance(artifact.value, bytes):
+        parts.append(f"({_size_text(len(artifact.value))})")
+    return " ".join(parts)
+
+
+def _cut_name(name: str) -> str:
+    if len(name) <= _SUMMARY_NAME_CHARS:
+        return name
+    return name[: _SUMMARY_NAME_CHARS - 1] + "…"
+
+
+def _size_text(size_bytes: int) -> str:
+    if size_bytes < _BYTES_PER_KB:
+        return f"{size_bytes} bytes"
+    if size_bytes < _BYTES_PER_MB:
+        return f"{size_bytes // _BYTES_PER_KB} KB"
+    return f"{size_bytes / _BYTES_PER_MB:.1f} MB"
 
 
 def _collect_workflow_info(engine: Engine, workflow_name: str) -> dict[str, Any]:

@@ -5,11 +5,20 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.drivers.storage import StorageBackend
 from griptape_nodes.drivers.storage.griptape_cloud_storage_driver import GriptapeCloudStorageDriver
 from griptape_nodes.drivers.storage.local_storage_driver import LocalStorageDriver
+from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
 from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy
+from griptape_nodes.retained_mode.events.project_events import MacroPath
+from griptape_nodes.retained_mode.events.static_file_events import (
+    CreateStaticFileUploadUrlRequest,
+    CreateStaticFileUploadUrlResultFailure,
+    CreateStaticFileUploadUrlResultSuccess,
+)
+from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
 from griptape_nodes.retained_mode.managers.static_files_manager import (
     ResolvedStaticFilePath,
     StaticFilePathFailure,
@@ -102,6 +111,38 @@ class TestStaticFilesManagerSaveStaticFile:
         assert call_args[0][1] == TEST_FILE_DATA
         assert call_args[0][2] == ExistingFilePolicy.OVERWRITE
         assert result == expected_url
+
+    def test_save_static_file_forwards_macro_path_and_workflow_to_driver(
+        self,
+        mock_static_files_manager: StaticFilesManager,
+    ) -> None:
+        """The situation macro and the caller's workflow reach driver.save_file.
+
+        Dropping either kwarg would silently bring back `_1` naming (no macro to walk) or
+        resolve workflow-scoped macro variables against nothing on thread-pool callers.
+        """
+        macro_path = MacroPath(
+            parsed_macro=ParsedMacro("{inputs}/{file_name_base}{###?:^_}.{file_extension}"),
+            variables={"file_name_base": "test_image", "file_extension": "jpg"},
+        )
+        resolved = ResolvedStaticFilePath(
+            path=Path("inputs/test_image.jpg"),
+            policy=ExistingFilePolicy.CREATE_NEW,
+            file_metadata=None,
+            macro_path=macro_path,
+        )
+        workflow = Mock()
+        mock_static_files_manager.storage_driver.save_file.return_value = "/mock/workspace/inputs/test_image_001.jpg"
+        mock_static_files_manager.storage_driver.create_signed_download_url.return_value = (
+            "http://localhost/workspace/inputs/test_image_001.jpg"
+        )
+
+        with patch.object(mock_static_files_manager, "_resolve_static_file_path", return_value=resolved):
+            mock_static_files_manager.save_static_file_in(workflow, TEST_FILE_DATA, TEST_FILE_NAME)
+
+        kwargs = mock_static_files_manager.storage_driver.save_file.call_args.kwargs
+        assert kwargs["macro_path"] is macro_path
+        assert kwargs["workflow"] is workflow
 
     def test_save_static_file_fail_policy_success(
         self,
@@ -1046,6 +1087,26 @@ class TestStaticFilesManagerCreateDownloadUrlFromPath:
         assert preview_request.macro_path.parsed_macro.template == str(source_file)
 
 
+class TestStaticFilesManagerPaddedCollisions:
+    """A CREATE_NEW static save that collides lands on the situation macro's padded index."""
+
+    def test_second_create_new_save_lands_on_padded_name(self, engine: Engine, tmp_path: Path) -> None:
+        """Second save of the same name becomes image_001.png, per the save_static_file macro."""
+        original_workspace = engine.config_manager.workspace_path
+        engine.config_manager.workspace_path = tmp_path
+        try:
+            manager = engine.static_files_manager
+            first_url = manager.save_static_file_in(None, b"first", "image.png", ExistingFilePolicy.CREATE_NEW)
+            second_url = manager.save_static_file_in(None, b"second", "image.png", ExistingFilePolicy.CREATE_NEW)
+        finally:
+            engine.config_manager.workspace_path = original_workspace
+
+        assert "image.png" in first_url
+        assert "image_001.png" in second_url
+        assert (tmp_path / "staticfiles" / "image.png").read_bytes() == b"first"
+        assert (tmp_path / "staticfiles" / "image_001.png").read_bytes() == b"second"
+
+
 class TestStaticFilesManagerResolveStaticFilePath:
     """Test StaticFilesManager._resolve_static_file_path() method."""
 
@@ -1113,6 +1174,10 @@ class TestStaticFilesManagerResolveStaticFilePath:
         assert isinstance(result, ResolvedStaticFilePath)
         assert result.path == expected_relative_path
         assert result.policy == ExistingFilePolicy.OVERWRITE
+        # The situation macro travels along with the index slot unbound, so a CREATE_NEW
+        # write can walk the macro's padded index instead of synthesizing `_1`.
+        assert result.macro_path is not None
+        assert result.macro_path.variables == {"file_name_base": "output", "file_extension": "png"}
 
     def test_resolve_fails_when_situation_not_found(self, mock_static_files_manager: StaticFilesManager) -> None:
         """Says the save_static_file situation is missing when the project template has none."""
@@ -1266,6 +1331,8 @@ class TestStaticFilesManagerResolveStaticFilePath:
         assert result.path == Path("staticfiles/output.png")
         assert result.policy == ExistingFilePolicy.OVERWRITE
         assert "outside workspace" in caplog.text
+        # The fallback replaced the macro's target, so the macro no longer describes the write.
+        assert result.macro_path is None
 
 
 class TestStaticFilesManagerCreateUploadUrl:
@@ -1286,13 +1353,6 @@ class TestStaticFilesManagerCreateUploadUrl:
         self, mock_static_files_manager: StaticFilesManager
     ) -> None:
         """on_handle_create_static_file_upload_url_request passes file_metadata to create_signed_upload_url."""
-        from griptape_nodes.retained_mode.events.static_file_events import (
-            CreateStaticFileUploadUrlRequest,
-            CreateStaticFileUploadUrlResultSuccess,
-        )
-        from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
-        from griptape_nodes.retained_mode.managers.static_files_manager import ResolvedStaticFilePath
-
         resolved_path = Path("staticfiles/image.png")
         mock_metadata = SidecarContent()
         resolved = ResolvedStaticFilePath(
@@ -1314,8 +1374,74 @@ class TestStaticFilesManagerCreateUploadUrl:
 
         assert isinstance(result, CreateStaticFileUploadUrlResultSuccess)
         mock_static_files_manager.storage_driver.create_signed_upload_url.assert_called_once_with(
-            resolved_path, file_metadata=mock_metadata
+            resolved_path, ExistingFilePolicy.OVERWRITE, file_metadata=mock_metadata, macro_path=None, workflow=None
         )
+
+    def test_upload_url_passes_resolved_policy_and_returns_drivers_final_path(
+        self, mock_static_files_manager: StaticFilesManager
+    ) -> None:
+        """The resolved collision policy and macro reach create_signed_upload_url.
+
+        The result's file_url must come from the path the driver actually claimed, not the
+        requested name, so the editor points at the file that was really created.
+        """
+        resolved_path = Path("inputs/clip.mp4")
+        mock_metadata = SidecarContent()
+        macro_path = MacroPath(
+            parsed_macro=ParsedMacro("{inputs}/{file_name_base}{###?:^_}.{file_extension}"),
+            variables={"file_name_base": "clip", "file_extension": "mp4"},
+        )
+        resolved = ResolvedStaticFilePath(
+            path=resolved_path,
+            policy=ExistingFilePolicy.CREATE_NEW,
+            file_metadata=mock_metadata,
+            macro_path=macro_path,
+        )
+
+        mock_static_files_manager.storage_driver.create_signed_upload_url.return_value = {
+            "url": "https://example.com/upload",
+            "headers": {},
+            "method": "PUT",
+            "file_path": "inputs/clip_001.mp4",
+        }
+        mock_static_files_manager.storage_driver.get_asset_url.return_value = "https://example.com/clip_001.mp4"
+        workflow = Mock()
+
+        with patch.object(mock_static_files_manager, "_resolve_static_file_path", return_value=resolved):
+            result = mock_static_files_manager.on_handle_create_static_file_upload_url_request(
+                CreateStaticFileUploadUrlRequest(file_name="clip.mp4"), workflow=workflow
+            )
+
+        assert isinstance(result, CreateStaticFileUploadUrlResultSuccess)
+        mock_static_files_manager.storage_driver.create_signed_upload_url.assert_called_once_with(
+            resolved_path,
+            ExistingFilePolicy.CREATE_NEW,
+            file_metadata=mock_metadata,
+            macro_path=macro_path,
+            workflow=workflow,
+        )
+        mock_static_files_manager.storage_driver.get_asset_url.assert_called_once_with(Path("inputs/clip_001.mp4"))
+        assert result.file_url == "https://example.com/clip_001.mp4"
+
+    def test_upload_url_unclaimable_destination_returns_artist_readable_failure(
+        self, mock_static_files_manager: StaticFilesManager
+    ) -> None:
+        """A FileExistsError from the driver becomes a failure an artist can read."""
+        resolved = ResolvedStaticFilePath(
+            path=Path("inputs/clip.mp4"), policy=ExistingFilePolicy.FAIL, file_metadata=SidecarContent()
+        )
+        cause = (
+            "Attempted to write to file 'inputs/clip.mp4'. Failed due to file already exists (policy: fail if exists)"
+        )
+        mock_static_files_manager.storage_driver.create_signed_upload_url.side_effect = FileExistsError(cause)
+
+        with patch.object(mock_static_files_manager, "_resolve_static_file_path", return_value=resolved):
+            result = mock_static_files_manager.on_handle_create_static_file_upload_url_request(
+                CreateStaticFileUploadUrlRequest(file_name="clip.mp4")
+            )
+
+        assert isinstance(result, CreateStaticFileUploadUrlResultFailure)
+        assert result.error == cause
 
 
 class TestStaticFilesManagerBaseUrlTrailingSlash:

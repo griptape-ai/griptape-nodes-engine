@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING
 from griptape_nodes.common.manifests.manifest import (
     LibraryManifestEntry,
     Manifest,
+    MCPServerManifestEntry,
+    MCPToolManifestEntry,
     ModelManifestEntry,
     ModelProviderManifestEntry,
     ProjectTemplateManifestEntry,
@@ -37,9 +39,17 @@ from griptape_nodes.retained_mode.events.project_events import (
     ListProjectTemplatesRequest,
     ListProjectTemplatesResultSuccess,
 )
+from griptape_nodes.retained_mode.managers.mcp_tool_policy import (
+    ENGINE_MCP_SERVER,
+    MCPServerIdentity,
+    library_mcp_server,
+    mcp_tool_id,
+)
 from griptape_nodes.retained_mode.request_handlers import handles
+from griptape_nodes.servers.mcp import ENGINE_TOOLS, list_library_mcp_tools
 
 if TYPE_CHECKING:
+    from griptape_nodes.node_library.advanced_node_library import MCPTool
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.project_events import ProjectTemplateInfo
     from griptape_nodes.retained_mode.managers.event_manager import EventManager
@@ -89,6 +99,11 @@ class ManifestManager(EngineScoped):
         if request.include_model_catalog:
             model_providers, models = await self._build_model_catalog_entries(library_names)
 
+        mcp_servers: list[MCPServerManifestEntry] = []
+        mcp_tools: list[MCPToolManifestEntry] = []
+        if request.include_mcp_tools:
+            mcp_servers, mcp_tools = self._build_mcp_entries()
+
         projects: list[ProjectTemplateManifestEntry] = []
         if request.include_project_templates:
             # System builtins (the always-loaded default project) are included:
@@ -111,6 +126,8 @@ class ManifestManager(EngineScoped):
             project_templates=projects,
             model_providers=model_providers,
             models=models,
+            mcp_servers=mcp_servers,
+            mcp_tools=mcp_tools,
         )
 
         return GenerateManifestResultSuccess(
@@ -205,6 +222,38 @@ class ManifestManager(EngineScoped):
         sorted_providers = [providers[key] for key in sorted(providers)]
         sorted_models = [models[key] for key in sorted(models)]
         return sorted_providers, sorted_models
+
+    def _build_mcp_entries(self) -> tuple[list[MCPServerManifestEntry], list[MCPToolManifestEntry]]:
+        """List the engine's MCP server and each loaded library serving MCP tools, with their tools.
+
+        Ids come from `mcp_tool_policy`, the same place the engine's MCP server builds the
+        `InvokeMCPTool` checkpoint from, so a policy picked from the manifest matches what is enforced.
+        """
+        servers = [
+            MCPServerManifestEntry(
+                server_id=ENGINE_MCP_SERVER.server_id, kind=ENGINE_MCP_SERVER.kind, display_name="Griptape Nodes"
+            )
+        ]
+        tools = self._mcp_tool_entries(ENGINE_MCP_SERVER, list(ENGINE_TOOLS.values()))
+        for library in list_library_mcp_tools():
+            server = library_mcp_server(library.slug)
+            servers.append(
+                MCPServerManifestEntry(server_id=server.server_id, kind=server.kind, display_name=library.library_name)
+            )
+            tools.extend(self._mcp_tool_entries(server, library.tools))
+        return servers, tools
+
+    @staticmethod
+    def _mcp_tool_entries(server: MCPServerIdentity, tools: list[MCPTool]) -> list[MCPToolManifestEntry]:
+        entries: list[MCPToolManifestEntry] = []
+        for tool in tools:
+            name = tool.request_type.__name__
+            entries.append(
+                MCPToolManifestEntry(
+                    tool_id=mcp_tool_id(server, name), server_id=server.server_id, name=name, read_only=tool.read_only
+                )
+            )
+        return entries
 
     @staticmethod
     def _add_catalog_entries(

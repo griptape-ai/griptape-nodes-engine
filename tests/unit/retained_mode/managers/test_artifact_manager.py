@@ -42,6 +42,7 @@ from griptape_nodes.retained_mode.events.artifact_events import (
 from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
 from griptape_nodes.retained_mode.events.config_events import SetConfigValueResultSuccess
 from griptape_nodes.retained_mode.events.project_events import MacroPath
+from griptape_nodes.retained_mode.managers.artifact_capture import PathOnAnotherMachine
 from griptape_nodes.retained_mode.managers.artifact_manager import ArtifactManager, PreviewMetadata
 from griptape_nodes.retained_mode.managers.artifact_providers import (
     BaseArtifactProvider,
@@ -237,6 +238,8 @@ class TestArtifactManager:
         )
 
         assert manager.artifact_kind_for_path(Path("/renders") / file_name) == expected
+        on_another_machine = PathOnAnotherMachine(machine="render-box", path=f"D:\\renders\\{file_name}")
+        assert manager.artifact_kind_for_path(on_another_machine) == expected
 
     @pytest.mark.asyncio
     async def test_initialization_registers_default_providers(self) -> None:
@@ -254,6 +257,19 @@ class TestArtifactManager:
         # Now providers should be registered (Image, Video, Audio)
         assert len(manager._registry._provider_classes) == 3  # noqa: PLR2004
         assert "jpg" in manager._registry._file_format_to_provider_class
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("backend", [None, 1, "imagemagick"])
+    async def test_initialization_registers_pillow_for_an_invalid_backend(self, backend: object) -> None:
+        """An image_processing_backend the merged config keeps raw registers the Pillow provider."""
+        from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
+
+        manager = ArtifactManager()
+        manager.engine.config_manager.merged_config["image_processing_backend"] = backend
+
+        await manager.on_app_initialization_complete(AppInitializationComplete())
+
+        assert manager._registry._file_format_to_provider_class["png"] == [ImageArtifactProvider]
 
     def test_multiple_providers_can_handle_same_format(self) -> None:
         """Test that multiple provider classes can be registered for the same format."""

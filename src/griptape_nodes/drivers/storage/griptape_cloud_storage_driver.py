@@ -15,8 +15,10 @@ from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy
 from griptape_nodes.utils.http_utils import request_with_retry, retry_on_transient_error
 
 if TYPE_CHECKING:
+    from griptape_nodes.retained_mode.events.project_events import MacroPath
     from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent
     from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
+    from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 logger = logging.getLogger("griptape_nodes")
 
@@ -68,9 +70,11 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
     def create_signed_upload_url(
         self,
         path: Path,
-        existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
+        existing_file_policy: ExistingFilePolicy,
         *,
         file_metadata: SidecarContent | None = None,  # noqa: ARG002
+        macro_path: MacroPath | None,  # noqa: ARG002
+        workflow: WorkflowRuntime | None,  # noqa: ARG002
     ) -> CreateSignedUploadUrlResponse:
         normalized_path = path
 
@@ -172,23 +176,28 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
 
         return response_data["url"]
 
-    def save_file(
+    def save_file(  # noqa: PLR0913
         self,
         path: Path,
         file_content: bytes,
-        existing_file_policy: ExistingFilePolicy = ExistingFilePolicy.OVERWRITE,
+        existing_file_policy: ExistingFilePolicy,
         *,
         skip_metadata_injection: bool = False,  # noqa: ARG002
         file_metadata: SidecarContent | None = None,  # noqa: ARG002
+        macro_path: MacroPath | None,  # noqa: ARG002
+        workflow: WorkflowRuntime | None,  # noqa: ARG002
     ) -> str:
         """Save a file to cloud storage via HTTP upload.
 
         Args:
             path: The path of the file to save.
             file_content: The file content as bytes.
-            existing_file_policy: How to handle existing files. Defaults to OVERWRITE.
+            existing_file_policy: How to handle existing files. Cloud storage supports only
+                OVERWRITE; any other value is ignored with a warning.
             skip_metadata_injection: Unused; cloud storage does not perform metadata injection.
             file_metadata: Ignored by cloud storage driver (sidecar metadata is local-only).
+            macro_path: Ignored by cloud storage driver (it cannot resolve macros).
+            workflow: Ignored by cloud storage driver (it cannot resolve macros).
 
         Returns:
             The full asset URL for the saved file.
@@ -206,7 +215,7 @@ class GriptapeCloudStorageDriver(BaseStorageDriver):
             )
 
         # Get signed upload URL
-        upload_response = self.create_signed_upload_url(path, existing_file_policy)
+        upload_response = self.create_signed_upload_url(path, existing_file_policy, macro_path=None, workflow=None)
 
         # Upload the file using the signed URL
         try:

@@ -49,7 +49,10 @@ from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.managers.event_manager import EventManager, _active_request_sender
 from griptape_nodes.retained_mode.managers.library.common import LibraryLifecycleState
 from griptape_nodes.retained_mode.managers.node_manager import NodeManager
-from griptape_nodes.retained_mode.managers.settings import DISTRIBUTED_EXECUTION_LIBRARY_ENGINES_KEY
+from griptape_nodes.retained_mode.managers.settings import (
+    DISTRIBUTED_EXECUTION_LIBRARY_ENGINES_KEY,
+    WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
+)
 from griptape_nodes.retained_mode.managers.worker_manager import (
     _REPORT_ATTEMPTS,
     _STATIC_URL_SETTLE_TIMEOUT_S,
@@ -228,7 +231,16 @@ class TestProjectSwitchWaitsForWorkers:
         route_to_worker has no ceiling: it argues liveness from the heartbeat, which evicts a SILENT
         worker and says nothing about one busy adopting. Unbounded, the switch never returns.
         """
-        worker_manager.library_load_timeout_s = 0.05
+        read_default = worker_manager.engine.config_manager.get_config_value.side_effect  # type: ignore[union-attr]
+
+        def get_config_value(
+            key: str, default: object = None, cast_type: type | None = None, **kwargs: object
+        ) -> object:
+            if key == WORKER_LIBRARY_LOAD_TIMEOUT_KEY:
+                return 0.05
+            return read_default(key, default, cast_type, **kwargs)
+
+        worker_manager.engine.config_manager.get_config_value.side_effect = get_config_value  # type: ignore[union-attr]
         worker_manager._workers = {"stuck": WorkerRegistration(worker_key=None)}
 
         async def never_answers(_event: object, _worker_engine_id: str) -> dict:
@@ -306,6 +318,18 @@ class TestAWorkerChannelEndingReleasesWaiters:
         assert _ENGINE not in worker_manager._workers
         assert "My Library" not in worker_manager._managed_worker_processes
         proc.terminate.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_drops_the_provenance_plans_the_worker_was_given(self, worker_manager: WorkerManager) -> None:
+        """No capture or rollback can come from a worker that has gone, so its plans would never settle."""
+        worker_manager._workers[_ENGINE] = WorkerRegistration(worker_key="My Library")
+        worker_manager._workers["released-engine"] = WorkerRegistration(worker_key="Other Library")
+
+        with patch.object(worker_manager._forwarded_captures, "forget_worker") as forget:
+            await worker_manager._forget_local_worker(_ENGINE)
+            worker_manager._release_worker("released-engine", "it was shut down.")
+
+        assert [call.args for call in forget.call_args_list] == [(_ENGINE,), ("released-engine",)]
 
     @pytest.mark.asyncio
     async def test_tolerates_an_unknown_worker(self, worker_manager: WorkerManager) -> None:

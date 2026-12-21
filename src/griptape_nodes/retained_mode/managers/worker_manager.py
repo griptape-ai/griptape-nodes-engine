@@ -32,7 +32,12 @@ from griptape_nodes.retained_mode.events.generic_events import GenericResultFail
 from griptape_nodes.retained_mode.events.secrets_events import (
     GetSecretValueRequest,
 )
-from griptape_nodes.retained_mode.managers.event_manager import RemoteWorkerRequest, require_request_sender
+from griptape_nodes.retained_mode.managers.event_manager import (
+    RemoteWorkerRequest,
+    WorkerOrigin,
+    require_request_sender,
+    require_worker_origin,
+)
 from griptape_nodes.retained_mode.managers.external_environment import (
     WorkerCommand,
     WorkerCommandRefusal,
@@ -49,6 +54,7 @@ from griptape_nodes.retained_mode.managers.settings import (
     DISTRIBUTED_EXECUTION_MAX_WORKERS_KEY,
     DISTRIBUTED_EXECUTION_RELEASE_HOW_KEY,
     DISTRIBUTED_EXECUTION_RELEASE_WHICH_KEY,
+    ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR,
     WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
     ReleaseSettings,
 )
@@ -64,6 +70,7 @@ from griptape_nodes.retained_mode.topics import (
 from griptape_nodes.serialization.values import untag
 from griptape_nodes.servers.static import ORCHESTRATOR_STATIC_SERVER_BASE_URL_ENV
 from griptape_nodes.utils.version_utils import engine_version
+from griptape_nodes.worker.capture_forwarding import ForwardedCaptures
 from griptape_nodes.worker.channel import ChannelClosedError, listen_for_worker
 from griptape_nodes.worker.parent import ParentEnd, apply_worker_notifications, decide_worker_checkpoint
 from griptape_nodes.worker.remote import RemoteWorkerEnd
@@ -319,6 +326,8 @@ class WorkerManager(EngineScoped):
         # from sending the start until that engine reports the worker ready, the start fails, or it
         # is withdrawn.
         self._starts_asked_of_hosts: dict[str, _StartAskedOfHost] = {}
+        # The provenance plans given to this engine's workers, until each save settles.
+        self._forwarded_captures = ForwardedCaptures(self.engine)
 
         # This engine's registration with each engine it sends work to, by (host_engine_id, session).
         self._engine_registrations: dict[tuple[str, str], asyncio.Task[ResultPayload]] = {}
@@ -391,13 +400,6 @@ class WorkerManager(EngineScoped):
         self._execution_ready: dict[str | None, asyncio.Event] = {}
         self._worker_unavailable: dict[str | None, _WorkerUnavailable] = {}
 
-        config = engine.config_manager
-        self.library_load_timeout_s: float = config.get_config_value(
-            WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
-            default=WorkerManager.DEFAULT_LIBRARY_LOAD_TIMEOUT_S,
-            cast_type=float,
-        )
-
         event_manager.register_request_handlers(self)
         event_manager.recognize_sessions(self.has_registered_session)
         event_manager.admit_remote_worker_requests(self.admit_remote_worker_request)
@@ -415,6 +417,14 @@ class WorkerManager(EngineScoped):
             msg = "WorkerManager transport has not been attached; call attach_transport() before use."
             raise RuntimeError(msg)
         return self._transport
+
+    @property
+    def library_load_timeout_s(self) -> float:
+        return self.engine.config_manager.get_config_value(
+            WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
+            default=WorkerManager.DEFAULT_LIBRARY_LOAD_TIMEOUT_S,
+            cast_type=float,
+        )
 
     def attach_transport(
         self,
@@ -452,6 +462,27 @@ class WorkerManager(EngineScoped):
         return worker_events.GetCommittedProjectResultSuccess(
             project_id=project_id, result_details=f"This engine is on project '{project_id}'."
         )
+
+    @handles(worker_events.PlanForwardedCaptureRequest, sender=RequiredSender.WORKER)
+    async def handle_plan_forwarded_capture_request(
+        self, request: worker_events.PlanForwardedCaptureRequest, workflow: WorkflowRuntime | None = None
+    ) -> worker_events.PlanForwardedCaptureResultSuccess | worker_events.PlanForwardedCaptureResultFailure:
+        """Plan the provenance record for a file a worker is about to save, with this engine's artifact capture hook."""
+        return await self._forwarded_captures.plan(request, require_worker_origin(), workflow)
+
+    @handles(worker_events.CaptureForwardedSaveRequest, sender=RequiredSender.WORKER)
+    async def handle_capture_forwarded_save_request(
+        self, request: worker_events.CaptureForwardedSaveRequest, workflow: WorkflowRuntime | None = None
+    ) -> worker_events.CaptureForwardedSaveResultSuccess | worker_events.CaptureForwardedSaveResultFailure:
+        """Write the provenance record for a file a worker saved, removing whatever it wrote if the capture fails."""
+        return await self._forwarded_captures.capture(request, require_worker_origin(), workflow)
+
+    @handles(worker_events.RollbackForwardedCaptureRequest, sender=RequiredSender.WORKER)
+    async def handle_rollback_forwarded_capture_request(
+        self, request: worker_events.RollbackForwardedCaptureRequest, workflow: WorkflowRuntime | None = None
+    ) -> worker_events.RollbackForwardedCaptureResultSuccess | worker_events.RollbackForwardedCaptureResultFailure:
+        """Remove the provenance record of a save a worker did not keep, with this engine's artifact capture hook."""
+        return await self._forwarded_captures.roll_back(request, require_worker_origin(), workflow)
 
     def is_worker_running_or_starting(self, worker_key: str | None) -> bool:
         """Whether a worker for worker_key has been requested, is a process this orchestrator spawned, or is registered.
@@ -600,6 +631,7 @@ class WorkerManager(EngineScoped):
         self._workers[worker_id] = WorkerRegistration(worker_key=worker_key, channel=channel, process=proc)
         parent_end = ParentEnd(
             self.engine,
+            worker_id=worker_id,
             on_hello=functools.partial(self._accept_hello, worker_id),
             on_closed=functools.partial(self._start_forget_local_worker, worker_id),
             relay_to_editor=self._relay_worker_event,
@@ -630,7 +662,12 @@ class WorkerManager(EngineScoped):
         await self._note_libraries_loaded(worker_key, hello.libraries)
         if worker_key is None:
             self.note_library_loaded(None)
-        return {"accepted": True, "details": f"Started {_worker_described(worker_key)}."}
+        return {
+            "accepted": True,
+            "details": f"Started {_worker_described(worker_key)}.",
+            "records_provenance": self._event_manager.artifact_capture_hook is not None,
+            "engine_name": self.engine.engine_identity_manager.engine_name,
+        }
 
     async def _note_libraries_loaded(self, worker_key: str | None, libraries: list[LibraryLoadReport]) -> None:
         """Note each library a worker reports loading, as a per-library load report would be."""
@@ -674,6 +711,7 @@ class WorkerManager(EngineScoped):
         if registration is None:
             return
         del self._workers[worker_id]
+        self._forwarded_captures.forget_worker(worker_id)
         worker_key = registration.worker_key
         # Read before the reason below settles the library: one that never loaded failed while starting up.
         loaded = self.has_settled(worker_key)
@@ -790,6 +828,16 @@ class WorkerManager(EngineScoped):
                 worker_key,
                 execution_site_packages,
             )
+
+        # Always set, empty when the orchestrator has no environments directory: a worker reading the
+        # setting itself after a config edit would look for every library's environment in a folder
+        # the orchestrator never built, and build a second one there. Not GTN_CONFIG_, because an
+        # empty value there does not override the config file.
+        environments_root = self.engine.library_manager.environment.environments_root()
+        if environments_root is None:
+            worker_environ[ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR] = ""
+        else:
+            worker_environ[ORCHESTRATOR_ENVIRONMENTS_DIRECTORY_ENV_VAR] = str(environments_root)
 
         # No workspace variable here: GTN_CONFIG_ outranks the runtime project override, so a worker
         # handed one could never follow its orchestrator onto a project's workspace again.
@@ -919,6 +967,7 @@ class WorkerManager(EngineScoped):
         if registration is None:
             return None
         del self._workers[worker_engine_id]
+        self._forwarded_captures.forget_worker(worker_engine_id)
         registration.gone_reason = reason
         registration.gone.set()
         if registration.channel is not None:
@@ -1638,7 +1687,10 @@ class WorkerManager(EngineScoped):
         await self._note_libraries_loaded(start.library_name, request.libraries)
         # It asked which project as it started; a switch since then reaches it only this way.
         self._send_notice(self._activate_project_on_worker(wid))
-        return worker_events.ReportRemoteWorkerReadyResultSuccess(result_details=f"Took worker {wid} into service.")
+        return worker_events.ReportRemoteWorkerReadyResultSuccess(
+            records_provenance=self._event_manager.artifact_capture_hook is not None,
+            result_details=f"Took worker {wid} into service.",
+        )
 
     @handles(
         worker_events.DeliverWorkerEventsRequest,
@@ -1681,7 +1733,7 @@ class WorkerManager(EngineScoped):
     ) -> RemoteWorkerRequest | ResultPayload:
         """Admit a request another engine relays from a worker it runs for this one, as this engine's own worker's.
 
-        It passes the same worker request gates a local worker's request does, so the license wire
+        It passes the same request gates a local worker's request does, so the license wire
         policy sees the request's own type. A secret it reads is answered by the remote worker secret
         policy when one decides it, and otherwise from this engine's secrets, as a local worker's is.
         """
@@ -1700,7 +1752,7 @@ class WorkerManager(EngineScoped):
             request_id=result_context.get("request_id"),
             open_workflow_id=result_context.get("open_workflow_id"),
         )
-        decision = self._event_manager.evaluate_worker_request_gate(event_request_envelope(event_request))
+        decision = self._event_manager.evaluate_request_gate(event_request_envelope(event_request))
         if decision.forward is None:
             logger.warning(
                 "The license policy refused a %s from a library's worker process on %s: %s",
@@ -1726,6 +1778,7 @@ class WorkerManager(EngineScoped):
             "response_topic": result_context.get("response_topic"),
             "sender": None,
             "open_workflow_id": admitted.open_workflow_id,
+            "worker_origin": WorkerOrigin(worker_id=worker_engine_id, host_engine_id=host_engine_id),
         }
         return RemoteWorkerRequest(request=admitted.request, result_context=context)
 
@@ -1986,7 +2039,13 @@ class WorkerManager(EngineScoped):
                     f"Engine {served.owning_engine_id} did not take worker {worker_engine_id}: {result.result_details}"
                 ),
             }
-        return {"accepted": True, "details": f"Started worker {worker_engine_id} for engine {served.owning_engine_id}."}
+        return {
+            "accepted": True,
+            "details": f"Started worker {worker_engine_id} for engine {served.owning_engine_id}.",
+            # The worker forwards its saves' provenance to the engine it works for, not to this one.
+            "records_provenance": result.records_provenance,
+            "engine_name": self.engine.engine_identity_manager.engine_name,
+        }
 
     def _start_end_served_worker(self, registration: WorkerRegistration) -> None:
         """As the channel to a worker this engine runs for another engine ends: end the worker."""

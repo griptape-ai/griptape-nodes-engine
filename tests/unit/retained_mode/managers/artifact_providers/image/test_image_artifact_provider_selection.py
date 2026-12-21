@@ -1,6 +1,7 @@
 """Test that the built-in image provider selects both preview generators."""
 
 import builtins
+import logging
 import os
 import runpy
 import subprocess
@@ -24,11 +25,21 @@ from griptape_nodes.retained_mode.managers.artifact_providers.image.preview_gene
 )
 
 
-@pytest.mark.parametrize("backend", ["Pillow", "OpenImageIO"])
-def test_startup_registers_image_provider_and_generates_preview(tmp_path: Path, backend: str) -> None:
+@pytest.mark.parametrize(
+    ("setting", "openimageio_absent", "backend"),
+    [
+        (None, False, "Pillow"),
+        ("pillow", False, "Pillow"),
+        ("openimageio", False, "OpenImageIO"),
+        ("openimageio", True, "Pillow"),
+    ],
+)
+def test_startup_registers_image_provider_and_generates_preview(
+    tmp_path: Path, setting: str | None, *, openimageio_absent: bool, backend: str
+) -> None:
     """Exercise provider registration and preview publication in a fresh interpreter."""
-    if backend == "OpenImageIO" and find_spec("OpenImageIO") is None:
-        pytest.skip("OpenImageIO selection requires the optional dependency")
+    if not openimageio_absent and find_spec("OpenImageIO") is None:
+        pytest.skip("This case requires OpenImageIO alongside Pillow")
     script = """
 import asyncio
 import importlib.abc
@@ -44,7 +55,7 @@ class BlockOpenImageIO(importlib.abc.MetaPathFinder):
             raise ModuleNotFoundError("OpenImageIO intentionally absent", name="OpenImageIO")
         return None
 
-if sys.argv[2] == "Pillow":
+if sys.argv[3] == "absent":
     sys.meta_path.insert(0, BlockOpenImageIO())
 
 from griptape_nodes.common.macro_parser import ParsedMacro
@@ -132,8 +143,16 @@ asyncio.run(main())
     env = os.environ.copy()
     env["GTN_CONFIG_WORKSPACE_DIRECTORY"] = str(tmp_path)
     env["PYTHONPATH"] = str(Path(__file__).parents[6] / "src")
+    env.pop("GTN_CONFIG_IMAGE_PROCESSING_BACKEND", None)
+    if setting is not None:
+        env["GTN_CONFIG_IMAGE_PROCESSING_BACKEND"] = setting
+    availability = "absent" if openimageio_absent else "installed"
     result = subprocess.run(  # noqa: S603 - Fixed local interpreter and test script.
-        [sys.executable, "-c", script, str(tmp_path), backend], capture_output=True, text=True, env=env, check=False
+        [sys.executable, "-c", script, str(tmp_path), backend, availability],
+        capture_output=True,
+        text=True,
+        env=env,
+        check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
 
@@ -177,12 +196,35 @@ def test_explicit_pillow_registration_uses_pillow_with_openimageio_installed(eng
     assert standard == [PILThumbnailGenerator]
 
 
-def test_selection_falls_back_when_openimageio_is_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Select the Pillow provider when OpenImageIO is absent."""
+def test_selection_falls_back_when_openimageio_is_missing(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Select the Pillow provider, with a warning, when OpenImageIO is chosen but absent."""
     namespace = _run_selection_with_missing_dependency(monkeypatch, "OpenImageIO")
-    selected_provider = namespace["get_image_artifact_provider_class"]()
+    with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+        selected_provider = namespace["get_image_artifact_provider_class"]("openimageio")
 
     assert selected_provider is ImageArtifactProvider
+    assert "OpenImageIO not being installed" in caplog.text
+
+
+@pytest.mark.parametrize("backend", ["pillow", "unknown"])
+def test_selection_uses_pillow_unless_openimageio_is_chosen(backend: str) -> None:
+    """Select the Pillow provider for any backend other than OpenImageIO."""
+    selected_provider = image_artifact_provider_selection.get_image_artifact_provider_class(backend)
+
+    assert selected_provider is ImageArtifactProvider
+
+
+@pytest.mark.parametrize("backend", ["openimageio", "OpenImageIO"])
+def test_selection_uses_openimageio_when_chosen_and_installed(backend: str) -> None:
+    """Select the OpenImageIO provider when it is chosen, in any case, and installed."""
+    if find_spec("OpenImageIO") is None:
+        pytest.skip("This case requires OpenImageIO")
+
+    selected_provider = image_artifact_provider_selection.get_image_artifact_provider_class(backend)
+
+    assert selected_provider.standard_thumbnail_backend == "OpenImageIO"
 
 
 def test_selection_propagates_other_missing_dependencies(monkeypatch: pytest.MonkeyPatch) -> None:

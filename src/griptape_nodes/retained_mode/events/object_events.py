@@ -8,6 +8,7 @@ from griptape_nodes.retained_mode.events.base_events import (
     WorkflowAlteredMixin,
     WorkflowNotAlteredMixin,
 )
+from griptape_nodes.retained_mode.events.execution_events import FrameMode
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 
 
@@ -175,3 +176,40 @@ class GetSelectionResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
 @PayloadRegistry.register
 class GetSelectionResultFailure(ResultPayloadFailure):
     """Selection could not be retrieved."""
+
+
+@dataclass
+@PayloadRegistry.register
+class FrameNodesRequest(RequestPayload):
+    """Bring nodes into view in the editor.
+
+    Use when: Showing the user nodes you created or selected, or a script wants the canvas to follow along.
+    Sends FrameNodesEvent to open editors, and succeeds even when none is connected.
+
+    Args:
+        node_names: The nodes to show. Left out or empty, the current selection
+        mode: fit (zoom to show them all, default) or center (pan to them at the current zoom)
+
+    Results: FrameNodesResultSuccess | FrameNodesResultFailure (no nodes to show, or a name is not a node)
+    """
+
+    node_names: list[str] | None = None
+    mode: FrameMode = FrameMode.FIT
+
+
+@dataclass
+@PayloadRegistry.register
+class FrameNodesResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """Editors were asked to show the nodes.
+
+    Args:
+        node_names: The nodes framed, in order
+    """
+
+    node_names: list[str]
+
+
+@dataclass
+@PayloadRegistry.register
+class FrameNodesResultFailure(ResultPayloadFailure):
+    """No nodes to show, or a name is not a node in the open workflow."""

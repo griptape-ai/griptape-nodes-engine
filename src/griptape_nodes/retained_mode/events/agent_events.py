@@ -12,6 +12,7 @@ from griptape_nodes.retained_mode.events.base_events import (
     SkipTheLineMixin,
     WorkflowNotAlteredMixin,
 )
+from griptape_nodes.retained_mode.events.config_events import ConfigValueSource
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 
 
@@ -20,7 +21,7 @@ class ProviderConfig(BaseModel):
 
     name: str
     type: str
-    model: str
+    model: str = ""
     base_url: str | None = None
     api_key_secret_name: str | None = None
     enabled: bool = True
@@ -191,30 +192,23 @@ class ResolveToolApprovalsRequest(RequestPayload):
     as the thread recorded them: the calls being answered were proposed by that model
     through those servers. If that provider has since been removed or turned off, or its
     model is no longer allowed, it continues on the active provider, or on Griptape Cloud
-    when the active provider is turned off too, with that provider's default model.
+    when the active provider is turned off too, with that provider's default model. A thread
+    with no record of the paused run, such as one whose runs file is missing or unreadable,
+    can't be continued: the resolve fails, and a new message continues the conversation.
 
     Args:
         thread_id: Thread whose paused turn to continue.
         decisions: One decision per pending call. A call may be left out only
             when an "Approve for conversation" decision in the same request
             already covers its ``grant_keys``.
-        additional_mcp_servers: Deprecated; removed in 0.118.0. Ignored whenever the thread
-            has a record of the paused run, and used only when it has none, such as when its
-            runs file is missing or unreadable.
-        library_mcp_servers: Deprecated, as ``additional_mcp_servers``.
-        provider_name: Deprecated, as ``additional_mcp_servers``.
-        model_name: Deprecated, as ``additional_mcp_servers``.
 
     Results: ResolveToolApprovalsResultSuccess (with output, which may list new ``pending_approvals``) |
-        ResolveToolApprovalsResultFailure (no paused turn, unknown or missing decision, execution error)
+        ResolveToolApprovalsResultFailure (no paused turn, no record of the run that paused, unknown or
+        missing decision, execution error)
     """
 
     thread_id: str
     decisions: list[ToolApprovalDecision]
-    additional_mcp_servers: list[str] = field(default_factory=list)
-    library_mcp_servers: list[str] = field(default_factory=list)
-    provider_name: str | None = None
-    model_name: str | None = None
 
 
 @dataclass
@@ -929,10 +923,13 @@ class ListAgentProvidersResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSucc
         providers: Ordered list of provider configs. ``griptape_cloud`` is
             always the first entry and cannot be deleted.
         active_provider: ``name`` of the currently active provider.
+        providers_source: Which config layer supplies the provider list. A layer other
+            than ``user`` or ``default`` owns the whole list; the editor shows it read-only.
     """
 
     providers: list[ProviderConfig] = field(default_factory=list)
     active_provider: str = ""
+    providers_source: ConfigValueSource = field(default_factory=lambda: ConfigValueSource(layer="default"))
 
 
 @dataclass

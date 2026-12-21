@@ -24,6 +24,7 @@ from griptape_nodes.retained_mode.events.app_events import (
 )
 from griptape_nodes.retained_mode.events.base_events import EventRequest
 from griptape_nodes.retained_mode.events.worker_events import WorkerGoneError
+from griptape_nodes.retained_mode.managers.settings import WORKER_LIBRARY_LOAD_TIMEOUT_KEY
 from griptape_nodes.retained_mode.managers.worker_manager import WorkerManager
 from griptape_nodes.utils.version_utils import engine_version
 from griptape_nodes.worker.channel import AsyncChannel, PendingWorker, WorkerLink, listen_for_worker
@@ -150,6 +151,34 @@ class TestHello:
         assert [call.args[0].library_name for call in noted.await_args_list] == [_DEPENDENCY, _LIBRARY]
         assert noted.await_args_list[1].args[0].fitness == "FLAWED"
         assert noted.await_args_list[1].args[0].problem_details == "one warning"
+
+    @pytest.mark.parametrize("records", [True, False])
+    @pytest.mark.asyncio
+    async def test_its_reply_says_whether_this_engine_records_provenance(self, pair: _Pair, *, records: bool) -> None:
+        """The worker forwards its saves' provenance only to an engine with a capture hook."""
+        manager = _worker_manager()
+        cast("MagicMock", manager._event_manager).artifact_capture_hook = MagicMock() if records else None
+        _Worker(pair.worker)
+        manager.expect_worker(_LIBRARY)
+        worker_id, _ = await _connected(manager, _LIBRARY, pair)
+
+        reply = await manager._accept_hello(worker_id, _hello())
+
+        assert reply["accepted"] is True
+        assert reply["records_provenance"] is records
+
+    @pytest.mark.asyncio
+    async def test_its_reply_names_this_engine(self, pair: _Pair) -> None:
+        """The worker sends the name back with each save it forwards."""
+        manager = _worker_manager()
+        _engine(manager).engine_identity_manager.engine_name = "artist-engine"
+        _Worker(pair.worker)
+        manager.expect_worker(_LIBRARY)
+        worker_id, _ = await _connected(manager, _LIBRARY, pair)
+
+        reply = await manager._accept_hello(worker_id, _hello())
+
+        assert reply["engine_name"] == "artist-engine"
 
     @pytest.mark.asyncio
     async def test_a_refused_worker_is_cut_off_and_forgotten_even_if_its_process_stays_up(self, pair: _Pair) -> None:
@@ -449,7 +478,9 @@ class TestConnectTimeout:
     @pytest.mark.asyncio
     async def test_a_worker_that_never_connects_is_stopped_and_says_why(self) -> None:
         manager = _spawning_manager()
-        manager.library_load_timeout_s = 0.5
+        _engine(manager).config_manager.get_config_value.side_effect = lambda _key, default, cast_type=None: (
+            0.5 if _key == WORKER_LIBRARY_LOAD_TIMEOUT_KEY else (default if cast_type is None else cast_type(default))
+        )
         manager.expect_worker(_LIBRARY)
 
         await asyncio.wait_for(
@@ -460,6 +491,26 @@ class TestConnectTimeout:
             "its worker process did not connect to this engine within 0 seconds."
         )
         assert not manager.is_worker_running_or_starting(_LIBRARY)
+
+
+class TestLibraryLoadTimeoutIsLive:
+    def test_a_config_change_after_construction_is_picked_up(self) -> None:
+        """`library_load_timeout_s` reads config at use time, so a project-layer value takes effect.
+
+        No manager rebuild is needed, matching the switch `_activate_project` performs.
+        """
+        manager = _worker_manager()
+
+        before = manager.library_load_timeout_s
+
+        def get_config_value(key: str, default: object, cast_type: type | None = None) -> object:
+            if key == WORKER_LIBRARY_LOAD_TIMEOUT_KEY:
+                return before + 1
+            return default if cast_type is None else cast_type(default)
+
+        _engine(manager).config_manager.get_config_value.side_effect = get_config_value
+
+        assert manager.library_load_timeout_s == before + 1
 
 
 async def _connected_pair() -> _Pair:
