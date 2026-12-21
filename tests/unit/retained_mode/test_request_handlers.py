@@ -9,7 +9,7 @@ import pytest
 from griptape_nodes.retained_mode.events.base_events import RequestPayload, ResultPayload
 from griptape_nodes.retained_mode.events.generic_events import GenericResultFailure
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
-from griptape_nodes.retained_mode.request_handlers import RequestScope, handles, scope_from_signature
+from griptape_nodes.retained_mode.request_handlers import RequestScope, RequiredSender, handles, scope_from_signature
 
 
 @dataclass(kw_only=True)
@@ -74,6 +74,15 @@ class TestHandles:
 
             class _Bare:
                 @handles  # type: ignore[arg-type]
+                def on_ping(self, request: _PingRequest) -> None:
+                    pass
+
+    def test_an_owner_for_a_workers_request_raises(self) -> None:
+        """Only another engine's request has an owner to check; a worker is named by the channel it uses."""
+        with pytest.raises(TypeError, match=r"not with sender=RequiredSender\.WORKER"):
+
+            class _Owned:
+                @handles(_PingRequest, sender=RequiredSender.WORKER, owner=lambda _manager, _request, _sender: "a")
                 def on_ping(self, request: _PingRequest) -> None:
                     pass
 

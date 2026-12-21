@@ -887,7 +887,9 @@ class ShowUITargetEvent(AppPayload):
 
     The engine does not check `target`, since the editor owns the ids. The event goes to the editor window
     whose agent made the request, on the envelope's `response_topic`, or to every window on the session when
-    the request names none. Each window answers with ReportUITargetAnswerRequest, naming `ask_id`. The engine
+    the request names none. A client that is not an editor, such as a script that sent the agent request, gets
+    it the same way, so it subscribes to its topic and answers, or the request times out. Each window answers
+    with ReportUITargetAnswerRequest, naming `ask_id`. The engine
     uses the first answer that says `shown`, and otherwise the first answer. The envelope names no workflow,
     since most targets belong to the editor as a whole. `workflow_id` says which workflow canvas targets are in.
 

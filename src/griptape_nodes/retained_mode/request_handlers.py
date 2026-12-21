@@ -69,15 +69,18 @@ class RequiredSender(StrEnum):
     ANY_SESSION = "any_session"
     # Another engine, from a session that registered with this engine, as `EventManager.recognize_sessions` tells.
     SESSION = "session"
+    # One of this engine's library workers, on this computer or on another engine (see `require_worker_origin`).
+    WORKER = "worker"
 
 
 @dataclass(frozen=True)
 class SenderRule:
-    """Which other engines may send a request type. Requests no rule admits are refused.
+    """Who may send a request type: which other engines, or only this engine's library workers.
 
-    `owner`, called on the handler's owner with the request and its sender, names the one engine
-    allowed to send that request, such as the engine a worker serves, or returns None when the
-    request names nothing that engine owns, which the handler then answers.
+    Requests no rule admits are refused. `owner`, called on the handler's owner with the request
+    and its sender, names the one engine allowed to send that request, such as the engine a worker
+    serves, or returns None when the request names nothing that engine owns, which the handler
+    then answers.
     """
 
     required: RequiredSender
@@ -92,7 +95,8 @@ def handles(
     """Mark a method as the handler for `request_types`. `EventManager.register_request_handlers` wires it up.
 
     Requests another engine sends are refused unless the handler names `sender`: then only they
-    run it, and, with `owner`, only from the engine that owns what the request names. The method's
+    run it, and, with `owner`, only from the engine that owns what the request names.
+    `sender=RequiredSender.WORKER` instead admits only this engine's library workers. The method's
     `workflow` parameter declares what the request acts on (see `RequestScope`).
     """
     # A bare `@handles` passes the method itself here and would otherwise mark nothing.
@@ -101,6 +105,9 @@ def handles(
         raise TypeError(msg)
     if owner is not None and sender is None:
         msg = "@handles takes owner= only with sender=, since only another engine's request has an owner to check."
+        raise TypeError(msg)
+    if owner is not None and sender is RequiredSender.WORKER:
+        msg = "@handles takes owner= only for another engine's request, not with sender=RequiredSender.WORKER."
         raise TypeError(msg)
 
     def mark(method: F) -> F:
