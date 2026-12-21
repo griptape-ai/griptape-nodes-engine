@@ -3318,15 +3318,7 @@ class NodeExecutor(EngineScoped):
         for value_left_out in value_tracker.values_left_out:
             if not pass_snapshots.first_left_out_this_run(placed_node_name, value_left_out.parameter_name):
                 continue
-            logger.warning(
-                "Loop pass snapshots of '%s' leave out the %s value of parameter '%s': a '%s' value has no "
-                "plain-data form. To keep the value, register its class with register_value_codec, or set "
-                "serializable=False on the parameter to stop this warning.",
-                placed_node_name,
-                value_left_out.value_kind,
-                value_left_out.parameter_name,
-                value_left_out.type_name,
-            )
+            logger.warning(value_left_out.loop_pass_snapshot_warning(placed_node_name))
         return LoopPassNodeSnapshot(
             placed_node_name=placed_node_name,
             node_commands=encoded_commands,

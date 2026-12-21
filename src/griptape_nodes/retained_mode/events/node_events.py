@@ -528,6 +528,12 @@ class SerializedNodeCommands:
     node_uuid: NodeUUID = field(default_factory=lambda: SerializedNodeCommands.NodeUUID(str(uuid4())))
 
 
+_LEFT_OUT_REMEDY = (
+    "To keep the value, register its class with register_value_codec, or set serializable=False on the "
+    "parameter to stop this warning."
+)
+
+
 @dataclass(frozen=True)
 class ValueLeftOut:
     """A parameter value a serialization could not write down, because it has no plain-data form.
@@ -549,8 +555,14 @@ class ValueLeftOut:
         return (
             f"Attempted to save the {self.value_kind} value of parameter '{self.parameter_name}' on node "
             f"'{self.node_name}'. Failed because a '{self.type_name}' value has no plain-data form, so the node "
-            f"will run again when the workflow is reopened. To keep the value, register its class with "
-            f"register_value_codec, or set serializable=False on the parameter to stop this warning."
+            f"will run again when the workflow is reopened. {_LEFT_OUT_REMEDY}"
+        )
+
+    def loop_pass_snapshot_warning(self, placed_node_name: str) -> str:
+        """What to tell the user when loop pass snapshots of a copy of `placed_node_name` leave this value out."""
+        return (
+            f"Loop pass snapshots of '{placed_node_name}' leave out the {self.value_kind} value of parameter "
+            f"'{self.parameter_name}': a '{self.type_name}' value has no plain-data form. {_LEFT_OUT_REMEDY}"
         )
 
 
