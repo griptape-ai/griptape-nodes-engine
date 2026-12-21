@@ -1,0 +1,35 @@
+{
+  "name": "Read Only Fixture Library",
+  "library_schema_version": "0.7.0",
+  "metadata": {
+    "author": "Test Fixture",
+    "description": "A one-node library the read-only registration tests copy into a read-only folder",
+    "library_version": "0.1.0",
+    "engine_version": "0.102.0",
+    "tags": ["test"],
+    "dependencies": {
+      "pip_dependencies": []
+    }
+  },
+  "categories": [
+    {
+      "test": {
+        "title": "test",
+        "description": "Test nodes",
+        "color": "border-gray-500",
+        "icon": "Folder"
+      }
+    }
+  ],
+  "nodes": [
+    {
+      "class_name": "ReadOnlyFixtureNode",
+      "file_path": "read_only_fixture_node.py",
+      "metadata": {
+        "category": "test",
+        "description": "Does nothing; it only has to load",
+        "display_name": "Read Only Fixture"
+      }
+    }
+  ]
+}

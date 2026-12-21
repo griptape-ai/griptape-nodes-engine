@@ -11,6 +11,8 @@ Covers:
 - `on_handle_pause_model_download_request` / `on_handle_resume_model_download_request` — a paused
   download keeps its status until resumed with the parameters it started with
 - `on_handle_delete_model_request` — deleting a model clears its download record
+- `_on_current_project_changed` — a project switch schedules only newly listed, unpaused models,
+  without awaiting them, and no-ops on a worker or before init has run
 """
 
 import asyncio
@@ -30,7 +32,7 @@ import pytest
 
 from griptape_nodes.exe_types.node_types import BaseNode
 from griptape_nodes.retained_mode.engine import Engine
-from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete
+from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete, CurrentProjectChanged
 from griptape_nodes.retained_mode.events.base_events import RequestPayload
 from griptape_nodes.retained_mode.events.model_events import (
     DeclareModelInvocationRequest,
@@ -1080,6 +1082,132 @@ class TestAppInitializationCompleteWorkerGuard:
 
         find_unfinished.assert_called_once()
         assert handle_download.await_args_list[0].args[0].model_id == "org/model"
+
+
+# ---------------------------------------------------------------------------
+# _on_current_project_changed
+# ---------------------------------------------------------------------------
+
+
+class TestOnCurrentProjectChanged:
+    """A switch downloads whatever models_to_download newly lists, and nothing else."""
+
+    @pytest.mark.asyncio
+    async def test_a_newly_listed_model_is_scheduled(self, model_manager: ModelManager) -> None:
+        model_manager._init_done = True
+        engine = SimpleNamespace(
+            config_manager=SimpleNamespace(get_config_value=lambda *_args, **_kwargs: ["org/model"])
+        )
+
+        with (
+            patch.object(type(model_manager), "engine", property(lambda _self: engine)),
+            patch.object(model_manager, "_find_paused_downloads", return_value=set()),
+            patch.object(model_manager, "on_handle_download_model_request", new_callable=AsyncMock) as handle_download,
+        ):
+            await model_manager._on_current_project_changed(CurrentProjectChanged(project_id="p"))
+            await asyncio.gather(*model_manager._scheduled_ids.values())
+
+        assert handle_download.await_args_list[0].args[0].model_id == "org/model"
+        assert handle_download.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_a_model_already_acted_on_by_init_is_not_rescheduled(self, model_manager: ModelManager) -> None:
+        """The same model in init's list and the switch's list downloads once, not twice."""
+        engine = SimpleNamespace(
+            config_manager=SimpleNamespace(get_config_value=lambda *_args, **_kwargs: ["org/model"])
+        )
+
+        with (
+            patch.object(type(model_manager), "engine", property(lambda _self: engine)),
+            patch.object(model_manager, "_find_unfinished_downloads", return_value=[]),
+            patch.object(model_manager, "_find_paused_downloads", return_value=set()),
+            patch.object(model_manager, "on_handle_download_model_request", new_callable=AsyncMock) as handle_download,
+        ):
+            await model_manager.on_app_initialization_complete(AppInitializationComplete(is_worker=False))
+            await model_manager._on_current_project_changed(CurrentProjectChanged(project_id="p"))
+
+        assert handle_download.await_count == 1
+        assert handle_download.await_args_list[0].args[0].model_id == "org/model"
+
+    @pytest.mark.asyncio
+    async def test_a_paused_model_is_not_scheduled(self, model_manager: ModelManager) -> None:
+        model_manager._init_done = True
+        engine = SimpleNamespace(
+            config_manager=SimpleNamespace(get_config_value=lambda *_args, **_kwargs: ["org/model"])
+        )
+
+        with (
+            patch.object(type(model_manager), "engine", property(lambda _self: engine)),
+            patch.object(model_manager, "_find_paused_downloads", return_value={"org/model"}),
+            patch.object(model_manager, "on_handle_download_model_request", new_callable=AsyncMock) as handle_download,
+        ):
+            await model_manager._on_current_project_changed(CurrentProjectChanged(project_id="p"))
+
+        handle_download.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_worker_does_nothing(self, model_manager: ModelManager) -> None:
+        """A worker shares the orchestrator's status directory, so it never reacts to a switch."""
+        await model_manager.on_app_initialization_complete(AppInitializationComplete(is_worker=True))
+
+        with patch.object(model_manager, "on_handle_download_model_request") as handle_download:
+            await model_manager._on_current_project_changed(CurrentProjectChanged(project_id="p"))
+
+        handle_download.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_a_switch_before_init_no_ops_and_init_reads_the_post_switch_list(
+        self, model_manager: ModelManager
+    ) -> None:
+        with patch.object(model_manager, "on_handle_download_model_request") as handle_download:
+            await model_manager._on_current_project_changed(CurrentProjectChanged(project_id="p"))
+
+        handle_download.assert_not_called()
+        assert model_manager._init_done is False
+        assert model_manager._last_acted_model_ids == set()
+
+        engine = SimpleNamespace(
+            config_manager=SimpleNamespace(get_config_value=lambda *_args, **_kwargs: ["org/post-switch"])
+        )
+        with (
+            patch.object(type(model_manager), "engine", property(lambda _self: engine)),
+            patch.object(model_manager, "_find_unfinished_downloads", return_value=[]),
+            patch.object(model_manager, "_find_paused_downloads", return_value=set()),
+            patch.object(model_manager, "on_handle_download_model_request", new_callable=AsyncMock) as handle_download,
+        ):
+            await model_manager.on_app_initialization_complete(AppInitializationComplete(is_worker=False))
+
+        assert handle_download.await_args_list[0].args[0].model_id == "org/post-switch"
+
+    @pytest.mark.asyncio
+    async def test_switch_handler_returns_without_awaiting_the_download(self, model_manager: ModelManager) -> None:
+        """A switch schedules the download and returns; SetCurrentProjectRequest must not wait on it."""
+        model_manager._init_done = True
+        download_may_finish = asyncio.Event()
+        engine = SimpleNamespace(
+            config_manager=SimpleNamespace(get_config_value=lambda *_args, **_kwargs: ["org/model"])
+        )
+
+        async def fake_download(request: DownloadModelRequest) -> DownloadModelResultSuccess:
+            await download_may_finish.wait()
+            return DownloadModelResultSuccess(model_id=request.model_id, result_details="done")
+
+        with (
+            patch.object(type(model_manager), "engine", property(lambda _self: engine)),
+            patch.object(model_manager, "_find_paused_downloads", return_value=set()),
+            patch.object(model_manager, "on_handle_download_model_request", side_effect=fake_download),
+        ):
+            await asyncio.wait_for(
+                model_manager._on_current_project_changed(CurrentProjectChanged(project_id="p")), timeout=1
+            )
+
+            task = model_manager._scheduled_ids["org/model"]
+            assert not task.done()
+
+            download_may_finish.set()
+            await task
+
+        assert "org/model" not in model_manager._scheduled_ids
 
 
 # ---------------------------------------------------------------------------
