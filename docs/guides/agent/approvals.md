@@ -41,3 +41,5 @@ When the agent sends several actions together in one step, approving that step f
 ## When the agent works in another workflow
 
 When you ask the agent to work in another workflow, the approval card names it, such as "Runs in 'Untitled', not the workflow you're viewing". Approvals for the conversation apply only in the workflow your tab shows, so this card offers only **Approve once** and **Deny**, and the agent asks each time it runs something there.
+
+When the agent asks to switch to another workflow and run something in the same step, the card can't name the workflow yet, since the switch hasn't happened. It offers only **Approve once** and **Deny** for the same reason.

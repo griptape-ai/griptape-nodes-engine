@@ -130,12 +130,15 @@ class RunAgentResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
             before finishing; the run succeeded but ``text`` ends mid-thought, so
             surface it rather than rendering the turn as a complete reply), and
             ``pending_approvals`` (the tool calls the turn paused on until the
-            user decides, each ``{"tool_call_id", "tool_name", "args", "grant_keys", "workflow_name"}``
-            where ``args`` is JSON truncated like ``AgentToolCallEvent.args``,
-            ``grant_keys`` is what "Approve for conversation" grants, and
+            user decides, each ``{"tool_call_id", "tool_name", "args", "grant_keys", "workflow_name",
+            "switches_workflow"}`` where ``args`` is JSON truncated like ``AgentToolCallEvent.args``,
+            ``grant_keys`` is what "Approve for conversation" grants,
             ``workflow_name`` names the workflow the call runs in when the agent moved
-            to one other than the chat's own, or is ``None``. Grants don't apply in
-            another workflow, so offer only "Approve once" and "Deny" there. Answer them
+            to one other than the chat's own, or is ``None``, and ``switches_workflow`` is
+            ``True`` when the call, or one waiting beside it, can move to another workflow
+            before the call's work runs, so where it runs isn't known yet. Grants don't apply
+            in another workflow, so for a call with a ``workflow_name`` or ``switches_workflow``
+            offer only "Approve once" and "Deny". Answer them
             with ``ResolveToolApprovalsRequest``. Always present; ``[]`` when the
             turn did not pause).
         thread_id: The thread ID used for this conversation
@@ -174,8 +177,8 @@ class ToolApprovalDecision:
         decision: ``"approve_once"`` runs this call, ``"approve_for_conversation"``
             runs it and lets calls with the same ``grant_keys`` run without asking
             for the rest of the thread, and ``"deny"`` tells the agent the user
-            declined. For a call with a ``workflow_name``, ``"approve_for_conversation"``
-            only runs it, since grants don't apply in another workflow.
+            declined. For a call with a ``workflow_name`` or ``switches_workflow``,
+            ``"approve_for_conversation"`` only runs it, since grants don't apply in another workflow.
     """
 
     tool_call_id: str
@@ -204,7 +207,8 @@ class ResolveToolApprovalsRequest(RequestPayload):
         thread_id: Thread whose paused turn to continue.
         decisions: One decision per pending call. A call may be left out only
             when an "Approve for conversation" decision in the same request
-            already covers its ``grant_keys``, and never when it has a ``workflow_name``.
+            already covers its ``grant_keys``, and never when it has a ``workflow_name`` or
+            ``switches_workflow``.
 
     Results: ResolveToolApprovalsResultSuccess (with output, which may list new ``pending_approvals``) |
         ResolveToolApprovalsResultFailure (no paused turn, no record of the run that paused, unknown or

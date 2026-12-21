@@ -193,6 +193,7 @@ class TestPausing:
                 "args": '{"flow_name": "main"}',
                 "grant_keys": [START],
                 "workflow_name": None,
+                "switches_workflow": False,
             }
         ]
         assert result.output["cancelled"] is False
@@ -669,6 +670,31 @@ class TestInAnotherWorkflow:
         result = await harness.resolve(thread_id, tab, c1="approve_for_conversation", c2="approve_once")
         assert isinstance(result, RunAgentResultSuccess)
         assert sorted(harness.ran) == ["EventRequestBatch", "StartFlowRequest"]
+        assert harness.storage.get_thread_metadata(thread_id).tool_grants == []
+
+
+@pytest.mark.asyncio
+class TestBesideASwitch:
+    """A call that a switch beside it can move to another workflow gets no chat-wide grant either."""
+
+    async def test_the_card_says_it_can_switch_and_approve_for_conversation_grants_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        batch_args = {
+            "requests": [
+                {"request_type": "OpenWorkflowRequest", "request": {}},
+                {"request_type": "StartFlowRequest", "request": {}},
+            ]
+        }
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(BATCH, batch_args, "c1")], "All done."))
+        thread_id = harness.thread()
+
+        paused = await harness.send(thread_id, "Open it and run the flow.", WorkflowRuntime("tab", MagicMock()))
+        cards = paused.output["pending_approvals"]
+        assert [(card["workflow_name"], card["switches_workflow"]) for card in cards] == [(None, True)]
+
+        result = await harness.resolve(thread_id, WorkflowRuntime("tab", MagicMock()), c1="approve_for_conversation")
+        assert isinstance(result, RunAgentResultSuccess), result
         assert harness.storage.get_thread_metadata(thread_id).tool_grants == []
 
 

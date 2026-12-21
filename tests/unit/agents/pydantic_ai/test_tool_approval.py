@@ -44,6 +44,7 @@ from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     _library_toolset,
     _user_tool_requires_approval,
     grant_keys_for_call,
+    waiting_calls_can_switch_workflow,
 )
 from griptape_nodes.agents.pydantic_ai.runner import PendingApproval, PydanticAgentRunner, RunEvent, ToolResult
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
@@ -269,6 +270,26 @@ class TestGrantsStayInTheChatsWorkflow:
         batch = _tool(GTN_BATCH_TOOL_NAME)
 
         assert not _gtn_tool_requires_approval(_ctx(ON), batch, _batch("OpenWorkflowRequest", "CreateNodeRequest"))
+
+
+class TestWaitingCallsCanSwitchWorkflow:
+    """Whether a paused turn's waiting calls may run somewhere other than where they paused."""
+
+    def test_a_batch_that_switches_beside_a_run_can(self) -> None:
+        batch = ToolCallPart(tool_name=GTN_BATCH_TOOL_NAME, args=_batch("OpenWorkflowRequest", "StartFlowRequest"))
+
+        assert waiting_calls_can_switch_workflow([batch])
+
+    def test_a_run_waiting_beside_one_that_can_switch_can(self) -> None:
+        calls = [_call("c1", "GriptapeNodes_RunWorkflowWithCurrentStateRequest"), _call("c2")]
+
+        assert waiting_calls_can_switch_workflow(calls)
+
+    def test_a_lone_run_that_can_switch_cannot_move_anything_else(self) -> None:
+        assert not waiting_calls_can_switch_workflow([_call("c1", "GriptapeNodes_RunWorkflowWithCurrentStateRequest")])
+
+    def test_runs_with_no_switch_cannot(self) -> None:
+        assert not waiting_calls_can_switch_workflow([_call("c1"), _call("c2")])
 
 
 class TestUserToolRequiresApproval:

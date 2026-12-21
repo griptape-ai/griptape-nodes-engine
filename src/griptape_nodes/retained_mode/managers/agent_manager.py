@@ -45,6 +45,7 @@ from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     grant_keys_for_call,
     streamable_http_library,
     streamable_http_local,
+    waiting_calls_can_switch_workflow,
 )
 from griptape_nodes.agents.pydantic_ai.mcp_toolset_cache import (
     MCPToolsetCache,
@@ -1155,7 +1156,9 @@ class AgentManager(EngineScoped):
                 waiting,
                 request.decisions,
                 granted_before,
-                in_chat_workflow=self._acts_on_chat_workflow(thread_id, workflow),
+                # A switch among the waiting calls can move the rest out of the chat's workflow before they run.
+                in_chat_workflow=self._acts_on_chat_workflow(thread_id, workflow)
+                and not waiting_calls_can_switch_workflow(waiting),
             )
         except ValueError as e:
             details = str(e)
@@ -1378,7 +1381,8 @@ class AgentManager(EngineScoped):
     def _name_other_workflow(self, result: AgentRunResult, chat_workflow: WorkflowRuntime | None) -> AgentRunResult:
         """`result` with its waiting calls naming the workflow they run in, when it isn't the chat's own.
 
-        Every waiting call resumes in the same workflow, the one the conversation is routed to.
+        Every waiting call starts in the workflow the conversation is routed to. One that a switch
+        beside it can move elsewhere carries ``switches_workflow`` instead, set by the runner.
         """
         workflow_name = self._other_workflow_name(result.thread_id, chat_workflow)
         if workflow_name is None:
