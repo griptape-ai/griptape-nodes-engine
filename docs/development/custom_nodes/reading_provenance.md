@@ -77,8 +77,8 @@ Every request passes the engine's authorization checkpoint before reading a reco
 
 Records are YAML files in the project's `griptape-nodes-provenance` folder, which is in the workspace unless the project moves it:
 
-- `by-path/` mirrors where each file was saved, one folder per file, one record per save, named by its record id. The ids sort by time.
+- `by-path/` mirrors where each file was saved, one folder per file, one record per save, named by its record id. The ids sort by time. A project can put these folders somewhere else by changing its `save_artifact_provenance` situation; every request reads them where the project puts them.
 - `other-machines/` holds the records of files a library worker on another computer saved outside every project folder. No path on this computer leads to those files, so they aren't in the inventory; `ListProvenanceRecordsForHashRequest` finds them, and `artifact.machine` names the computer.
-- `by-hash/` holds a small pointer file for each record, filed under the saved bytes' hash, which is how a renamed file's records are found.
+- `by-hash/` holds a small pointer file for each record, filed under the saved bytes' hash, which is how a renamed file's records are found. The inventory finds records through these pointers, so it lists them wherever the project put them. When the project's current `save_artifact_provenance` situation no longer leads from any file to a folder of records, the inventory still lists that folder, under the file name its pointer recorded, and asks the checkpoint about the folder.
 
 Records are never edited after they're written, and you can read them with any YAML tool. Readers accept any record whose `schema_version` has the same major version as theirs; newer records are skipped.

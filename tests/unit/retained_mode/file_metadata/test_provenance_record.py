@@ -26,6 +26,7 @@ from griptape_nodes.retained_mode.file_metadata.provenance_record import (
     latest_record_in,
     load_pointer_yaml,
     load_record_yaml,
+    read_pointers,
     read_record_file,
     read_records_for_content_hash,
     read_records_in,
@@ -216,6 +217,7 @@ class TestReadingTheStore:
         assert latest.path == asked_file
         by_hash = read_records_for_content_hash(asked_store, _MADE_IMAGE_HASH)
         assert [loaded.path for loaded in by_hash] == [asked_file]
+        assert len(read_pointers(asked_store)) == len(_POINTER_FILES)
 
     def test_a_record_using_yaml_aliases_is_refused(self, record_dir: Path) -> None:
         # Nested aliases load as shared references, then expand exponentially once the record is dumped.
@@ -239,6 +241,24 @@ class TestReadingTheStore:
             records[0].path
             == _FIXTURE_STORE / "by-path" / "outputs" / "images" / "made_image_v001.png" / f"{_RECORD_ID}.yaml"
         )
+
+    def test_reads_every_pointer_in_the_store(self) -> None:
+        pointers = read_pointers(_FIXTURE_STORE)
+
+        assert sorted(pointer.record for pointer in pointers) == [
+            record_file.relative_to(_FIXTURE_STORE).as_posix() for record_file in _RECORD_FILES
+        ]
+
+    def test_a_pointer_not_named_for_a_record_is_not_one(self, tmp_path: Path) -> None:
+        store = tmp_path / "store"
+        shutil.copytree(_FIXTURE_STORE, store)
+        pointer_file = next((store / "by-hash").rglob(f"{_RECORD_ID}.yaml"))
+        shutil.copy(pointer_file, pointer_file.with_name("backup.yaml"))
+
+        assert len(read_pointers(store)) == len(_POINTER_FILES)
+
+    def test_a_store_without_pointers_has_none(self, tmp_path: Path) -> None:
+        assert read_pointers(tmp_path) == []
 
     def test_a_malformed_content_hash_is_refused(self) -> None:
         with pytest.raises(ValueError, match="valid digest"):

@@ -1,9 +1,10 @@
 """Answers the provenance query requests by reading the provenance store.
 
-The store is written by an application's `ArtifactCaptureHook`; this manager only reads it. Records
-live in the store's `by-path/` mirror, located through the project's SAVE_ARTIFACT_PROVENANCE
-situation macro, with `by-hash/` pointers leading from a file's content hash back to them (see
-`file_metadata/provenance_record.py` for the format).
+The store is written by an application's `ArtifactCaptureHook`; this manager only reads it. A file's
+records are found through the project's SAVE_ARTIFACT_PROVENANCE situation macro, which places them
+in the store's `by-path/` mirror by default, and `by-hash/` pointers lead from a content hash back to
+them. The writer leaves one pointer per record whatever the macro says, so the inventory is built
+from the pointers (see `file_metadata/provenance_record.py` for the format).
 
 Every handler asks the `ReadArtifactProvenance` authorization checkpoint before reading a record,
 and fails with `NOT_AUTHORIZED` when a hook denies it. With no hook installed, reads are allowed.
@@ -62,8 +63,8 @@ from griptape_nodes.retained_mode.events.project_events import (
 from griptape_nodes.retained_mode.file_metadata.provenance import hash_file
 from griptape_nodes.retained_mode.file_metadata.provenance_record import (
     BY_PATH_DIR_NAME,
+    OTHER_MACHINES_DIR_NAME,
     PLACEHOLDER_RECORD_ID,
-    RECORD_FILE_EXTENSION,
     LoadedRecord,
     ProvenanceRecord,
     ProvenanceRecordHeader,
@@ -71,6 +72,7 @@ from griptape_nodes.retained_mode.file_metadata.provenance_record import (
     by_path_macro_variables,
     hash_hex_from_content_hash,
     is_valid_record_id,
+    read_pointers,
     read_records_for_content_hash,
     read_records_in,
 )
@@ -92,8 +94,21 @@ if TYPE_CHECKING:
 logger = logging.getLogger("griptape_nodes")
 
 _STORE_ROOT_MACRO = "{griptape-nodes-provenance}"
-_RECORD_GLOB = f"*.{RECORD_FILE_EXTENSION}"
 _DENIED_DEFAULT_REASON = "reading it is not permitted."
+
+
+@dataclass(frozen=True)
+class _RecordFolder:
+    """One file's folder of records, found through the store's pointers.
+
+    `record_ids` sort oldest first, which is time order. `artifact_location` is the file the newest
+    record is for, as its pointer names it: a macro path such as `{outputs}/hero.png` when the file
+    was in the project, otherwise an absolute path.
+    """
+
+    record_dir: Path
+    record_ids: list[str]
+    artifact_location: str
 
 
 @dataclass
@@ -263,17 +278,13 @@ class ProvenanceQueryManager(EngineScoped):
                 failure_reason=ProvenanceQueryFailureReason.NOT_AUTHORIZED,
                 result_details=f"Attempted to inventory provenanced artifacts in '{store_root}'. Failed because {denial_reason}",
             )
-        by_path_root = store_root / BY_PATH_DIR_NAME
-        artifact_dirs = await asyncio.to_thread(_record_ids_by_artifact_dir, by_path_root)
+        record_folders = await asyncio.to_thread(_record_folders, store_root)
         summaries: list[ProvenancedArtifactSummary] = []
-        for artifact_dir, record_ids in artifact_dirs.items():
-            mirror_relative = artifact_dir.relative_to(by_path_root)
-            artifact_path = artifact_path_for_mirror(mirror_relative, self.engine.config_manager.workspace_path)
-            if self._inventory_entry_denied(artifact_dir, artifact_path):
+        for folder in record_folders:
+            artifact_path = self._placed_artifact_path(folder, store_root, workflow)
+            if self._inventory_entry_denied(folder.record_dir, artifact_path):
                 continue
-            summaries.append(
-                self._summarize_artifact_dir(artifact_dir, mirror_relative, artifact_path, record_ids, workflow)
-            )
+            summaries.append(self._summarize_record_folder(folder, artifact_path, workflow))
         summaries.sort(key=lambda s: (s.artifact_kind is None, s.artifact_kind or "", s.macro_path))
         return ListProvenancedArtifactsResultSuccess(
             artifacts=summaries,
@@ -441,6 +452,34 @@ class ProvenanceQueryManager(EngineScoped):
             return None
         return placeholder_path.parent
 
+    def _placed_artifact_path(
+        self, folder: _RecordFolder, store_root: Path, workflow: WorkflowRuntime | None
+    ) -> Path | None:
+        """The file whose records the project places in `folder`, or None when no candidate is placed there.
+
+        The pointer names the file as the workflow that saved it mapped it, and `{outputs}` can be
+        inside each workflow's folder, so another workflow may resolve that name to a different
+        file. A folder under `by-path/` read as the default layout is the other candidate. A
+        candidate counts only when the project's macro puts its records in `folder`: it is then the
+        file a by-file request would read these records for, so the checkpoint is asked about it.
+        """
+        candidates: list[Path] = []
+        pointer_path = self._resolve_artifact_path(folder.artifact_location, workflow)
+        if pointer_path is not None:
+            candidates.append(pointer_path)
+        by_path_root = store_root / BY_PATH_DIR_NAME
+        if folder.record_dir.is_relative_to(by_path_root):
+            mirror_relative = folder.record_dir.relative_to(by_path_root)
+            mirror_path = artifact_path_for_mirror(mirror_relative, self.engine.config_manager.workspace_path)
+            if mirror_path is not None:
+                candidates.append(mirror_path)
+        record_dir = os.path.normpath(folder.record_dir)
+        for candidate in candidates:
+            placed_dir = self._record_dir_for_path(candidate, workflow)
+            if placed_dir is not None and os.path.normpath(placed_dir) == record_dir:
+                return candidate
+        return None
+
     def _store_root(self, workflow: WorkflowRuntime | None) -> Path | None:
         return self._resolve_macro(ParsedMacro(_STORE_ROOT_MACRO), {}, workflow)
 
@@ -454,24 +493,25 @@ class ProvenanceQueryManager(EngineScoped):
             subject_id = str(artifact_path)
         return self._read_denial_reason(CheckpointSubjectType.ARTIFACT, subject_id) is not None
 
-    def _summarize_artifact_dir(
-        self,
-        artifact_dir: Path,
-        mirror_relative: Path,
-        artifact_path: Path | None,
-        record_ids: list[str],
-        workflow: WorkflowRuntime | None,
+    def _summarize_record_folder(
+        self, folder: _RecordFolder, artifact_path: Path | None, workflow: WorkflowRuntime | None
     ) -> ProvenancedArtifactSummary:
-        """An inventory entry built from the folder layout alone, without parsing records."""
-        best_path = mirror_relative.as_posix()
+        """An inventory entry built from the pointers alone, without parsing records.
+
+        `artifact_path` is the folder's artifact location resolved for `workflow`, or None when it
+        can't be; the entry then shows the location as the pointer wrote it.
+        """
+        best_path = folder.artifact_location
+        file_name = Path(folder.artifact_location).name
         if artifact_path is not None:
             best_path = self._macro_path_for(artifact_path, workflow) or str(artifact_path)
+            file_name = artifact_path.name
         return ProvenancedArtifactSummary(
             macro_path=best_path,
-            file_name=artifact_dir.name,
-            artifact_kind=self.engine.artifact_manager.artifact_kind_for_path(Path(artifact_dir.name)),
-            record_count=len(record_ids),
-            latest_record_id=max(record_ids),
+            file_name=file_name,
+            artifact_kind=self.engine.artifact_manager.artifact_kind_for_path(Path(file_name)),
+            record_count=len(folder.record_ids),
+            latest_record_id=folder.record_ids[-1],
         )
 
     def _macro_path_for(self, artifact_path: Path, workflow: WorkflowRuntime | None) -> str | None:
@@ -504,18 +544,30 @@ def _hash_regular_file(path: Path) -> str | None:
         return None
 
 
-def _record_ids_by_artifact_dir(by_path_root: Path) -> dict[Path, list[str]]:
-    """Each artifact folder under the by-path mirror, with its record ids. Blocking: walks the store.
+def _record_folders(store_root: Path) -> list[_RecordFolder]:
+    """Each folder of records the store's by-hash pointers lead to. Blocking: walks the store.
 
-    Only files named for a record id count, so a hand-kept backup YAML is never the latest record.
+    A folder holds one file's records wherever the project's macro put it, so the pointers find it
+    without knowing that macro. Only a record file named for a record id counts, and one that is no
+    longer there is skipped. Records under `other-machines/` are left out: they are of files on
+    another computer, which no path here reaches.
     """
-    artifact_dirs: dict[Path, list[str]] = {}
-    io_root = canonicalize_for_io(by_path_root)
-    if not os.path.isdir(io_root):  # noqa: PTH112
-        return artifact_dirs
-    for record_file in io_root.rglob(_RECORD_GLOB):
-        if not is_valid_record_id(record_file.stem):
+    other_machines_dir = Path(os.path.normpath(store_root / OTHER_MACHINES_DIR_NAME))
+    # Each folder's records, by record id, with the artifact location each record's pointer names.
+    locations_by_folder: dict[Path, dict[str, str]] = {}
+    for pointer in read_pointers(store_root):
+        record_path = Path(os.path.normpath(store_root / pointer.record))
+        if not is_valid_record_id(record_path.stem):
             continue
-        artifact_dir = by_path_root / record_file.parent.relative_to(io_root)
-        artifact_dirs.setdefault(artifact_dir, []).append(record_file.stem)
-    return artifact_dirs
+        if record_path.parent == other_machines_dir:
+            continue
+        if not os.path.isfile(canonicalize_for_io(record_path)):  # noqa: PTH113
+            continue
+        locations_by_folder.setdefault(record_path.parent, {})[record_path.stem] = pointer.artifact_path
+    folders: list[_RecordFolder] = []
+    for record_dir, locations in locations_by_folder.items():
+        record_ids = sorted(locations)
+        folders.append(
+            _RecordFolder(record_dir=record_dir, record_ids=record_ids, artifact_location=locations[record_ids[-1]])
+        )
+    return folders

@@ -15,9 +15,9 @@ breaking changes bump the major.
 An application that records provenance writes records from its `ArtifactCaptureHook`
 (`retained_mode/managers/artifact_capture.py`), with the dump functions and the by-path layout
 defined here so writer and reader agree on the format. The store readers here (`read_record_file`,
-`read_records_in`, `latest_record_in`, `read_records_for_content_hash`) are the one way records are
-read from disk: the engine's `ProvenanceQueryManager` uses them, and so can a capture hook linking a
-save to its sources. The provenance a save carries (`ProvenanceContent`) and the content hash
+`read_records_in`, `latest_record_in`, `read_records_for_content_hash`, `read_pointers`) are the one
+way records are read from disk: the engine's `ProvenanceQueryManager` uses them, and so can a
+capture hook linking a save to its sources. The provenance a save carries (`ProvenanceContent`) and the content hash
 (`hash_content`, `hash_file`) are in `file_metadata/provenance.py`.
 """
 
@@ -748,19 +748,48 @@ def read_records_for_content_hash(store_root: Path, content_hash: str) -> list[L
     pointer_dir = store_root / by_hash_dir_relative_path(content_hash)
     records: list[LoadedRecord] = []
     for pointer_file in _record_files_newest_first(pointer_dir):
-        io_pointer_file = canonicalize_for_io(pointer_file)
-        if not os.path.isfile(io_pointer_file):  # noqa: PTH113
-            logger.warning("Provenance: skipping by-hash pointer '%s': it is not a regular file", pointer_file)
-            continue
-        try:
-            pointer = load_pointer_yaml(io_pointer_file.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as e:
-            logger.debug("Provenance: skipping unreadable by-hash pointer '%s': %s", pointer_file, e)
+        pointer = _read_pointer_file(pointer_file)
+        if pointer is None:
             continue
         loaded = read_record_file(store_root / pointer.record)
         if loaded is not None:
             records.append(loaded)
     return records
+
+
+def read_pointers(store_root: Path) -> list[ByHashPointer]:
+    """Every usable by-hash pointer in the store, in no particular order. Blocking: walks the store.
+
+    The writer leaves one pointer per record under `by-hash/`, wherever the project's macro put the
+    record, so the pointers list every record without knowing that macro. Only files named for a
+    record id count, and a pointer that can't be used is skipped and logged. The folder is walked
+    through its long-path form.
+    """
+    by_hash_root = store_root / BY_HASH_DIR_NAME
+    io_root = canonicalize_for_io(by_hash_root)
+    if not os.path.isdir(io_root):  # noqa: PTH112
+        return []
+    pointers: list[ByHashPointer] = []
+    for io_pointer_file in io_root.glob(f"*/*/{_RECORD_GLOB}"):
+        if not is_valid_record_id(io_pointer_file.stem):
+            continue
+        pointer = _read_pointer_file(by_hash_root / io_pointer_file.relative_to(io_root))
+        if pointer is not None:
+            pointers.append(pointer)
+    return pointers
+
+
+def _read_pointer_file(pointer_file: Path) -> ByHashPointer | None:
+    """Read one by-hash pointer, or None (logged) when it isn't a regular file or isn't a pointer."""
+    io_pointer_file = canonicalize_for_io(pointer_file)
+    if not os.path.isfile(io_pointer_file):  # noqa: PTH113
+        logger.warning("Provenance: skipping by-hash pointer '%s': it is not a regular file", pointer_file)
+        return None
+    try:
+        return load_pointer_yaml(io_pointer_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        logger.debug("Provenance: skipping unreadable by-hash pointer '%s': %s", pointer_file, e)
+        return None
 
 
 def _record_files_newest_first(directory: Path) -> list[Path]:

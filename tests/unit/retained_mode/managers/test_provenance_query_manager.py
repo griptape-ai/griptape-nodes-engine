@@ -144,13 +144,23 @@ def denied_subjects(engine: Engine) -> Iterator[set[tuple[CheckpointSubjectType,
 
 
 def _add_record(store: Path, artifact: str, record_id: str, *, schema_version: str = "1.0.0") -> Path:
-    """Write a copy of the made image's record for `artifact` under a new id, as the writer would."""
+    """Write a copy of the made image's record for `artifact` under a new id, with its pointer, as the writer would."""
     record = load_record_yaml((store / _MADE_IMAGE_RECORD).read_text(encoding="utf-8"))
     record = record.model_copy(update={"record_id": record_id, "schema_version": schema_version})
     record_file = store / "by-path" / artifact / f"{record_id}.yaml"
     record_file.parent.mkdir(parents=True, exist_ok=True)
     record_file.write_text(dump_record_yaml(record), encoding="utf-8")
+    _point_at(store, record_file, os.path.normpath(store.parent / artifact))
     return record_file
+
+
+def _point_at(store: Path, record_file: Path, artifact_path: str) -> None:
+    """Write the made image's bytes' pointer to `record_file`: relative inside the store, absolute outside it."""
+    record = record_file.as_posix()
+    if record_file.is_relative_to(store):
+        record = record_file.relative_to(store).as_posix()
+    pointer = ByHashPointer(record=record, artifact_path=artifact_path)
+    (store / _MADE_IMAGE_POINTER_DIR / record_file.name).write_text(dump_pointer_yaml(pointer), encoding="utf-8")
 
 
 class TestGetProvenanceForArtifact:
@@ -546,6 +556,119 @@ class TestListProvenancedArtifacts:
 
         assert isinstance(result, ListProvenancedArtifactsResultSuccess)
         assert result.artifacts == []
+
+    @pytest.mark.parametrize(
+        ("macro", "moved_folder"),
+        [
+            # Outside the store: the writer's pointer is absolute.
+            ("{outputs}/.provenance/{source_file_name}/{provenance_record_id}.yaml", "outputs/.provenance"),
+            # Under by-path/ without the mirrored folders, which the default layout would read as another file.
+            (
+                "{griptape-nodes-provenance}/by-path/{source_file_name}/{provenance_record_id}.yaml",
+                f"{_STORE_DIR}/by-path",
+            ),
+        ],
+        ids=["outside-the-store", "flat-under-by-path"],
+    )
+    @pytest.mark.asyncio
+    async def test_records_a_project_macro_moved_are_listed_under_their_file(  # noqa: PLR0913, PLR0917
+        self,
+        engine: Engine,
+        workspace: Path,
+        store: Path,
+        denied_subjects: set[tuple[CheckpointSubjectType, str]],
+        macro: str,
+        moved_folder: str,
+    ) -> None:
+        moved_record = workspace / moved_folder / "made_image_v001.png" / f"{_MADE_IMAGE_RECORD_ID}.yaml"
+        moved_record.parent.mkdir(parents=True)
+        (store / _MADE_IMAGE_RECORD).rename(moved_record)
+        _point_at(store, moved_record, "{outputs}/images/made_image_v001.png")
+        hook = _answer_situation_macro(engine, macro)
+        # Refusing the made image must take it out of the list, so the checkpoint is asked about the right file.
+        denied_subjects.add((CheckpointSubjectType.ARTIFACT, str(workspace / _EDITED_IMAGE)))
+
+        engine.event_manager.add_pre_dispatch_hook(hook)
+        try:
+            listed = await engine.ahandle_request(ListProvenancedArtifactsRequest())
+            denied_subjects.add((CheckpointSubjectType.ARTIFACT, str(workspace / _MADE_IMAGE)))
+            refused = await engine.ahandle_request(ListProvenancedArtifactsRequest())
+        finally:
+            engine.event_manager.remove_pre_dispatch_hook(hook)
+
+        assert isinstance(listed, ListProvenancedArtifactsResultSuccess)
+        made = next(a for a in listed.artifacts if a.file_name == "made_image_v001.png")
+        assert (made.macro_path, made.record_count, made.latest_record_id) == (
+            "{outputs}/images/made_image_v001.png",
+            1,
+            _MADE_IMAGE_RECORD_ID,
+        )
+        assert isinstance(refused, ListProvenancedArtifactsResultSuccess)
+        assert "made_image_v001.png" not in {a.file_name for a in refused.artifacts}
+
+    @pytest.mark.asyncio
+    async def test_a_pointer_name_another_workflow_reads_differently_falls_back_to_the_folder(
+        self, manager: ProvenanceQueryManager, store: Path
+    ) -> None:
+        # Where `{outputs}` is inside each workflow's folder, the saving workflow's name for the file
+        # resolves to another file here; the default layout's folder still names the right one.
+        _point_at(store, store / _MADE_IMAGE_RECORD, "{outputs}/somewhere_else/made_image_v001.png")
+
+        result = await manager.on_list_provenanced_artifacts_request(ListProvenancedArtifactsRequest())
+
+        assert isinstance(result, ListProvenancedArtifactsResultSuccess)
+        made = next(a for a in result.artifacts if a.file_name == "made_image_v001.png")
+        assert made.macro_path == "{outputs}/images/made_image_v001.png"
+
+    @pytest.mark.asyncio
+    async def test_a_folder_no_file_is_placed_in_is_checked_as_the_folder(
+        self, engine: Engine, store: Path, denied_subjects: set[tuple[CheckpointSubjectType, str]]
+    ) -> None:
+        loose_record = store / "loose" / f"{_MADE_IMAGE_RECORD_ID[:-1]}1.yaml"
+        loose_record.parent.mkdir()
+        loose_record.write_text((store / _MADE_IMAGE_RECORD).read_text(encoding="utf-8"), encoding="utf-8")
+        _point_at(store, loose_record, "{outputs}/images/made_image_v001.png")
+
+        listed = await engine.ahandle_request(ListProvenancedArtifactsRequest())
+        denied_subjects.add((CheckpointSubjectType.ARTIFACT, str(loose_record.parent)))
+        refused = await engine.ahandle_request(ListProvenancedArtifactsRequest())
+
+        assert isinstance(listed, ListProvenancedArtifactsResultSuccess)
+        assert sorted(a.record_count for a in listed.artifacts if a.file_name == "made_image_v001.png") == [1, 1]
+        assert isinstance(refused, ListProvenancedArtifactsResultSuccess)
+        assert [a.file_name for a in refused.artifacts].count("made_image_v001.png") == 1
+
+    @pytest.mark.asyncio
+    async def test_a_pointer_to_a_missing_or_unnamed_record_lists_nothing(
+        self, manager: ProvenanceQueryManager, workspace: Path, store: Path
+    ) -> None:
+        _point_at(store, store / "by-path" / "gone.png" / "20261205T000000000000Z-00000000.yaml", "{outputs}/gone.png")
+        (workspace / "notes.yaml").write_text("just: notes\n", encoding="utf-8")
+        pointer = ByHashPointer(record="../notes.yaml", artifact_path="{outputs}/notes.png")
+        (store / _MADE_IMAGE_POINTER_DIR / "20261205T000000000000Z-00000001.yaml").write_text(
+            dump_pointer_yaml(pointer), encoding="utf-8"
+        )
+
+        result = await manager.on_list_provenanced_artifacts_request(ListProvenancedArtifactsRequest())
+
+        assert isinstance(result, ListProvenancedArtifactsResultSuccess)
+        assert len(result.artifacts) == 4  # noqa: PLR2004
+
+
+def _answer_situation_macro(
+    engine: Engine, macro: str
+) -> Callable[[RequestPayload, ResultContext], ResultPayload | None]:
+    """A pre-dispatch hook answering the provenance situation with `macro`, as a project that customized it would."""
+    current = engine.handle_request(GetSituationRequest(situation_name=BuiltInSituation.SAVE_ARTIFACT_PROVENANCE))
+    assert isinstance(current, GetSituationResultSuccess)
+    moved = current.situation.model_copy(update={"macro": macro})
+
+    def answer_moved(request: RequestPayload, _context: ResultContext) -> ResultPayload | None:
+        if not isinstance(request, GetSituationRequest):
+            return None
+        return GetSituationResultSuccess(situation=moved, result_details="Moved for the test.")
+
+    return answer_moved
 
 
 _DENIED_REQUESTS: list[tuple[RequestPayload, type, CheckpointSubjectType, Callable[[Path], str]]] = [
@@ -1022,11 +1145,18 @@ class TestLongPathForm:
         monkeypatch.setattr(provenance_query_manager, "canonicalize_for_io", io_form)
         return asked_store
 
-    def test_the_inventory_walk_names_folders_under_the_store_asked_about(self, asked_store: Path) -> None:
-        artifact_dirs = provenance_query_manager._record_ids_by_artifact_dir(asked_store / "by-path")
+    def test_the_inventory_walk_names_folders_under_the_store_asked_about(
+        self, asked_store: Path, store: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(
+            provenance_record, "canonicalize_for_io", lambda path: store / Path(path).relative_to(asked_store)
+        )
 
-        assert artifact_dirs[asked_store / "by-path" / _MADE_IMAGE] == [_MADE_IMAGE_RECORD_ID]
-        assert len(artifact_dirs) == 4  # noqa: PLR2004
+        folders = provenance_query_manager._record_folders(asked_store)
+
+        made = next(folder for folder in folders if folder.record_dir == asked_store / "by-path" / _MADE_IMAGE)
+        assert made.record_ids == [_MADE_IMAGE_RECORD_ID]
+        assert len(folders) == 4  # noqa: PLR2004
 
     def test_an_artifact_is_hashed_through_its_long_path_form(self, asked_store: Path, store: Path) -> None:
         (store / "made.png").write_bytes(b"made")
