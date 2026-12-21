@@ -3,9 +3,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple, cast
@@ -17,7 +17,9 @@ from griptape_nodes.bootstrap.workflow_publishers.subprocess_workflow_publisher 
 from griptape_nodes.common import failure_trees
 from griptape_nodes.common.isolated_execution_scope import isolated_execution_scope
 from griptape_nodes.common.loop_body_scope import (
+    IterationPass,
     LoopBodyScope,
+    LoopPass,
     current_loop_body_scope,
     entered_loop_body_scope,
     loop_body_scope_for,
@@ -141,7 +143,7 @@ from griptape_nodes.retained_mode.managers.event_manager import (
 from griptape_nodes.retained_mode.variable_types import VariableScope
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping, Sequence
+    from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from griptape_nodes.common.directed_graph import DirectedGraph
     from griptape_nodes.exe_types.connections import Connections
@@ -1315,6 +1317,7 @@ class NodeExecutor(EngineScoped):
         total_iterations: int,
         parameter_values_per_iteration: dict[int, dict[str, Any]],
         end_loop_node: BaseIterativeEndNode | BaseIterativeNodeGroup,
+        loop_node: BaseIterativeStartNode | BaseIterativeNodeGroup,
     ) -> tuple[dict[int, Any], list[int], dict[str, Any], int, bool, list[failure_trees.IterationFailure]]:
         """Execute loop iterations sequentially by running one flow instance N times.
 
@@ -1323,6 +1326,8 @@ class NodeExecutor(EngineScoped):
             total_iterations: Number of iterations to run
             parameter_values_per_iteration: Dict mapping iteration_index -> parameter values
             end_loop_node: The End Loop Node to extract results for
+            loop_node: The node the passes are recorded under, which holds the loop's items: the
+                loop group, or a Start/End loop's Start node
 
         Returns:
             Tuple of:
@@ -1383,6 +1388,8 @@ class NodeExecutor(EngineScoped):
                 msg = f"Could not find deserialized Start node (original: '{start_node_name}') for sequential loop"
                 raise TypeError(msg)
 
+            pass_items = loop_node.get_pass_items()
+
             # Execute iterations one at a time
             for iteration_index in range(total_iterations):
                 logger.debug(
@@ -1420,7 +1427,14 @@ class NodeExecutor(EngineScoped):
                     flow_name,
                     packaged_start_node_name,
                 )
+                loop_pass = LoopPass(
+                    loop_node_name=loop_node.name,
+                    index=iteration_index,
+                    count=total_iterations,
+                    item=self._pass_item(pass_items, iteration_index),
+                )
                 with (
+                    self._recorded_loop_pass(workflow, flow_name, loop_body_scope, loop_pass),
                     EventTranslationContext(event_manager, reverse_node_mapping),
                     entered_loop_body_scope(loop_body_scope),
                     EventSuppressionContext(event_manager, LOOP_EVENTS_TO_SUPPRESS),
@@ -1603,6 +1617,7 @@ class NodeExecutor(EngineScoped):
                     total_iterations=total_iterations,
                     parameter_values_per_iteration=parameter_values_per_iteration,
                     end_loop_node=end_node,
+                    loop_node=start_node,
                 )
         elif execution_type == ISOLATED_EXECUTION:
             (
@@ -1775,6 +1790,7 @@ class NodeExecutor(EngineScoped):
                     total_iterations=total_iterations,
                     parameter_values_per_iteration=parameter_values_to_set_before_run,
                     end_loop_node=node,
+                    loop_node=start_node,
                 )
         elif execution_type == ISOLATED_EXECUTION:
             (
@@ -2044,7 +2060,10 @@ class NodeExecutor(EngineScoped):
             )
 
             # Execute the subflow
+            # A While loop doesn't know how many passes it will run, and its passes have no item.
+            loop_pass = LoopPass(loop_node_name=node.name, index=iteration, count=None, item=None)
             with (
+                self._recorded_loop_pass(workflow, flow_name, loop_body_scope, loop_pass),
                 EventTranslationContext(event_manager, reverse_node_mapping),
                 entered_loop_body_scope(loop_body_scope),
                 EventSuppressionContext(event_manager, LOOP_EVENTS_TO_SUPPRESS),
@@ -2548,6 +2567,7 @@ class NodeExecutor(EngineScoped):
                         total_iterations=total_iterations,
                         parameter_values_per_iteration=parameter_values_to_set_before_run,
                         end_loop_node=node,
+                        loop_node=node,
                     )
             case node_types.ISOLATED_EXECUTION:
                 (
@@ -2654,6 +2674,7 @@ class NodeExecutor(EngineScoped):
                         total_iterations=total_iterations,
                         parameter_values_per_iteration=parameter_values_per_iteration,
                         end_loop_node=node,
+                        loop_node=node,
                     )
             case node_types.ISOLATED_EXECUTION:
                 (
@@ -3172,6 +3193,36 @@ class NodeExecutor(EngineScoped):
             enclosing_scope=current_loop_body_scope.get(),
         )
 
+    @contextmanager
+    def _recorded_loop_pass(
+        self, workflow: WorkflowRuntime, flow_name: str, loop_body_scope: LoopBodyScope, loop_pass: LoopPass
+    ) -> Iterator[None]:
+        """Record on an iteration flow the pass it runs, for `GetLoopPassForNodeRequest`, while the pass runs.
+
+        Enter it before the pass's scope, so `current_loop_body_scope` is the pass this loop is
+        nested in, if any. There, the loop node is the outer pass's copy, so it is recorded under
+        the node the artist placed.
+
+        Args:
+            workflow: The workflow the loop runs in.
+            flow_name: The iteration flow that runs the pass.
+            loop_body_scope: The scope of the pass, naming the flow's copies by the nodes they stand for.
+            loop_pass: The pass, with its loop node named as it is where the loop runs.
+        """
+        enclosing_scope = current_loop_body_scope.get()
+        if enclosing_scope is not None:
+            placed_loop_node_name = enclosing_scope.canvas_name_for(loop_pass.loop_node_name)
+            # A loop node the enclosing pass can't trace has no placed name; its own name is the
+            # nearest one there is.
+            if placed_loop_node_name is not None:
+                loop_pass = replace(loop_pass, loop_node_name=placed_loop_node_name)
+        iteration_pass = IterationPass(loop_pass=loop_pass, body_node_names=dict(loop_body_scope.canvas_node_names))
+        self.engine.flow_manager.record_iteration_flow_pass(workflow, flow_name, iteration_pass)
+        try:
+            yield
+        finally:
+            self.engine.flow_manager.forget_iteration_flow_pass(workflow, flow_name)
+
     def get_parameter_values_from_iterations(
         self,
         end_loop_node: BaseIterativeEndNode | BaseIterativeNodeGroup,
@@ -3372,6 +3423,7 @@ class NodeExecutor(EngineScoped):
         total_iterations: int,
         parameter_values_per_iteration: dict[int, dict[str, Any]],
         end_loop_node: BaseIterativeEndNode | BaseIterativeNodeGroup,
+        loop_node: BaseIterativeStartNode | BaseIterativeNodeGroup,
     ) -> tuple[dict[int, Any], list[int], dict[str, Any]]:
         """Execute loop iterations locally by deserializing and running flows.
 
@@ -3384,6 +3436,8 @@ class NodeExecutor(EngineScoped):
             total_iterations: Number of iterations to run
             parameter_values_per_iteration: Dict mapping iteration_index -> parameter values
             end_loop_node: The End Loop Node to extract results for
+            loop_node: The node the passes are recorded under, which holds the loop's items: the
+                loop group, or a Start/End loop's Start node
 
         Returns:
             Tuple of:
@@ -3435,11 +3489,18 @@ class NodeExecutor(EngineScoped):
                 concurrency_gate = self._parallel_iteration_gate(total_iterations)
 
                 async def run_single_iteration(
-                    flow_name: str, iteration_index: int, start_node_name: str, loop_body_scope: LoopBodyScope
+                    flow_name: str,
+                    iteration_index: int,
+                    start_node_name: str,
+                    loop_body_scope: LoopBodyScope,
+                    loop_pass: LoopPass,
                 ) -> failure_trees.IterationOutcome:
                     """Run a single iteration flow and report whether it finished, and why not."""
                     async with concurrency_gate:
-                        with entered_loop_body_scope(loop_body_scope):
+                        with (
+                            self._recorded_loop_pass(workflow, flow_name, loop_body_scope, loop_pass),
+                            entered_loop_body_scope(loop_body_scope),
+                        ):
                             start_subflow_request = StartLocalSubflowRequest(
                                 flow_name=flow_name,
                                 start_node=start_node_name,
@@ -3505,6 +3566,7 @@ class NodeExecutor(EngineScoped):
                             )
 
                 logger.debug("Successfully set input values for %d iterations", total_iterations)
+                pass_items = loop_node.get_pass_items()
                 # Step 4: Run all iterations concurrently.
                 # Wrap the coroutines in real Tasks so that if THIS coroutine is cancelled mid-run
                 # (e.g. the user cancels the flow), we can cancel each iteration task AND await it before
@@ -3519,6 +3581,12 @@ class NodeExecutor(EngineScoped):
                             iteration_index,
                             node_name_mappings.get(packaged_start_node_name),
                             self._loop_body_scope(package_result, node_name_mappings),
+                            LoopPass(
+                                loop_node_name=loop_node.name,
+                                index=iteration_index,
+                                count=total_iterations,
+                                item=self._pass_item(pass_items, iteration_index),
+                            ),
                         )
                     )
                     for iteration_index, flow_name, node_name_mappings in deserialized_flows
@@ -4431,3 +4499,10 @@ class NodeExecutor(EngineScoped):
         except ValueError:
             storage_backend = StorageBackend.LOCAL
         return storage_backend
+
+    @staticmethod
+    def _pass_item(pass_items: Sequence[Any], index: int) -> Any:
+        """The item of the pass at `index`, or None when the loop has fewer items than passes."""
+        if index < len(pass_items):
+            return pass_items[index]
+        return None
