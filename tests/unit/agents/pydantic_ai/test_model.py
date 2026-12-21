@@ -13,7 +13,7 @@ from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.openai import OpenAIChatModel
 
-from griptape_nodes.agents.pydantic_ai.model import build_model
+from griptape_nodes.agents.pydantic_ai.model import PLACEHOLDER_API_KEY, build_model
 from griptape_nodes.drivers.cloud_models import ProviderID
 
 if TYPE_CHECKING:
@@ -97,6 +97,16 @@ def test_anthropic_uses_the_native_messages_api_with_the_catalog_preset() -> Non
 
     assert isinstance(model, AnthropicModel)
     assert (model.settings or {}).get("max_tokens") == 64000  # noqa: PLR2004
+
+
+def test_custom_without_a_key_never_sends_the_environment_openai_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A keyless custom endpoint builds, and the OpenAI client doesn't pick up ``OPENAI_API_KEY``."""
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-users-real-key")
+
+    model = build_model("m", provider=ProviderID.CUSTOM, api_key=None, base_url="http://localhost:8000/v1")
+
+    assert isinstance(model, OpenAIChatModel)
+    assert model.client.api_key == PLACEHOLDER_API_KEY
 
 
 def test_anthropic_requires_an_api_key() -> None:

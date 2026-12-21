@@ -147,6 +147,7 @@ DEFAULT_PROJECT_TEMPLATE_V0 = ProjectTemplate(
         BuiltInSituation.SAVE_STATIC_FILE: SituationTemplate(
             name=BuiltInSituation.SAVE_STATIC_FILE,
             description="Save static file to workflow-relative staticfiles directory. Required for projects using StaticFilesManager.save_static_file.",
+            # v0 is a frozen baseline: no index slot here; padded collisions are a v1 behavior.
             macro="{workflow_dir?:/}{static_files_dir}/{file_name_base}.{file_extension}",
             policy=SituationPolicy(
                 on_collision=SituationFilePolicy.OVERWRITE,
@@ -399,7 +400,7 @@ DEFAULT_PROJECT_TEMPLATE_V1 = ProjectTemplate(
         BuiltInSituation.SAVE_STATIC_FILE: SituationTemplate(
             name=BuiltInSituation.SAVE_STATIC_FILE,
             description="Save static file to workflow-relative staticfiles directory. Required for projects using StaticFilesManager.save_static_file.",
-            macro="{workflow_dir?:/}{static_files_dir}/{file_name_base}.{file_extension}",
+            macro="{workflow_dir?:/}{static_files_dir}/{file_name_base}{###?:^_}.{file_extension}",  # foo.png, foo_001.png, ...
             policy=SituationPolicy(
                 on_collision=SituationFilePolicy.OVERWRITE,
                 create_dirs=True,

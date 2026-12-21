@@ -221,11 +221,12 @@ async def disconnect_transport(name: str, transport: ClientTransport) -> None:
         logger.warning("Attempted to shut down MCP server '%s'. Failed because of: %s", name, e)
 
 
-def streamable_http_local(url: str, *, token: str, workflow_id: str | None) -> AbstractToolset[Any]:
+def streamable_http_local(url: str, *, token: str | None, workflow_id: str | None) -> AbstractToolset[Any]:
     """Convenience builder for the engine's own MCP server (streamable HTTP).
 
     Always prefixed with :data:`GTN_SERVER_NAME`: the approval gate and grant keys
-    match the engine's tools by that prefix. ``token`` is the server's bearer token.
+    match the engine's tools by that prefix. ``token`` is the engine access token; None sends no
+    ``Authorization`` header, as under ``GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false``.
     ``workflow_id`` names the open workflow the tool calls act on, sent as
     :data:`GTN_WORKFLOW_ID_HEADER`; None sends no header.
     """
@@ -240,7 +241,7 @@ def streamable_http_local(url: str, *, token: str, workflow_id: str | None) -> A
 
 
 def streamable_http_library(
-    name: str, url: str, read_only_tools: frozenset[str], *, token: str, workflow_id: str | None
+    name: str, url: str, read_only_tools: frozenset[str], *, token: str | None, workflow_id: str | None
 ) -> AbstractToolset[Any]:
     """Build the chat agent's toolset for one library's tools on the engine's MCP server.
 
@@ -292,9 +293,11 @@ def grant_keys_for_call(tool_name: str, args: Mapping[str, Any]) -> list[str]:
     return keys
 
 
-def _engine_server_headers(token: str, workflow_id: str | None) -> dict[str, str]:
-    """The headers authenticating to the engine's MCP server and naming the open workflow `workflow_id`, if any."""
-    headers = {"Authorization": f"Bearer {token}"}
+def _engine_server_headers(token: str | None, workflow_id: str | None) -> dict[str, str]:
+    """The headers authenticating to the engine's MCP server with `token` and naming the open workflow `workflow_id`, each if any."""
+    headers: dict[str, str] = {}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
     if workflow_id is not None:
         headers[GTN_WORKFLOW_ID_HEADER] = workflow_id
     return headers

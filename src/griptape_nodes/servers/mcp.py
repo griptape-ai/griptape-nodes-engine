@@ -1,24 +1,19 @@
 import asyncio
-import contextlib
-import hmac
-import ipaddress
 import json
 import logging
 import os
-import socket
+import threading
 import uuid
 from collections import OrderedDict
-from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass
+from collections.abc import Callable
+from concurrent.futures import Future
+from dataclasses import dataclass, fields
 from typing import Any
 
-import uvicorn
-from fastapi import FastAPI
 from mcp.server.context import ServerRequestContext
 from mcp.server.lowlevel import Server
 from mcp.server.streamable_http import MCP_SESSION_ID_HEADER
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
-from mcp.server.transport_security import TransportSecuritySettings
 from mcp.shared.exceptions import MCPError
 from mcp.types import (
     INVALID_REQUEST,
@@ -30,17 +25,20 @@ from mcp.types import (
     Tool,
     ToolAnnotations,
 )
-from starlette.datastructures import Headers
 from starlette.requests import Request
-from starlette.responses import Response
 from starlette.types import Receive, Scope, Send
 
 from griptape_nodes.node_library.advanced_node_library import MCPTool
 from griptape_nodes.node_library.library_registry import LibraryRegistry
 from griptape_nodes.retained_mode.beta_features import library_config_slug
 from griptape_nodes.retained_mode.events import converters
-from griptape_nodes.retained_mode.events.app_events import ReportsOpenWorkflow
+from griptape_nodes.retained_mode.events.app_events import (
+    ListUITargetsRequest,
+    ReportsOpenWorkflow,
+    ShowUITargetRequest,
+)
 from griptape_nodes.retained_mode.events.base_events import (
+    EventRequest,
     EventResultFailure,
     EventResultSuccess,
     RequestPayload,
@@ -117,6 +115,7 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     GetParameterValueRequest,
     SetParameterValueRequest,
 )
+from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.events.undo_events import RedoRequest, UndoRequest
 from griptape_nodes.retained_mode.events.validation_events import ValidateFlowDependenciesRequest
 from griptape_nodes.retained_mode.events.workflow_events import (
@@ -125,7 +124,6 @@ from griptape_nodes.retained_mode.events.workflow_events import (
     SaveWorkflowRequest,
 )
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
-from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.event_manager import ResultContext
 from griptape_nodes.retained_mode.managers.mcp_tool_policy import (
     ENGINE_MCP_SERVER,
@@ -134,7 +132,7 @@ from griptape_nodes.retained_mode.managers.mcp_tool_policy import (
     library_mcp_server,
     mcp_tool_id,
 )
-from griptape_nodes.retained_mode.managers.secrets_manager import SecretsManager
+from griptape_nodes.worker.wire import WireFormatError, event_request_envelope, read_event_request
 
 SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     # Workflows
@@ -190,6 +188,9 @@ SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     "SetSelectionRequest": SetSelectionRequest,
     # Bring nodes into view in the editor, fit or center
     "FrameNodesRequest": FrameNodesRequest,
+    # Open a part of the editor and point at it, to show the user where something is, and list what can be shown
+    "ShowUITargetRequest": ShowUITargetRequest,
+    "ListUITargetsRequest": ListUITargetsRequest,
     # Connections
     "CreateConnectionRequest": CreateConnectionRequest,
     "DeleteConnectionRequest": DeleteConnectionRequest,
@@ -242,6 +243,7 @@ READ_ONLY_ENGINE_REQUESTS: frozenset[str] = frozenset(
         "GetAllNodeInfoRequest",
         "GetLibrarySourceInfoRequest",
         "GetEngineSourceInfoRequest",
+        "ListUITargetsRequest",
     }
 )
 ENGINE_TOOLS: dict[str, MCPTool] = {
@@ -288,16 +290,29 @@ class ToolCall:
     undo_group: str
 
     def build(self) -> RequestPayload:
-        """Build the request this call names, with the agent's limits and its undo group."""
+        """Build the request this call names, structured the way a request arriving over the wire is.
+
+        This gives nested-dataclass and union fields their real types instead of leaving them the
+        plain dicts the MCP tool's generated schema produced, so `_admit_through_request_gates` can
+        write the request to the wire format without a special case for them.
+        """
         request_type = self.served.tool.request_type
         try:
-            request = _with_agent_limits(request_type(**self.arguments))
-        except TypeError as exc:
+            request = converters.engine.structure(self.arguments, request_type)
+        except Exception as exc:  # Structuring raises whatever the arguments provoke; any of it means they don't fit.
             msg = (
                 f"Attempted to construct {request_type.__name__}. "
                 f"Failed with arguments {self.arguments!r} because of {exc}."
             )
             raise ValueError(msg) from exc
+        unknown_keys = self.arguments.keys() - {field.name for field in fields(request_type) if field.init}
+        if unknown_keys:
+            msg = (
+                f"Attempted to construct {request_type.__name__}. Failed with arguments "
+                f"{self.arguments!r} because of an unexpected keyword argument {min(unknown_keys)!r}."
+            )
+            raise ValueError(msg)
+        request = _with_agent_limits(request)
         request.undo_group = request.undo_group or self.undo_group
         return request
 
@@ -340,32 +355,28 @@ _BATCH_PER_REQUEST_TIMEOUT_MS = _SINGLE_REQUEST_TIMEOUT_MS
 # without letting a runaway batch hold the connection open indefinitely.
 _BATCH_MAX_AUTO_TIMEOUT_MS = 300000
 
+# Where the app serves the engine's MCP endpoints. Fixed, so external MCP clients (Claude Desktop,
+# Cursor, VS Code, ...) can hard-code the URL in their config files.
 GTN_MCP_SERVER_HOST = os.getenv("GTN_MCP_SERVER_HOST", "localhost")
-# Port of the MCP server (where uvicorn binds). Stable by default so external MCP clients
-# (Claude Desktop, Cursor, VS Code, ...) can hard-code the URL in their config files.
-# Set to 0 to let the OS assign a free port; set to any other value to pin the port.
 GTN_MCP_SERVER_PORT = int(os.getenv("GTN_MCP_SERVER_PORT", "8125"))
-GTN_MCP_SERVER_LOG_LEVEL = os.getenv("GTN_MCP_SERVER_LOG_LEVEL", "ERROR").lower()
-# Secret holding the bearer token every MCP request must carry (`Authorization: Bearer <token>`),
-# set as an environment variable or saved from the editor's settings.
+# Secret holding the engine access token every MCP request carries (`Authorization: Bearer <token>`),
+# set as an environment variable or saved from the editor's settings. The app checks it.
 GTN_ENGINE_ACCESS_TOKEN_SECRET = "GTN_ENGINE_ACCESS_TOKEN"  # noqa: S105
-# "false" accepts requests without the token, for clients that cannot send headers.
-GTN_REQUIRE_ENGINE_ACCESS_TOKEN = os.getenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "true").lower() != "false"
 
-config_manager = ConfigManager()
-secrets_manager = SecretsManager(config_manager)
+
+def require_engine_access_token() -> bool:
+    """Whether a client must send the engine access token. "false" accepts requests without one.
+
+    Read on every call, not once at import: `SecretsManager` copies the engine's `.env` file into
+    `os.environ` after this module imports, so a module-level constant would miss a value set there.
+    """
+    return os.getenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "true").lower() != "false"
+
+
+# Every MCP endpoint is under this path.
+MCP_MOUNT_PATH = "/mcp"
 
 mcp_server_logger = logging.getLogger("griptape_nodes_mcp_server")
-# The engine's main logger, which the editor shows; the MCP server's own logger defaults to ERROR.
-engine_logger = logging.getLogger("griptape_nodes")
-
-_CONNECT_GUIDE_URL = "https://docs.griptapenodes.com/en/stable/guides/mcp/external_clients/#token"
-_TOKEN_REFUSED_TEXT = (
-    "Attempted to connect to the Griptape Nodes MCP server. Failed because the request had no valid "
-    "token. Griptape Nodes only accepts connections from apps you've set up, so nothing else on your "
-    "computer can control it. To connect, open Settings > MCP Servers > Connect Other Apps in "
-    f"Griptape Nodes and click Copy Config for your app. Guide: {_CONNECT_GUIDE_URL}"
-)
 mcp_server_logger.setLevel(logging.INFO)
 
 # HTTP header naming the open workflow a client's tool calls act on, by workflow id.
@@ -560,8 +571,10 @@ def _trim_batch_results(raw_results: list[Any]) -> list[dict[str, Any]]:
 async def _handle_request_on_engine_loop(call: ToolCall, sender: ToolCallSender) -> dict[str, Any]:
     """Handle a tool call on the engine loop and serialize the result to the wire shape.
 
-    The license policy is asked first whether the call's tool may run; a denied call raises
-    PermissionError and its request is never built or handled.
+    The license policy is asked first whether the call's tool may run, then whether the request it
+    builds may, as the engine request gates ask of any request that reaches the engine without
+    crossing the app's transports. A denied call raises PermissionError and its request is never
+    handled.
 
     Must be scheduled onto the engine's event loop (see _dispatch_to_engine). The request goes
     through the same in-memory entry point the engine's own inbound path uses: it dispatches to the
@@ -572,7 +585,7 @@ async def _handle_request_on_engine_loop(call: ToolCall, sender: ToolCallSender)
     knows how to collapse.
     """
     _raise_if_policy_denies(call.served)
-    request_payload = call.build()
+    request_payload = _admit_through_request_gates(call.build())
     result_context = ResultContext(open_workflow_id=_workflow_id_for_sender(sender))
     result_payload = await GriptapeNodes.get_instance().ahandle_request(request_payload, result_context=result_context)
     _remember_session_workflow(sender, result_payload)
@@ -584,6 +597,61 @@ async def _handle_request_on_engine_loop(call: ToolCall, sender: ToolCallSender)
     else:
         result_event = EventResultFailure(request=request_payload, result=result_payload)
     return json.loads(converters.client.dumps_result(result_event).text)
+
+
+def _admit_through_request_gates(request: RequestPayload) -> RequestPayload:
+    """The request the engine's request gates admit, as they forward it.
+
+    Raises:
+        ValueError: The request's type isn't registered, another type is registered under its name,
+            or the request can't be written in or read back from the wire format, so the gates can't
+            read it.
+        PermissionError: A gate refused it, saying why.
+    """
+    request_type = type(request).__name__
+    if PayloadRegistry.get_type(request_type) is None:
+        msg = (
+            f"Attempted to run '{request_type}' from an MCP tool call. Failed because '{request_type}' is not a "
+            "registered request type, so the engine can't check it against the license policy. The library that "
+            "defines it must register it with @PayloadRegistry.register."
+        )
+        raise ValueError(msg)
+    event_manager = GriptapeNodes.EventManager()
+    if not event_manager.has_request_gates():
+        # No gate to admit through, so there's nothing to round-trip the request for.
+        return request
+    try:
+        envelope = event_request_envelope(EventRequest(request=request))
+    except Exception as e:  # Dumping raises whatever the request's fields provoke; any of it means unwritable.
+        msg = (
+            f"Attempted to run '{request_type}' from an MCP tool call. Failed because the request can't be written "
+            f"in the wire format the license policy reads: {e}"
+        )
+        raise ValueError(msg) from e
+    decision = event_manager.evaluate_request_gate(envelope)
+    if decision.forward is None:
+        msg = f"Attempted to run '{request_type}' from an MCP tool call. Failed because the license policy refused it."
+        if decision.denials:
+            msg = f"{msg} {' '.join(decision.denials)}"
+        raise PermissionError(msg)
+    if decision.forward == envelope:
+        # Compared by value: a gate may hand back an equal copy. Nothing was rewritten, so the
+        # request as built is still correct and is not read back through the wire format.
+        return request
+    try:
+        rewritten = read_event_request(decision.forward).request
+    except WireFormatError as e:
+        msg = f"Attempted to run '{request_type}' from an MCP tool call. Failed because {e}."
+        raise ValueError(msg) from e
+    if type(rewritten) is not type(request):
+        msg = (
+            f"Attempted to run '{request_type}' from an MCP tool call. Failed because another request type is "
+            f"registered under the name '{request_type}': the gate's rewrite read back as "
+            f"'{type(rewritten).__module__}.{type(rewritten).__qualname__}', not "
+            f"'{type(request).__module__}.{type(request).__qualname__}'."
+        )
+        raise ValueError(msg)
+    return rewritten
 
 
 def _raise_if_policy_denies(served: ServedTool) -> None:
@@ -650,9 +718,9 @@ def _forget_session_workflow_the_session_closed(
 async def _dispatch_to_engine(call: ToolCall, sender: ToolCallSender, timeout_ms: int | None = None) -> dict[str, Any]:
     """Dispatch a tool call from the MCP server's loop onto the engine loop and await the result.
 
-    The MCP server runs uvicorn on its own event loop in a daemon thread, so `call_tool` is not
-    on the engine's loop and cannot simply `await ahandle_request` (that would run the handler
-    on uvicorn's loop, concurrent with the engine instead of serialized onto it). run_coroutine_
+    The MCP endpoint runs on its own event loop in a daemon thread (see `MCPEndpoint`), so
+    `call_tool` is not on the engine's loop and cannot simply `await ahandle_request` (that would run
+    the handler on the endpoint's loop, concurrent with the engine instead of serialized onto it). run_coroutine_
     threadsafe schedules the work on the engine loop; wrap_future binds the cross-thread future
     back to the MCP server's loop so it can be awaited and timed out here without blocking.
 
@@ -902,101 +970,44 @@ async def _run_on_engine_loop[T](func: Callable[[], T]) -> T:
     return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(run(), engine_loop))
 
 
-def build_mcp_server_app(bound_host: str, bound_port: int, *, token: Callable[[], str], require_token: bool) -> FastAPI:
-    """Build the ASGI app serving the engine's MCP endpoints for a socket bound to `bound_host`:`bound_port`.
+class MCPEndpoint:
+    """The engine's MCP endpoints as an ASGI app, for the host that serves them under `MCP_MOUNT_PATH`.
 
-    `token` is read on every request, so a token changed in the editor's settings applies at once.
+    Runs on an event loop of its own, in a daemon thread, with the MCP session manager running for
+    the endpoint's lifetime. The host checks who may call it; the endpoint checks nothing.
     """
-    app = Server("mcp-gtn", on_list_tools=list_tools, on_call_tool=call_tool)
 
-    # Create the session manager with our app and event store
-    session_manager = StreamableHTTPSessionManager(
-        app=app,
-        security_settings=_transport_security(bound_host, bound_port),
-    )
+    def __init__(self) -> None:
+        server = Server("mcp-gtn", on_list_tools=list_tools, on_call_tool=call_tool)
+        self._session_manager = StreamableHTTPSessionManager(app=server)
+        self._loop = asyncio.new_event_loop()
+        self._started: Future[None] = Future()
+        threading.Thread(
+            target=self._loop.run_until_complete, args=(self._run(),), daemon=True, name="mcp-server"
+        ).start()
+        self._started.result()
 
-    @contextlib.asynccontextmanager
-    async def lifespan(_: FastAPI) -> AsyncIterator[None]:
-        """Run the StreamableHTTP session manager for the lifetime of the FastAPI app.
+    def handle(self, scope: Scope, receive: Receive, send: Send) -> Future[None]:
+        """Handle one ASGI `http` request under `MCP_MOUNT_PATH` on the endpoint's loop. Callable from any thread.
 
-        Requests are dispatched straight into the engine's event loop (see _dispatch_to_engine),
-        so there is no transport client to set up or tear down here.
+        `receive` and `send` are awaited on the endpoint's own loop, not the caller's, so they must
+        not depend on which loop awaits them. That's fine for the app's Rust bridge, but a callable
+        tied to another loop (e.g. uvicorn/Starlette's) would hang or raise "attached to a different
+        loop".
         """
-        async with session_manager.run():
-            mcp_server_logger.debug("GTN MCP server started with StreamableHTTP session manager!")
-            try:
-                yield
-            finally:
-                mcp_server_logger.debug("GTN MCP server shutting down...")
+        return asyncio.run_coroutine_threadsafe(self._handle(scope, receive, send), self._loop)
 
-    mcp_server_app = FastAPI(lifespan=lifespan)
+    async def _run(self) -> None:
+        """Run the session manager until the process exits, in one task: its task group must stay in the task that entered it."""
+        try:
+            async with self._session_manager.run():
+                self._started.set_result(None)
+                await asyncio.Event().wait()
+        except BaseException as e:
+            if not self._started.done():
+                self._started.set_exception(e)
+            raise
 
-    # Many MCP clients show only "401" and drop the body, so the first refusal is also logged
-    # where the artist sees it. Once per server: an unconfigured client retries constantly.
-    refusal_logged = False
-
-    # ASGI handler for streamable HTTP connections
-    async def handle_streamable_http(scope: Scope, receive: Receive, send: Send) -> None:
-        nonlocal refusal_logged
-        if require_token and not _carries_token(scope, token()):
-            if not refusal_logged:
-                refusal_logged = True
-                engine_logger.warning(
-                    "Refused a connection to the MCP server from an app that didn't send a valid token. "
-                    "Griptape Nodes only accepts connections from apps you've set up. To connect an app, "
-                    "open Settings > MCP Servers > Connect Other Apps and copy its config."
-                )
-            response = Response(_TOKEN_REFUSED_TEXT, status_code=401, headers={"WWW-Authenticate": "Bearer"})
-            await response(scope, receive, send)
-            return
-        await session_manager.handle_request(scope, receive, send)
-
-    mcp_server_app.mount("/mcp", app=handle_streamable_http)
-    return mcp_server_app
-
-
-def _transport_security(bound_host: str, bound_port: int) -> TransportSecuritySettings | None:
-    """Host and Origin checks against DNS rebinding, for a server bound to loopback.
-
-    A server bound to another interface is reached under names the engine cannot know,
-    so it relies on the token alone. None turns the SDK's checks off.
-    """
-    if not ipaddress.ip_address(bound_host).is_loopback:
-        return None
-    # Any port, so a client behind a port forward is served: a rebinding page sends its own host
-    # name, never localhost. Browsers send Origin, so it stays tied to the bound port.
-    hosts = [f"localhost:{bound_port}", f"127.0.0.1:{bound_port}"]
-    return TransportSecuritySettings(
-        allowed_hosts=["localhost:*", "127.0.0.1:*"], allowed_origins=[f"http://{host}" for host in hosts]
-    )
-
-
-def _carries_token(scope: Scope, token: str) -> bool:
-    """Whether the request authorizes with `token`. The scheme is case-insensitive (RFC 7235)."""
-    scheme, _, credentials = Headers(scope=scope).get("authorization", "").partition(" ")
-    if scheme.lower() != "bearer":
-        return False
-    return hmac.compare_digest(credentials.strip().encode(), token.encode())
-
-
-def start_mcp_server(sock: socket.socket, *, token: Callable[[], str]) -> None:
-    """Synchronous version of main entry point for the Griptape Nodes MCP server.
-
-    The socket should already be bound to the desired address and port before calling
-    this function. Using a pre-bound socket avoids race conditions when discovering
-    the actual port assigned by the OS. `token` returns the token requests must carry.
-    """
-    bound_host, bound_port = sock.getsockname()[:2]
-    mcp_server_logger.info("MCP server listening at http://%s:%d/mcp/", bound_host, bound_port)
-
-    mcp_server_app = build_mcp_server_app(
-        bound_host, bound_port, token=token, require_token=GTN_REQUIRE_ENGINE_ACCESS_TOKEN
-    )
-
-    try:
-        config = uvicorn.Config(mcp_server_app, log_config=None, log_level=GTN_MCP_SERVER_LOG_LEVEL)
-        server = uvicorn.Server(config)
-        asyncio.run(server.serve(sockets=[sock]))
-    except Exception as e:
-        mcp_server_logger.error("MCP server failed: %s", e)
-        raise
+    async def _handle(self, scope: Scope, receive: Receive, send: Send) -> None:
+        # `_tool_selection_for_request` reads the endpoint's path relative to the mount.
+        await self._session_manager.handle_request({**scope, "root_path": MCP_MOUNT_PATH}, receive, send)

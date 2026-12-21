@@ -39,11 +39,21 @@ from griptape_nodes.retained_mode.events.app_events import (
     GetEngineVersionRequest,
     GetEngineVersionResultFailure,
     GetEngineVersionResultSuccess,
+    ListUITargetsEvent,
+    ListUITargetsRequest,
+    ListUITargetsResultFailure,
+    ListUITargetsResultSuccess,
     OpenWorkflowInfo,
     OpenWorkflowState,
+    ReportUITargetAnswerRequest,
+    ReportUITargetAnswerResultSuccess,
     SessionHeartbeatRequest,
     SessionHeartbeatResultFailure,
     SessionHeartbeatResultSuccess,
+    ShowUITargetEvent,
+    ShowUITargetRequest,
+    ShowUITargetResultFailure,
+    ShowUITargetResultSuccess,
     WorkflowClosedEvent,
     WorkflowDetailsChangedEvent,
     WorkflowOpenedEvent,
@@ -74,12 +84,14 @@ from griptape_nodes.retained_mode.runtime.open_workflow_set import (
 )
 from griptape_nodes.retained_mode.runtime.read_observer import observe_read_without_workflow
 from griptape_nodes.retained_mode.runtime.worker_workflow_set import WorkerWorkflowSet
+from griptape_nodes.retained_mode.ui_asks import PendingUIAsks
 from griptape_nodes.utils.version_utils import engine_version
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from griptape_nodes.retained_mode.engine_transports import EngineTransports
+    from griptape_nodes.retained_mode.events.app_events import UITargetInfo
     from griptape_nodes.retained_mode.events.base_events import (
         AppPayload,
         RequestPayload,
@@ -130,6 +142,9 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger("griptape_nodes")
+
+# How many ids near a missing one a failure message spells out. All of them are in the result.
+_NEARBY_IDS_SHOWN = 20
 
 # Scoped override of the root engine. Set by `engine_scope`; `None` means "use the
 # process root". A ContextVar rather than a plain global so a test (or an embedder
@@ -295,6 +310,8 @@ class Engine:
         # Workflow ids live only as long as this engine, so clients compare this to notice a
         # restart and drop the ids they kept. Never saved; unlike session_id it does not survive one.
         self._engine_run_id = uuid.uuid4().hex
+        # Questions put to the editors, such as where a part of the interface is, until one answers.
+        self._ui_asks = PendingUIAsks()
         self._open_workflows = OpenWorkflowSet(self)
         # Each open workflow still being built, which clients have not been told of, set once its
         # build ends. See `opening_workflow`.
@@ -1178,6 +1195,99 @@ class Engine:
             is_initializing=self._lifecycle.is_initializing(),
             result_details="Session ID retrieved successfully.",
         )
+
+    @handles(ShowUITargetRequest)
+    async def handle_show_ui_target_request(
+        self, request: ShowUITargetRequest, workflow: WorkflowRuntime | None = None
+    ) -> ResultPayload:
+        """Ask the editors to show a part of the interface, and say what the one that owns it did.
+
+        The id is not checked here, since each editor knows its own. An editor that does not own it ignores it.
+        The event names `workflow`, so the editor finds a canvas target such as a node in the caller's workflow.
+        Two editors can both own an id, such as two windows of the same editor, and one may lack the workflow the
+        target is in. An editor that showed it wins over one that could not.
+        """
+        workflow_id = workflow.workflow_id if workflow is not None else None
+        target = request.target.strip()
+        if not target:
+            details = "Attempted to show a part of the editor. Failed because no target was given."
+            return ShowUITargetResultFailure(result_details=details)
+        answer = await self._ui_asks.ask(
+            self._event_manager,
+            lambda ask_id: ShowUITargetEvent(ask_id=ask_id, target=target, args=request.args, workflow_id=workflow_id),
+            settles=lambda reply: reply.shown is True,
+        )
+        if answer is None:
+            details = (
+                f"Attempted to show '{target}' in the editor. Failed because no editor answered in time. None may "
+                "be connected, or the one that is does not report back. Tell the user where it is in words."
+            )
+            return ShowUITargetResultFailure(result_details=details)
+        if answer.shown is None:
+            details = (
+                f"Attempted to show '{target}' in the editor. Failed because the editor's answer did not say "
+                "whether it showed it, which is a fault in the editor. Tell the user where it is in words."
+            )
+            return ShowUITargetResultFailure(result_details=details)
+        if not answer.shown:
+            details = (
+                f"Attempted to show '{target}' in the editor. Failed because the editor has no such part, or has "
+                f"not drawn it. {self._nearby_ids(answer.targets)}"
+            )
+            return ShowUITargetResultFailure(alternatives=answer.targets, result_details=details)
+        return ShowUITargetResultSuccess(result_details=f"The editor showed '{target}'.")
+
+    @handles(ListUITargetsRequest)
+    async def handle_list_ui_targets_request(
+        self, request: ListUITargetsRequest, workflow: WorkflowRuntime | None = None
+    ) -> ResultPayload:
+        """List what the editors can show, as the one that answers first describes it.
+
+        The event names `workflow`, so the editor lists the nodes and parameters of the caller's workflow.
+        """
+        workflow_id = workflow.workflow_id if workflow is not None else None
+        under = request.under.strip() if request.under else None
+        answer = await self._ui_asks.ask(
+            self._event_manager,
+            lambda ask_id: ListUITargetsEvent(ask_id=ask_id, under=under or None, workflow_id=workflow_id),
+        )
+        if answer is None:
+            details = (
+                "Attempted to list the parts of the editor that can be shown. Failed because no editor answered in "
+                "time. None may be connected, or the one that is does not report back."
+            )
+            return ListUITargetsResultFailure(result_details=details)
+        return ListUITargetsResultSuccess(
+            targets=answer.targets, result_details=f"The editor can show {len(answer.targets)} parts."
+        )
+
+    @handles(ReportUITargetAnswerRequest)
+    def handle_report_ui_target_answer_request(self, request: ReportUITargetAnswerRequest) -> ResultPayload:
+        """Pass an editor's answer to the request that is waiting for it.
+
+        Nothing waiting is not a failure. Every editor that owns the id answers, so with two windows open the
+        second answer usually arrives with nothing waiting, and an editor's failure result is shown to its user
+        as an error.
+        """
+        if not self._ui_asks.answer(request):
+            details = (
+                f"Nothing is waiting for question '{request.ask_id}', so the answer was ignored. That happens when "
+                "it came after the wait ended or another editor answered first."
+            )
+            return ReportUITargetAnswerResultSuccess(result_details=details)
+        return ReportUITargetAnswerResultSuccess(result_details="Recorded the editor's answer.")
+
+    @staticmethod
+    def _nearby_ids(targets: list[UITargetInfo]) -> str:
+        """The ids an editor named near a missing one, for a message the agent reads."""
+        if not targets:
+            return "It named no ids near it. Ask ListUITargetsRequest for what is there."
+        shown = [
+            f"{target.id} ({target.label})" if target.label else target.id for target in targets[:_NEARBY_IDS_SHOWN]
+        ]
+        more = len(targets) - len(shown)
+        suffix = f", and {more} more" if more > 0 else ""
+        return f"Ids near it: {', '.join(shown)}{suffix}."
 
     @handles(SessionHeartbeatRequest)
     def handle_session_heartbeat_request(self, request: SessionHeartbeatRequest) -> ResultPayload:  # noqa: ARG002
