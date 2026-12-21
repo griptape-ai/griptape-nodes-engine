@@ -1000,6 +1000,7 @@ class TestIterationFlowOwner(LoopIterationFixtures):
         end_node = Mock(spec=BaseIterativeNodeGroup)
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
+        end_node.get_pass_items.return_value = []
 
         with pytest.raises(_StopAfterDeserializingError):
             await executor._execute_loop_iterations_locally(
@@ -1007,6 +1008,7 @@ class TestIterationFlowOwner(LoopIterationFixtures):
                 total_iterations=self.PARALLEL_ITERATIONS,
                 parameter_values_per_iteration={},
                 end_loop_node=end_node,
+                loop_node=end_node,
             )
 
         workflow.nodes.parent_flow_name.assert_called_with("Loop")
@@ -1023,11 +1025,13 @@ class TestExecuteLoopIterationsSequentially(LoopIterationFixtures):
         end_node = Mock(spec=BaseIterativeNodeGroup)
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
+        end_node.get_pass_items.return_value = []
         return await executor._execute_loop_iterations_sequentially(
             package_result=package_result,
             total_iterations=self.SEQUENTIAL_ITERATIONS,
             parameter_values_per_iteration={index: {} for index in range(self.SEQUENTIAL_ITERATIONS)},
             end_loop_node=end_node,
+            loop_node=end_node,
         )
 
     @pytest.mark.asyncio
@@ -1151,11 +1155,13 @@ class TestExecuteLoopIterationsLocally(LoopIterationFixtures):
         end_node = Mock(spec=BaseIterativeNodeGroup)
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
+        end_node.get_pass_items.return_value = []
         return await executor._execute_loop_iterations_locally(
             package_result=package_result,
             total_iterations=self.PARALLEL_ITERATIONS,
             parameter_values_per_iteration={index: {} for index in range(self.PARALLEL_ITERATIONS)},
             end_loop_node=end_node,
+            loop_node=end_node,
         )
 
     @pytest.fixture
@@ -1178,12 +1184,14 @@ class TestExecuteLoopIterationsLocally(LoopIterationFixtures):
         end_node = Mock(spec=BaseIterativeNodeGroup)
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
+        end_node.get_pass_items.return_value = []
 
         await executor._execute_loop_iterations_locally(
             package_result=package_result,
             total_iterations=self.PARALLEL_ITERATIONS,
             parameter_values_per_iteration={index: {} for index in range(self.PARALLEL_ITERATIONS)},
             end_loop_node=end_node,
+            loop_node=end_node,
         )
 
         iteration_failures = failure_lines.call_args.args[0]
