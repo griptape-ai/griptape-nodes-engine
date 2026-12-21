@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from griptape_nodes.common.node_executor import current_executing_node_name
 from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
 from griptape_nodes.exe_types.core_types import Parameter
 from griptape_nodes.retained_mode.engine import Engine
@@ -29,6 +30,7 @@ from griptape_nodes.retained_mode.events.worker_events import (
 )
 from griptape_nodes.retained_mode.file_metadata.provenance import (
     ProducingNodeIdentity,
+    ProducingNodeIdentitySource,
     ProvenanceContent,
     ProvenanceWriteDetails,
 )
@@ -394,6 +396,79 @@ class TestWhatAWorkerSendsFromItsWorkflow:
             )
 
         assert parent.await_args_list[0].args[0].node_values is None
+
+
+class TestASaveThatNamesNoNodeNamesTheNodeTheWorkerIsRunning:
+    """The engine the worker works for handles the steps outside the node's run, so only the worker can tell."""
+
+    @pytest.mark.asyncio
+    async def test_the_plan_and_the_capture_name_the_running_node_as_inferred_and_send_its_values(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        sent = await self._send_both_steps(engine, tmp_path, ProvenanceContent(), running="Captioner")
+
+        inferred = ProvenanceContent(
+            producing_node=ProducingNodeIdentity(
+                name="Captioner",
+                node_type="MockNode",
+                identity_source=ProducingNodeIdentitySource.INFERRED_RESOLVING_NODE,
+            )
+        )
+        assert [request.provenance for request in sent] == [inferred, inferred]
+        assert isinstance(sent[1], CaptureForwardedSaveRequest)
+        assert sent[1].node_values == {"seed": 9001}
+
+    @pytest.mark.asyncio
+    async def test_a_save_made_outside_any_nodes_run_still_names_none(self, engine: Engine, tmp_path: Path) -> None:
+        sent = await self._send_both_steps(engine, tmp_path, ProvenanceContent(), running=None)
+
+        assert [request.provenance for request in sent] == [ProvenanceContent(), ProvenanceContent()]
+        assert isinstance(sent[1], CaptureForwardedSaveRequest)
+        assert sent[1].node_values is None
+
+    @pytest.mark.asyncio
+    async def test_a_running_node_not_in_the_workers_workflow_is_not_named(
+        self, engine: Engine, tmp_path: Path
+    ) -> None:
+        sent = await self._send_both_steps(engine, tmp_path, ProvenanceContent(), running="Elsewhere")
+
+        assert [request.provenance for request in sent] == [ProvenanceContent(), ProvenanceContent()]
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_names_its_node_keeps_it(self, engine: Engine, tmp_path: Path) -> None:
+        sent = await self._send_both_steps(engine, tmp_path, _PROVENANCE, running="Captioner")
+
+        assert [request.provenance for request in sent] == [_PROVENANCE, _PROVENANCE]
+
+    @staticmethod
+    async def _send_both_steps(
+        engine: Engine, tmp_path: Path, provenance: ProvenanceContent, *, running: str | None
+    ) -> list[PlanForwardedCaptureRequest | CaptureForwardedSaveRequest]:
+        """Plan and capture a save of `provenance` while `running` is the node the worker runs; the requests sent."""
+        hook = ForwardingArtifactCaptureHook(engine, "artist-engine")
+        parent = AsyncMock(
+            side_effect=[
+                PlanForwardedCaptureResultSuccess(plan=_PLAN, result_details="planned"),
+                CaptureForwardedSaveResultFailure(result_details="the store is full"),
+            ]
+        )
+        node = MockNode(name="Captioner")
+        node.add_parameter(Parameter(name="seed", output_type="any", tooltip=""))
+        node.parameter_values["seed"] = 9001
+        saved = tmp_path / "a.png"
+
+        with unsaved_workflow_open(engine), patch.object(engine.event_manager, "request_from_orchestrator", parent):
+            workflow = the_open_workflow(engine)
+            engine.object_manager.add_object_by_name_in(workflow, "Captioner", node)
+            token = current_executing_node_name.set(running)
+            try:
+                await hook.plan_capture(provenance, saved, workflow)
+                await hook.capture_artifact_save(_written(saved), provenance, _PLAN, workflow)
+            finally:
+                current_executing_node_name.reset(token)
+                workflow.objects.remove("Captioner")
+
+        return [call.args[0] for call in parent.await_args_list]
 
 
 class TestAForwardedRequestRunsInTheParentsWorkflow:

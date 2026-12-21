@@ -39,6 +39,7 @@ from griptape_nodes.retained_mode.events.worker_events import (
     PlanForwardedCaptureRequest,
     RollbackForwardedCaptureRequest,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProducingNodeIdentitySource
 from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import (
     ImageArtifactProvider,
 )
@@ -217,6 +218,24 @@ class TestAWorkerSaveIsRecordedWhereTheArtistWorks:
         assert isinstance(result, ExecuteNodeResultSuccess), getattr(result, "result_details", result)
         [capture] = hook.captures
         assert capture.facts.final_file_path == out_dir / f"{_SAVER}.png"
+
+    @pytest.mark.asyncio
+    async def test_a_save_that_names_no_node_is_recorded_with_the_node_the_worker_ran_as_inferred(
+        self, hook: RecordingHook
+    ) -> None:
+        _create_saver(names_itself=False)
+
+        result = await _run_saver()
+
+        assert isinstance(result, ExecuteNodeResultSuccess), getattr(result, "result_details", result)
+        [capture] = hook.captures
+        assert capture.provenance.producing_node == ProducingNodeIdentity(
+            name=_SAVER,
+            node_type=SaveImageWithProvenanceNode.__name__,
+            identity_source=ProducingNodeIdentitySource.INFERRED_RESOLVING_NODE,
+        )
+        assert capture.node_values is not None
+        assert capture.node_values["seed"] == SaveImageWithProvenanceNode.RUN_SEED
 
     @pytest.mark.asyncio
     async def test_a_save_from_the_nodes_own_thread_is_recorded(self, hook: RecordingHook) -> None:

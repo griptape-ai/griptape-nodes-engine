@@ -856,7 +856,8 @@ class SaveImageWithProvenanceNode(DataNode):
     The seed it picks exists only in the copy of the node that ran, so a provenance record holding
     ``RUN_SEED`` was written from that copy's values. ``directory`` saves to that folder instead
     of the project's outputs; ``from_own_thread`` saves from a thread the node starts, as nodes
-    that hand work to a pool do.
+    that hand work to a pool do; ``names_itself`` off saves without naming the node, as libraries
+    that predate provenance do.
     """
 
     RUN_SEED = 9001
@@ -870,6 +871,9 @@ class SaveImageWithProvenanceNode(DataNode):
         )
         self.add_parameter(
             Parameter(name="from_own_thread", type="bool", default_value=False, tooltip="Save from a thread")
+        )
+        self.add_parameter(
+            Parameter(name="names_itself", type="bool", default_value=True, tooltip="Name this node on the save")
         )
         self.add_parameter(
             Parameter(
@@ -905,10 +909,13 @@ class SaveImageWithProvenanceNode(DataNode):
         directory = self.get_parameter_value("directory")
         if directory:
             file_name = str(Path(directory) / file_name)
+        producing_node = None
+        if self.get_parameter_value("names_itself"):
+            producing_node = ProducingNodeIdentity(name=self.name, node_type=type(self).__name__)
         destination = ProjectFileDestination.from_situation(
             file_name,
             BuiltInSituation.SAVE_NODE_OUTPUT,
-            producing_node=ProducingNodeIdentity(name=self.name, node_type=type(self).__name__),
+            producing_node=producing_node,
             node_name=self.name,
         )
         saved = destination.write_bytes(self.PAYLOAD)
