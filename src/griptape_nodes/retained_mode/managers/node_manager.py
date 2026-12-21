@@ -2226,11 +2226,9 @@ class NodeManager(EngineScoped):
                 return result
             # A saved workflow may already hold a shared name or a non-group parent, and it should still load.
             if not request.initial_setup:
-                if NodeManager._first_ambiguous_name(node, request.parent_element_name) is not None:
-                    details = f"Attempted to add Parameter to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because more than one parameter or group on the node has that name."
-                    return AddParameterToNodeResultFailure(result_details=details)
-                if not isinstance(parent_element, ParameterGroup):
-                    details = f"Attempted to add Parameter to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because that element is not a group."
+                refusal = NodeManager._parent_group_refusal(node, parent_element)
+                if refusal is not None:
+                    details = f"Attempted to add Parameter to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because {refusal}"
                     return AddParameterToNodeResultFailure(result_details=details)
             # Handle ParameterGroup parentage with potential to expand in future to other element types.
             if isinstance(parent_element, ParameterGroup):
@@ -2385,11 +2383,9 @@ class NodeManager(EngineScoped):
 
             # A saved workflow may already hold a shared name, and it should still load.
             if not request.initial_setup:
-                if NodeManager._first_ambiguous_name(node, request.parent_element_name) is not None:
-                    details = f"Attempted to add ParameterGroup '{request.group_name}' to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because more than one parameter or group on the node has that name."
-                    return AddParameterGroupToNodeResultFailure(result_details=details)
-                if not isinstance(parent_element, ParameterGroup):
-                    details = f"Attempted to add ParameterGroup '{request.group_name}' to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because that element is not a group."
+                refusal = NodeManager._parent_group_refusal(node, parent_element)
+                if refusal is not None:
+                    details = f"Attempted to add ParameterGroup '{request.group_name}' to Parent Element '{request.parent_element_name}' in node '{node_name}'. Failed because {refusal}"
                     return AddParameterGroupToNodeResultFailure(result_details=details)
 
             if isinstance(parent_element, ParameterGroup):
@@ -5203,6 +5199,18 @@ class NodeManager(EngineScoped):
         return node.get_element_by_name_and_type(name) is not None
 
     @staticmethod
+    def _parent_group_refusal(node: BaseNode, parent_element: BaseNodeElement) -> str | None:
+        """Why ``parent_element`` can't hold a new parameter or group, or None when it can.
+
+        The reason completes the sentence "Failed because ...", so each add handler adds its own prefix.
+        """
+        if NodeManager._first_ambiguous_name(node, parent_element.name) is not None:
+            return "more than one parameter or group on the node has that name. Rename one of them and try again."
+        if not isinstance(parent_element, ParameterGroup):
+            return "that element is not a group."
+        return None
+
+    @staticmethod
     def _first_ambiguous_name(node: BaseNode, *names: str | None) -> str | None:
         """The first of ``names`` that more than one element on ``node`` goes by, hidden ones included.
 
@@ -7243,7 +7251,7 @@ class NodeManager(EngineScoped):
             request.after_element_name,
         )
         if ambiguous_name is not None:
-            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because more than one parameter or group on the Node is named '{ambiguous_name}', so the move can't tell which one is meant."
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because more than one parameter or group on the Node is named '{ambiguous_name}', so the move can't tell which one is meant. Rename the parameter or group and try again."
             return MoveElementToPositionResultFailure(result_details=details)
 
         element = node.root_ui_element.find_element_by_name(request.element_name)

@@ -672,6 +672,7 @@ class TestSharedNames:
 
         assert isinstance(result, MoveElementToPositionResultFailure)
         assert "'shared'" in str(result.result_details)
+        assert "Rename" in str(result.result_details)
         assert _top_level_names(node) == ["shared", "p", "q", "shared"]
 
     def test_moving_an_element_with_a_shared_name_is_refused(self, engine: Engine, flow_name: str) -> None:
