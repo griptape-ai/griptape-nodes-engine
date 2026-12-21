@@ -12,7 +12,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
@@ -43,8 +43,8 @@ from griptape_nodes.retained_mode.events.agent_events import (
 from griptape_nodes.retained_mode.events.budget_events import GetAttributionContextResultFailure
 from griptape_nodes.retained_mode.events.mcp_events import GetEnabledMCPServersResultSuccess
 from griptape_nodes.retained_mode.managers.agent_manager import AgentManager, ComposedPrompt
+from griptape_nodes.retained_mode.runtime.conversation_workflows import ConversationWorkflows, conversation_key
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
-from griptape_nodes.servers import mcp as mcp_module
 from tests.unit.agents.pydantic_ai.test_tool_approval import ScriptedModel, ToolGate, runner_with
 
 if TYPE_CHECKING:
@@ -144,6 +144,7 @@ def _manager_on(
         # Libraries still loading and no flow open, so the run's instructions carry
         # neither the node types nor a flow.
         library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
+        conversation_workflows=ConversationWorkflows(),
         only_open_workflow_or_none=lambda: None,
         open_workflow_info=lambda workflow: SimpleNamespace(display_name=workflow.workflow_id),
         # These tests are about the approval round trip, not policy: always allow.
@@ -630,11 +631,6 @@ class TestResolving:
 class TestInAnotherWorkflow:
     """Cards for calls in a workflow the agent moved to name it, and chat-wide grants don't reach them."""
 
-    @pytest.fixture(autouse=True)
-    def routed_elsewhere(self) -> Any:
-        with patch.dict(mcp_module._session_workflow_ids, {}, clear=True):
-            yield
-
     @staticmethod
     def _harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: ScriptedModel) -> tuple[_Harness, str]:
         harness = _Harness(tmp_path, monkeypatch, model)
@@ -642,7 +638,7 @@ class TestInAnotherWorkflow:
             is_open=lambda _workflow_id: True, get=lambda workflow_id: WorkflowRuntime(workflow_id, MagicMock())
         )
         thread_id = harness.thread()
-        mcp_module._session_workflow_ids[f"conversation:{thread_id}"] = "Untitled"
+        harness.manager.engine.conversation_workflows.remember(conversation_key(thread_id), "Untitled")
         return harness, thread_id
 
     async def test_the_card_names_the_workflow_the_call_runs_in(

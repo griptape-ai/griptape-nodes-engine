@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from griptape_nodes.common.loop_body_scope import (
+    LoopPass,
     current_loop_body_scope,
     entered_loop_body_scope,
     loop_body_scope_for,
@@ -102,3 +103,15 @@ class TestEnteredLoopBodyScope:
             assert current_loop_body_scope.get() is outer
 
         assert seen_in_task == [outer]
+
+
+class TestLoopPass:
+    def test_a_pass_over_dict_items_can_key_a_dict(self) -> None:
+        first = LoopPass(loop_node_name="ForEach", index=0, count=2, item={"key": "hero", "value": 3})
+        second = LoopPass(loop_node_name="ForEach", index=1, count=2, item={"key": "villain", "value": 4})
+
+        records = {first: "hero.png", second: "villain.png"}
+
+        assert records[LoopPass(loop_node_name="ForEach", index=1, count=2, item={"key": "villain", "value": 4})] == (
+            "villain.png"
+        )

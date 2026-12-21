@@ -10,13 +10,12 @@ import asyncio
 import json
 import logging
 import threading
-from collections.abc import Iterator
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import httpx2
 import pytest
@@ -137,8 +136,8 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointFailure,
 )
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH
+from griptape_nodes.retained_mode.runtime.conversation_workflows import ConversationWorkflows, conversation_key
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
-from griptape_nodes.servers import mcp as mcp_module
 from griptape_nodes.servers.mcp import GTN_ENGINE_ACCESS_TOKEN_SECRET, LibraryMCPTools
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, BudgetExceededError, refusal_from_body
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
@@ -2301,11 +2300,6 @@ class TestEngineMcpToolset:
 class TestActingWorkflow:
     """A workflow the agent opens stays the one it acts on for the rest of the chat."""
 
-    @pytest.fixture(autouse=True)
-    def no_conversations(self) -> Iterator[None]:
-        with patch.dict(mcp_module._session_workflow_ids, {}, clear=True):
-            yield
-
     @pytest.fixture
     def two_open(self, engine: Engine) -> tuple[WorkflowRuntime, WorkflowRuntime]:
         opened = []
@@ -2325,7 +2319,7 @@ class TestActingWorkflow:
         self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
         tab, other = two_open
-        mcp_module._session_workflow_ids["conversation:thread-1"] = other.workflow_id
+        providers_manager.engine.conversation_workflows.remember(conversation_key("thread-1"), other.workflow_id)
 
         acting = providers_manager._acting_workflow("thread-1", tab, resuming=False)
 
@@ -2337,21 +2331,21 @@ class TestActingWorkflow:
         self, engine: Engine, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
         tab, _ = two_open
-        mcp_module._session_workflow_ids["conversation:thread-1"] = "closed-workflow"
+        providers_manager.engine.conversation_workflows.remember(conversation_key("thread-1"), "closed-workflow")
 
         assert providers_manager._acting_workflow("thread-1", tab, resuming=False) is tab
-        assert mcp_module.conversation_workflow_id("thread-1") is None
+        assert providers_manager.engine.conversation_workflows.get(conversation_key("thread-1")) is None
         assert not engine.open_workflows.is_open("closed-workflow")
 
     def test_a_resumed_reply_keeps_a_closed_workflow_so_its_calls_fail(
         self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
         tab, _ = two_open
-        mcp_module._session_workflow_ids["conversation:thread-1"] = "closed-workflow"
+        providers_manager.engine.conversation_workflows.remember(conversation_key("thread-1"), "closed-workflow")
 
         providers_manager._acting_workflow("thread-1", tab, resuming=True)
 
-        assert mcp_module.conversation_workflow_id("thread-1") == "closed-workflow"
+        assert providers_manager.engine.conversation_workflows.get(conversation_key("thread-1")) == "closed-workflow"
 
     def test_grants_apply_only_while_the_chat_acts_on_its_own_workflow(
         self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
@@ -2359,10 +2353,36 @@ class TestActingWorkflow:
         tab, other = two_open
 
         assert providers_manager._acts_on_chat_workflow("thread-1", tab)
-        mcp_module._session_workflow_ids["conversation:thread-1"] = other.workflow_id
+        providers_manager.engine.conversation_workflows.remember(conversation_key("thread-1"), other.workflow_id)
         assert not providers_manager._acts_on_chat_workflow("thread-1", tab)
-        mcp_module._session_workflow_ids["conversation:thread-1"] = tab.workflow_id
+        providers_manager.engine.conversation_workflows.remember(conversation_key("thread-1"), tab.workflow_id)
         assert providers_manager._acts_on_chat_workflow("thread-1", tab)
+
+    @pytest.mark.asyncio
+    async def test_a_resumed_reply_is_told_its_workflow_closed_instead_of_being_shown_the_chats(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, _ = two_open
+        providers_manager.engine.conversation_workflows.remember(conversation_key("thread-1"), "closed-workflow")
+        closed = providers_manager._closed_workflow_id("thread-1")
+
+        context = await providers_manager._workflow_context(tab, tab, closed_workflow_id=closed)
+
+        assert closed == "closed-workflow"
+        assert "closed-workflow" in context.workflow
+        assert "has since closed" in context.workflow
+        assert "GriptapeNodes_OpenWorkflowRequest" in context.workflow
+        # The chat's own workflow is named as the tab, and its flow isn't presented as the target.
+        assert "Your tool calls act on" not in context.workflow
+        assert context.flow == ""
+
+    def test_an_open_or_unopened_workflow_is_not_closed(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        _, other = two_open
+        assert providers_manager._closed_workflow_id("thread-1") is None
+        providers_manager.engine.conversation_workflows.remember(conversation_key("thread-1"), other.workflow_id)
+        assert providers_manager._closed_workflow_id("thread-1") is None
 
     def test_the_instructions_name_the_opened_workflow_and_the_tabs(
         self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
@@ -2676,6 +2696,7 @@ class TestRunAgentInvokeGate:
 
         manager._engine = SimpleNamespace(  # type: ignore[assignment]
             event_manager=SimpleNamespace(put_event=lambda _e: None),
+            conversation_workflows=ConversationWorkflows(),
             handle_request=lambda _r: GetEnabledMCPServersResultSuccess(servers={}, result_details="none"),
             ahandle_request=_no_attribution,
             library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
@@ -2799,6 +2820,7 @@ class TestRunAgentResultPayloadContract:
         # `engine` is a read-only property over `_engine`; set the backing field.
         manager._engine = SimpleNamespace(  # type: ignore[assignment]
             event_manager=SimpleNamespace(put_event=lambda _e: None),
+            conversation_workflows=ConversationWorkflows(),
             # `_run_agent` reads the enabled MCP servers on every run; these
             # tests are about the result payload, so report none configured.
             handle_request=lambda _r: GetEnabledMCPServersResultSuccess(servers={}, result_details="none"),

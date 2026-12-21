@@ -4,7 +4,6 @@ import logging
 import os
 import threading
 import uuid
-from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import Future
 from dataclasses import dataclass, fields
@@ -134,6 +133,7 @@ from griptape_nodes.retained_mode.managers.mcp_tool_policy import (
     library_mcp_server,
     mcp_tool_id,
 )
+from griptape_nodes.retained_mode.runtime.conversation_workflows import conversation_key, session_key
 from griptape_nodes.worker.wire import WireFormatError, event_request_envelope, read_event_request
 
 SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
@@ -391,16 +391,6 @@ WORKFLOW_ID_HEADER = "X-Griptape-Workflow-Id"
 # `WORKFLOW_ID_HEADER`.
 CONVERSATION_ID_HEADER = "X-Griptape-Conversation-Id"
 
-# The workflow each conversation's calls act on after it opened one: the one its latest call opened,
-# least recently used first. A conversation is the `CONVERSATION_ID_HEADER` when sent, else the MCP
-# session of a call that sends no `WORKFLOW_ID_HEADER`. A call that sends only `WORKFLOW_ID_HEADER`
-# always acts on that workflow. A conversation keeps its workflow after it closes, so each call fails
-# saying so until it opens another, unless it closed the workflow itself. Conversations end without
-# telling the server, so only the `_MAX_SESSION_WORKFLOWS` most recently used are kept. Read and
-# written only on the engine loop.
-_MAX_SESSION_WORKFLOWS = 1000
-_session_workflow_ids: OrderedDict[str, str] = OrderedDict()
-
 
 @dataclass(frozen=True)
 class ToolCallSender:
@@ -599,12 +589,13 @@ async def _handle_request_on_engine_loop(call: ToolCall, sender: ToolCallSender)
     _raise_if_policy_denies(call.served)
     request_payload = _admit_through_request_gates(call.build())
     result_payload = _refusal_to_discard_unsaved_work(request_payload)
+    acted_on = _workflow_id_for_sender(sender)
     if result_payload is None:
-        result_context = ResultContext(open_workflow_id=_workflow_id_for_sender(sender))
+        result_context = ResultContext(open_workflow_id=acted_on)
         result_payload = await GriptapeNodes.get_instance().ahandle_request(
             request_payload, result_context=result_context
         )
-    _remember_session_workflow(sender, result_payload)
+    _remember_session_workflow(sender, result_payload, acted_on)
     _forget_session_workflow_the_session_closed(sender, request_payload, result_payload)
     if result_payload.succeeded():
         result_event: EventResultSuccess | EventResultFailure = EventResultSuccess(
@@ -681,42 +672,33 @@ def _raise_if_policy_denies(served: ServedTool) -> None:
     raise PermissionError(msg)
 
 
-def conversation_workflow_id(conversation_id: str) -> str | None:
-    """The workflow a conversation opened (`CONVERSATION_ID_HEADER`), or None when it has opened none."""
-    return _session_workflow_ids.get(f"conversation:{conversation_id}")
-
-
-def forget_conversation_workflow(conversation_id: str) -> None:
-    """Send a conversation's later calls back to the workflow its header names."""
-    _session_workflow_ids.pop(f"conversation:{conversation_id}", None)
-
-
 def _workflow_id_for_sender(sender: ToolCallSender) -> str | None:
     """The workflow a tool call acts on: the one its conversation opened, else its header's, else none."""
     key = _conversation_key(sender)
     if key is None:
         return sender.header_workflow_id
-    workflow_id = _session_workflow_ids.get(key)
+    workflow_id = GriptapeNodes.get_instance().conversation_workflows.use(key)
     if workflow_id is None:
         return sender.header_workflow_id
-    _session_workflow_ids.move_to_end(key)
     return workflow_id
 
 
-def _remember_session_workflow(sender: ToolCallSender, result: ResultPayload) -> None:
-    """Make the workflow open after a call (`ReportsOpenWorkflow`) its conversation's workflow.
+def _remember_session_workflow(sender: ToolCallSender, result: ResultPayload, acted_on: str | None) -> None:
+    """Make the workflow open after a call (`ReportsOpenWorkflow`) its conversation's workflow, when it moved there.
 
-    Forgets the least recently used conversations beyond `_MAX_SESSION_WORKFLOWS`.
+    `acted_on` is the workflow the call ran in. A save or run there reports it too, but moves nothing, and
+    must not pin the conversation to it while the user's tab goes elsewhere.
+
+    Forgets the least recently used conversations beyond `MAX_CONVERSATIONS`.
     """
     key = _conversation_key(sender)
     if key is None:
         return
     if not result.succeeded() or not isinstance(result, ReportsOpenWorkflow) or result.open_workflow is None:
         return
-    _session_workflow_ids[key] = result.open_workflow.workflow_id
-    _session_workflow_ids.move_to_end(key)
-    while len(_session_workflow_ids) > _MAX_SESSION_WORKFLOWS:
-        _session_workflow_ids.popitem(last=False)
+    if result.open_workflow.workflow_id == acted_on:
+        return
+    GriptapeNodes.get_instance().conversation_workflows.remember(key, result.open_workflow.workflow_id)
 
 
 def _forget_session_workflow_the_session_closed(
@@ -730,30 +712,31 @@ def _forget_session_workflow_the_session_closed(
     # A header-only call keeps no workflow of its own, but its session may have kept one before it sent a header.
     key = _conversation_key(sender)
     if key is None and sender.session_id is not None:
-        key = f"session:{sender.session_id}"
+        key = session_key(sender.session_id)
     if key is None:
         return
     if not isinstance(request, (CloseWorkflowRequest, ClearAllObjectStateRequest)) or not result.succeeded():
         return
-    workflow_id = _session_workflow_ids.get(key)
+    engine = GriptapeNodes.get_instance()
+    workflow_id = engine.conversation_workflows.get(key)
     if workflow_id is None:
         return
     if isinstance(request, CloseWorkflowRequest) and request.workflow_id != workflow_id:
         return
-    if GriptapeNodes.get_instance().open_workflows.is_open(workflow_id):
+    if engine.open_workflows.is_open(workflow_id):
         return
-    del _session_workflow_ids[key]
+    engine.conversation_workflows.forget(key)
 
 
 def _conversation_key(sender: ToolCallSender) -> str | None:
     """What a call's conversation is remembered by, or None when its header alone decides its workflow."""
     if sender.conversation_id is not None:
-        return f"conversation:{sender.conversation_id}"
+        return conversation_key(sender.conversation_id)
     if sender.header_workflow_id is not None:
         return None
     if sender.session_id is None:
         return None
-    return f"session:{sender.session_id}"
+    return session_key(sender.session_id)
 
 
 def _refusal_to_discard_unsaved_work(request: RequestPayload) -> ResultPayload | None:
@@ -782,8 +765,8 @@ def _refusal_to_discard_unsaved_work(request: RequestPayload) -> ResultPayload |
         if not unsaved:
             return None
         details = (
-            "Attempted to close every open workflow. Failed because these have changes that aren't saved, some never saved at all, "
-            f"and closing them would delete that work: {', '.join(unsaved)}. Save "
+            "Attempted to close every open workflow. Failed because these have changes that aren't saved, and "
+            f"closing them would delete that work: {', '.join(unsaved)}. Save "
             "them with SaveWorkflowRequest first, or ask the user to close their tabs."
         )
         return ClearAllObjectStateResultFailure(result_details=details)
