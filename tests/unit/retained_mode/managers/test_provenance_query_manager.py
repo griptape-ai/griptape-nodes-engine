@@ -611,11 +611,19 @@ class TestListProvenancedArtifacts:
 
     @pytest.mark.asyncio
     async def test_a_pointer_name_another_workflow_reads_differently_falls_back_to_the_folder(
-        self, manager: ProvenanceQueryManager, store: Path
+        self,
+        manager: ProvenanceQueryManager,
+        workspace: Path,
+        store: Path,
+        denied_subjects: set[tuple[CheckpointSubjectType, str]],
     ) -> None:
         # Where `{outputs}` is inside each workflow's folder, the saving workflow's name for the file
         # resolves to another file here; the default layout's folder still names the right one.
         _point_at(store, store / _MADE_IMAGE_RECORD, "{outputs}/somewhere_else/made_image_v001.png")
+        # The records are that file's, so refusing the file the pointer's name resolves to here doesn't hide them.
+        denied_subjects.add(
+            (CheckpointSubjectType.ARTIFACT, str(workspace / "outputs/somewhere_else/made_image_v001.png"))
+        )
 
         result = await manager.on_list_provenanced_artifacts_request(ListProvenancedArtifactsRequest())
 
@@ -640,6 +648,38 @@ class TestListProvenancedArtifacts:
         assert sorted(a.record_count for a in listed.artifacts if a.file_name == "made_image_v001.png") == [1, 1]
         assert isinstance(refused, ListProvenancedArtifactsResultSuccess)
         assert [a.file_name for a in refused.artifacts].count("made_image_v001.png") == 1
+
+    @pytest.mark.parametrize(
+        "refused_file",
+        ["outputs/elsewhere/made_image_v001.png", _MADE_IMAGE],
+        ids=["the-pointers-file", "the-by-path-layouts-file"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_folder_the_project_no_longer_places_is_left_out_when_its_file_is_refused(
+        self,
+        engine: Engine,
+        workspace: Path,
+        store: Path,
+        denied_subjects: set[tuple[CheckpointSubjectType, str]],
+        refused_file: str,
+    ) -> None:
+        # After the project's macro changes, no file is placed in the old by-path/ folder, but the entry still names one.
+        # The pointer names a file in another folder, so the folder could be for either file.
+        _point_at(store, store / _MADE_IMAGE_RECORD, "{outputs}/elsewhere/made_image_v001.png")
+        hook = _answer_situation_macro(
+            engine, "{griptape-nodes-provenance}/v2/{source_file_name}/{provenance_record_id}.yaml"
+        )
+        denied_subjects.add((CheckpointSubjectType.ARTIFACT, str(workspace / refused_file)))
+
+        engine.event_manager.add_pre_dispatch_hook(hook)
+        try:
+            result = await engine.ahandle_request(ListProvenancedArtifactsRequest())
+        finally:
+            engine.event_manager.remove_pre_dispatch_hook(hook)
+
+        assert isinstance(result, ListProvenancedArtifactsResultSuccess)
+        assert "made_image_v001.png" not in {a.file_name for a in result.artifacts}
+        assert len(result.artifacts) == 3  # noqa: PLR2004
 
     @pytest.mark.asyncio
     async def test_a_pointer_to_a_missing_or_unnamed_record_lists_nothing(

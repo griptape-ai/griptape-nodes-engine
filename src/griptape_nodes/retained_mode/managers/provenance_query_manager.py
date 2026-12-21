@@ -111,6 +111,19 @@ class _RecordFolder:
     artifact_location: str
 
 
+@dataclass(frozen=True)
+class _FolderPlacement:
+    """Which file a folder of records belongs to, as far as this project can tell.
+
+    `placed` is the file whose records the project's macro puts in the folder, or None when no
+    candidate is placed there. `candidates` are every file the folder could be for: the pointer's
+    path as this project resolves it, and the file a `by-path/` folder's layout names.
+    """
+
+    placed: Path | None
+    candidates: list[Path]
+
+
 @dataclass
 class _ArtifactRecords:
     """The records the checkpoint allows for an artifact, newest first, and how they were found.
@@ -281,10 +294,10 @@ class ProvenanceQueryManager(EngineScoped):
         record_folders = await asyncio.to_thread(_record_folders, store_root)
         summaries: list[ProvenancedArtifactSummary] = []
         for folder in record_folders:
-            artifact_path = self._placed_artifact_path(folder, store_root, workflow)
-            if self._inventory_entry_denied(folder.record_dir, artifact_path):
+            placement = self._place_record_folder(folder, store_root, workflow)
+            if self._inventory_entry_denied(folder, placement):
                 continue
-            summaries.append(self._summarize_record_folder(folder, artifact_path, workflow))
+            summaries.append(self._summarize_record_folder(folder, placement.placed, workflow))
         summaries.sort(key=lambda s: (s.artifact_kind is None, s.artifact_kind or "", s.macro_path))
         return ListProvenancedArtifactsResultSuccess(
             artifacts=summaries,
@@ -465,10 +478,10 @@ class ProvenanceQueryManager(EngineScoped):
             return None
         return placeholder_path.parent
 
-    def _placed_artifact_path(
+    def _place_record_folder(
         self, folder: _RecordFolder, store_root: Path, workflow: WorkflowRuntime | None
-    ) -> Path | None:
-        """The file whose records the project places in `folder`, or None when no candidate is placed there.
+    ) -> _FolderPlacement:
+        """Which file the records in `folder` belong to, and every file they could belong to.
 
         The pointer names the file as the workflow that saved it mapped it, and `{outputs}` can be
         inside each workflow's folder, so another workflow may resolve that name to a different
@@ -492,29 +505,33 @@ class ProvenanceQueryManager(EngineScoped):
         for candidate in candidates:
             placed_dir = self._record_dir_for_path(candidate, workflow, logging.DEBUG)
             if placed_dir is not None and os.path.normpath(placed_dir) == record_dir:
-                return candidate
-        return None
+                return _FolderPlacement(placed=candidate, candidates=candidates)
+        return _FolderPlacement(placed=None, candidates=candidates)
 
     def _store_root(self, workflow: WorkflowRuntime | None) -> Path | None:
         return self._resolve_macro(ParsedMacro(_STORE_ROOT_MACRO), {}, workflow)
 
-    def _inventory_entry_denied(self, artifact_dir: Path, artifact_path: Path | None) -> bool:
-        """Whether the checkpoint refuses listing this artifact.
+    def _inventory_entry_denied(self, folder: _RecordFolder, placement: _FolderPlacement) -> bool:
+        """Whether the checkpoint refuses listing this folder's records.
 
-        It is asked about the file the project places in the folder, or about the folder itself when
-        the project places none there.
+        When the project places a file in the folder, the checkpoint is asked about that file. When
+        it places none, such as after the project's macro changed, the entry still shows a file's
+        name and records, so the checkpoint is asked about every file it could be for and about the
+        folder, and a refusal of any one leaves it out.
         """
-        subject_id = str(artifact_dir)
-        if artifact_path is not None:
-            subject_id = str(artifact_path)
-        return self._read_denial_reason(CheckpointSubjectType.ARTIFACT, subject_id) is not None
+        subjects = [placement.placed]
+        if placement.placed is None:
+            subjects = [*placement.candidates, folder.record_dir]
+        return any(
+            self._read_denial_reason(CheckpointSubjectType.ARTIFACT, str(subject)) is not None for subject in subjects
+        )
 
     def _summarize_record_folder(
         self, folder: _RecordFolder, artifact_path: Path | None, workflow: WorkflowRuntime | None
     ) -> ProvenancedArtifactSummary:
         """An inventory entry built from the pointers alone, without parsing records.
 
-        `artifact_path` is the file the project places in this folder (`_placed_artifact_path`), or
+        `artifact_path` is the file the project places in this folder (`_place_record_folder`), or
         None when it places none; the entry then shows the location as the pointer wrote it.
         """
         best_path = folder.artifact_location
