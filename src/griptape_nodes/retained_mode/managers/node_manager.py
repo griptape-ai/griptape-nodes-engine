@@ -6062,7 +6062,7 @@ class NodeManager(EngineScoped):
         genuinely failed. Whenever a value was present but could not be recorded (opt-out OR
         genuine failure) the node is marked UNRESOLVED so it re-runs on load and recomputes the
         missing value; downstream consumers would otherwise see None (issue #4994). Only the
-        genuine-failure branch is recorded in the tracker's values_left_out, for a save to warn of.
+        genuine-failure branch is recorded in the tracker's values_left_out, for the caller to warn of.
         Opt-outs are silent.
 
         value_kind is "set" or "output".

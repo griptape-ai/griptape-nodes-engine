@@ -562,8 +562,8 @@ class SerializedParameterValueTracker:
     from a node can be built on each read, such as a list parameter's items, and without the hold it
     could be freed and its identity reused by another value, which would then be saved as the first.
 
-    It also records each parameter value that could not be written down, for a caller that writes a
-    workflow to a file to warn of.
+    It also records each parameter value that could not be written down, for its caller to warn of
+    or report.
     """
 
     class TrackerState(Enum):

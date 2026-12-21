@@ -141,6 +141,16 @@ class TestLoopPassSnapshots:
 
         assert snapshots.passes() == []
 
+    def test_a_parameter_left_out_is_first_once_per_run(self) -> None:
+        snapshots = LoopPassSnapshots()
+        snapshots.start_run()
+        assert snapshots.first_left_out_this_run("Body", "handle")
+        assert not snapshots.first_left_out_this_run("Body", "handle")
+        assert snapshots.first_left_out_this_run("Body", "other")
+        assert snapshots.first_left_out_this_run("Other", "handle")
+        snapshots.start_run()
+        assert snapshots.first_left_out_this_run("Body", "handle")
+
     def test_a_run_in_another_process_has_no_passes_until_the_next_run(self) -> None:
         snapshots = LoopPassSnapshots()
         snapshots.keep(_snapshot(0))

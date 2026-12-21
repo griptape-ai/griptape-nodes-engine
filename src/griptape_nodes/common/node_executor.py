@@ -3266,18 +3266,19 @@ class NodeExecutor(EngineScoped):
         """
         node_snapshots = []
         for copy_name, placed_node_name in iteration_pass.body_node_names.items():
-            node_snapshot = self._snapshot_pass_node(workflow, copy_name, placed_node_name)
+            node_snapshot = self._snapshot_pass_node(workflow, pass_snapshots, copy_name, placed_node_name)
             if node_snapshot is not None:
                 node_snapshots.append(node_snapshot)
         pass_snapshots.keep(LoopPassSnapshot(loop_pass=iteration_pass.loop_pass, nodes=tuple(node_snapshots)))
 
     def _snapshot_pass_node(
-        self, workflow: WorkflowRuntime, copy_name: str, placed_node_name: str
+        self, workflow: WorkflowRuntime, pass_snapshots: LoopPassSnapshots, copy_name: str, placed_node_name: str
     ) -> LoopPassNodeSnapshot | None:
         """Serialize one copy in a pass as copied nodes are, or None when it can't be.
 
         A value with no plain-data form never reaches `encode_commands`: serializing the node leaves
-        it out and records it in the tracker, so the copy is kept without it and names it.
+        it out and records it in the tracker, so the copy is kept without it and names it. Each
+        parameter left out is warned of once per loop run, not once per pass.
         """
         unique_values: dict[SerializedNodeCommands.UniqueParameterValueUUID, Any] = {}
         value_tracker = SerializedParameterValueTracker()
@@ -3315,10 +3316,12 @@ class NodeExecutor(EngineScoped):
             )
             return None
         for value_left_out in value_tracker.values_left_out:
+            if not pass_snapshots.first_left_out_this_run(placed_node_name, value_left_out.parameter_name):
+                continue
             logger.warning(
-                "Loop pass snapshot of '%s' (a copy of '%s') leaves out the %s value of parameter '%s': "
-                "a '%s' value has no plain-data form.",
-                copy_name,
+                "Loop pass snapshots of '%s' leave out the %s value of parameter '%s': a '%s' value has no "
+                "plain-data form. To keep the value, register its class with register_value_codec, or set "
+                "serializable=False on the parameter to stop this warning.",
                 placed_node_name,
                 value_left_out.value_kind,
                 value_left_out.parameter_name,

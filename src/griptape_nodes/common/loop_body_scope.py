@@ -16,6 +16,7 @@ afterward.
 
 from __future__ import annotations
 
+import threading
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -139,11 +140,27 @@ class LoopPassSnapshots:
     def __init__(self) -> None:
         self._by_index: dict[int, LoopPassSnapshot] = {}
         self._ran_in_another_process = False
+        self._parameters_warned_of: set[tuple[str, str]] = set()
+        self._warned_lock = threading.Lock()
 
     def start_run(self) -> None:
         """Forget the passes of the previous run."""
         self._by_index = {}
         self._ran_in_another_process = False
+        with self._warned_lock:
+            self._parameters_warned_of = set()
+
+    def first_left_out_this_run(self, placed_node_name: str, parameter_name: str) -> bool:
+        """Whether this run's passes haven't yet left out this parameter's value, so it is warned of once per run.
+
+        Passes running all at once ask from their own threads.
+        """
+        key = (placed_node_name, parameter_name)
+        with self._warned_lock:
+            if key in self._parameters_warned_of:
+                return False
+            self._parameters_warned_of.add(key)
+            return True
 
     def mark_ran_in_another_process(self) -> None:
         """Note that this run's passes run in another process, so no copies of them exist here."""
