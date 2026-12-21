@@ -10,6 +10,7 @@ packager asks for its flow endpoints by.
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from griptape_nodes.exe_types.core_types import ControlParameterOutput, Parameter, ParameterMode
@@ -65,6 +66,26 @@ class LoopBodyControlNode(ControlNode):
 
     def process(self) -> None:
         self.parameter_output_values["result"] = str(self.get_parameter_value("text"))
+
+
+class LockHoldingControlNode(LoopBodyControlNode):
+    """A loop body that also outputs a lock, a value with no plain-data form, on a saved parameter."""
+
+    def __init__(self, name: str, metadata: dict | None = None) -> None:
+        super().__init__(name, metadata=metadata)
+        self.add_parameter(
+            Parameter(
+                name="handle",
+                tooltip="A lock made on each run",
+                type="any",
+                default_value=None,
+                allowed_modes={ParameterMode.OUTPUT},
+            )
+        )
+
+    def process(self) -> None:
+        super().process()
+        self.parameter_output_values["handle"] = threading.Lock()
 
 
 class SkipIndexOneControlNode(ControlNode):

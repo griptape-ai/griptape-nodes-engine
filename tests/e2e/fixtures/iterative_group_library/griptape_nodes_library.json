@@ -77,6 +77,15 @@
       }
     },
     {
+      "class_name": "LockHoldingControlNode",
+      "file_path": "iterative_group_nodes.py",
+      "metadata": {
+        "category": "test",
+        "description": "Loop body that outputs a lock, a value with no plain-data form",
+        "display_name": "Lock Holder"
+      }
+    },
+    {
       "class_name": "DoublerDataNode",
       "file_path": "iterative_group_nodes.py",
       "metadata": {

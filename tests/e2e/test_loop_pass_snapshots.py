@@ -8,6 +8,7 @@ a second run replaces the first, and that a pass that failed or was skipped keep
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -269,6 +270,32 @@ async def test_every_pass_of_a_loop_group_is_kept_with_its_own_values(
         assert snapshot.loop_pass.loop_node_name == GROUP_NAME
         assert _body_value(snapshot, "text") == index
         assert _body_value(snapshot, "result", is_output=True) == str(index)
+
+
+@pytest.mark.asyncio
+async def test_a_value_with_no_plain_form_is_named_and_the_rest_of_the_copy_is_kept(
+    tmp_path: Path, engine: Engine, materialize_library: Callable[..., Path], caplog: pytest.LogCaptureFixture
+) -> None:
+    """A body node holding a lock keeps its other values, and names the lock's parameter with a warning."""
+    _register_library(engine, materialize_library, GROUP_NODE_FILE, tmp_path)
+    flow_name = _create_flow(engine)
+    with engine.context_manager.flow(flow_name):
+        group_name = _create_node(engine, "ProbeForEachGroupNode", GROUP_NAME)
+        _set(engine, group_name, "execution_mode", ONE_AT_A_TIME)
+        body_name = _create_node(engine, "LockHoldingControlNode", BODY_NODE_NAME, parent_group_name=group_name)
+        _connect(engine, group_name, "on_each", body_name, "exec_in")
+        _connect(engine, body_name, "exec_out", group_name, "loop_complete")
+        _connect(engine, group_name, "index", body_name, "text")
+
+        with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+            await engine.ahandle_request(StartFlowRequest(flow_name=flow_name, flow_node_name=group_name))
+
+    passes = _snapshots(engine, group_name)
+    assert [snapshot.loop_pass.index for snapshot in passes] == list(range(len(LOOP_ITEMS)))
+    for index, snapshot in enumerate(passes):
+        assert _body_node(snapshot).parameters_left_out == ("handle",)
+        assert _body_value(snapshot, "result", is_output=True) == str(index)
+    assert "leaves out the output value of parameter 'handle'" in caplog.text
 
 
 @pytest.mark.parametrize("execution_mode", [ONE_AT_A_TIME, ALL_AT_ONCE])

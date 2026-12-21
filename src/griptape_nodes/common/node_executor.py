@@ -111,6 +111,7 @@ from griptape_nodes.retained_mode.events.node_events import (
     CreateNodeResultSuccess,
     DeserializeNodeFromCommandsResultFailure,
     DeserializeNodeFromCommandsResultSuccess,
+    SerializedParameterValueTracker,
     SerializedSelectedNodesCommands,
     SerializeNodeToCommandsRequest,
     SerializeNodeToCommandsResultSuccess,
@@ -3273,12 +3274,18 @@ class NodeExecutor(EngineScoped):
     def _snapshot_pass_node(
         self, workflow: WorkflowRuntime, copy_name: str, placed_node_name: str
     ) -> LoopPassNodeSnapshot | None:
-        """Serialize one copy in a pass as copied nodes are, or None when it can't be."""
+        """Serialize one copy in a pass as copied nodes are, or None when it can't be.
+
+        A value with no plain-data form never reaches `encode_commands`: serializing the node leaves
+        it out and records it in the tracker, so the copy is kept without it and names it.
+        """
         unique_values: dict[SerializedNodeCommands.UniqueParameterValueUUID, Any] = {}
+        value_tracker = SerializedParameterValueTracker()
         serialize_result = workflow.handle_request(
             SerializeNodeToCommandsRequest(
                 node_name=copy_name,
                 unique_parameter_uuid_to_values=unique_values,
+                serialized_parameter_value_tracker=value_tracker,
                 serialize_all_parameter_values=True,
             )
         )
@@ -3301,18 +3308,30 @@ class NodeExecutor(EngineScoped):
             encoded_commands = encode_commands(commands)
         except ValueEncodeError as error:
             logger.warning(
-                "Loop pass snapshot leaves out '%s' (a copy of '%s'): a value has no plain-data form. %s",
+                "Loop pass snapshot leaves out '%s' (a copy of '%s'): its commands have no plain-data form. %s",
                 copy_name,
                 placed_node_name,
                 error,
             )
             return None
+        for value_left_out in value_tracker.values_left_out:
+            logger.warning(
+                "Loop pass snapshot of '%s' (a copy of '%s') leaves out the %s value of parameter '%s': "
+                "a '%s' value has no plain-data form.",
+                copy_name,
+                placed_node_name,
+                value_left_out.value_kind,
+                value_left_out.parameter_name,
+                value_left_out.type_name,
+            )
         return LoopPassNodeSnapshot(
             placed_node_name=placed_node_name,
             node_commands=encoded_commands,
             # The pool already holds encoded values (serialization/values.py).
             parameter_values={str(uuid): value for uuid, value in unique_values.items()},
             inner_loop_passes=self._inner_loop_passes(workflow, copy_name),
+            # A parameter can leave out both its set value and its output.
+            parameters_left_out=tuple(dict.fromkeys(left.parameter_name for left in value_tracker.values_left_out)),
         )
 
     def _inner_loop_passes(self, workflow: WorkflowRuntime, copy_name: str) -> tuple[LoopPassSnapshot, ...] | None:

@@ -99,12 +99,17 @@ class LoopPassNodeSnapshot:
             The inner loop's body copies in this pass hold only its last pass's values; these hold
             every one. Empty for any other copy. None when the inner loop's passes ran in another
             process.
+        parameters_left_out: Each parameter whose value the copy held but `node_commands` leaves
+            out, because the value has no plain-data form (a lock, a socket), so a reader can tell
+            the copy is incomplete. A warning names each one. A parameter that opts out of saving
+            (`serializable=False`) isn't named, as a saved workflow leaves it out without a warning.
     """
 
     placed_node_name: str
     node_commands: dict[str, JsonValue]
     parameter_values: dict[str, JsonValue]
     inner_loop_passes: tuple[LoopPassSnapshot, ...] | None
+    parameters_left_out: tuple[str, ...]
 
 
 @dataclass(frozen=True)

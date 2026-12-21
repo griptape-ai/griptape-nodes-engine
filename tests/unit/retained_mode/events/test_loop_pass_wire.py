@@ -67,6 +67,7 @@ def test_a_pass_snapshot_is_sent_with_its_values(converter: converters.EventConv
                 node_commands={"version": 1, "commands": {}},
                 parameter_values={"a1": "{outputs}/cat_1.png"},
                 inner_loop_passes=(),
+                parameters_left_out=("handle",),
             ),
         ),
     )
@@ -82,6 +83,7 @@ def test_a_pass_snapshot_is_sent_with_its_values(converter: converters.EventConv
     assert sent["loop_pass"]["index"] == 1
     assert sent["nodes"][0]["placed_node_name"] == "Save Image"
     assert sent["nodes"][0]["parameter_values"] == {"a1": "{outputs}/cat_1.png"}
+    assert sent["nodes"][0]["parameters_left_out"] == ["handle"]
     assert "{inputs}/cat.png" in json.dumps(sent["loop_pass"]["item"])
 
 

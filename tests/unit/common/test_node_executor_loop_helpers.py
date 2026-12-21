@@ -1544,7 +1544,7 @@ class TestACopyLeftOutOfItsPass:
         assert [(kept.loop_pass.index, kept.nodes) for kept in passes] == [(0, ())]
         assert "'Bad_1' (a copy of 'Bad')" in caplog.text
 
-    def test_a_copy_holding_a_value_with_no_plain_form_is_left_out(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_a_copy_whose_commands_have_no_plain_form_is_left_out(self, caplog: pytest.LogCaptureFixture) -> None:
         workflow = Mock()
         workflow.handle_request.return_value = Mock(
             spec=SerializeNodeToCommandsResultSuccess,
