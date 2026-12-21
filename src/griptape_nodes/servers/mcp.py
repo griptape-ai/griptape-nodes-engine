@@ -396,6 +396,9 @@ CONVERSATION_ID_HEADER = "X-Griptape-Conversation-Id"
 # HTTP header naming the reply topic of the client a tool call is made for, such as the editor window whose
 # chat agent made it. The questions the call puts to the editor, such as ShowUITargetRequest's, go to that
 # client alone. Only a client reply topic of the engine's own session counts; any other value is ignored.
+# The topic can belong to a script or host plugin that sent the agent request, not an editor. It gets the
+# questions all the same, and answers them itself or leaves them to time out as unanswered, so an open
+# editor never shows what that client asked for.
 CLIENT_TOPIC_HEADER = "X-Griptape-Client-Topic"
 
 # The workflow each conversation's calls act on after it opened one: the one its latest call opened,
