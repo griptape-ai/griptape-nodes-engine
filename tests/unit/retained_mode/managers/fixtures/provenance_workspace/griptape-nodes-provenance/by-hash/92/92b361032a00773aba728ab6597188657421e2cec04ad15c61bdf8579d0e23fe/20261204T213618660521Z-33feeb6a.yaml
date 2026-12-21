@@ -1,0 +1,6 @@
+# Griptape Nodes provenance by-hash pointer.
+# Maps this content hash to its canonical record under by-path/.
+# 'record' is relative to the provenance store root.
+"schema_version": "1.0.0"
+"record": "by-path/outputs/audio/tone_v001.wav/20261204T213618660521Z-33feeb6a.yaml"
+"artifact_path": "{outputs}/audio/tone_v001.wav"

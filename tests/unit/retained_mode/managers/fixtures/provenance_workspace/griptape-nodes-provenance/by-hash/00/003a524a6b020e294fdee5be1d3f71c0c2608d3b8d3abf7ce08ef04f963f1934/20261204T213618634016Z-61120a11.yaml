@@ -1,0 +1,6 @@
+# Griptape Nodes provenance by-hash pointer.
+# Maps this content hash to its canonical record under by-path/.
+# 'record' is relative to the provenance store root.
+"schema_version": "1.0.0"
+"record": "by-path/outputs/videos/made_video_v001.mp4/20261204T213618634016Z-61120a11.yaml"
+"artifact_path": "{outputs}/videos/made_video_v001.mp4"
