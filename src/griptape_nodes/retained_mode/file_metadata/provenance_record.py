@@ -1,24 +1,18 @@
 """Provenance record format: the immutable document written for each recorded save, and its store.
 
-One record is written per recorded save event, never overwritten. Canonical records live in the
-provenance store's `by-path/` mirror, except records of files a library worker on another computer
-saved outside every project directory, which no path on this computer reaches: those live in
-`other-machines/`. Each record write also drops a pointer file under `by-hash/` so content that
-moves or is copied outside the engine can be re-associated with its history. Records are YAML with
-in-band comments so a reader (human or agent) can interpret them cold; at `full_workflow_snapshot`
-each record embeds the entire workflow as runnable .py file text.
+Each recorded save writes one YAML record, never overwritten, with comments that explain it to a
+reader with no other context. At `full_workflow_snapshot` a record holds the whole workflow as .py
+text. Records go where the project's `save_artifact_provenance` situation puts them, `by-path/` by
+default, except those for files a worker on another computer saved outside every project
+directory, which go in `other-machines/`. Each record also gets a pointer under `by-hash/`, which finds it again after its
+file is moved or copied.
 
-The record envelope is a supported external contract: people commit these files and build tooling
-against them. Readers accept any 1.x schema version; additive fields bump the minor version,
-breaking changes bump the major.
+People commit these files and build tools on them, so the format is a contract: readers accept any
+1.x schema version, new fields bump the minor version, and breaking changes bump the major.
 
-An application that records provenance writes records from its `ArtifactCaptureHook`
-(`retained_mode/managers/artifact_capture.py`), with the dump functions and the by-path layout
-defined here so writer and reader agree on the format. The store readers here (`read_record_file`,
-`read_records_in`, `latest_record_in`, `read_records_for_content_hash`, `read_pointers`) are the one
-way records are read from disk: the engine's `ProvenanceQueryManager` uses them, and so can a
-capture hook linking a save to its sources. The provenance a save carries (`ProvenanceContent`)
-and the content hash (`hash_content`, `hash_file`) are in `file_metadata/provenance.py`.
+The writer (an application's `ArtifactCaptureHook`) and the readers share this module's dump
+functions, layout and store readers, so a record is read where and as it was written. Content
+hashing and `ProvenanceContent` are in `file_metadata/provenance.py`.
 """
 
 from __future__ import annotations
