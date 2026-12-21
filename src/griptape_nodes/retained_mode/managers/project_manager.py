@@ -3498,6 +3498,10 @@ class ProjectManager(EngineScoped):
         if new_project_info is not None:
             self._apply_project_env(new_project_info)
 
+        # The template's GTN_CONFIG_* values must be merged before the workspace and library
+        # comparisons below.
+        self._config_manager.load_configs()
+
         new_workspace = self._config_manager.workspace_path
         workspace_changed = old_workspace != new_workspace
         new_library_config = self._snapshot_library_config()

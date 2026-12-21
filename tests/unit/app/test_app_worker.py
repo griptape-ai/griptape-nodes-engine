@@ -49,7 +49,10 @@ from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.managers.event_manager import EventManager, _active_request_sender
 from griptape_nodes.retained_mode.managers.library.common import LibraryLifecycleState
 from griptape_nodes.retained_mode.managers.node_manager import NodeManager
-from griptape_nodes.retained_mode.managers.settings import DISTRIBUTED_EXECUTION_LIBRARY_ENGINES_KEY
+from griptape_nodes.retained_mode.managers.settings import (
+    DISTRIBUTED_EXECUTION_LIBRARY_ENGINES_KEY,
+    WORKER_LIBRARY_LOAD_TIMEOUT_KEY,
+)
 from griptape_nodes.retained_mode.managers.worker_manager import (
     _REPORT_ATTEMPTS,
     _STATIC_URL_SETTLE_TIMEOUT_S,
@@ -228,7 +231,16 @@ class TestProjectSwitchWaitsForWorkers:
         route_to_worker has no ceiling: it argues liveness from the heartbeat, which evicts a SILENT
         worker and says nothing about one busy adopting. Unbounded, the switch never returns.
         """
-        worker_manager.library_load_timeout_s = 0.05
+        read_default = worker_manager.engine.config_manager.get_config_value.side_effect  # type: ignore[union-attr]
+
+        def get_config_value(
+            key: str, default: object = None, cast_type: type | None = None, **kwargs: object
+        ) -> object:
+            if key == WORKER_LIBRARY_LOAD_TIMEOUT_KEY:
+                return 0.05
+            return read_default(key, default, cast_type, **kwargs)
+
+        worker_manager.engine.config_manager.get_config_value.side_effect = get_config_value  # type: ignore[union-attr]
         worker_manager._workers = {"stuck": WorkerRegistration(worker_key=None)}
 
         async def never_answers(_event: object, _worker_engine_id: str) -> dict:

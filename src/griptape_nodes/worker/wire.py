@@ -3,7 +3,7 @@
 Every channel body is a dict with a ``type``. A request travels as the wire envelope a client's
 request arrives in (``{"type": "EventRequest", "topic", "payload"}``), so the engine applies the same
 license wire policy to a worker's requests that it applies to its clients' (see
-``EventManager.add_worker_request_gate``). The other types are what only a worker sends.
+``EventManager.add_request_gate``). The other types are what only a worker sends.
 """
 
 from __future__ import annotations
