@@ -304,6 +304,79 @@ class ProvenanceQueryManager(EngineScoped):
             result_details=f"Found {len(summaries)} artifact(s) with provenance.",
         )
 
+    def _place_record_folder(
+        self, folder: _RecordFolder, store_root: Path, workflow: WorkflowRuntime | None
+    ) -> _FolderPlacement:
+        """Which file the records in `folder` belong to, and every file they could belong to.
+
+        The pointer names the file as the workflow that saved it mapped it, and `{outputs}` can be
+        inside each workflow's folder, so another workflow may resolve that name to a different
+        file. A folder under `by-path/` read as the default layout is the other candidate. A
+        candidate counts only when the project's macro puts its records in `folder`: it is then the
+        file a by-file request would read these records for, so the checkpoint is asked about it.
+        Each candidate is a guess that can miss, such as a pointer naming a directory this project
+        doesn't have, so a lookup that fails is logged at debug rather than as an error.
+        """
+        candidates: list[Path] = []
+        pointer_path = self._resolve_artifact_path(folder.artifact_location, workflow, logging.DEBUG)
+        if pointer_path is not None:
+            candidates.append(pointer_path)
+        by_path_root = store_root / BY_PATH_DIR_NAME
+        if folder.record_dir.is_relative_to(by_path_root):
+            mirror_relative = folder.record_dir.relative_to(by_path_root)
+            mirror_path = artifact_path_for_mirror(mirror_relative, self.engine.config_manager.workspace_path)
+            if mirror_path is not None:
+                candidates.append(mirror_path)
+        record_dir = os.path.normpath(folder.record_dir)
+        for candidate in candidates:
+            placed_dir = self._record_dir_for_path(candidate, workflow, logging.DEBUG)
+            if placed_dir is not None and os.path.normpath(placed_dir) == record_dir:
+                return _FolderPlacement(placed=candidate, candidates=candidates)
+        return _FolderPlacement(placed=None, candidates=candidates)
+
+    def _inventory_entry_denied(self, folder: _RecordFolder, placement: _FolderPlacement) -> bool:
+        """Whether the checkpoint refuses listing this folder's records.
+
+        When the project places a file in the folder, the checkpoint is asked about that file. When
+        it places none, such as after the project's macro changed, the entry still shows a file's
+        name and records, so the checkpoint is asked about every file it could be for and about the
+        folder, and a refusal of any one leaves it out.
+        """
+        subjects = [placement.placed]
+        if placement.placed is None:
+            subjects = [*placement.candidates, folder.record_dir]
+        return any(
+            self._read_denial_reason(CheckpointSubjectType.ARTIFACT, str(subject)) is not None for subject in subjects
+        )
+
+    def _summarize_record_folder(
+        self, folder: _RecordFolder, artifact_path: Path | None, workflow: WorkflowRuntime | None
+    ) -> ProvenancedArtifactSummary:
+        """An inventory entry built from the pointers alone, without parsing records.
+
+        `artifact_path` is the file the project places in this folder (`_place_record_folder`), or
+        None when it places none; the entry then shows the location as the pointer wrote it.
+        """
+        best_path = folder.artifact_location
+        file_name = Path(folder.artifact_location).name
+        if artifact_path is not None:
+            best_path = self._macro_path_for(artifact_path, workflow) or str(artifact_path)
+            file_name = artifact_path.name
+        return ProvenancedArtifactSummary(
+            macro_path=best_path,
+            file_name=file_name,
+            artifact_kind=self.engine.artifact_manager.artifact_kind_for_path(Path(file_name)),
+            record_count=len(folder.record_ids),
+            latest_record_id=folder.record_ids[-1],
+        )
+
+    def _macro_path_for(self, artifact_path: Path, workflow: WorkflowRuntime | None) -> str | None:
+        """The portable macro form of a path (e.g. '{outputs}/hero.png'), when it maps into the project."""
+        result = self._dispatch(AttemptMapAbsolutePathToProjectRequest(absolute_path=artifact_path), workflow)
+        if not isinstance(result, AttemptMapAbsolutePathToProjectResultSuccess):
+            return None
+        return result.mapped_path
+
     def _dispatch(self, request: RequestPayload, workflow: WorkflowRuntime | None) -> ResultPayload:
         """Send a project request through dispatch for `workflow`.
 
@@ -478,81 +551,8 @@ class ProvenanceQueryManager(EngineScoped):
             return None
         return placeholder_path.parent
 
-    def _place_record_folder(
-        self, folder: _RecordFolder, store_root: Path, workflow: WorkflowRuntime | None
-    ) -> _FolderPlacement:
-        """Which file the records in `folder` belong to, and every file they could belong to.
-
-        The pointer names the file as the workflow that saved it mapped it, and `{outputs}` can be
-        inside each workflow's folder, so another workflow may resolve that name to a different
-        file. A folder under `by-path/` read as the default layout is the other candidate. A
-        candidate counts only when the project's macro puts its records in `folder`: it is then the
-        file a by-file request would read these records for, so the checkpoint is asked about it.
-        Each candidate is a guess that can miss, such as a pointer naming a directory this project
-        doesn't have, so a lookup that fails is logged at debug rather than as an error.
-        """
-        candidates: list[Path] = []
-        pointer_path = self._resolve_artifact_path(folder.artifact_location, workflow, logging.DEBUG)
-        if pointer_path is not None:
-            candidates.append(pointer_path)
-        by_path_root = store_root / BY_PATH_DIR_NAME
-        if folder.record_dir.is_relative_to(by_path_root):
-            mirror_relative = folder.record_dir.relative_to(by_path_root)
-            mirror_path = artifact_path_for_mirror(mirror_relative, self.engine.config_manager.workspace_path)
-            if mirror_path is not None:
-                candidates.append(mirror_path)
-        record_dir = os.path.normpath(folder.record_dir)
-        for candidate in candidates:
-            placed_dir = self._record_dir_for_path(candidate, workflow, logging.DEBUG)
-            if placed_dir is not None and os.path.normpath(placed_dir) == record_dir:
-                return _FolderPlacement(placed=candidate, candidates=candidates)
-        return _FolderPlacement(placed=None, candidates=candidates)
-
     def _store_root(self, workflow: WorkflowRuntime | None) -> Path | None:
         return self._resolve_macro(ParsedMacro(_STORE_ROOT_MACRO), {}, workflow)
-
-    def _inventory_entry_denied(self, folder: _RecordFolder, placement: _FolderPlacement) -> bool:
-        """Whether the checkpoint refuses listing this folder's records.
-
-        When the project places a file in the folder, the checkpoint is asked about that file. When
-        it places none, such as after the project's macro changed, the entry still shows a file's
-        name and records, so the checkpoint is asked about every file it could be for and about the
-        folder, and a refusal of any one leaves it out.
-        """
-        subjects = [placement.placed]
-        if placement.placed is None:
-            subjects = [*placement.candidates, folder.record_dir]
-        return any(
-            self._read_denial_reason(CheckpointSubjectType.ARTIFACT, str(subject)) is not None for subject in subjects
-        )
-
-    def _summarize_record_folder(
-        self, folder: _RecordFolder, artifact_path: Path | None, workflow: WorkflowRuntime | None
-    ) -> ProvenancedArtifactSummary:
-        """An inventory entry built from the pointers alone, without parsing records.
-
-        `artifact_path` is the file the project places in this folder (`_place_record_folder`), or
-        None when it places none; the entry then shows the location as the pointer wrote it.
-        """
-        best_path = folder.artifact_location
-        file_name = Path(folder.artifact_location).name
-        if artifact_path is not None:
-            best_path = self._macro_path_for(artifact_path, workflow) or str(artifact_path)
-            file_name = artifact_path.name
-        return ProvenancedArtifactSummary(
-            macro_path=best_path,
-            file_name=file_name,
-            artifact_kind=self.engine.artifact_manager.artifact_kind_for_path(Path(file_name)),
-            record_count=len(folder.record_ids),
-            latest_record_id=folder.record_ids[-1],
-        )
-
-    def _macro_path_for(self, artifact_path: Path, workflow: WorkflowRuntime | None) -> str | None:
-        """The portable macro form of a path (e.g. '{outputs}/hero.png'), when it maps into the project."""
-        result = self._dispatch(AttemptMapAbsolutePathToProjectRequest(absolute_path=artifact_path), workflow)
-        if not isinstance(result, AttemptMapAbsolutePathToProjectResultSuccess):
-            return None
-        return result.mapped_path
 
 
 def _select_record(records: list[LoadedRecord], record_id: str | None) -> LoadedRecord | None:

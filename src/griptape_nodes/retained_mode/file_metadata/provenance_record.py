@@ -17,8 +17,8 @@ An application that records provenance writes records from its `ArtifactCaptureH
 defined here so writer and reader agree on the format. The store readers here (`read_record_file`,
 `read_records_in`, `latest_record_in`, `read_records_for_content_hash`, `read_pointers`) are the one
 way records are read from disk: the engine's `ProvenanceQueryManager` uses them, and so can a
-capture hook linking a save to its sources. The provenance a save carries (`ProvenanceContent`) and the content hash
-(`hash_content`, `hash_file`) are in `file_metadata/provenance.py`.
+capture hook linking a save to its sources. The provenance a save carries (`ProvenanceContent`)
+and the content hash (`hash_content`, `hash_file`) are in `file_metadata/provenance.py`.
 """
 
 from __future__ import annotations

@@ -181,7 +181,7 @@ class ListProvenanceRecordsForHashResultFailure(WorkflowNotAlteredMixin, ResultP
 class ProvenancedArtifactSummary:
     """One artifact that has provenance: its identity and history shape.
 
-    Built from the store's directory structure alone (no record parsing), so
+    Built from the store's by-hash pointers alone (no record parsing), so
     inventories stay cheap even when individual records are large.
 
     Attributes:
