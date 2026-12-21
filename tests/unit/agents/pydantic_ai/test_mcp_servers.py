@@ -21,6 +21,7 @@ from pydantic_ai.toolsets.filtered import FilteredToolset
 from pydantic_ai.toolsets.prefixed import PrefixedToolset
 
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
+    GTN_CONVERSATION_ID_HEADER,
     GTN_WORKFLOW_ID_HEADER,
     BuiltMCPServer,
     _blocklist_filter,
@@ -31,7 +32,7 @@ from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     streamable_http_library,
     streamable_http_local,
 )
-from griptape_nodes.servers.mcp import WORKFLOW_ID_HEADER
+from griptape_nodes.servers.mcp import CONVERSATION_ID_HEADER, WORKFLOW_ID_HEADER
 
 _TOKEN = "engine-token"  # noqa: S105
 
@@ -247,6 +248,28 @@ def test_streamable_http_library_names_the_workflow_in_a_header() -> None:
 def test_the_workflow_header_is_the_one_the_engine_server_reads() -> None:
     """The agent sends the header the engine's MCP server reads."""
     assert GTN_WORKFLOW_ID_HEADER == WORKFLOW_ID_HEADER
+
+
+def test_the_conversation_header_is_the_one_the_engine_server_reads() -> None:
+    """The agent sends the conversation header the engine's MCP server reads."""
+    assert GTN_CONVERSATION_ID_HEADER == CONVERSATION_ID_HEADER
+
+
+def test_both_toolsets_name_the_conversation_in_a_header() -> None:
+    """The engine's tools and a library's share the run's conversation, so a switch applies to both."""
+    engine = streamable_http_local("http://localhost:9/mcp/", token=None, workflow_id="abc", conversation_id="reply-1")
+    library = streamable_http_library(
+        "acme",
+        "http://localhost:9/mcp/libraries/acme/",
+        frozenset(),
+        token=None,
+        workflow_id="abc",
+        conversation_id="reply-1",
+    )
+    for toolset in (engine, library):
+        transport = _mcp_toolset(toolset).client.transport
+        assert isinstance(transport, StreamableHttpTransport)
+        assert transport.headers == {GTN_WORKFLOW_ID_HEADER: "abc", GTN_CONVERSATION_ID_HEADER: "reply-1"}
 
 
 def test_blocklist_filter_drops_only_listed_bare_names() -> None:

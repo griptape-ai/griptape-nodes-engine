@@ -86,6 +86,7 @@ from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import (
     SituationMetadata,
     SituationPolicy,
 )
+from griptape_nodes.retained_mode.managers.artifact_capture import PathOnAnotherMachine
 from griptape_nodes.retained_mode.managers.artifact_providers import (
     AudioArtifactProvider,
     BaseArtifactPreviewGenerator,
@@ -293,15 +294,17 @@ class ArtifactManager(EngineScoped):
         """
         return self._provider_for_format(Path(file_name).suffix.lstrip(".").lower())
 
-    def artifact_kind_for_path(self, file_path: Path) -> str | None:
+    def artifact_kind_for_path(self, file_path: Path | PathOnAnotherMachine) -> str | None:
         """The kind of artifact `file_path` holds, judged by its extension, or None when no provider claims it.
+
+        A `PathOnAnotherMachine` is judged by its file name, as that computer writes it.
 
         The kind is the claiming provider's friendly name, lowercased: ``"image"``, ``"video"`` or
         ``"audio"`` for the built-in providers. These are the keys of a project's provenance
         ``per_artifact_type`` table. When several providers claim the extension, the same one
         wins as in every other provider lookup here (`_provider_class_for_format`).
         """
-        provider_class = self._provider_class_for_format(file_path.suffix.lstrip(".").lower())
+        provider_class = self._provider_class_for_format(Path(file_path.name).suffix.lstrip(".").lower())
         if provider_class is None:
             return None
         return provider_class.get_friendly_name().lower()

@@ -16,6 +16,7 @@ from starlette.requests import Request
 
 from griptape_nodes.node_library.advanced_node_library import MCPTool
 from griptape_nodes.retained_mode.events.base_events import RequestPayload
+from griptape_nodes.retained_mode.events.context_events import CloseWorkflowRequest
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     AuthorizationCheckpoint,
@@ -27,6 +28,11 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
 )
 from griptape_nodes.retained_mode.managers.event_manager import RequestGateDecision
 from griptape_nodes.retained_mode.managers.mcp_tool_policy import ENGINE_MCP_SERVER
+from griptape_nodes.retained_mode.runtime.conversation_workflows import (
+    ConversationWorkflows,
+    conversation_key,
+    session_key,
+)
 from griptape_nodes.servers import mcp as mcp_module
 from griptape_nodes.servers.mcp import (
     _BATCH_MAX_AUTO_TIMEOUT_MS,
@@ -1058,10 +1064,7 @@ class TestToolCallWorkflow:
         ) -> dict[str, Any]:
             return await mcp_module._handle_request_on_engine_loop(call, sender)
 
-        with (
-            patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline),
-            patch.dict(mcp_module._session_workflow_ids, {}, clear=True),
-        ):
+        with patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline):
             yield
 
     @pytest.fixture
@@ -1394,20 +1397,20 @@ class TestToolCallWorkflow:
     @pytest.mark.asyncio
     async def test_only_the_most_recently_used_sessions_keep_their_workflow(
         self,
-        engine: Engine,  # noqa: ARG002
+        engine: Engine,
         two_open: tuple[WorkflowRuntime, WorkflowRuntime],
     ) -> None:
         """Sessions end without telling the server, so the least recently used are forgotten."""
         first, _ = two_open
         open_first = CallToolRequestParams(name="OpenWorkflowRequest", arguments={"workflow_id": first.workflow_id})
 
-        with patch.object(mcp_module, "_MAX_SESSION_WORKFLOWS", 2):
+        with patch.object(engine, "_conversation_workflows", ConversationWorkflows(limit=2)):
             await call_tool(_http_context({"mcp-session-id": "oldest"}), open_first)
             await call_tool(_http_context({"mcp-session-id": "used"}), open_first)
             await call_tool(_http_context({"mcp-session-id": "oldest"}), _create_flow_call("canvas"))
             await call_tool(_http_context({"mcp-session-id": "newest"}), open_first)
 
-        assert list(mcp_module._session_workflow_ids) == ["oldest", "newest"]
+            assert engine.conversation_workflows.keys() == [session_key("oldest"), session_key("newest")]
 
     @pytest.mark.asyncio
     async def test_a_header_naming_a_closed_workflow_does_not_stop_a_close_naming_its_workflow(
@@ -1433,7 +1436,7 @@ class TestToolCallWorkflow:
 
     @pytest.mark.asyncio
     async def test_a_session_that_sends_a_header_keeps_no_workflow_of_its_own(
-        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
         first, _ = two_open
 
@@ -1443,7 +1446,7 @@ class TestToolCallWorkflow:
         )
 
         assert _payload(opened)["ok"], opened
-        assert mcp_module._session_workflow_ids == {}
+        assert engine.conversation_workflows.keys() == []
 
     @pytest.mark.asyncio
     async def test_a_header_keeps_reaching_its_workflow_after_a_save_as_continues_in_the_copy(
@@ -1491,6 +1494,258 @@ class TestToolCallWorkflow:
         assert _payload(result)["ok"], result
         assert "canvas" in first.flows.name_to_parent_name
         assert "canvas" not in third.flows.name_to_parent_name
+
+
+class TestConversationSwitchesWorkflow:
+    """A conversation starts in its header's workflow and moves to any workflow it opens, in every session."""
+
+    @pytest.fixture(autouse=True)
+    def dispatch_on_this_loop(self) -> Iterator[None]:
+        async def dispatch_inline(
+            call: ToolCall,
+            sender: ToolCallSender,
+            timeout_ms: int | None = None,  # noqa: ARG001
+        ) -> dict[str, Any]:
+            return await mcp_module._handle_request_on_engine_loop(call, sender)
+
+        with patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline):
+            yield
+
+    @pytest.fixture
+    def two_open(self, engine: Engine) -> tuple[WorkflowRuntime, WorkflowRuntime]:
+        opened = []
+        for name in ("first", "second"):
+            entry = engine.workflow_registry.register_unsaved(name, listed=False)
+            opened.append(engine.open_workflow(entry.workflow_id))
+        return opened[0], opened[1]
+
+    @staticmethod
+    def _agent(start: WorkflowRuntime, conversation: str, session: str) -> Any:
+        """A call from one of an agent run's toolsets: its own MCP session, the run's start and conversation."""
+        return _http_context(
+            {
+                "mcp-session-id": session,
+                "X-Griptape-Workflow-Id": start.workflow_id,
+                "X-Griptape-Conversation-Id": conversation,
+            }
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_conversation_starts_in_its_headers_workflow(
+        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        first, second = two_open
+
+        result = await call_tool(self._agent(first, "reply-1", "engine-tools"), _create_flow_call("canvas"))
+
+        assert _payload(result)["ok"], result
+        assert "canvas" in first.flows.name_to_parent_name
+        assert "canvas" not in second.flows.name_to_parent_name
+
+    @pytest.mark.asyncio
+    async def test_opening_another_workflow_moves_every_later_call_in_every_session(
+        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        first, second = two_open
+        opened = await call_tool(
+            self._agent(first, "reply-1", "engine-tools"),
+            CallToolRequestParams(name="OpenWorkflowRequest", arguments={"workflow_id": second.workflow_id}),
+        )
+
+        engine_call = await call_tool(self._agent(first, "reply-1", "engine-tools"), _create_flow_call("from_engine"))
+        # A library's tools are another MCP session in the same run.
+        library_call = await call_tool(
+            self._agent(first, "reply-1", "library-tools"), _create_flow_call("from_library")
+        )
+
+        assert _payload(opened)["ok"], opened
+        assert _payload(opened)["already_open"]
+        assert _payload(engine_call)["ok"], engine_call
+        assert _payload(library_call)["ok"], library_call
+        assert {"from_engine", "from_library"} <= set(second.flows.name_to_parent_name)
+        assert not {"from_engine", "from_library"} & set(first.flows.name_to_parent_name)
+        assert not first.closed
+
+    @pytest.mark.asyncio
+    async def test_a_new_workflow_the_conversation_opens_is_the_one_it_builds_into(
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        first, _ = two_open
+        agent = self._agent(first, "reply-1", "engine-tools")
+        opened = await call_tool(
+            agent, CallToolRequestParams(name="OpenWorkflowRequest", arguments={"display_name": "new"})
+        )
+        new = engine.open_workflows.all_open()[-1]
+
+        result = await call_tool(agent, _create_flow_call("canvas"))
+
+        assert _payload(opened)["ok"], opened
+        assert _payload(result)["ok"], result
+        assert "canvas" in new.flows.name_to_parent_name
+        assert "canvas" not in first.flows.name_to_parent_name
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_stays_in_its_workflow_does_not_pin_the_conversation_there(
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        """A save or run in the chat's own workflow reports it too, but the user's tab can still move on."""
+        first, second = two_open
+        stayed = await call_tool(
+            self._agent(first, "reply-1", "engine-tools"),
+            CallToolRequestParams(name="EnsureWorkflowAndFlowRequest", arguments={}),
+        )
+        assert _payload(stayed)["ok"], stayed
+        assert engine.conversation_workflows.get(conversation_key("reply-1")) is None
+
+        # The next message of the same chat comes from the other tab.
+        result = await call_tool(self._agent(second, "reply-1", "engine-tools"), _create_flow_call("canvas"))
+
+        assert _payload(result)["ok"], result
+        assert "canvas" in second.flows.name_to_parent_name
+        assert "canvas" not in first.flows.name_to_parent_name
+
+    @pytest.mark.asyncio
+    async def test_the_workflow_a_conversation_opened_is_kept_on_the_engine_under_its_key(
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        """The agent manager reads the engine's store by conversation key, so a call's header must record there."""
+        first, second = two_open
+        assert engine.conversation_workflows.get(conversation_key("reply-1")) is None
+
+        await call_tool(
+            self._agent(first, "reply-1", "engine-tools"),
+            CallToolRequestParams(name="OpenWorkflowRequest", arguments={"workflow_id": second.workflow_id}),
+        )
+
+        assert engine.conversation_workflows.get(conversation_key("reply-1")) == second.workflow_id
+        engine.conversation_workflows.forget(conversation_key("reply-1"))
+        assert engine.conversation_workflows.get(conversation_key("reply-1")) is None
+
+    @pytest.mark.asyncio
+    async def test_another_conversation_stays_in_its_own_start(
+        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        first, second = two_open
+        await call_tool(
+            self._agent(first, "reply-1", "engine-tools"),
+            CallToolRequestParams(name="OpenWorkflowRequest", arguments={"workflow_id": second.workflow_id}),
+        )
+
+        result = await call_tool(self._agent(first, "reply-2", "engine-tools-2"), _create_flow_call("canvas"))
+
+        assert _payload(result)["ok"], result
+        assert "canvas" in first.flows.name_to_parent_name
+        assert "canvas" not in second.flows.name_to_parent_name
+
+
+class TestCloseKeepsUnsavedWork:
+    """A tool call never closes a workflow with changes nobody saved, since closing deletes its nodes."""
+
+    @pytest.fixture(autouse=True)
+    def dispatch_on_this_loop(self) -> Iterator[None]:
+        async def dispatch_inline(
+            call: ToolCall,
+            sender: ToolCallSender,
+            timeout_ms: int | None = None,  # noqa: ARG001
+        ) -> dict[str, Any]:
+            return await mcp_module._handle_request_on_engine_loop(call, sender)
+
+        with patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline):
+            yield
+
+    @pytest.fixture
+    def changed(self, engine: Engine) -> WorkflowRuntime:
+        """An unsaved workflow named Sketch, with nothing in it yet."""
+        entry = engine.workflow_registry.register_unsaved("Sketch", listed=False)
+        return engine.open_workflow(entry.workflow_id)
+
+    @staticmethod
+    async def _change(workflow: WorkflowRuntime) -> None:
+        result = await call_tool(
+            _http_context({"X-Griptape-Workflow-Id": workflow.workflow_id}), _create_flow_call("canvas")
+        )
+        assert _payload(result)["ok"], result
+        assert workflow.has_unsaved_changes
+
+    @pytest.mark.asyncio
+    async def test_a_never_saved_workflow_with_changes_is_not_closed(self, changed: WorkflowRuntime) -> None:
+        await self._change(changed)
+
+        result = await call_tool(
+            _NO_CONTEXT,
+            CallToolRequestParams(name="CloseWorkflowRequest", arguments={"workflow_id": changed.workflow_id}),
+        )
+
+        assert not _payload(result)["ok"]
+        details = result.content[0].text  # type: ignore[union-attr]
+        assert "never been saved" in details
+        assert "SaveWorkflowRequest" in details
+        assert not changed.closed
+
+    @pytest.mark.asyncio
+    async def test_a_saved_workflow_with_changes_since_is_not_closed(self, changed: WorkflowRuntime) -> None:
+        header = _http_context({"X-Griptape-Workflow-Id": changed.workflow_id})
+        await self._change(changed)
+        saved = await call_tool(
+            header,
+            CallToolRequestParams(name="SaveWorkflowRequest", arguments={"file_name": f"mcp_{uuid.uuid4().hex}"}),
+        )
+        assert _payload(saved)["ok"], saved
+        await call_tool(header, _create_flow_call("after_save"))
+
+        result = await call_tool(
+            _NO_CONTEXT,
+            CallToolRequestParams(name="CloseWorkflowRequest", arguments={"workflow_id": changed.workflow_id}),
+        )
+
+        assert not _payload(result)["ok"]
+        assert "changes that aren't saved" in result.content[0].text  # type: ignore[union-attr]
+        assert not changed.closed
+
+    @pytest.mark.asyncio
+    async def test_a_saved_workflow_with_no_changes_closes(self, changed: WorkflowRuntime) -> None:
+        header = _http_context({"X-Griptape-Workflow-Id": changed.workflow_id})
+        await self._change(changed)
+        await call_tool(
+            header,
+            CallToolRequestParams(name="SaveWorkflowRequest", arguments={"file_name": f"mcp_{uuid.uuid4().hex}"}),
+        )
+
+        result = await call_tool(
+            _NO_CONTEXT,
+            CallToolRequestParams(name="CloseWorkflowRequest", arguments={"workflow_id": changed.workflow_id}),
+        )
+
+        assert _payload(result)["ok"], result
+        assert changed.closed
+
+    @pytest.mark.asyncio
+    async def test_clearing_everything_is_refused_while_a_workflow_has_unsaved_changes(
+        self, changed: WorkflowRuntime
+    ) -> None:
+        await self._change(changed)
+
+        result = await call_tool(
+            _NO_CONTEXT,
+            CallToolRequestParams(name="ClearAllObjectStateRequest", arguments={"i_know_what_im_doing": True}),
+        )
+
+        assert not _payload(result)["ok"]
+        text = result.content[0].text  # type: ignore[union-attr]
+        assert "Sketch" in text
+        # A workflow that was saved and then edited is not "never saved", so the message doesn't claim it.
+        assert "never saved" not in text
+        assert not changed.closed
+
+    @pytest.mark.asyncio
+    async def test_the_editor_can_still_close_it(self, engine: Engine, changed: WorkflowRuntime) -> None:
+        """Only tool calls are guarded. The editor closes a tab after asking the user."""
+        await self._change(changed)
+
+        result = await engine.ahandle_request(CloseWorkflowRequest(workflow_id=changed.workflow_id))
+
+        assert result.succeeded()
+        assert changed.closed
 
 
 class TestUndoGroups:
