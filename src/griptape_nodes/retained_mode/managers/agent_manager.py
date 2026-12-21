@@ -188,13 +188,12 @@ from griptape_nodes.retained_mode.events.mcp_events import (
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointAction
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
+from griptape_nodes.retained_mode.runtime.conversation_workflows import conversation_key
 from griptape_nodes.servers.mcp import (
     GTN_ENGINE_ACCESS_TOKEN_SECRET,
     GTN_MCP_SERVER_PORT,
     LIBRARIES_PATH_SEGMENT,
     MCPEndpoint,
-    conversation_workflow_id,
-    forget_conversation_workflow,
     list_library_mcp_tools,
     require_engine_access_token,
 )
@@ -1347,13 +1346,13 @@ class AgentManager(EngineScoped):
         A new message forgets an opened workflow that has since closed, so it starts back in the chat's
         own. A reply resuming after an approval keeps it, so its calls fail rather than act on another.
         """
-        opened_id = conversation_workflow_id(thread_id)
+        opened_id = self._conversation_workflow_id(thread_id)
         if opened_id is None:
             return chat_workflow
         if self.engine.open_workflows.is_open(opened_id):
             return self.engine.open_workflows.get(opened_id)
         if not resuming:
-            forget_conversation_workflow(thread_id)
+            self.engine.conversation_workflows.forget(conversation_key(thread_id))
         return chat_workflow
 
     def _acts_on_chat_workflow(self, thread_id: str, chat_workflow: WorkflowRuntime | None) -> bool:
@@ -1361,14 +1360,18 @@ class AgentManager(EngineScoped):
 
         A chat in no workflow has no tab to keep its grants to, so its calls count as in it anywhere.
         """
-        opened_id = conversation_workflow_id(thread_id)
+        opened_id = self._conversation_workflow_id(thread_id)
         if opened_id is None or chat_workflow is None:
             return True
         return opened_id == chat_workflow.workflow_id
 
+    def _conversation_workflow_id(self, thread_id: str) -> str | None:
+        """The workflow the chat's calls go to after the agent moved to one, or None when it has moved to none."""
+        return self.engine.conversation_workflows.get(conversation_key(thread_id))
+
     def _closed_workflow_id(self, thread_id: str) -> str | None:
         """The workflow the chat's calls go to when it has closed, which only a reply resuming after an approval can hit."""
-        opened_id = conversation_workflow_id(thread_id)
+        opened_id = self._conversation_workflow_id(thread_id)
         if opened_id is None or self.engine.open_workflows.is_open(opened_id):
             return None
         return opened_id

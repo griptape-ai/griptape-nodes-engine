@@ -43,6 +43,7 @@ from griptape_nodes.retained_mode.events.agent_events import (
 from griptape_nodes.retained_mode.events.budget_events import GetAttributionContextResultFailure
 from griptape_nodes.retained_mode.events.mcp_events import GetEnabledMCPServersResultSuccess
 from griptape_nodes.retained_mode.managers.agent_manager import AgentManager, ComposedPrompt
+from griptape_nodes.retained_mode.runtime.conversation_workflows import ConversationWorkflows
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from tests.unit.agents.pydantic_ai.test_tool_approval import ScriptedModel, ToolGate, runner_with
 
@@ -143,6 +144,7 @@ def _manager_on(
         # Libraries still loading and no flow open, so the run's instructions carry
         # neither the node types nor a flow.
         library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
+        conversation_workflows=ConversationWorkflows(),
         only_open_workflow_or_none=lambda: None,
         open_workflow_info=lambda workflow: SimpleNamespace(display_name=workflow.workflow_id),
         # These tests are about the approval round trip, not policy: always allow.
