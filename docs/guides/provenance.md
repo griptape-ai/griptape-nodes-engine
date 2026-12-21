@@ -90,6 +90,18 @@ This record is for an image saved at **Full workflow**, the default. In its work
 "engine_version": "v0.114.0"
 "summary_line": "Edit Image [EditImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — image='{outputs}/images/made_image_v001.png' → {outputs}/images/edited_image_v001.png"
 
+# The engine that wrote this record, and the computer it runs on.
+"recorded_by":
+  "engine_id": "3f1c9a2e-5b7d-4e8a-9c61-0d2f7b4e8a15"
+  "engine_name": "Studio Mac"
+  "hostname": "studio-mac.local"
+
+# The engine that saved the file, and the computer it runs on.
+"ran_on":
+  "engine_id": "3f1c9a2e-5b7d-4e8a-9c61-0d2f7b4e8a15"
+  "engine_name": "Studio Mac"
+  "hostname": "studio-mac.local"
+
 # The saved file's identity: final on-disk truth for this save event.
 "artifact":
   "path_at_save": "{workspace_dir}/outputs/images/edited_image_v001.png"
@@ -177,6 +189,7 @@ This record is for an image saved at **Full workflow**, the default. In its work
 | `record_id`, `saved_at` | Which save this is, and when it happened (UTC).                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `capture_policy`        | How much the record holds, as the project file value of its [capture level](#capture-levels).                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `summary_line`          | One line naming the node, its library, the workflow and the saved file.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `recorded_by`, `ran_on` | Which engine wrote the record, and which engine saved the file, each with its ID, its name, and the network name of the computer it runs on. They are the same engine unless a node running in a library worker on another computer saved the file; `ran_on` then names that computer's engine. An engine's name can change later, so each block keeps the name the engine had at save time; when `ran_on` names another engine, it keeps the name that engine had when its library worker started.            |
 | `artifact`              | The saved file: where it landed, its project path (such as `{outputs}/...`, which works on any machine with the same project), its name, size and content hash. `extension_coerced_from` appears when Griptape Nodes changed the file's extension to match its contents, and holds the extension the node asked for. `machine` appears when a node on another computer saved the file outside every project directory: it names that computer, `path_at_save` is the path there, and there is no project path. |
 | `producing_node`        | The node that saved the file, its type, and the library and version it came from. `identity_source` is `explicit` when the node named itself, or `inferred_resolving_node` when the save didn't say and the record names the node that was running; that guess can be wrong when several nodes run at once, and it has no library or version. Missing when no node could be identified; the record then has no preview, no `sources` and no copy of the node.                                                  |
 | `parameters_preview`    | The node's settings at save time, such as the prompt, model, seed or blur radius, in a form that is easy to read: a media file appears as its path, and an image held in memory as one line with its name and size, such as `ImageArtifact 'render.png' (300 KB)`. It is for reading only: the payload holds the exact values.                                                                                                                                                                                 |

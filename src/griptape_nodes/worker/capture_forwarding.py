@@ -50,6 +50,7 @@ from griptape_nodes.retained_mode.managers.artifact_capture import (
     ProvenanceCapturePlan,
     ProvenanceCaptureResult,
 )
+from griptape_nodes.retained_mode.managers.engine_identity_manager import EngineIdentity
 from griptape_nodes.serialization.values import Unencodable, try_encode
 from griptape_nodes.worker.channel import ChannelClosedError, ChannelRequestError
 
@@ -78,8 +79,15 @@ class ForwardingArtifactCaptureHook:
     answers it for a capture it already rolled back, or one it never saw, without removing anything.
     """
 
-    def __init__(self, engine: Engine) -> None:
+    def __init__(self, engine: Engine, parent_engine_name: str) -> None:
+        """Forward captures to the engine that started this worker.
+
+        Args:
+            engine: This worker's engine.
+            parent_engine_name: The name of the engine that started this worker, from its hello reply.
+        """
         self._engine = engine
+        self._parent_engine_name = parent_engine_name
 
     async def plan_capture(
         self,
@@ -137,6 +145,7 @@ class ForwardingArtifactCaptureHook:
             artifact=await self._forwarded_path(_written_here(facts.final_file_path), workflow),
             content_hash=facts.content_hash,
             size_bytes=facts.size_bytes,
+            parent_engine_name=self._parent_engine_name,
             extension_coerced_from=facts.extension_coerced_from,
         )
 
@@ -330,6 +339,7 @@ class ForwardedCaptures:
             content_hash=request.facts.content_hash,
             size_bytes=request.facts.size_bytes,
             extension_coerced_from=request.facts.extension_coerced_from,
+            remote_worker_engine=_remote_worker_engine(issued.worker, request.facts),
         )
         issued.facts = facts
         # Any exception from a hook method fails the step: the hook protocol says so, as FileWriter applies it.
@@ -393,6 +403,17 @@ class ForwardedCaptures:
         issued.settled = True
         if self._issued.get(issued.plan.record_id) is issued:
             del self._issued[issued.plan.record_id]
+
+
+def _remote_worker_engine(worker: WorkerOrigin, forwarded: ForwardedWriteFacts) -> EngineIdentity | None:
+    """The facts' `ArtifactWriteFacts.remote_worker_engine` for a save from `worker`."""
+    if worker.host_engine_id is None:
+        return None
+    return EngineIdentity(
+        engine_id=worker.host_engine_id,
+        engine_name=forwarded.parent_engine_name,
+        hostname=forwarded.artifact.machine,
+    )
 
 
 async def local_artifact(

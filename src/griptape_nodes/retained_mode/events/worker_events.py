@@ -590,11 +590,20 @@ class ForwardedArtifactPath:
 
 @dataclass
 class ForwardedWriteFacts:
-    """What a worker's write pipeline knows about a file it saved, as `ArtifactWriteFacts` holds it there."""
+    """What a worker's write pipeline knows about a file it saved, as `ArtifactWriteFacts` holds it there.
+
+    Args:
+        artifact: The file the worker saved.
+        content_hash: The hash of the bytes that landed on disk.
+        size_bytes: How many bytes landed.
+        parent_engine_name: The name of the engine that started the worker, from its hello reply.
+        extension_coerced_from: The extension the save asked for, when the bytes forced another.
+    """
 
     artifact: ForwardedArtifactPath
     content_hash: str
     size_bytes: int
+    parent_engine_name: str
     extension_coerced_from: str | None = None
 
 

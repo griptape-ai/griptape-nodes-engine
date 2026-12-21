@@ -666,6 +666,7 @@ class WorkerManager(EngineScoped):
             "accepted": True,
             "details": f"Started {_worker_described(worker_key)}.",
             "records_provenance": self._event_manager.artifact_capture_hook is not None,
+            "engine_name": self.engine.engine_identity_manager.engine_name,
         }
 
     async def _note_libraries_loaded(self, worker_key: str | None, libraries: list[LibraryLoadReport]) -> None:
@@ -2043,6 +2044,7 @@ class WorkerManager(EngineScoped):
             "details": f"Started worker {worker_engine_id} for engine {served.owning_engine_id}.",
             # The worker forwards its saves' provenance to the engine it works for, not to this one.
             "records_provenance": result.records_provenance,
+            "engine_name": self.engine.engine_identity_manager.engine_name,
         }
 
     def _start_end_served_worker(self, registration: WorkerRegistration) -> None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import platform
+from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import AsyncMock, patch
 
@@ -36,6 +37,7 @@ from griptape_nodes.retained_mode.managers.artifact_capture import (
     PathOnAnotherMachine,
     ProvenanceCapturePlan,
 )
+from griptape_nodes.retained_mode.managers.engine_identity_manager import EngineIdentity
 from griptape_nodes.retained_mode.managers.event_manager import WorkerOrigin
 from griptape_nodes.worker.capture_forwarding import (
     ForwardedCaptureError,
@@ -51,13 +53,14 @@ from tests.workflow_context import the_open_workflow, unsaved_workflow_open
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
-    from pathlib import Path
 
 
 _PLAN = ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, record_id="record-1")
 _PROVENANCE = ProvenanceContent(producing_node=ProducingNodeIdentity(name="Saver", node_type="SaveImage"))
 _ARTIFACT = ForwardedArtifactPath(path="/mnt/workspace/outputs/a.png", macro_path="{outputs}/a.png", machine="vm")
-_FACTS = ForwardedWriteFacts(artifact=_ARTIFACT, content_hash="abc123", size_bytes=7, extension_coerced_from=".jpg")
+_FACTS = ForwardedWriteFacts(
+    artifact=_ARTIFACT, content_hash="abc123", size_bytes=7, parent_engine_name="gpu-box", extension_coerced_from=".jpg"
+)
 _OWN_WORKER = WorkerOrigin(worker_id="worker-1")
 _REMOTE_WORKER = WorkerOrigin(worker_id="worker-2", host_engine_id="serving")
 
@@ -167,6 +170,52 @@ class TestAForwardedPathNamesTheFileHere:
             await local_artifact(unknown, the_open_workflow(engine), engine, _REMOTE_WORKER)
 
 
+class TestTheFactsNameTheEngineTheNodeRanIn:
+    @pytest.mark.asyncio
+    async def test_a_save_from_a_remote_worker_names_the_engine_that_runs_it(
+        self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
+    ) -> None:
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path), _REMOTE_WORKER)
+
+        recorded = await captures.capture(_capture(plan, _here(tmp_path), "render-node"), _REMOTE_WORKER, None)
+
+        assert recorded.succeeded(), recorded.result_details
+        assert parents_hook.captures[0].facts.remote_worker_engine == EngineIdentity(
+            engine_id="serving", engine_name="render-node", hostname=platform.node()
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_save_from_this_engines_own_worker_names_no_other_engine(
+        self, engine: Engine, parents_hook: RecordingHook, tmp_path: Path
+    ) -> None:
+        """A worker this engine started saves as this engine, so no other engine is named."""
+        captures = ForwardedCaptures(engine)
+        plan = await _planned(captures, _here(tmp_path))
+
+        recorded = await captures.capture(_capture(plan, _here(tmp_path)), _OWN_WORKER, None)
+
+        assert recorded.succeeded(), recorded.result_details
+        assert parents_hook.captures[0].facts.remote_worker_engine is None
+
+    @pytest.mark.asyncio
+    async def test_the_worker_sends_the_name_its_engine_gave_it_with_each_save(self, engine: Engine) -> None:
+        hook = ForwardingArtifactCaptureHook(engine, "artist-engine")
+        ask = AsyncMock(return_value=CaptureForwardedSaveResultSuccess(details=None, result_details="recorded"))
+
+        with patch.object(engine.event_manager, "request_from_orchestrator", ask):
+            await hook.capture_artifact_save(
+                ArtifactWriteFacts(final_file_path=Path("/elsewhere/a.png"), content_hash="abc", size_bytes=3),
+                _PROVENANCE,
+                _PLAN,
+                None,
+            )
+
+        assert ask.await_args is not None
+        [request, _workflow] = ask.await_args.args
+        assert request.facts.parent_engine_name == "artist-engine"
+
+
 @pytest.fixture
 def parents_hook(engine: Engine, tmp_path: Path) -> Iterator[RecordingHook]:
     """The capture hook of the engine a worker works for, removed again after the test."""
@@ -182,7 +231,7 @@ def parents_hook(engine: Engine, tmp_path: Path) -> Iterator[RecordingHook]:
 def workers_hook(engine: Engine) -> Iterator[ForwardingArtifactCaptureHook]:
     """A worker's forwarding hook, whose requests reach `engine` through the channel's gate."""
     with simulated_worker_engine(engine) as worker:
-        yield ForwardingArtifactCaptureHook(worker.engine)
+        yield ForwardingArtifactCaptureHook(worker.engine, "artist-engine")
 
 
 def _written(path: Path) -> ArtifactWriteFacts:
@@ -263,7 +312,7 @@ class TestAWorkersSaveIsRecordedByTheEngineItWorksFor:
 class TestAParentThatCannotBeAsked:
     @pytest.mark.asyncio
     async def test_fails_the_plan(self, engine: Engine, tmp_path: Path) -> None:
-        hook = ForwardingArtifactCaptureHook(engine)
+        hook = ForwardingArtifactCaptureHook(engine, "artist-engine")
         closed = AsyncMock(side_effect=ChannelClosedError("the channel closed"))
 
         with (
@@ -275,7 +324,7 @@ class TestAParentThatCannotBeAsked:
     @pytest.mark.asyncio
     async def test_has_the_capture_rolled_back_from_the_worker(self, engine: Engine, tmp_path: Path) -> None:
         """No reply says nothing of whether the capture wrote its record, so the save's rollback still goes."""
-        hook = ForwardingArtifactCaptureHook(engine)
+        hook = ForwardingArtifactCaptureHook(engine, "artist-engine")
         parent = AsyncMock(
             side_effect=[TimeoutError("no answer"), RollbackForwardedCaptureResultSuccess(result_details="rolled back")]
         )
@@ -293,7 +342,7 @@ class TestAParentThatCannotBeAsked:
 class TestWhatAWorkerSendsFromItsWorkflow:
     @pytest.mark.asyncio
     async def test_a_file_in_a_project_directory_crosses_as_its_macro_path(self, engine: Engine) -> None:
-        hook = ForwardingArtifactCaptureHook(engine)
+        hook = ForwardingArtifactCaptureHook(engine, "artist-engine")
         parent = AsyncMock(return_value=PlanForwardedCaptureResultSuccess(plan=_PLAN, result_details="planned"))
 
         with unsaved_workflow_open(engine), patch.object(engine.event_manager, "request_from_orchestrator", parent):
@@ -312,7 +361,7 @@ class TestWhatAWorkerSendsFromItsWorkflow:
     async def test_the_producing_nodes_values_go_with_the_capture_except_those_with_no_plain_form(
         self, engine: Engine, tmp_path: Path
     ) -> None:
-        hook = ForwardingArtifactCaptureHook(engine)
+        hook = ForwardingArtifactCaptureHook(engine, "artist-engine")
         parent = AsyncMock(return_value=CaptureForwardedSaveResultFailure(result_details="the store is full"))
         node = MockNode(name="Saver")
         for name in ("seed", "handle", "unset"):
@@ -336,7 +385,7 @@ class TestWhatAWorkerSendsFromItsWorkflow:
     async def test_a_producing_node_not_in_the_workers_workflow_sends_no_values(
         self, engine: Engine, tmp_path: Path
     ) -> None:
-        hook = ForwardingArtifactCaptureHook(engine)
+        hook = ForwardingArtifactCaptureHook(engine, "artist-engine")
         parent = AsyncMock(return_value=CaptureForwardedSaveResultFailure(result_details="the store is full"))
 
         with unsaved_workflow_open(engine), patch.object(engine.event_manager, "request_from_orchestrator", parent):
@@ -381,8 +430,10 @@ def _here(tmp_path: Path) -> ForwardedArtifactPath:
     return ForwardedArtifactPath(path=str(tmp_path / "a.png"), macro_path=None, machine=platform.node())
 
 
-def _facts(artifact: ForwardedArtifactPath) -> ForwardedWriteFacts:
-    return ForwardedWriteFacts(artifact=artifact, content_hash="abc123", size_bytes=7)
+def _facts(artifact: ForwardedArtifactPath, parent_engine_name: str = "worker-parent") -> ForwardedWriteFacts:
+    return ForwardedWriteFacts(
+        artifact=artifact, content_hash="abc123", size_bytes=7, parent_engine_name=parent_engine_name
+    )
 
 
 async def _planned(
@@ -394,8 +445,12 @@ async def _planned(
     return result.plan
 
 
-def _capture(plan: ProvenanceCapturePlan, artifact: ForwardedArtifactPath) -> CaptureForwardedSaveRequest:
-    return CaptureForwardedSaveRequest(record_id=plan.record_id, provenance=_PROVENANCE, facts=_facts(artifact))
+def _capture(
+    plan: ProvenanceCapturePlan, artifact: ForwardedArtifactPath, parent_engine_name: str = "worker-parent"
+) -> CaptureForwardedSaveRequest:
+    return CaptureForwardedSaveRequest(
+        record_id=plan.record_id, provenance=_PROVENANCE, facts=_facts(artifact, parent_engine_name)
+    )
 
 
 def _rollback(plan: ProvenanceCapturePlan) -> RollbackForwardedCaptureRequest:

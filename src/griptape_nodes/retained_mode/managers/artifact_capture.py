@@ -43,7 +43,8 @@ plan it gave the same worker, and a rollback that arrives before its capture set
 the capture is refused. A worker on another computer names a file inside a project directory by its
 macro path, which the hook's engine resolves to its own path for it. A file it saves outside every
 project directory names no file on the hook's computer, so the hook gets a `PathOnAnotherMachine`
-in place of a `Path`.
+in place of a `Path`. See `ArtifactWriteFacts.remote_worker_engine` for the engine that ran the
+node.
 
 Hook methods are coroutines, awaited on the engine's event loop by the write handler. Send engine
 requests with `workflow.ahandle_request`, and move blocking work (hashing a large file, rendering a
@@ -66,6 +67,7 @@ if TYPE_CHECKING:
     from pathlib import Path
 
     from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent, ProvenanceWriteDetails
+    from griptape_nodes.retained_mode.managers.engine_identity_manager import EngineIdentity
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
 
@@ -118,12 +120,16 @@ class ArtifactWriteFacts:
     directory, which no path on this computer reaches.
     `content_hash` is `hash_content` of exactly the bytes that land on disk, and `size_bytes` their length.
     `extension_coerced_from` is the requested suffix when the bytes forced a rename, else None.
+    `remote_worker_engine` is the engine that ran the node, when that engine is not this one: a
+    library worker it runs for this engine saved the file. None when the node ran in this engine or
+    in a worker this engine started: records name this engine for both.
     """
 
     final_file_path: Path | PathOnAnotherMachine
     content_hash: str
     size_bytes: int
     extension_coerced_from: str | None = None
+    remote_worker_engine: EngineIdentity | None = None
 
 
 @dataclass(frozen=True)

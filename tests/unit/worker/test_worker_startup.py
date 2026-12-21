@@ -12,19 +12,24 @@ import logging
 import os
 import signal
 import threading
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from griptape_nodes.app.worker_routing import ActivateProjectRequest
+from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
 from griptape_nodes.retained_mode.engine import reset_root_engine
 from griptape_nodes.retained_mode.events.base_events import EventRequest, EventResultSuccess
 from griptape_nodes.retained_mode.events.secrets_events import GetSecretValueRequest, GetSecretValueResultSuccess
 from griptape_nodes.retained_mode.events.worker_events import (
+    CaptureForwardedSaveResultSuccess,
     GetCommittedProjectRequest,
     GetCommittedProjectResultSuccess,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProvenanceContent
+from griptape_nodes.retained_mode.managers.artifact_capture import ArtifactWriteFacts, ProvenanceCapturePlan
 from griptape_nodes.retained_mode.managers.project_manager import SYSTEM_DEFAULTS_KEY
 from griptape_nodes.retained_mode.managers.worker_manager import ENGINE_REQUEST_TIMEOUT_S
 from griptape_nodes.utils.version_utils import engine_version
@@ -53,6 +58,10 @@ _NEVER_ANSWERS = "never answers"
 _SLOW_ANSWER_S = 0.5
 _BOUND_SHORTER_THAN_A_SLOW_ANSWER_S = 0.05
 _WORKER_ID = "the-workers-own-id"
+_PARENT_ENGINE_NAME = "artist-engine"
+_SAVED = ArtifactWriteFacts(final_file_path=Path("/elsewhere/a.png"), content_hash="abc", size_bytes=3)
+_SAVED_PROVENANCE = ProvenanceContent(producing_node=ProducingNodeIdentity(name="Saver", node_type="SaveImage"))
+_SAVED_PLAN = ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY, record_id="record-1")
 
 
 class _Engine:
@@ -95,6 +104,7 @@ class _Engine:
                 "accepted": self._accept,
                 "details": "the test's engine decided.",
                 "records_provenance": self._records_provenance,
+                "engine_name": _PARENT_ENGINE_NAME,
             }
         if body["type"] == AUTHORIZATION_CHECKPOINT:
             self.checkpoints.append(body["payload"])
@@ -392,8 +402,14 @@ async def test_a_worker_forwards_provenance_only_when_its_engine_records_it(
             while side._parent_timeout_s != runtime.PARENT_REQUEST_TIMEOUT_S:  # noqa: ASYNC110 (nothing here to set an Event from)
                 await asyncio.sleep(0.01)
         hook = side._require_engine().event_manager.artifact_capture_hook
-        assert isinstance(hook, ForwardingArtifactCaptureHook) is records_provenance
-        if not records_provenance:
+        if records_provenance:
+            assert isinstance(hook, ForwardingArtifactCaptureHook)
+            ask = AsyncMock(return_value=CaptureForwardedSaveResultSuccess(details=None, result_details="recorded"))
+            monkeypatch.setattr(side._require_engine().event_manager, "request_from_orchestrator", ask)
+            await hook.capture_artifact_save(_SAVED, _SAVED_PROVENANCE, _SAVED_PLAN, None)
+            assert ask.await_args is not None
+            assert ask.await_args.args[0].facts.parent_engine_name == _PARENT_ENGINE_NAME
+        else:
             assert hook is None
     finally:
         serving.cancel()
