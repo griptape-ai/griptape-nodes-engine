@@ -10,7 +10,6 @@ import asyncio
 import logging
 import threading
 from collections.abc import Generator
-from dataclasses import dataclass, field
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,106 +31,22 @@ from griptape_nodes.retained_mode.events.os_events import (
 from griptape_nodes.retained_mode.file_metadata.provenance import (
     ProducingNodeIdentity,
     ProvenanceContent,
-    ProvenanceWriteDetails,
+    hash_content,
 )
 from griptape_nodes.retained_mode.file_metadata.sidecar_metadata import SidecarContent, SituationMetadata
 from griptape_nodes.retained_mode.managers.artifact_capture import (
-    ArtifactWriteFacts,
     ProvenanceCapturePlan,
-    ProvenanceCaptureResult,
 )
 from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import (
     ImageArtifactProvider,
 )
 from griptape_nodes.retained_mode.managers.filesystem.file_writing import FileWriteAttemptResult
-from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
+from tests.capture_hooks import RecordingHook
 from tests.workflow_context import unsaved_workflow_open
 
 
 def _provenance() -> ProvenanceContent:
     return ProvenanceContent(producing_node=ProducingNodeIdentity(name="SaveText_1", node_type="SaveText"))
-
-
-@dataclass
-class _Capture:
-    """One `capture_artifact_save` call, with the artifact's on-disk content at that moment."""
-
-    facts: ArtifactWriteFacts
-    provenance: ProvenanceContent
-    content_on_disk: bytes | None
-
-
-@dataclass
-class _RecordingHook:
-    """A capture hook that writes a real record file beside the store, through the engine.
-
-    Set `plan_none`, `capture_error` or one of the `raise_in_*` flags to drive the failure paths.
-    """
-
-    engine: Engine
-    store: Path
-    plan_none: bool = False
-    capture_error: str | None = None
-    raise_in_plan: bool = False
-    raise_in_capture: bool = False
-    cancel_in_capture: bool = False
-    raise_in_rollback: bool = False
-    plans: list[ProvenanceContent] = field(default_factory=list)
-    captures: list[_Capture] = field(default_factory=list)
-    rollbacks: list[ProvenanceWriteDetails] = field(default_factory=list)
-    workflows: list[WorkflowRuntime | None] = field(default_factory=list)
-
-    async def plan_capture(
-        self, provenance: ProvenanceContent, artifact_path: Path, workflow: WorkflowRuntime | None
-    ) -> ProvenanceCapturePlan | None:
-        self.plans.append(provenance)
-        self.workflows.append(workflow)
-        if self.raise_in_plan:
-            msg = "plan exploded"
-            raise RuntimeError(msg)
-        if self.plan_none:
-            return None
-        assert artifact_path.is_absolute()
-        return ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.PRODUCING_NODE_ONLY)
-
-    async def capture_artifact_save(
-        self,
-        facts: ArtifactWriteFacts,
-        provenance: ProvenanceContent,
-        plan: ProvenanceCapturePlan,
-        workflow: WorkflowRuntime | None,
-    ) -> ProvenanceCaptureResult:
-        content_on_disk = facts.final_file_path.read_bytes() if facts.final_file_path.exists() else None
-        self.captures.append(_Capture(facts=facts, provenance=provenance, content_on_disk=content_on_disk))
-        if self.raise_in_capture:
-            msg = "capture exploded"
-            raise RuntimeError(msg)
-        if self.cancel_in_capture:
-            raise asyncio.CancelledError
-        if self.capture_error is not None:
-            return ProvenanceCaptureResult(error_message=self.capture_error)
-        record_path = self.store / f"{facts.final_file_path.name}.{len(self.captures)}.yaml"
-        # The hook's own write carries no provenance, so it never reaches the hook again.
-        result = await self.engine.ahandle_request(
-            WriteFileRequest(file_path=str(record_path), content="record", existing_file_policy=ExistingFilePolicy.FAIL)
-        )
-        assert isinstance(result, WriteFileResultSuccess), result.result_details
-        assert workflow is self.workflows[-1]
-        return ProvenanceCaptureResult(
-            details=ProvenanceWriteDetails(
-                record_id=str(len(self.captures)),
-                record_path=str(record_path),
-                content_hash=f"len:{len(facts.final_content_bytes)}",
-                capture_policy=plan.capture_policy,
-            )
-        )
-
-    async def rollback_capture(self, details: ProvenanceWriteDetails, workflow: WorkflowRuntime | None) -> None:  # noqa: ARG002
-        self.rollbacks.append(details)
-        if self.raise_in_rollback:
-            msg = "rollback exploded"
-            raise RuntimeError(msg)
-        await asyncio.to_thread(Path(details.record_path).unlink)
 
 
 @pytest.fixture(autouse=True)
@@ -149,9 +64,9 @@ def image_provider(engine: Engine) -> None:
 
 
 @pytest.fixture
-def hook(engine: Engine, tmp_path: Path) -> Generator[_RecordingHook, None, None]:
+def hook(engine: Engine, tmp_path: Path) -> Generator[RecordingHook, None, None]:
     """Install a recording hook for the test, and clear it after."""
-    installed = _RecordingHook(engine=engine, store=tmp_path / "store")
+    installed = RecordingHook(engine=engine, store=tmp_path / "store")
     engine.event_manager.set_artifact_capture_hook(installed)
     yield installed
     engine.event_manager.set_artifact_capture_hook(None)
@@ -206,7 +121,7 @@ class TestNoHook:
             p.name for p in (tmp_path / "plain").iterdir()
         )
 
-    def test_clearing_the_hook_stops_capture(self, engine: Engine, tmp_path: Path, hook: _RecordingHook) -> None:
+    def test_clearing_the_hook_stops_capture(self, engine: Engine, tmp_path: Path, hook: RecordingHook) -> None:
         engine.event_manager.set_artifact_capture_hook(None)
         result = _write(engine, tmp_path / "a.png", provenance=_provenance())
         assert isinstance(result, WriteFileResultSuccess)
@@ -214,9 +129,9 @@ class TestNoHook:
         assert hook.plans == []
 
     def test_setting_a_hook_replaces_the_one_before_it(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
-        replacement = _RecordingHook(engine=engine, store=tmp_path / "other-store")
+        replacement = RecordingHook(engine=engine, store=tmp_path / "other-store")
         engine.event_manager.set_artifact_capture_hook(replacement)
         _write(engine, tmp_path / "a.png", provenance=_provenance())
         assert engine.event_manager.artifact_capture_hook is replacement
@@ -226,14 +141,14 @@ class TestNoHook:
 
 class TestWhichWritesReachTheHook:
     def test_request_without_provenance_or_sidecar_never_reaches_the_hook(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         result = _write(engine, tmp_path / "a.png")
         assert isinstance(result, WriteFileResultSuccess)
         assert hook.plans == []
 
     def test_a_file_no_provider_claims_never_reaches_the_hook(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         situation = SituationMetadata(name="save_workflow", macro="{workflows}/flow.py")
         result = _write(engine, tmp_path / "flow.py", file_metadata=SidecarContent(situation=situation))
@@ -241,7 +156,7 @@ class TestWhichWritesReachTheHook:
         assert hook.plans == []
 
     def test_sidecar_only_request_reaches_the_hook_with_its_situation(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         situation = SituationMetadata(name="save_node_output", macro="{outputs}/a.png")
         result = _write(engine, tmp_path / "a.png", file_metadata=SidecarContent(situation=situation))
@@ -250,7 +165,7 @@ class TestWhichWritesReachTheHook:
         assert hook.plans[0].situation == situation
 
     def test_provenance_without_a_situation_takes_the_sidecars(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         situation = SituationMetadata(name="save_node_output", macro="{outputs}/a.png")
         result = _write(
@@ -260,7 +175,7 @@ class TestWhichWritesReachTheHook:
         assert hook.plans[0].situation == situation
         assert hook.plans[0].producing_node == _provenance().producing_node
 
-    def test_plan_none_saves_as_without_a_hook(self, engine: Engine, tmp_path: Path, hook: _RecordingHook) -> None:
+    def test_plan_none_saves_as_without_a_hook(self, engine: Engine, tmp_path: Path, hook: RecordingHook) -> None:
         hook.plan_none = True
         result = _write(engine, tmp_path / "a.png", provenance=_provenance())
         assert isinstance(result, WriteFileResultSuccess)
@@ -269,7 +184,7 @@ class TestWhichWritesReachTheHook:
         assert (tmp_path / "a.png").read_text() == "new content"
 
     def test_hook_receives_the_workflow_the_write_resolves_in(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         _write(engine, tmp_path / "a.png", provenance=_provenance())
         assert hook.workflows == [engine.current_workflow()]
@@ -277,18 +192,30 @@ class TestWhichWritesReachTheHook:
 
 class TestCapture:
     def test_success_returns_the_details_on_the_result(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         result = _write(engine, tmp_path / "a.png", provenance=_provenance())
         assert isinstance(result, WriteFileResultSuccess)
         assert result.provenance is not None
         assert Path(result.provenance.record_path).exists()
         assert len(hook.captures) == 1
-        assert hook.captures[0].facts.final_content_bytes == b"new content"
+        facts = hook.captures[0].facts
+        assert facts.content_hash == hash_content(b"new content")
+        assert facts.size_bytes == len(b"new content")
 
-    def test_capture_names_the_collision_walked_path(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+    def test_the_record_is_written_under_the_planned_record_id(
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
+        result = _write(engine, tmp_path / "a.png", provenance=_provenance())
+        assert isinstance(result, WriteFileResultSuccess)
+        assert hook.captures[0].plan.record_id == "record-1"
+        assert hook.records() == ["record-1.yaml"]
+
+    def test_an_engine_save_passes_no_node_values(self, engine: Engine, tmp_path: Path, hook: RecordingHook) -> None:
+        _write(engine, tmp_path / "a.png", provenance=_provenance())
+        assert hook.captures[0].node_values is None
+
+    def test_capture_names_the_collision_walked_path(self, engine: Engine, tmp_path: Path, hook: RecordingHook) -> None:
         (tmp_path / "a.png").write_text("taken")
         result = _write(
             engine, tmp_path / "a.png", existing_file_policy=ExistingFilePolicy.CREATE_NEW, provenance=_provenance()
@@ -298,7 +225,7 @@ class TestCapture:
         assert Path(result.final_file_path) != tmp_path / "a.png"
 
     def test_situation_variables_are_rewritten_for_this_write_only(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         provenance = ProvenanceContent(
             situation=SituationMetadata(name="save_node_output", variables={"file_extension": "txt"})
@@ -324,7 +251,7 @@ class TestRecordFailure:
         self,
         engine: Engine,
         tmp_path: Path,
-        hook: _RecordingHook,
+        hook: RecordingHook,
         caplog: pytest.LogCaptureFixture,
         *,
         policy: ExistingFilePolicy,
@@ -359,6 +286,14 @@ class TestRecordFailure:
         assert sorted(p.name for p in tmp_path.iterdir() if p.is_file()) == ([file_path.name] if prior else [])
         if prior is not None:
             assert file_path.read_text() == prior
+        # A capture that wrote its record before failing is rolled back, by the plan's record id.
+        assert hook.records() == []
+        if failure == "raise_in_plan":
+            assert hook.rollbacks == []
+        else:
+            assert len(hook.rollbacks) == 1
+            assert hook.rollbacks[0].plan is hook.captures[0].plan
+            assert hook.rollbacks[0].facts is hook.captures[0].facts
         # Logged at ERROR, naming the file and the reason.
         logged = [
             r.getMessage() for r in caplog.records if r.levelno == logging.ERROR and "not saved" in r.getMessage()
@@ -366,7 +301,7 @@ class TestRecordFailure:
         assert any(str(file_path) in line and reason in line for line in logged), logged
 
     def test_a_record_failure_logs_its_error_line_once(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook, caplog: pytest.LogCaptureFixture
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook, caplog: pytest.LogCaptureFixture
     ) -> None:
         """A caller that leaves `failure_log_level` alone still gets exactly one ERROR line.
 
@@ -385,7 +320,7 @@ class TestRecordFailure:
 
     @pytest.mark.parametrize("policy", [ExistingFilePolicy.FAIL, ExistingFilePolicy.CREATE_NEW])
     def test_a_failed_record_rolls_back_an_exclusive_create(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook, policy: ExistingFilePolicy
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook, policy: ExistingFilePolicy
     ) -> None:
         hook.capture_error = "record store unavailable"
         result = _write(engine, tmp_path / "hero.png", existing_file_policy=policy, provenance=_provenance())
@@ -397,7 +332,7 @@ class TestRecordFailure:
         assert hook.captures[0].content_on_disk == b"new content"
 
     def test_an_overwrite_captures_first_and_a_failed_record_leaves_the_prior_file(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         (tmp_path / "hero.png").write_text("prior content")
         hook.capture_error = "record store unavailable"
@@ -408,7 +343,7 @@ class TestRecordFailure:
         assert hook.captures[0].content_on_disk == b"prior content"
 
     def test_failed_overwrite_rolls_back_the_record_captured_before_it(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         file_path = tmp_path / "hero.png"
         file_path.write_text("prior content")
@@ -423,10 +358,12 @@ class TestRecordFailure:
         assert result.failure_reason == FileIOFailureReason.IO_ERROR
         assert file_path.read_text() == "prior content"
         assert len(hook.rollbacks) == 1
-        assert not Path(hook.rollbacks[0].record_path).exists()
+        assert hook.rollbacks[0].plan.record_id == "record-1"
+        assert hook.rollbacks[0].facts.content_hash == hash_content(b"new content")
+        assert hook.records() == []
 
     def test_failed_rollback_still_returns_the_write_failure(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         file_path = tmp_path / "hero.png"
         file_path.write_text("prior content")
@@ -444,7 +381,7 @@ class TestCancellation:
     """A save cancelled around its capture keeps the store's rule: no record without its save."""
 
     def test_a_cancelled_capture_after_the_write_removes_the_new_file(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         hook.cancel_in_capture = True
         file_path = tmp_path / "hero.png"
@@ -457,9 +394,24 @@ class TestCancellation:
         with pytest.raises(asyncio.CancelledError):
             asyncio.run(engine.ahandle_request(request))
         assert not file_path.exists()
+        assert len(hook.rollbacks) == 1
+        assert hook.records() == []
+
+    def test_a_cancelled_capture_before_an_overwrite_rolls_back_and_keeps_the_prior_file(
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
+    ) -> None:
+        hook.cancel_in_capture = True
+        file_path = tmp_path / "hero.png"
+        file_path.write_text("prior content")
+        request = WriteFileRequest(file_path=str(file_path), content="new content", provenance=_provenance())
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(engine.ahandle_request(request))
+        assert file_path.read_text() == "prior content"
+        assert len(hook.rollbacks) == 1
+        assert hook.records() == []
 
     def test_an_overwrite_whose_write_task_ends_cancelled_rolls_back_the_record_captured_before_it(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         file_path = tmp_path / "hero.png"
         file_path.write_text("prior content")
@@ -483,12 +435,12 @@ class TestCancellation:
             asyncio.run(engine.ahandle_request(request))
         assert len(hook.captures) == 1
         assert len(hook.rollbacks) == 1
-        assert not Path(hook.rollbacks[0].record_path).exists()
+        assert hook.records() == []
         assert file_path.read_text() == "prior content"
 
     @pytest.mark.parametrize("cancels", [1, 2])
     def test_an_overwrite_cancelled_while_its_bytes_land_keeps_its_record(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook, cancels: int
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook, cancels: int
     ) -> None:
         file_path = tmp_path / "hero.png"
         file_path.write_text("prior content")
@@ -501,12 +453,12 @@ class TestCancellation:
         assert len(hook.captures) == 1
         assert hook.rollbacks == []
         assert hook.captures[0].facts.final_file_path == file_path
-        assert any(hook.store.iterdir())
+        assert hook.records() == ["record-1.yaml"]
 
     @pytest.mark.parametrize("cancels", [1, 2])
     @pytest.mark.parametrize("policy", [ExistingFilePolicy.CREATE_NEW, ExistingFilePolicy.FAIL])
     def test_a_new_file_cancelled_while_its_bytes_land_is_removed(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook, policy: ExistingFilePolicy, cancels: int
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook, policy: ExistingFilePolicy, cancels: int
     ) -> None:
         file_path = tmp_path / "hero.png"
         request = WriteFileRequest(
@@ -555,7 +507,7 @@ def _cancel_while_writing(
 
 
 class TestAppend:
-    def test_an_append_never_reaches_the_hook(self, engine: Engine, tmp_path: Path, hook: _RecordingHook) -> None:
+    def test_an_append_never_reaches_the_hook(self, engine: Engine, tmp_path: Path, hook: RecordingHook) -> None:
         file_path = tmp_path / "log.png"
         file_path.write_text("line one\n")
         result = _write(engine, file_path, "line two\n", append=True, provenance=_provenance())
@@ -568,12 +520,12 @@ class TestAppend:
 class TestCapturePlan:
     def test_rejects_a_plan_that_records_nothing(self) -> None:
         with pytest.raises(ValueError, match="capture_policy"):
-            ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED)
+            ProvenanceCapturePlan(capture_policy=ProvenanceCapturePolicy.NO_PROVENANCE_RECORDED, record_id="record-1")
 
 
 class TestHookExceptions:
     def test_plan_exception_fails_the_save_before_any_bytes_move(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         hook.raise_in_plan = True
         result = _write(engine, tmp_path / "hero.png", provenance=_provenance())
@@ -585,7 +537,7 @@ class TestHookExceptions:
         assert hook.captures == []
 
     def test_a_plan_exception_does_not_fail_a_save_no_provider_claims(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         hook.raise_in_plan = True
         situation = SituationMetadata(name="save_workflow", macro="{workflows}/flow.py")
@@ -594,7 +546,7 @@ class TestHookExceptions:
         assert (tmp_path / "flow.py").read_text() == "new content"
 
     def test_capture_exception_counts_as_a_failed_capture(
-        self, engine: Engine, tmp_path: Path, hook: _RecordingHook
+        self, engine: Engine, tmp_path: Path, hook: RecordingHook
     ) -> None:
         hook.raise_in_capture = True
         result = _write(
