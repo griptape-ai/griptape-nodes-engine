@@ -320,6 +320,18 @@ class TestAWorkerChannelEndingReleasesWaiters:
         proc.terminate.assert_called_once()
 
     @pytest.mark.asyncio
+    async def test_drops_the_provenance_plans_the_worker_was_given(self, worker_manager: WorkerManager) -> None:
+        """No capture or rollback can come from a worker that has gone, so its plans would never settle."""
+        worker_manager._workers[_ENGINE] = WorkerRegistration(worker_key="My Library")
+        worker_manager._workers["released-engine"] = WorkerRegistration(worker_key="Other Library")
+
+        with patch.object(worker_manager._forwarded_captures, "forget_worker") as forget:
+            await worker_manager._forget_local_worker(_ENGINE)
+            worker_manager._release_worker("released-engine", "it was shut down.")
+
+        assert [call.args for call in forget.call_args_list] == [(_ENGINE,), ("released-engine",)]
+
+    @pytest.mark.asyncio
     async def test_tolerates_an_unknown_worker(self, worker_manager: WorkerManager) -> None:
         """Forgetting a worker not in the registry must not raise."""
         await worker_manager._forget_local_worker("ghost-engine")
