@@ -323,23 +323,28 @@ class ProvenanceQueryManager(EngineScoped):
                 return denial_reason
         return None
 
-    def _resolve_artifact_path(self, macro_path: str | MacroPath, workflow: WorkflowRuntime | None) -> Path | None:
+    def _resolve_artifact_path(
+        self, macro_path: str | MacroPath, workflow: WorkflowRuntime | None, failure_log_level: int | None = None
+    ) -> Path | None:
         """Resolve a `str | MacroPath` location to a normalized absolute path, or None when it cannot be.
 
         A MacroPath is a macro by type. A string is a plain path unless the macro parser finds
         variables in it, the same test `File` applies at its boundary; a macro resolves for
         `workflow`. A relative plain path is relative to the workspace. `..` segments are collapsed
         without following symlinks, the way the writer spelled the path, so a record folder can't be
-        computed outside the store.
+        computed outside the store. `failure_log_level` overrides how loudly a macro that can't be
+        resolved is logged, for a caller that expects some to miss.
         """
-        resolved = self._resolve_artifact_location(macro_path, workflow)
+        resolved = self._resolve_artifact_location(macro_path, workflow, failure_log_level)
         if resolved is None:
             return None
         return Path(os.path.normpath(resolved))
 
-    def _resolve_artifact_location(self, macro_path: str | MacroPath, workflow: WorkflowRuntime | None) -> Path | None:
+    def _resolve_artifact_location(
+        self, macro_path: str | MacroPath, workflow: WorkflowRuntime | None, failure_log_level: int | None
+    ) -> Path | None:
         if isinstance(macro_path, MacroPath):
-            return self._resolve_macro(macro_path.parsed_macro, dict(macro_path.variables), workflow)
+            return self._resolve_macro(macro_path.parsed_macro, dict(macro_path.variables), workflow, failure_log_level)
         if not macro_path:
             return None
         try:
@@ -347,17 +352,22 @@ class ProvenanceQueryManager(EngineScoped):
         except MacroSyntaxError:
             parsed = None
         if parsed is not None and parsed.get_variables():
-            return self._resolve_macro(parsed, {}, workflow)
+            return self._resolve_macro(parsed, {}, workflow, failure_log_level)
         candidate = Path(macro_path)
         if candidate.is_absolute():
             return candidate
         return self.engine.config_manager.workspace_path / candidate
 
     def _resolve_macro(
-        self, parsed: ParsedMacro, variables: MacroVariables, workflow: WorkflowRuntime | None
+        self,
+        parsed: ParsedMacro,
+        variables: MacroVariables,
+        workflow: WorkflowRuntime | None,
+        failure_log_level: int | None = None,
     ) -> Path | None:
         result = self.engine.project_manager.get_path_for_macro_in(
-            workflow, GetPathForMacroRequest(parsed_macro=parsed, variables=variables)
+            workflow,
+            GetPathForMacroRequest(parsed_macro=parsed, variables=variables, failure_log_level=failure_log_level),
         )
         if not isinstance(result, GetPathForMacroResultSuccess):
             return None
@@ -429,11 +439,14 @@ class ProvenanceQueryManager(EngineScoped):
             return None
         return live_hash != record.artifact.content_hash
 
-    def _record_dir_for_path(self, artifact_path: Path, workflow: WorkflowRuntime | None) -> Path | None:
+    def _record_dir_for_path(
+        self, artifact_path: Path, workflow: WorkflowRuntime | None, failure_log_level: int | None = None
+    ) -> Path | None:
         """The folder holding an artifact's records, or None when the project can't place it.
 
         Resolves the situation macro with a placeholder record id and takes the parent, so a
-        project that customized the macro is read where it writes.
+        project that customized the macro is read where it writes. `failure_log_level` overrides
+        how loudly a macro that can't be resolved is logged.
         """
         situation = self._dispatch(
             GetSituationRequest(situation_name=BuiltInSituation.SAVE_ARTIFACT_PROVENANCE), workflow
@@ -447,7 +460,7 @@ class ProvenanceQueryManager(EngineScoped):
             parsed = ParsedMacro(situation.situation.macro)
         except MacroSyntaxError:
             return None
-        placeholder_path = self._resolve_macro(parsed, variables, workflow)
+        placeholder_path = self._resolve_macro(parsed, variables, workflow, failure_log_level)
         if placeholder_path is None:
             return None
         return placeholder_path.parent
@@ -462,9 +475,11 @@ class ProvenanceQueryManager(EngineScoped):
         file. A folder under `by-path/` read as the default layout is the other candidate. A
         candidate counts only when the project's macro puts its records in `folder`: it is then the
         file a by-file request would read these records for, so the checkpoint is asked about it.
+        Each candidate is a guess that can miss, such as a pointer naming a directory this project
+        doesn't have, so a lookup that fails is logged at debug rather than as an error.
         """
         candidates: list[Path] = []
-        pointer_path = self._resolve_artifact_path(folder.artifact_location, workflow)
+        pointer_path = self._resolve_artifact_path(folder.artifact_location, workflow, logging.DEBUG)
         if pointer_path is not None:
             candidates.append(pointer_path)
         by_path_root = store_root / BY_PATH_DIR_NAME
@@ -475,7 +490,7 @@ class ProvenanceQueryManager(EngineScoped):
                 candidates.append(mirror_path)
         record_dir = os.path.normpath(folder.record_dir)
         for candidate in candidates:
-            placed_dir = self._record_dir_for_path(candidate, workflow)
+            placed_dir = self._record_dir_for_path(candidate, workflow, logging.DEBUG)
             if placed_dir is not None and os.path.normpath(placed_dir) == record_dir:
                 return candidate
         return None
@@ -486,7 +501,8 @@ class ProvenanceQueryManager(EngineScoped):
     def _inventory_entry_denied(self, artifact_dir: Path, artifact_path: Path | None) -> bool:
         """Whether the checkpoint refuses listing this artifact.
 
-        It is asked about the artifact's path, or about its record folder when the path can't be rebuilt.
+        It is asked about the file the project places in the folder, or about the folder itself when
+        the project places none there.
         """
         subject_id = str(artifact_dir)
         if artifact_path is not None:
@@ -498,8 +514,8 @@ class ProvenanceQueryManager(EngineScoped):
     ) -> ProvenancedArtifactSummary:
         """An inventory entry built from the pointers alone, without parsing records.
 
-        `artifact_path` is the folder's artifact location resolved for `workflow`, or None when it
-        can't be; the entry then shows the location as the pointer wrote it.
+        `artifact_path` is the file the project places in this folder (`_placed_artifact_path`), or
+        None when it places none; the entry then shows the location as the pointer wrote it.
         """
         best_path = folder.artifact_location
         file_name = Path(folder.artifact_location).name

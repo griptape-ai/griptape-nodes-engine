@@ -89,8 +89,9 @@ _MADE_IMAGE_HASH = "blake2b-256:6047963322315c41541387bea2b2ccb8037569d6f6527c48
 _MADE_IMAGE_RECORD = f"by-path/{_MADE_IMAGE}/{_MADE_IMAGE_RECORD_ID}.yaml"
 _MADE_IMAGE_POINTER_DIR = "by-hash/60/6047963322315c41541387bea2b2ccb8037569d6f6527c48ffb35b2785b24d93"
 _DENIAL_DETAIL = "This project does not allow reading provenance."
-# Where the application saved the made image, as its record says.
-_MADE_IMAGE_SAVED_PATH = "/home/artist/workspace/outputs/images/made_image_v001.png"
+# Where the application saved the made image, as its record says, in the spelling the checkpoint is
+# asked about: normalized for this computer, which on Windows turns its slashes around.
+_MADE_IMAGE_SAVED_PATH = os.path.normpath("/home/artist/workspace/outputs/images/made_image_v001.png")
 
 
 @pytest.fixture
@@ -453,6 +454,8 @@ class TestListProvenanceRecordsForHash:
 
 _OTHER_MACHINE_RECORD_ID = "20261206T000000000000Z-0000000a"
 _OTHER_MACHINE_SAVED_PATH = "D:/renders/made_image_v001.png"
+# The saved path as the checkpoint is asked about it, in this platform's spelling.
+_OTHER_MACHINE_ASKED_PATH = os.path.normpath(_OTHER_MACHINE_SAVED_PATH)
 
 
 def _add_other_machine_record(store: Path) -> None:
@@ -496,7 +499,7 @@ class TestRecordsFromOtherMachines:
         denied_subjects: set[tuple[CheckpointSubjectType, str]],
     ) -> None:
         _add_other_machine_record(store)
-        denied_subjects.add((CheckpointSubjectType.ARTIFACT, _OTHER_MACHINE_SAVED_PATH))
+        denied_subjects.add((CheckpointSubjectType.ARTIFACT, _OTHER_MACHINE_ASKED_PATH))
 
         result = await manager.on_list_provenance_records_for_hash_request(
             ListProvenanceRecordsForHashRequest(content_hash=_MADE_IMAGE_HASH)
@@ -653,6 +656,52 @@ class TestListProvenancedArtifacts:
 
         assert isinstance(result, ListProvenancedArtifactsResultSuccess)
         assert len(result.artifacts) == 4  # noqa: PLR2004
+
+
+class TestInventoryGuessesQuietly:
+    @pytest.mark.parametrize(
+        "pointer_location",
+        ["{no_such_directory}/images/made_image_v001.png", "{workflow_dir}/outputs/images/made_image_v001.png"],
+        ids=["unknown-directory", "workflow-dir-without-a-workflow"],
+    )
+    @pytest.mark.asyncio
+    async def test_a_pointer_this_project_cannot_resolve_logs_no_error(
+        self,
+        manager: ProvenanceQueryManager,
+        store: Path,
+        caplog: pytest.LogCaptureFixture,
+        pointer_location: str,
+    ) -> None:
+        # An error log is shown to the artist; a pointer from another project is expected, and the folder still names the file.
+        _point_at(store, store / _MADE_IMAGE_RECORD, pointer_location)
+
+        with caplog.at_level(logging.DEBUG, logger="griptape_nodes"):
+            result = await manager.on_list_provenanced_artifacts_request(ListProvenancedArtifactsRequest())
+
+        assert isinstance(result, ListProvenancedArtifactsResultSuccess)
+        made = next(a for a in result.artifacts if a.file_name == "made_image_v001.png")
+        assert made.macro_path == "{outputs}/images/made_image_v001.png"
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+    @pytest.mark.asyncio
+    async def test_a_project_macro_this_project_cannot_resolve_logs_no_error(
+        self,
+        engine: Engine,
+        store: Path,  # noqa: ARG002 - holds the records the inventory lists
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        hook = _answer_situation_macro(engine, "{no_such_directory}/{source_file_name}/{provenance_record_id}.yaml")
+
+        engine.event_manager.add_pre_dispatch_hook(hook)
+        try:
+            with caplog.at_level(logging.DEBUG, logger="griptape_nodes"):
+                result = await engine.ahandle_request(ListProvenancedArtifactsRequest())
+        finally:
+            engine.event_manager.remove_pre_dispatch_hook(hook)
+
+        assert isinstance(result, ListProvenancedArtifactsResultSuccess)
+        assert "made_image_v001.png" in {a.file_name for a in result.artifacts}
+        assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
 
 
 def _answer_situation_macro(
@@ -915,7 +964,9 @@ class TestStoreFilesThatAreNotRecords:
     ) -> None:
         # A hand-kept copy of the old record sorts above every record id, so it must not read as the latest.
         record_dir = store / "by-path" / _MADE_IMAGE
-        (record_dir / "backup.yaml").write_text((store / _MADE_IMAGE_RECORD).read_text(encoding="utf-8"))
+        (record_dir / "backup.yaml").write_text(
+            (store / _MADE_IMAGE_RECORD).read_text(encoding="utf-8"), encoding="utf-8"
+        )
         newer_id = "20261210T000000000000Z-00000000"
         _add_record(store, _MADE_IMAGE, newer_id)
 
