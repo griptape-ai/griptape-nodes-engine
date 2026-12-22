@@ -843,8 +843,10 @@ class ShowUITargetRequest(RequestPayload):
         target: Dotted id of the part to show. It starts with the surface, `editor.`, then the area, such as
             `editor.menu`, `editor.panel`, `editor.sidebar`, `editor.settings` or `editor.canvas`, then the
             part, as in `editor.menu.file.save-as` or `editor.settings.editor.auto-save-enabled`.
-            `editor.canvas.*` ids point at nodes and parameters of the workflow the request runs in, and only
-            while it is the workflow in front of the user. Otherwise the show fails, so say where it is in words.
+            `editor.canvas` is the workflow the request runs in, and `editor.canvas.*` ids point at its nodes
+            and parameters. When the user is viewing another workflow, the editor brings this one's tab
+            forward first, so show `editor.canvas` to switch them to it when they ask. The show fails when
+            that workflow isn't open in their editor.
         args: Extra values some ids take, as strings, such as `{"node": "Text One", "parameter": "text"}`
             for `editor.canvas.node.parameter`. ListUITargetsRequest gives the args each id takes.
 
@@ -896,8 +898,8 @@ class ShowUITargetEvent(AppPayload):
         target: Dotted id of the part to show, such as `editor.menu.file.save-as`
         args: Extra values some ids take, such as the `node` of `editor.canvas.node`
         workflow_id: The open workflow the request ran in, whose canvas a target such as `editor.canvas.node`
-            is on. The editor shows a canvas target only while this workflow is in front, and never switches
-            tabs to reach it. None when the request ran in none, which means the workflow in front of the user.
+            is on. For a canvas target, the editor brings this workflow's tab forward when another is in front.
+            None when the request ran in none, which means the workflow in front of the user.
     """
 
     ask_id: str
