@@ -50,6 +50,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import DeferredToolRequests
 
+from griptape_nodes.agents.pydantic_ai.ask_user import build_ask_user, calls_to_show, is_question
 from griptape_nodes.agents.pydantic_ai.image_tools import (
     IMAGE_TOOL_NAME,
     ImageGenerationToolset,
@@ -146,13 +147,13 @@ class ThinkingDelta(RunEvent):
 
 @dataclass
 class PendingApproval:
-    """A tool call a paused turn is waiting on the user to approve or deny.
+    """A tool call a paused turn is waiting on the user to approve, deny, or answer.
 
     Attributes:
         tool_call_id: Identifier to answer the call by.
         tool_name: Name of the tool the agent wants to call.
         args: JSON of the call's arguments, truncated like ``ToolCall.args``.
-        grant_keys: What approving this call for the whole conversation grants.
+        grant_keys: What approving this call for the whole conversation grants. Empty for a question.
     """
 
     tool_call_id: str
@@ -181,7 +182,8 @@ class AgentRunResult:
             partial text, which is complete-looking but ends mid-thought, so
             callers should tell the user rather than render it as a normal turn.
         pending_approvals: Tool calls the turn paused on, waiting for the user to
-            approve or deny them. The turn is persisted with these calls open, so
+            approve or deny them, or the questions it asked. While a question
+            waits, the calls made beside it are left out. The turn is persisted with these calls open, so
             the next run on the thread must answer them. Empty when the turn did
             not pause.
     """
@@ -220,7 +222,7 @@ class PydanticAgentRunner:
 
     def __post_init__(self) -> None:
         instructions = self._build_instructions()
-        agent_kwargs: dict[str, Any] = {"instructions": instructions}
+        agent_kwargs: dict[str, Any] = {"instructions": instructions, "capabilities": [build_ask_user()]}
         if self.system_prompt:
             agent_kwargs["system_prompt"] = self.system_prompt
         # `build_model` resolves `settings=None` to the catalog preset for this
@@ -460,7 +462,7 @@ class PydanticAgentRunner:
                 message_count=len(saved),
                 image_urls=list(counters.image_urls),
                 cancelled=True,
-                pending_approvals=[pending_approval_for(call) for call in pending_tool_calls(saved)],
+                pending_approvals=[pending_approval_for(call) for call in calls_to_show(pending_tool_calls(saved))],
             )
 
         # Persist the pristine history plus only this turn's new messages. Using
@@ -470,7 +472,8 @@ class PydanticAgentRunner:
         usage = agent_result.usage
         pending_approvals: list[PendingApproval] = []
         if isinstance(agent_result.output, DeferredToolRequests):
-            pending_approvals = [pending_approval_for(call) for call in agent_result.output.approvals]
+            waiting = [*agent_result.output.calls, *agent_result.output.approvals]
+            pending_approvals = [pending_approval_for(call) for call in calls_to_show(waiting)]
 
         elapsed = time.monotonic() - started
         text = "".join(text_buffer)
@@ -687,7 +690,7 @@ class _RunCounters:
                 ToolCall(
                     tool_call_id=event.part.tool_call_id,
                     tool_name=event.part.tool_name,
-                    args=_args_json(event.part.args),
+                    args=_call_args_json(event.part, is_valid=bool(event.args_valid)),
                 ),
             )
         elif isinstance(event, FunctionToolResultEvent):
@@ -969,6 +972,17 @@ def _truncate(value: str, limit: int) -> str:
     return value[:limit] + "..."
 
 
+def _call_args_json(call: ToolCallPart, *, is_valid: bool) -> str:
+    """The call's arguments for transport to the UI.
+
+    A valid question's are sent whole: the UI parses them to draw the options, and the tool's own limits
+    bound them. Nothing bounds the ones that failed validation.
+    """
+    if is_valid and is_question(call):
+        return call.args_as_json_str()
+    return _args_json(call.args)
+
+
 def _args_json(args: Any) -> str:
     """Return a JSON-ish string of ``args`` suitable for transport to the UI.
 
@@ -993,9 +1007,13 @@ def _args_json(args: Any) -> str:
 
 def pending_approval_for(call: ToolCallPart) -> PendingApproval:
     """Describe a paused tool call the way clients are sent it."""
+    # A question is answered, never approved, so there is nothing to grant.
+    grant_keys: list[str] = []
+    if not is_question(call):
+        grant_keys = grant_keys_for_call(call.tool_name, call.args_as_dict())
     return PendingApproval(
         tool_call_id=call.tool_call_id,
         tool_name=call.tool_name,
-        args=_args_json(call.args),
-        grant_keys=grant_keys_for_call(call.tool_name, call.args_as_dict()),
+        args=_call_args_json(call, is_valid=True),
+        grant_keys=grant_keys,
     )
