@@ -12,6 +12,82 @@ the engine's request API from working without edits. Migration steps live in
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.121.0] - 2026-12-22
+
+### Added
+
+- The chat agent can now ask a multiple-choice question when it needs you to pick between options.
+  Your next message is the answer, and anything that needs approval waits until after it.
+- The chat agent can now move to another open workflow, or start a new one, when you ask, and keeps
+  working there for the rest of the chat. The editor stays on the workflow you're viewing unless you
+  ask the agent to switch you to it. Tools you allowed for the chat run without asking only in the
+  chat's own workflow; elsewhere the agent asks each time.
+  [#6653](https://github.com/griptape-ai/griptape-nodes-engine/issues/6653)
+- `GetLoopPassForNodeRequest` names the node the artist placed and the pass of each loop it is running
+  in, for a node running inside a loop: which pass it is, how many passes the loop is set to run, and
+  the item the pass works on (the For Each item or the For loop's number). A provenance capture hook
+  can use it to record which pass of a loop saved a file.
+  [#6581](https://github.com/griptape-ai/griptape-nodes-engine/issues/6581)
+- Libraries registered by path now load from read-only folders. The new
+  `library.environments_directory` setting names a folder for their Python environments. Without
+  it, on macOS and Linux, the engine builds them in the engine data directory when the library's
+  folder is read-only. An environment built ahead of time next to a read-only library is used as
+  it is when it already has every package the library needs.
+  [#6621](https://github.com/griptape-ai/griptape-nodes-engine/issues/6621)
+- `SerializeNodeToCommandsRequest` and `SerializeFlowToCommandsRequest` take an optional
+  `parameter_value_overrides`, values to save in place of a node's own under the same saving rules,
+  without changing the node.
+  [#6580](https://github.com/griptape-ai/griptape-nodes-engine/issues/6580)
+- The agent and the MCP server can now point you at a part of the editor with `ShowUITargetRequest`,
+  such as a menu item, a Settings page, or a node's parameter, and close what it opened with
+  `HideUITargetRequest`. The request waits for the editor and
+  reports whether it showed the part. When the editor has no such part, the failure lists the ids
+  near the one asked for. `ListUITargetsRequest` lists what the editor can show. With two editor
+  windows open, the chat agent acts only in the window you asked it from.
+  [#6642](https://github.com/griptape-ai/griptape-nodes-engine/issues/6642)
+- The engine now checks that the server behind its image and file URLs serves its own workspace,
+  and logs a warning naming both workspaces when it does not. Previously, when two engines ran at
+  once and one took the other's static server port, every image in the editor showed a broken
+  glyph with nothing saying why.
+  [#3740](https://github.com/griptape-ai/griptape-vsl-gui/issues/3740)
+- Image, video and audio files saved by nodes running in a library worker, including a worker on
+  another computer, now get provenance records in your workspace, holding the settings the node
+  ran with.
+  [#6580](https://github.com/griptape-ai/griptape-nodes-engine/issues/6580)
+
+### Changed
+
+- **Breaking:** `add_parameter` and `add_node_element` on a node now raise `ValueError` when the new
+  parameter or group, or anything inside a new group, has the name of another parameter or group on
+  the node. Before, only two parameters with one name raised. A library node that declares a
+  parameter and a group with the same name stops building until one of them is renamed. Saved
+  workflows that already hold such a pair still open.
+  [#6651](https://github.com/griptape-ai/griptape-nodes-engine/issues/6651)
+- Deprecated nodes are no longer reported as library problems, so a library whose only issue is
+  deprecated nodes loads as healthy instead of with problems.
+  `LoadLibraryMetadataFromFileResultSuccess` and the startup library status list them in a new
+  `deprecated_nodes` field instead, covering nodes deprecated through `metadata.deprecation` and
+  through their own `lifecycle_stage`.
+  [#6477](https://github.com/griptape-ai/griptape-nodes-engine/issues/6477)
+- MCP tool calls, including the chat agent's, can no longer close a workflow that has unsaved
+  changes.
+  [#6653](https://github.com/griptape-ai/griptape-nodes-engine/issues/6653)
+
+### Fixed
+
+- `MoveElementToPositionRequest` now refuses a move when a name in it belongs to more than one
+  parameter or group on the node, hidden ones included, instead of moving whichever came first.
+  `AddParameterToNodeRequest` and `AddParameterGroupToNodeRequest` now refuse a
+  `parent_element_name` that isn't a group or is shared, instead of adding at the top level.
+  `AddParameterToNodeRequest` now refuses a `parameter_name` that a group already has, and
+  `RenameParameterRequest` refuses a name a group already has, so the editor can no longer create
+  a name it cannot aim a later request at.
+- The chat sidebar's image tool works out of the box again. It offered and defaulted to
+  `gpt-image-1.5` and `gpt-image-1-mini`, which OpenAI shut down on 2026-12-01; it now offers
+  `gpt-image-2` (the default) and the GPT Image 2.5 and 2.6 Sunburst and Flare models. Saved
+  selections of `gpt-image-1.5`, `gpt-image-1-mini`, `gpt-image-1`, and `dall-e-3` load as
+  `gpt-image-2`. [#6181](https://github.com/griptape-ai/griptape-nodes-engine/issues/6181)
+
 ## [0.120.0] - 2026-12-17
 
 ### Changed
@@ -2036,7 +2112,8 @@ the engine's request API from working without edits. Migration steps live in
   than a copy of it, and a value that refers to itself no longer fails the node with a
   `RecursionError`. Inline `{VAR}` substitution returns a value it did not rewrite unchanged.
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.120.0...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.121.0...HEAD
+[0.121.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.120.0...v0.121.0
 [0.120.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.119.0...v0.120.0
 [0.119.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.118.0...v0.119.0
 [0.118.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.117.0...v0.118.0
