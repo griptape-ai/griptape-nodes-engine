@@ -21,6 +21,7 @@ from pydantic_ai.toolsets.filtered import FilteredToolset
 from pydantic_ai.toolsets.prefixed import PrefixedToolset
 
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
+    GTN_CLIENT_TOPIC_HEADER,
     GTN_CONVERSATION_ID_HEADER,
     GTN_WORKFLOW_ID_HEADER,
     BuiltMCPServer,
@@ -32,7 +33,7 @@ from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     streamable_http_library,
     streamable_http_local,
 )
-from griptape_nodes.servers.mcp import CONVERSATION_ID_HEADER, WORKFLOW_ID_HEADER
+from griptape_nodes.servers.mcp import CLIENT_TOPIC_HEADER, CONVERSATION_ID_HEADER, WORKFLOW_ID_HEADER
 
 _TOKEN = "engine-token"  # noqa: S105
 
@@ -270,6 +271,24 @@ def test_both_toolsets_name_the_conversation_in_a_header() -> None:
         transport = _mcp_toolset(toolset).client.transport
         assert isinstance(transport, StreamableHttpTransport)
         assert transport.headers == {GTN_WORKFLOW_ID_HEADER: "abc", GTN_CONVERSATION_ID_HEADER: "reply-1"}
+
+
+def test_the_client_topic_header_is_the_one_the_engine_server_reads() -> None:
+    """The agent sends the client topic header the engine's MCP server reads."""
+    assert GTN_CLIENT_TOPIC_HEADER == CLIENT_TOPIC_HEADER
+
+
+def test_both_toolsets_name_the_client_in_a_header() -> None:
+    """The engine's tools and a library's ask the same editor window."""
+    topic = "sessions/s1/clients/window-2/response"
+    engine = streamable_http_local("http://localhost:9/mcp/", token=None, workflow_id=None, client_topic=topic)
+    library = streamable_http_library(
+        "acme", "http://localhost:9/mcp/libraries/acme/", frozenset(), token=None, workflow_id=None, client_topic=topic
+    )
+    for toolset in (engine, library):
+        transport = _mcp_toolset(toolset).client.transport
+        assert isinstance(transport, StreamableHttpTransport)
+        assert transport.headers == {GTN_CLIENT_TOPIC_HEADER: topic}
 
 
 def test_blocklist_filter_drops_only_listed_bare_names() -> None:

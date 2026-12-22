@@ -147,6 +147,7 @@ _active_request_sender: ContextVar[RequestSender | None] = ContextVar(
 )
 
 _active_request_id: ContextVar[str | None] = ContextVar("_event_manager_active_request_id", default=None)
+_active_response_topic: ContextVar[str | None] = ContextVar("_event_manager_active_response_topic", default=None)
 
 _active_worker_origin: ContextVar[WorkerOrigin | None] = ContextVar("_event_manager_active_worker_origin", default=None)
 
@@ -290,6 +291,11 @@ def current_request_sender() -> RequestSender | None:
 def current_request_id() -> str | None:
     """Return the id the client gave the request being dispatched on this task, or None if it gave none."""
     return _active_request_id.get()
+
+
+def current_response_topic() -> str | None:
+    """Return the topic the result of the request being dispatched on this task goes to, or None if it names none."""
+    return _active_response_topic.get()
 
 
 def require_worker_origin() -> WorkerOrigin:
@@ -2024,6 +2030,7 @@ class EventManager(EngineScoped):
         token = _active_request_type.set(request_type)
         sender_token = _active_request_sender.set(result_context.get("sender"))
         request_id_token = _active_request_id.set(result_context.get("request_id"))
+        response_topic_token = _active_response_topic.set(result_context.get("response_topic"))
         worker_origin_token = _active_worker_origin.set(result_context.get("worker_origin"))
         # Act on the workflow the request names, in the handler and every task it spawns.
         binding_token = self._bind_request_workflow(handler_call.request_workflow)
@@ -2048,6 +2055,7 @@ class EventManager(EngineScoped):
             )
         finally:
             _active_worker_origin.reset(worker_origin_token)
+            _active_response_topic.reset(response_topic_token)
             _active_request_id.reset(request_id_token)
             _active_request_sender.reset(sender_token)
             _active_request_type.reset(token)
@@ -2170,6 +2178,7 @@ class EventManager(EngineScoped):
         token = _active_request_type.set(request_type)
         sender_token = _active_request_sender.set(result_context.get("sender"))
         request_id_token = _active_request_id.set(result_context.get("request_id"))
+        response_topic_token = _active_response_topic.set(result_context.get("response_topic"))
         worker_origin_token = _active_worker_origin.set(result_context.get("worker_origin"))
         # Act on the workflow the request names, in the handler and every task it spawns.
         binding_token = self._bind_request_workflow(handler_call.request_workflow)
@@ -2191,6 +2200,7 @@ class EventManager(EngineScoped):
             )
         finally:
             _active_worker_origin.reset(worker_origin_token)
+            _active_response_topic.reset(response_topic_token)
             _active_request_id.reset(request_id_token)
             _active_request_sender.reset(sender_token)
             _active_request_type.reset(token)

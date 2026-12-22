@@ -36,6 +36,16 @@ def client_response_topic(session_id: str | None, client_id: str) -> str:
     return f"clients/{client_id}/response"
 
 
+def is_client_response_topic(topic: str, session_id: str) -> bool:
+    """Whether `topic` is the `client_response_topic` of some client of the session `session_id`."""
+    prefix = f"sessions/{session_id}/clients/"
+    suffix = "/response"
+    if not topic.startswith(prefix) or not topic.endswith(suffix):
+        return False
+    client_id = topic[len(prefix) : -len(suffix)]
+    return bool(client_id) and "/" not in client_id
+
+
 def engine_request_topic(engine_id: str) -> str:
     """Topic one engine receives directly-addressed requests on."""
     return f"engines/{engine_id}/request"

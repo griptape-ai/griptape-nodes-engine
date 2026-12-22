@@ -15,7 +15,8 @@ from mcp.types import CallToolRequestParams, ToolAnnotations
 from starlette.requests import Request
 
 from griptape_nodes.node_library.advanced_node_library import MCPTool
-from griptape_nodes.retained_mode.events.base_events import RequestPayload
+from griptape_nodes.retained_mode.events.app_events import ReportUITargetAnswerRequest, ShowUITargetEvent
+from griptape_nodes.retained_mode.events.base_events import AppEvent, RequestPayload
 from griptape_nodes.retained_mode.events.context_events import CloseWorkflowRequest
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
@@ -1476,6 +1477,67 @@ class TestConversationSwitchesWorkflow:
         assert _payload(result)["ok"], result
         assert "canvas" in first.flows.name_to_parent_name
         assert "canvas" not in second.flows.name_to_parent_name
+
+
+class TestQuestionsGoToTheAskingClient:
+    """A tool call's questions to the editor go to the client its header names, when that is a client of this session."""
+
+    SESSION = "s1"
+
+    @pytest.fixture(autouse=True)
+    def dispatch_on_this_loop(self, engine: Engine) -> Iterator[None]:
+        async def dispatch_inline(
+            call: ToolCall,
+            sender: ToolCallSender,
+            timeout_ms: int | None = None,  # noqa: ARG001
+        ) -> dict[str, Any]:
+            return await mcp_module._handle_request_on_engine_loop(call, sender)
+
+        engine.session_manager.active_session_id = self.SESSION
+        with patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline):
+            yield
+
+    @pytest.fixture
+    def queue(self, engine: Engine) -> asyncio.Queue:
+        queue: asyncio.Queue = asyncio.Queue()
+        engine.event_manager.initialize_queue(queue)
+        return queue
+
+    @staticmethod
+    async def _topic_asked_on(engine: Engine, queue: asyncio.Queue, headers: dict[str, str]) -> str | None:
+        """The topic a ShowUITargetRequest tool call sent its question on, answering it so the call returns."""
+        call = CallToolRequestParams(name="ShowUITargetRequest", arguments={"target": "editor.settings"})
+        task = asyncio.create_task(call_tool(_http_context(headers), call))
+        while True:
+            event = await asyncio.wait_for(queue.get(), timeout=2)
+            if isinstance(event, AppEvent) and isinstance(event.payload, ShowUITargetEvent):
+                break
+        engine._ui_asks.answer(ReportUITargetAnswerRequest(ask_id=event.payload.ask_id, shown=True))
+        result = await task
+        assert _payload(result)["ok"], result
+        return event.response_topic
+
+    @pytest.mark.asyncio
+    async def test_a_question_goes_to_the_client_the_call_names(self, engine: Engine, queue: asyncio.Queue) -> None:
+        topic = f"sessions/{self.SESSION}/clients/window-2/response"
+
+        asked_on = await self._topic_asked_on(engine, queue, {"X-Griptape-Client-Topic": topic})
+
+        assert asked_on == topic
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "headers",
+        [
+            {},
+            {"X-Griptape-Client-Topic": "sessions/other/clients/window-2/response"},
+            {"X-Griptape-Client-Topic": f"sessions/{SESSION}/response"},
+        ],
+    )
+    async def test_a_call_naming_no_client_of_this_session_asks_everyone(
+        self, engine: Engine, queue: asyncio.Queue, headers: dict[str, str]
+    ) -> None:
+        assert await self._topic_asked_on(engine, queue, headers) is None
 
 
 class TestCloseKeepsUnsavedWork:
