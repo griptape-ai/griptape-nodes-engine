@@ -41,6 +41,12 @@ For example, you can ask it to:
 
     Griptape Nodes runs a built-in **MCP server** alongside the engine. MCP (Model Context Protocol) is an open standard that lets AI models call tools — in this case, tools for reading your canvas, creating nodes, running workflows, and more. The agent connects to this server automatically; there's nothing to configure.
 
+## When the agent asks you to choose
+
+When the agent can't continue until you pick between a few options, its reply ends with the question and a button for each option. Click one to answer, or ignore the buttons and type your own reply.
+
+The question comes before anything that needs your [approval](./approvals.md). The agent waits for your answer, then asks for approval if it still needs it.
+
 ## When a budget stops a reply
 
 If your organization has set a spending budget on Griptape Cloud and a reply

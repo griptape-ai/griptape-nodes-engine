@@ -40,6 +40,7 @@ from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessagesTypeAdapt
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
 from pydantic_ai.usage import UsageLimits
 
+from griptape_nodes.agents.pydantic_ai.ask_user import ASK_USER_TOOL_NAME, is_question
 from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     grant_keys_for_call,
@@ -61,11 +62,11 @@ from griptape_nodes.agents.pydantic_ai.runner import (
     ToolResult,
 )
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
-    TOOL_DENIED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_USER_MESSAGE,
     ToolApprovalDeps,
     pending_response_index,
     pending_tool_calls,
+    results_for_new_message,
 )
 from griptape_nodes.drivers.cloud_credentials import (
     MISSING_CREDENTIAL_MESSAGE,
@@ -1064,14 +1065,12 @@ class AgentManager(EngineScoped):
         history = self._thread_storage.load_history(thread_id)
         is_first_run = len(history) == 0
 
-        # Sending a message instead of answering an approval card declines every
-        # call the card was asking about, in the same request as the message.
+        # A message answers the question the turn is waiting on, or declines every
+        # call an approval card was asking about, in the same request as the message.
         deferred_tool_results: DeferredToolResults | None = None
         waiting = pending_tool_calls(history)
         if waiting:
-            deferred_tool_results = DeferredToolResults(
-                approvals={call.tool_call_id: ToolDenied(TOOL_DENIED_BY_NEW_MESSAGE) for call in waiting}
-            )
+            deferred_tool_results = results_for_new_message(waiting)
 
         granted = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
 
@@ -1141,6 +1140,10 @@ class AgentManager(EngineScoped):
         waiting = pending_tool_calls(history)
         if not waiting:
             details = f"Attempted to answer the approval request in conversation {thread_id}. Failed because the agent is not waiting for approval there."
+            return RunAgentResultFailure(error={"message": details}, result_details=details)
+
+        if any(is_question(call) for call in waiting):
+            details = f"Attempted to answer the approval request in conversation {thread_id}. Failed because the agent is waiting for an answer to its question. Send a message to answer it."
             return RunAgentResultFailure(error={"message": details}, result_details=details)
 
         granted_before = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
@@ -1567,6 +1570,8 @@ class AgentManager(EngineScoped):
         result_details = "Agent execution completed successfully."
         if pending_approvals:
             result_details = "The agent is waiting for your approval before it continues."
+            if pending_approvals[0]["tool_name"] == ASK_USER_TOOL_NAME:
+                result_details = "The agent is waiting for your answer before it continues."
         return RunAgentResultSuccess(
             output={
                 "text": result.output,

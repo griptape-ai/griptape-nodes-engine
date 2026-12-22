@@ -17,14 +17,15 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, ToolReturnPart
-from pydantic_ai.tools import ToolDenied
+from pydantic_ai.tools import DeferredToolResults, ToolDenied
+
+from griptape_nodes.agents.pydantic_ai.ask_user import is_question
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from collections.abc import Set as AbstractSet
 
     from pydantic_ai.messages import ModelMessage, ModelRequestPart, ToolCallPart
-    from pydantic_ai.tools import DeferredToolResults
 
 
 TOOL_DENIED_BY_USER_MESSAGE = (
@@ -35,6 +36,15 @@ TOOL_DENIED_BY_USER_MESSAGE = (
 
 TOOL_DENIED_BY_NEW_MESSAGE = "The user sent a new message instead of answering this approval request."
 """What the model reads for a pending call the user skipped by sending another message."""
+
+QUESTION_ANSWERED_BY_NEW_MESSAGE = "The user replied in their next message."
+"""What the model reads as the answer to a question, whether the user clicked an option or typed."""
+
+TOOL_HELD_FOR_QUESTION_MESSAGE = (
+    "Not run, because you asked the user a question in the same step. The user has not seen or declined this call. "
+    "If it is still needed after their answer, call it again."
+)
+"""What the model reads for a call that was waiting for approval beside a question."""
 
 TOOL_STOPPED_WHILE_RUNNING_MESSAGE = (
     "The user stopped the reply after this started. It may still be running or may have finished. "
@@ -127,6 +137,20 @@ def pending_tool_calls(history: Sequence[ModelMessage]) -> list[ToolCallPart]:
     return [call for call in tail.response.tool_calls if call.tool_call_id not in answered]
 
 
+def results_for_new_message(waiting: Sequence[ToolCallPart]) -> DeferredToolResults:
+    """Answer every call a paused turn is waiting on, for a user who sent a message.
+
+    The message answers a waiting question, and the calls made beside the question are held back
+    for the agent to reconsider. With no question waiting, it declines the calls.
+    """
+    questions = [call for call in waiting if is_question(call)]
+    not_run_message = TOOL_HELD_FOR_QUESTION_MESSAGE if questions else TOOL_DENIED_BY_NEW_MESSAGE
+    return DeferredToolResults(
+        calls={call.tool_call_id: QUESTION_ANSWERED_BY_NEW_MESSAGE for call in questions},
+        approvals={call.tool_call_id: ToolDenied(not_run_message) for call in waiting if not is_question(call)},
+    )
+
+
 def ends_in_tool_results(history: Sequence[ModelMessage]) -> bool:
     """Whether history ends in a response's tool calls followed by a request of only their results."""
     tail = _tool_call_tail(history)
@@ -175,8 +199,9 @@ def settle_cancelled_resume(
     A call that finished keeps its result. One that started but did not report a
     result gets :data:`TOOL_STOPPED_WHILE_RUNNING_MESSAGE`, since it may still be
     running. A denied one gets its denial. An approved one that never started
-    gets nothing, so it stays pending and the user can answer it again. Returns
-    ``None`` when there is nothing to add.
+    gets nothing, so it stays pending and the user can answer it again. A question
+    gets nothing either: its answer is the cancelled message, which is not saved.
+    Returns ``None`` when there is nothing to add.
 
     Started means the run reached the call, which pydantic-ai reports for every
     call in a step before any of them executes, so a call that only got as far
@@ -192,7 +217,7 @@ def settle_cancelled_resume(
     added: list[ToolReturnPart | RetryPromptPart] = []
     synthesized: list[ToolReturnPart] = []
     for call in tail.response.tool_calls:
-        if call.tool_call_id in answered:
+        if call.tool_call_id in answered or is_question(call):
             continue
         finished = tool_results.get(call.tool_call_id)
         if finished is not None:
