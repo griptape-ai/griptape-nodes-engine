@@ -35,6 +35,7 @@ from griptape_nodes.retained_mode.events.parameter_events import (
     MigrateParameterRequest,
     MigrateParameterResultSuccess,
 )
+from griptape_nodes.retained_mode.managers.editor_canvas import NODE_CANVAS_MIN_WIDTH
 from griptape_nodes.retained_mode.managers.flow_layout import (
     DEFAULT_GROUP_INSETS,
     GROUP_FEEDER_GAP,
@@ -47,7 +48,6 @@ from griptape_nodes.retained_mode.managers.flow_layout import (
     GROUP_WALL_INSET,
     GROUP_WALL_ROW_HEIGHT,
     GROUP_WALL_TOP,
-    NODE_CANVAS_MIN_WIDTH,
     BoxSize,
     PlacedBox,
     group_wall_area_height,

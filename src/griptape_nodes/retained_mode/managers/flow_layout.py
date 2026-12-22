@@ -40,8 +40,7 @@ from dataclasses import dataclass, replace
 from enum import Enum, IntEnum
 from typing import TYPE_CHECKING, TypeGuard
 
-# How the editor draws nodes and groups lives in `editor_canvas`, with the editor files it mirrors. Those
-# values stay importable from here, where they were defined first.
+# How the editor draws nodes and groups lives in `editor_canvas`, with the editor files it mirrors.
 from griptape_nodes.retained_mode.managers.editor_canvas import (
     COLLAPSED_GROUP_WIDTH,
     GROUP_HEADER_HEIGHT,
@@ -54,7 +53,6 @@ from griptape_nodes.retained_mode.managers.editor_canvas import (
     GROUP_WALL_MAX_WIDTH,
     GROUP_WALL_ROW_HEIGHT,
     GROUP_WALL_TOP,
-    NODE_CANVAS_MIN_WIDTH,  # noqa: F401 (unused here; still imported from this module)
 )
 
 if TYPE_CHECKING:
