@@ -48,14 +48,14 @@ from pydantic_ai.realtime import RealtimeError
 from pydantic_ai.realtime.openai import KnownOpenAIRealtimeVoiceName
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
 
-from griptape_nodes.agents.pydantic_ai.mcp_servers import grant_keys_for_call
+from griptape_nodes.agents.pydantic_ai.mcp_servers import grant_keys_for_call, waiting_calls_can_switch_workflow
 from griptape_nodes.agents.pydantic_ai.realtime import (
     ELEVENLABS_MAX_CALL_SECONDS,
     RealtimeProviderID,
     build_google_cloud_realtime_model,
     build_realtime_model,
 )
-from griptape_nodes.agents.pydantic_ai.runner import pending_approval_for
+from griptape_nodes.agents.pydantic_ai.runner import pending_approvals_for
 from griptape_nodes.agents.pydantic_ai.voice_preview import NoSampleAudioError, cached_gemini_voice_sample
 from griptape_nodes.retained_mode.beta_features import REALTIME_VOICE, is_beta_enabled
 from griptape_nodes.retained_mode.engine import EngineScoped
@@ -407,7 +407,13 @@ class VoiceManager(EngineScoped):
             return ResolveVoiceToolApprovalsResultFailure(result_details=details)
 
         try:
-            plan = plan_tool_approvals(pending.calls, request.decisions, live.granted)
+            plan = plan_tool_approvals(
+                pending.calls,
+                request.decisions,
+                live.granted,
+                in_chat_workflow=live.setup.deps.in_chat_workflow()
+                and not waiting_calls_can_switch_workflow(pending.calls),
+            )
         except ValueError as e:
             return ResolveVoiceToolApprovalsResultFailure(result_details=str(e))
 
@@ -646,11 +652,15 @@ class VoiceManager(EngineScoped):
             live.session_id,
             ", ".join(call.tool_name for call in calls),
         )
+        workflow_name = live.setup.other_workflow_name()
         live.emit(
             VoiceToolApprovalEvent(
                 session_id=live.session_id,
                 thread_id=live.setup.thread_id,
-                approvals=[asdict(pending_approval_for(call)) for call in calls],
+                approvals=[
+                    asdict(dataclasses.replace(approval, workflow_name=workflow_name))
+                    for approval in pending_approvals_for(calls)
+                ],
             )
         )
         try:

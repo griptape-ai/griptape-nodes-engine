@@ -46,7 +46,7 @@ from griptape_nodes.retained_mode.events.agent_events import (
 from griptape_nodes.retained_mode.events.budget_events import GetAttributionContextResultFailure
 from griptape_nodes.retained_mode.events.mcp_events import GetEnabledMCPServersResultSuccess
 from griptape_nodes.retained_mode.managers.agent_manager import AgentManager, ComposedPrompt
-from griptape_nodes.retained_mode.runtime.conversation_workflows import ConversationWorkflows
+from griptape_nodes.retained_mode.runtime.conversation_workflows import ConversationWorkflows, conversation_key
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from tests.unit.agents.pydantic_ai.test_tool_approval import ScriptedModel, ToolGate, runner_with
 
@@ -191,7 +191,14 @@ class TestPausing:
 
         assert harness.ran == []
         assert result.output["pending_approvals"] == [
-            {"tool_call_id": "c1", "tool_name": START, "args": '{"flow_name": "main"}', "grant_keys": [START]}
+            {
+                "tool_call_id": "c1",
+                "tool_name": START,
+                "args": '{"flow_name": "main"}',
+                "grant_keys": [START],
+                "workflow_name": None,
+                "switches_workflow": False,
+            }
         ]
         assert result.output["cancelled"] is False
         assert result.output["truncated"] is False
@@ -623,6 +630,73 @@ class TestResolving:
         assert continued_with == [("griptape_cloud", None)]
 
 
+@pytest.mark.asyncio
+class TestInAnotherWorkflow:
+    """Cards for calls in a workflow the agent moved to name it, and chat-wide grants don't reach them."""
+
+    @staticmethod
+    def _harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, model: ScriptedModel) -> tuple[_Harness, str]:
+        harness = _Harness(tmp_path, monkeypatch, model)
+        harness.manager._engine.open_workflows = SimpleNamespace(  # type: ignore[attr-defined]
+            is_open=lambda _workflow_id: True, get=lambda workflow_id: WorkflowRuntime(workflow_id, MagicMock())
+        )
+        thread_id = harness.thread()
+        harness.manager.engine.conversation_workflows.remember(conversation_key(thread_id), "Untitled")
+        return harness, thread_id
+
+    async def test_the_card_names_the_workflow_the_call_runs_in(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harness, thread_id = self._harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")]))
+
+        result = await harness.send(thread_id, "Run the flow.", WorkflowRuntime("tab", MagicMock()))
+
+        assert [card["workflow_name"] for card in result.output["pending_approvals"]] == ["Untitled"]
+
+    async def test_approve_for_conversation_there_grants_nothing_and_approves_no_sibling(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        batch_args = {"requests": [{"request_type": "StartFlowRequest", "request": {}}]}
+        model = ScriptedModel([(START, {}, "c1"), (BATCH, batch_args, "c2")], "All done.")
+        harness, thread_id = self._harness(tmp_path, monkeypatch, model)
+        tab = WorkflowRuntime("tab", MagicMock())
+        await harness.send(thread_id, "Run everything.", tab)
+
+        left_out = await harness.resolve(thread_id, tab, c1="approve_for_conversation")
+        assert isinstance(left_out, RunAgentResultFailure)
+        assert "still waiting for you to approve or deny" in left_out.error["message"]
+
+        result = await harness.resolve(thread_id, tab, c1="approve_for_conversation", c2="approve_once")
+        assert isinstance(result, RunAgentResultSuccess)
+        assert sorted(harness.ran) == ["EventRequestBatch", "StartFlowRequest"]
+        assert harness.storage.get_thread_metadata(thread_id).tool_grants == []
+
+
+@pytest.mark.asyncio
+class TestBesideASwitch:
+    """A call that a switch beside it can move to another workflow gets no chat-wide grant either."""
+
+    async def test_the_card_says_it_can_switch_and_approve_for_conversation_grants_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        batch_args = {
+            "requests": [
+                {"request_type": "OpenWorkflowRequest", "request": {}},
+                {"request_type": "StartFlowRequest", "request": {}},
+            ]
+        }
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(BATCH, batch_args, "c1")], "All done."))
+        thread_id = harness.thread()
+
+        paused = await harness.send(thread_id, "Open it and run the flow.", WorkflowRuntime("tab", MagicMock()))
+        cards = paused.output["pending_approvals"]
+        assert [(card["workflow_name"], card["switches_workflow"]) for card in cards] == [(None, True)]
+
+        result = await harness.resolve(thread_id, WorkflowRuntime("tab", MagicMock()), c1="approve_for_conversation")
+        assert isinstance(result, RunAgentResultSuccess), result
+        assert harness.storage.get_thread_metadata(thread_id).tool_grants == []
+
+
 def _rewrite_runs(harness: _Harness, thread_id: str, **changes: Any) -> None:
     """Change every recorded run of `thread_id`, as a damaged or out-of-date runs file would hold it."""
     runs_path = harness.storage._runs_path(thread_id)
@@ -775,6 +849,27 @@ class TestAskingTheUser:
         await harness.resolve(thread_id, c3="approve_once")
 
         assert harness.ran == ["ListFlowsInCurrentContextRequest", "StartFlowRequest"]
+
+    async def test_a_switch_held_back_beside_a_question_does_not_flag_the_question(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        batch_args = {
+            "requests": [
+                {"request_type": "OpenWorkflowRequest", "request": {}},
+                {"request_type": "StartFlowRequest", "request": {}},
+            ]
+        }
+        harness = _Harness(
+            tmp_path,
+            monkeypatch,
+            ScriptedModel([(BATCH, batch_args, "c1"), (ASK_USER_TOOL_NAME, _question(), "q1")], "Ink it is."),
+        )
+        thread_id = harness.thread()
+
+        asked = await harness.send(thread_id, "Open it and run the flow.")
+
+        (card,) = asked.output["pending_approvals"]
+        assert (card["tool_call_id"], card["switches_workflow"]) == ("q1", False)
 
     async def test_a_question_cannot_be_approved(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         harness = _Harness(

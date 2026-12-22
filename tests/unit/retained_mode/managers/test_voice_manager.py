@@ -1037,7 +1037,9 @@ def _live_session(granted: frozenset[str] = frozenset()) -> tuple[_LiveVoiceSess
     live = _LiveVoiceSession(
         session_id="s1",
         provider=RealtimeProviderID.ELEVENLABS,
-        setup=SimpleNamespace(thread_id="t1", thread_storage=storage, deps=ToolApprovalDeps()),  # type: ignore[arg-type]
+        setup=SimpleNamespace(
+            thread_id="t1", thread_storage=storage, deps=ToolApprovalDeps(), other_workflow_name=lambda: None
+        ),  # type: ignore[arg-type]
         emit=emitted.append,
         ready=asyncio.get_running_loop().create_future(),
     )
@@ -1067,21 +1069,30 @@ class TestToolApprovals:
         assert emitted == []
 
     @pytest.mark.asyncio
-    async def test_a_granted_call_still_asks_while_the_chat_acts_on_another_workflow(self) -> None:
-        live, emitted, _ = _live_session(granted=frozenset({"mcp_tool"}))
+    async def test_in_another_workflow_a_granted_call_asks_names_it_and_saves_no_grant(self) -> None:
+        live, emitted, storage = _live_session(granted=frozenset({"mcp_tool"}))
         live.setup.deps = ToolApprovalDeps(granted=live.granted, in_chat_workflow=lambda: False)
+        live.setup.other_workflow_name = lambda: "Other"
         manager = _manager_with(live)
+        calls = [_call("c1"), _call("c2", "other_tool")]
 
-        waiting = asyncio.create_task(manager._resolve_deferred(live, DeferredToolRequests(approvals=[_call("c1")])))
+        waiting = asyncio.create_task(manager._resolve_deferred(live, DeferredToolRequests(approvals=calls)))
         await asyncio.sleep(0)
-        assert len(emitted) == 1
-        await manager.on_handle_resolve_voice_tool_approvals_request(
+        assert [approval["workflow_name"] for approval in emitted[0].approvals] == ["Other", "Other"]
+        answer = await manager.on_handle_resolve_voice_tool_approvals_request(
             ResolveVoiceToolApprovalsRequest(
-                session_id="s1", decisions=[ToolApprovalDecision(tool_call_id="c1", decision="approve_once")]
+                session_id="s1",
+                decisions=[
+                    ToolApprovalDecision(tool_call_id="c1", decision="approve_once"),
+                    ToolApprovalDecision(tool_call_id="c2", decision="approve_for_conversation"),
+                ],
             )
         )
 
-        assert isinstance((await waiting).approvals["c1"], ToolApproved)
+        assert isinstance(answer, ResolveVoiceToolApprovalsResultSuccess)
+        assert isinstance((await waiting).approvals["c2"], ToolApproved)
+        assert live.granted == frozenset({"mcp_tool"})
+        assert storage.metadata == {}
 
     @pytest.mark.asyncio
     async def test_an_uncovered_call_waits_for_the_users_answer(self) -> None:

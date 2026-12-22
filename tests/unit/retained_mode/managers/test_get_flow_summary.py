@@ -388,6 +388,9 @@ class TestGetFlowSummary:
     def test_summarizes_a_flow_by_name(self, engine: Engine) -> None:
         assert _summary(engine, flow_name="main").flow_name == "main"
 
+    def test_an_empty_flow_name_summarizes_the_current_flow(self, engine: Engine) -> None:
+        assert _summary(engine, flow_name="").flow_name == _summary(engine).flow_name
+
     def test_unknown_flow_fails_naming_it(self, engine: Engine) -> None:
         result = engine.handle_request(GetFlowSummaryRequest(flow_name="nope"))
 

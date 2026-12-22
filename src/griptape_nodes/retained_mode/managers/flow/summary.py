@@ -65,7 +65,8 @@ class FlowSummarizer(EngineScoped):
 
     @handles(GetFlowSummaryRequest)
     def on_get_flow_summary_request(self, request: GetFlowSummaryRequest, workflow: WorkflowRuntime) -> ResultPayload:
-        if request.flow_name is None:
+        # Models often send an empty string where they mean no flow name.
+        if not request.flow_name:
             if not workflow.context.has_current_flow():
                 details = "Attempted to summarize the Flow in the Current Context. Failed because the Current Context was empty."
                 return GetFlowSummaryResultFailure(result_details=details)

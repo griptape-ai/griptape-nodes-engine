@@ -330,9 +330,9 @@ class VoiceToolApprovalEvent(VoiceExecutionPayload):
     Show the same approval card as for a text reply, and answer with ``ResolveVoiceToolApprovalsRequest``.
 
     Args:
-        approvals: One dict per call with ``tool_call_id``, ``tool_name``, ``args`` (JSON of the arguments)
-            and ``grant_keys`` (what "Approve for conversation" allows), as in ``pending_approvals`` of a
-            text reply.
+        approvals: One dict per call with ``tool_call_id``, ``tool_name``, ``args`` (JSON of the arguments),
+            ``grant_keys`` (what "Approve for conversation" allows), ``workflow_name`` and
+            ``switches_workflow``, as in ``pending_approvals`` of a text reply.
     """
 
     approvals: list[dict[str, Any]]
