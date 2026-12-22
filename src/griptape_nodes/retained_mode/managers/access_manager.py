@@ -144,6 +144,13 @@ ANTHROPIC_ALIAS_TO_CATALOG_NAME: dict[str, str] = {
     "claude-sonnet-4-5": "claude-4-5-sonnet",
 }
 
+
+def _anthropic_catalog_name(model_name: str) -> str:
+    """The catalog's spelling of an Anthropic model name, given its API alias or a dated snapshot of it."""
+    alias = _ANTHROPIC_SNAPSHOT_DATE_SUFFIX.sub("", model_name)
+    return ANTHROPIC_ALIAS_TO_CATALOG_NAME.get(alias, alias)
+
+
 _ENGINE_CATALOG_BY_PROVIDER_MODEL_ID: dict[str, ResolvedModel] = {
     resolved.model.provider_model_id: resolved
     for resolved in iter_catalog_models(ENGINE_MODEL_CATALOG)
@@ -197,15 +204,13 @@ class AccessManager(EngineScoped):
         except _NodeLookupError as exc:
             return QueryModelAccessForNodeResultFailure(result_details=str(exc))
 
-        declared = self._declared_model_ids(
-            node_declarations=resolution.node_declarations,
-            catalog=resolution.catalog,
-        )
         provider_ids = self._declared_provider_ids(
             node_declarations=resolution.node_declarations, resolved_by_id=resolution.resolved_by_id
         )
         if request.candidate_model_ids is None:
-            candidates = declared
+            candidates = self._declared_model_ids(
+                node_declarations=resolution.node_declarations, catalog=resolution.catalog
+            )
         else:
             candidates = self._to_catalog_ids(
                 request.candidate_model_ids, provider_ids=provider_ids, resolved_by_id=resolution.resolved_by_id
@@ -432,7 +437,8 @@ class AccessManager(EngineScoped):
 
         Only `provider_ids` are searched, because another provider's model of the
         same name is not the one this node would run. Entries can share a
-        `provider_model_id`, so one name can become several ids.
+        `provider_model_id`, so one name can become several ids. An Anthropic alias or
+        dated snapshot matches the entry for the same model, as it does in chat.
         """
         catalog_ids: list[str] = []
         for candidate in candidate_model_ids:
@@ -443,6 +449,15 @@ class AccessManager(EngineScoped):
                     for model_id, resolved in resolved_by_id.items()
                     if resolved.provider_id in provider_ids and resolved.model.provider_model_id == candidate
                 ]
+                if not matches and ProviderID.ANTHROPIC in provider_ids:
+                    matches = [
+                        model_id
+                        for model_id, resolved in resolved_by_id.items()
+                        if resolved.provider_id == ProviderID.ANTHROPIC
+                        and resolved.model.provider_model_id is not None
+                        and _anthropic_catalog_name(resolved.model.provider_model_id)
+                        == _anthropic_catalog_name(candidate)
+                    ]
             catalog_ids.extend(matches or [candidate])
         return catalog_ids
 
@@ -475,9 +490,7 @@ class AccessManager(EngineScoped):
         if connection_id == ProviderID.ANTHROPIC:
             resolved = _ENGINE_CATALOG_BY_PROVIDER_MODEL_ID.get(model_name)
             if resolved is None:
-                alias = _ANTHROPIC_SNAPSHOT_DATE_SUFFIX.sub("", model_name)
-                catalog_name = ANTHROPIC_ALIAS_TO_CATALOG_NAME.get(alias, alias)
-                resolved = _ENGINE_CATALOG_BY_PROVIDER_MODEL_ID.get(catalog_name)
+                resolved = _ENGINE_CATALOG_BY_PROVIDER_MODEL_ID.get(_anthropic_catalog_name(model_name))
             if resolved is not None and resolved.provider_id == ProviderID.ANTHROPIC:
                 families = [resolved.model.family] if resolved.model.family else None
                 return ChatModelResolution(
