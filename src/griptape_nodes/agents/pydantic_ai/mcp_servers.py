@@ -47,9 +47,10 @@ from pydantic_ai.messages import ModelResponse
 from griptape_nodes.agents.pydantic_ai.tool_approval import needs_approval, needs_workflow_approval
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Mapping
+    from collections.abc import Callable, Mapping, Sequence
 
     from pydantic_ai._run_context import RunContext
+    from pydantic_ai.messages import ToolCallPart
     from pydantic_ai.tools import ToolDefinition
     from pydantic_ai.toolsets import AbstractToolset
 
@@ -399,14 +400,28 @@ def _sibling_switches_workflow(ctx: RunContext[Any]) -> bool:
     if not isinstance(response, ModelResponse):
         return False
     for call in response.tool_calls:
-        if call.tool_call_id == ctx.tool_call_id:
-            continue
-        if call.tool_name in _GTN_SWITCHING_TOOL_NAMES:
-            return True
-        batched = _batch_request_types(call.tool_name, call.args_as_dict())
-        if any(request_type in GTN_WORKFLOW_SWITCHING_REQUESTS for request_type in batched):
+        if call.tool_call_id != ctx.tool_call_id and _call_can_switch_workflow(call):
             return True
     return False
+
+
+def waiting_calls_can_switch_workflow(calls: Sequence[ToolCallPart]) -> bool:
+    """Whether a switch among a paused turn's waiting calls can move the others to another workflow.
+
+    The waiting calls run together once answered, so a switch in one batch, or in one waiting call
+    beside another, can land before the gated work runs. Where that work runs isn't known until then.
+    """
+    if any(_batch_switches_beside_gated_request(call.tool_name, call.args_as_dict()) for call in calls):
+        return True
+    return len(calls) > 1 and any(_call_can_switch_workflow(call) for call in calls)
+
+
+def _call_can_switch_workflow(call: ToolCallPart) -> bool:
+    """Whether a call is, or is a batch holding, a request in :data:`GTN_WORKFLOW_SWITCHING_REQUESTS`."""
+    if call.tool_name in _GTN_SWITCHING_TOOL_NAMES:
+        return True
+    batched = _batch_request_types(call.tool_name, call.args_as_dict())
+    return any(request_type in GTN_WORKFLOW_SWITCHING_REQUESTS for request_type in batched)
 
 
 def _batch_switches_beside_gated_request(tool_name: str, args: Mapping[str, Any]) -> bool:

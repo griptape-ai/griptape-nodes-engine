@@ -57,7 +57,7 @@ from griptape_nodes.agents.pydantic_ai.image_tools import (
     ImageGenerationToolsetConfig,
     register_image_tools,
 )
-from griptape_nodes.agents.pydantic_ai.mcp_servers import grant_keys_for_call
+from griptape_nodes.agents.pydantic_ai.mcp_servers import grant_keys_for_call, waiting_calls_can_switch_workflow
 from griptape_nodes.agents.pydantic_ai.model import build_model
 from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills, load_workspace_skills
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
@@ -154,12 +154,18 @@ class PendingApproval:
         tool_name: Name of the tool the agent wants to call.
         args: JSON of the call's arguments, truncated like ``ToolCall.args``.
         grant_keys: What approving this call for the whole conversation grants. Empty for a question.
+        workflow_name: The workflow the call runs in when the agent moved to one other than the
+            chat's own, which the user's tab shows. None when it runs in the chat's own.
+        switches_workflow: Whether the call, or one waiting beside it, can move the chat to another
+            workflow before the call's work runs, so where it runs isn't known until then.
     """
 
     tool_call_id: str
     tool_name: str
     args: str
     grant_keys: list[str]
+    workflow_name: str | None = None
+    switches_workflow: bool = False
 
 
 @dataclass
@@ -462,7 +468,7 @@ class PydanticAgentRunner:
                 message_count=len(saved),
                 image_urls=list(counters.image_urls),
                 cancelled=True,
-                pending_approvals=[pending_approval_for(call) for call in calls_to_show(pending_tool_calls(saved))],
+                pending_approvals=pending_approvals_for(calls_to_show(pending_tool_calls(saved))),
             )
 
         # Persist the pristine history plus only this turn's new messages. Using
@@ -473,7 +479,7 @@ class PydanticAgentRunner:
         pending_approvals: list[PendingApproval] = []
         if isinstance(agent_result.output, DeferredToolRequests):
             waiting = [*agent_result.output.calls, *agent_result.output.approvals]
-            pending_approvals = [pending_approval_for(call) for call in calls_to_show(waiting)]
+            pending_approvals = pending_approvals_for(calls_to_show(waiting))
 
         elapsed = time.monotonic() - started
         text = "".join(text_buffer)
@@ -1005,15 +1011,17 @@ def _args_json(args: Any) -> str:
     return text[:_ARGS_TRANSPORT_BYTES] + "..."
 
 
-def pending_approval_for(call: ToolCallPart) -> PendingApproval:
-    """Describe a paused tool call the way clients are sent it."""
-    # A question is answered, never approved, so there is nothing to grant.
-    grant_keys: list[str] = []
-    if not is_question(call):
-        grant_keys = grant_keys_for_call(call.tool_name, call.args_as_dict())
-    return PendingApproval(
-        tool_call_id=call.tool_call_id,
-        tool_name=call.tool_name,
-        args=_call_args_json(call, is_valid=True),
-        grant_keys=grant_keys,
-    )
+def pending_approvals_for(calls: Sequence[ToolCallPart]) -> list[PendingApproval]:
+    """Describe a paused turn's waiting tool calls the way clients are sent them."""
+    switches_workflow = waiting_calls_can_switch_workflow(calls)
+    return [
+        PendingApproval(
+            tool_call_id=call.tool_call_id,
+            tool_name=call.tool_name,
+            args=_call_args_json(call, is_valid=True),
+            # A question is answered, never approved, so there is nothing to grant.
+            grant_keys=[] if is_question(call) else grant_keys_for_call(call.tool_name, call.args_as_dict()),
+            switches_workflow=switches_workflow,
+        )
+        for call in calls
+    ]
