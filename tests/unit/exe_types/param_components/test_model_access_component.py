@@ -585,8 +585,10 @@ class TestEngineFailureIsFailClosedAtRuntime:
         with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
             helper = self._build_component_against_unresolved_node()
 
-        with pytest.raises(RuntimeError, match="couldn't check which models this node is allowed to use"):
+        with pytest.raises(RuntimeError, match="couldn't check which models this node is allowed to use") as raised:
             helper.raise_if_denied("alpha")
+        assert "can't be used right now" in str(raised.value)
+        assert "is not permitted" not in str(raised.value)
 
     def test_no_surface_blames_the_artists_license(self, caplog) -> None:  # noqa: ANN001
         """Fail-closed denies every choice, so every row and the badge carry this state at once.

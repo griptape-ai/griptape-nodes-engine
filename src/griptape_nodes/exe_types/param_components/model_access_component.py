@@ -754,7 +754,7 @@ class ModelAccessComponent:
             return None
         if isinstance(value, str) and self._unlisted_denial(value) is not None:
             return denial.reason()
-        if denial is _UNCHECKED_DENIAL:
+        if denial is _UNCHECKED_DENIAL or self._snapshot.failure_detail is not None:
             return f"Model '{value}' can't be used right now. {denial.reason()}"
         return f"Model '{value}' is not permitted. {denial.reason()}"
 
