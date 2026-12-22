@@ -18,10 +18,13 @@ import pytest
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.toolsets import FunctionToolset
 
+from griptape_nodes.agents.pydantic_ai.ask_user import ASK_USER_INSTRUCTIONS, ASK_USER_TOOL_NAME
 from griptape_nodes.agents.pydantic_ai.mcp_toolset_cache import MCPToolsetCache
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
+    QUESTION_ANSWERED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_USER_MESSAGE,
+    TOOL_HELD_FOR_QUESTION_MESSAGE,
     TOOL_STOPPED_WHILE_RUNNING_MESSAGE,
 )
 from griptape_nodes.drivers.thread_storage.local_thread_storage_driver import LocalThreadStorageDriver
@@ -777,6 +780,154 @@ async def test_a_new_message_declines_what_was_pending(tmp_path: Path, monkeypat
     last_request = harness.model.requests[-1][-1]
     assert isinstance(last_request, ModelRequest)
     assert [type(part) for part in last_request.parts] == [ToolReturnPart, UserPromptPart]
+
+
+def _question(description: str = "Loose and textured") -> dict[str, Any]:
+    return {
+        "questions": [
+            {
+                "header": "Style",
+                "question": "Which style?",
+                "options": [{"label": "Oil", "description": description}, {"label": "Ink", "description": "Crisp"}],
+            }
+        ]
+    }
+
+
+@pytest.mark.asyncio
+class TestAskingTheUser:
+    async def test_a_question_pauses_the_turn_and_the_next_message_answers_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harness = _Harness(
+            tmp_path, monkeypatch, ScriptedModel([(ASK_USER_TOOL_NAME, _question(), "q1")], "Ink it is.")
+        )
+        thread_id = harness.thread()
+
+        asked = await harness.send(thread_id, "Make a picture.")
+        answered = await harness.send(thread_id, "Ink")
+
+        (card,) = asked.output["pending_approvals"]
+        assert (card["tool_call_id"], card["tool_name"], card["grant_keys"]) == ("q1", ASK_USER_TOOL_NAME, [])
+        assert json.loads(card["args"]) == _question()
+        assert "waiting for your answer" in str(asked.result_details)
+        assert answered.output["text"] == "Ink it is."
+        assert answered.output["pending_approvals"] == []
+        assert harness.tool_returns(thread_id) == {"q1": QUESTION_ANSWERED_BY_NEW_MESSAGE}
+        # The model reads the answer in the same request as the result pointing to it.
+        last_request = harness.model.requests[-1][-1]
+        assert [type(part) for part in last_request.parts] == [ToolReturnPart, UserPromptPart]
+        answer = last_request.parts[-1]
+        assert isinstance(answer, UserPromptPart)
+        assert answer.content == "Ink"
+
+    async def test_a_question_holds_back_the_gated_call_beside_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The held call never shows a card; the agent proposes it again once it has the answer."""
+        harness = _Harness(
+            tmp_path,
+            monkeypatch,
+            ScriptedModel(
+                [(START, {}, "c1"), (ASK_USER_TOOL_NAME, _question(), "q1"), (LIST, {}, "c2")],
+                [(START, {}, "c3")],
+                "Started.",
+            ),
+        )
+        thread_id = harness.thread()
+
+        asked = await harness.send(thread_id, "Make a picture.")
+        answered = await harness.send(thread_id, "Ink")
+
+        assert [card["tool_call_id"] for card in asked.output["pending_approvals"]] == ["q1"]
+        returns = harness.tool_returns(thread_id)
+        assert returns["q1"] == QUESTION_ANSWERED_BY_NEW_MESSAGE
+        assert returns["c1"] == TOOL_HELD_FOR_QUESTION_MESSAGE
+        assert [card["tool_call_id"] for card in answered.output["pending_approvals"]] == ["c3"]
+        assert harness.ran == ["ListFlowsInCurrentContextRequest"]
+
+        await harness.resolve(thread_id, c3="approve_once")
+
+        assert harness.ran == ["ListFlowsInCurrentContextRequest", "StartFlowRequest"]
+
+    async def test_a_switch_held_back_beside_a_question_does_not_flag_the_question(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        batch_args = {
+            "requests": [
+                {"request_type": "OpenWorkflowRequest", "request": {}},
+                {"request_type": "StartFlowRequest", "request": {}},
+            ]
+        }
+        harness = _Harness(
+            tmp_path,
+            monkeypatch,
+            ScriptedModel([(BATCH, batch_args, "c1"), (ASK_USER_TOOL_NAME, _question(), "q1")], "Ink it is."),
+        )
+        thread_id = harness.thread()
+
+        asked = await harness.send(thread_id, "Open it and run the flow.")
+
+        (card,) = asked.output["pending_approvals"]
+        assert (card["tool_call_id"], card["switches_workflow"]) == ("q1", False)
+
+    async def test_a_question_cannot_be_approved(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        harness = _Harness(
+            tmp_path, monkeypatch, ScriptedModel([(ASK_USER_TOOL_NAME, _question(), "q1")], "Ink it is.")
+        )
+        thread_id = harness.thread()
+        await harness.send(thread_id, "Make a picture.")
+
+        result = await harness.resolve(thread_id, q1="approve_once")
+
+        assert isinstance(result, RunAgentResultFailure)
+        assert "waiting for an answer to its question" in result.error["message"]
+        # The question is still open, so a message still answers it.
+        answered = await harness.send(thread_id, "Ink")
+        assert answered.output["text"] == "Ink it is."
+
+    async def test_cancelling_the_answer_leaves_the_question_open(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gate = ToolGate()
+        harness = _Harness(
+            tmp_path, monkeypatch, ScriptedModel([(ASK_USER_TOOL_NAME, _question(), "q1")], "Ink it is."), gate
+        )
+        thread_id = harness.thread()
+        await harness.send(thread_id, "Make a picture.")
+
+        gate.stall_before_tools = True
+        answering = asyncio.create_task(harness.send(thread_id, "Oil"))
+        await gate.reached.wait()
+        harness.manager.on_handle_cancel_agent_request(CancelAgentRequest(thread_id=thread_id))
+        cancelled = await answering
+        gate.stall_before_tools = False
+
+        assert cancelled.output["cancelled"] is True
+        assert [card["tool_call_id"] for card in cancelled.output["pending_approvals"]] == ["q1"]
+        assert harness.tool_returns(thread_id) == {}
+        answered = await harness.send(thread_id, "Ink")
+        assert answered.output["text"] == "Ink it is."
+
+    async def test_a_long_question_is_sent_whole(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        args = _question(description="x" * 200)
+        args["questions"] = [{**args["questions"][0], "header": f"Style {n}", "question": "y" * 500} for n in range(8)]
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(ASK_USER_TOOL_NAME, args, "q1")]))
+
+        asked = await harness.send(harness.thread(), "Make a picture.")
+
+        assert json.loads(asked.output["pending_approvals"][0]["args"]) == args
+
+    async def test_the_agent_is_told_to_keep_ordinary_questions_in_text(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel("Hello."))
+
+        await harness.send(harness.thread(), "Hi.")
+
+        instructions = harness.model.requests[0][0].instructions or ""  # type: ignore[union-attr]
+        assert ASK_USER_INSTRUCTIONS.strip() in instructions
+        assert "burying the question in prose" not in instructions
 
 
 class TestClearToolGrants:

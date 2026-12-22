@@ -84,8 +84,9 @@ class RunAgentRequest(RequestPayload):
 
     Use when: Executing conversational AI interactions, processing user queries,
     running autonomous agents, handling multi-modal inputs with URLs. On a thread
-    whose last turn is waiting on ``pending_approvals``, the message declines
-    every waiting call and the agent answers the message instead.
+    whose last turn is waiting on ``pending_approvals``, the message answers a
+    waiting ``ask_user_question``; otherwise it declines every waiting call and
+    the agent answers the message instead.
 
     Args:
         input: Text input to send to the agent
@@ -139,7 +140,11 @@ class RunAgentResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
             before the call's work runs, so where it runs isn't known yet. Grants don't apply
             in another workflow, so for a call with a ``workflow_name`` or ``switches_workflow``
             offer only "Approve once" and "Deny". Answer them
-            with ``ResolveToolApprovalsRequest``. Always present; ``[]`` when the
+            with ``ResolveToolApprovalsRequest``. An entry named
+            ``ask_user_question`` is a question instead, with untruncated ``args``
+            and no ``grant_keys``: answer it by sending the next message with
+            ``RunAgentRequest``. While one waits it is all that is listed, and
+            calls made beside it do not run. Always present; ``[]`` when the
             turn did not pause).
         thread_id: The thread ID used for this conversation
     """

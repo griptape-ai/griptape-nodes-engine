@@ -32,6 +32,7 @@ from pydantic_ai.tools import DeferredToolResults, ToolDefinition, ToolDenied
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage
 
+from griptape_nodes.agents.pydantic_ai.ask_user import build_ask_user
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     BATCH_TOOL_BARE_NAME,
     GTN_APPROVAL_REQUIRED_REQUESTS,
@@ -456,7 +457,9 @@ def runner_with(
     toolsets: list[Any] = [gtn_like_toolset(ran, gate)]
     if gate is not None:
         toolsets.append(_StallingToolset(gate))
-    runner._agent = Agent(FunctionModel(stream_function=model.stream), toolsets=toolsets)
+    runner._agent = Agent(
+        FunctionModel(stream_function=model.stream), toolsets=toolsets, capabilities=[build_ask_user()]
+    )
     return runner
 
 
