@@ -97,8 +97,10 @@ class QueryModelAccessForNodeRequest(RequestPayload):
 
     The checkpoint carries ``ID`` (the model id), ``NODE_TYPE = node_type``, and
     (when the id resolves against the node's library catalog) ``PROVIDER_ID`` and
-    ``MODEL_FAMILIES``. An id outside the catalog, such as one an artist typed,
-    carries ``PROVIDER_ID`` when all of the node's declared models share one
+    ``MODEL_FAMILIES``. A candidate that is a provider's own name for a model
+    (``provider_model_id``), such as one an artist typed, is asked about as each
+    catalog model of the node's providers with that name. One that matches none is
+    asked about as given, with ``PROVIDER_ID`` when the node declares a single
     provider. When ``candidate_model_ids`` is ``None`` the engine
     derives the list from the node's ``ModelUsageNodeProperty`` plus
     ``ModelProviderUsageNodeProperty`` expansion -- the canonical "populate a
@@ -113,8 +115,8 @@ class QueryModelAccessForNodeRequest(RequestPayload):
             it overrides the derivation -- useful when the caller has already
             narrowed the set or is querying a subset for badge details.
 
-    Results: ``QueryModelAccessForNodeResultSuccess`` (one verdict per
-        candidate, in declaration / input order) |
+    Results: ``QueryModelAccessForNodeResultSuccess`` (verdicts in
+        declaration / input order) |
         ``QueryModelAccessForNodeResultFailure`` (node type or library not
         found).
     """
@@ -131,7 +133,8 @@ class QueryModelAccessForNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayloa
 
     De-duplication applies only to engine-derived candidates (when
     ``candidate_model_ids`` is omitted); an explicit ``candidate_model_ids`` list
-    is evaluated as-is, one verdict per entry including any duplicates.
+    is evaluated with any duplicates. A ``provider_model_id`` shared by several
+    catalog models gets one verdict for each of them.
 
     Args:
         verdicts: Ordered list of per-model verdicts. Empty when the node

@@ -18,6 +18,9 @@ Three request types, named by what attribution the engine adds to each checkpoin
     plus `ModelProviderUsageNodeProperty` expansion. Checkpoint attributes
     carry `ID` (the model id), `NODE_TYPE = node_type`, plus catalog-resolved
     `PROVIDER_ID` and `MODEL_FAMILIES` when the id is in the node's library catalog.
+    A candidate may also be a provider's own name for a model, which is asked about
+    as the catalog models it names. One that names none carries `PROVIDER_ID` when
+    the node declares a single provider.
 
   - `QueryModelAccessForCatalogRequest` -- catalog-scoped. Caller supplies a
     library name and ids. Checkpoint attributes carry `ID` (the model id) plus
@@ -198,14 +201,22 @@ class AccessManager(EngineScoped):
             node_declarations=resolution.node_declarations,
             catalog=resolution.catalog,
         )
-        candidates = declared if request.candidate_model_ids is None else list(request.candidate_model_ids)
+        provider_ids = self._declared_provider_ids(
+            node_declarations=resolution.node_declarations, resolved_by_id=resolution.resolved_by_id
+        )
+        if request.candidate_model_ids is None:
+            candidates = declared
+        else:
+            candidates = self._to_catalog_ids(
+                request.candidate_model_ids, provider_ids=provider_ids, resolved_by_id=resolution.resolved_by_id
+            )
 
         verdicts = self._evaluate(
             candidate_model_ids=candidates,
             node_type=request.node_type,
             resolved_by_id=resolution.resolved_by_id,
             event_manager=self.engine.event_manager,
-            uncataloged_provider_id=self._sole_provider_id(declared, resolution.resolved_by_id),
+            uncataloged_provider_id=next(iter(provider_ids)) if len(provider_ids) == 1 else None,
         )
         return QueryModelAccessForNodeResultSuccess(
             verdicts=verdicts,
@@ -392,12 +403,48 @@ class AccessManager(EngineScoped):
         return ordered
 
     @staticmethod
-    def _sole_provider_id(model_ids: Sequence[str], resolved_by_id: dict[str, ResolvedModel]) -> str | None:
-        """The provider behind every cataloged id in `model_ids`, or `None` when they span several."""
-        provider_ids = {resolved_by_id[model_id].provider_id for model_id in model_ids if model_id in resolved_by_id}
-        if len(provider_ids) != 1:
-            return None
-        return provider_ids.pop()
+    def _declared_provider_ids(
+        *,
+        node_declarations: Sequence[NodeDeclaration],
+        resolved_by_id: dict[str, ResolvedModel],
+    ) -> set[str]:
+        """Every provider the node declares, including one whose catalog entry lists no models."""
+        provider_ids: set[str] = set()
+        for declaration in node_declarations:
+            if isinstance(declaration, ModelProviderUsageNodeProperty):
+                provider_ids.update(declaration.provider_ids)
+            elif isinstance(declaration, ModelUsageNodeProperty):
+                provider_ids.update(
+                    resolved_by_id[model_id].provider_id
+                    for model_id in declaration.model_ids
+                    if model_id in resolved_by_id
+                )
+        return provider_ids
+
+    @staticmethod
+    def _to_catalog_ids(
+        candidate_model_ids: Sequence[str],
+        *,
+        provider_ids: set[str],
+        resolved_by_id: dict[str, ResolvedModel],
+    ) -> list[str]:
+        """Replace each provider's own model name with the catalog ids it stands for.
+
+        Only `provider_ids` are searched, because another provider's model of the
+        same name is not the one this node would run. Entries can share a
+        `provider_model_id`, so one name can become several ids.
+        """
+        catalog_ids: list[str] = []
+        for candidate in candidate_model_ids:
+            matches: list[str] = []
+            if candidate not in resolved_by_id:
+                matches = [
+                    model_id
+                    for model_id, resolved in resolved_by_id.items()
+                    if resolved.provider_id in provider_ids and resolved.model.provider_model_id == candidate
+                ]
+            catalog_ids.extend(matches or [candidate])
+        return catalog_ids
 
     @staticmethod
     def resolve_chat_model(*, connection_id: str, model_name: str) -> ChatModelResolution | None:
@@ -488,9 +535,11 @@ class AccessManager(EngineScoped):
         Attribute composition (via `_checkpoint_attributes`):
           - ``ID`` (the model id, mirroring ``subject_id``) always.
           - ``NODE_TYPE = node_type`` only when ``node_type`` is supplied (per-node form).
-          - ``PROVIDER_ID`` and ``MODEL_FAMILIES`` only when the id resolves in
+          - ``PROVIDER_ID`` and ``MODEL_FAMILIES`` when the id resolves in
             ``resolved_by_id`` (the per-node and catalog-scoped forms supply this;
             the bare form does not).
+          - ``PROVIDER_ID = uncataloged_provider_id`` when it does not resolve and
+            the caller supplies one.
 
         An unknown id is still asked of the hook, so a policy can still match on
         the bare key. It carries ``uncataloged_provider_id`` when the caller knows

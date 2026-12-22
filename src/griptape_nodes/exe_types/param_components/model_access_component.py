@@ -24,8 +24,9 @@ a declared list). The two components own their ``Parameter`` differently and do
 not compose, but they must not disagree about whether a model is permitted, so
 the snapshot, the query, and the denial wording are common. This component
 enumerates its choices at authoring time, so it leaves
-``refuse_unrecognized`` off: an id absent from the catalog is an already-vetted
-value rather than something to gate user work on.
+``refuse_unrecognized`` off: a listed id absent from the catalog is an
+already-vetted value rather than something to gate user work on. A typed id
+(``allow_custom_values``) was never vetted, so the engine is asked about it.
 
 Usage — one construction step per parameter:
 
@@ -418,11 +419,13 @@ class ModelAccessComponent:
           is the fail-closed contract -- a broken library registration must not
           silently let denied models through.
         - A node built with ``allow_custom_values=True`` holding a typed model:
-          ask the engine about the typed id itself, so an allowlist refuses a
-          model it does not name.
-        - Live engine call fails or returns no verdict for the id: return
-          ``None``. These are transient conditions or already-vetted ids not
-          in the catalog; we don't gate user work on them.
+          ask the engine about the typed id, so an allowlist refuses a model it
+          does not name.
+        - A listed model the catalog does not describe: return ``None``. The
+          library author vetted it, so we don't gate user work on it.
+        - Live engine call fails or returns no verdict: return the cached verdict,
+          or for a typed model, which has none, a denial saying it could not be
+          checked.
 
         Use directly from SuccessFailureNode / GriptapeProxyNode::
 
@@ -469,7 +472,7 @@ class ModelAccessComponent:
             # Unanswerable now (library reloaded or unregistered mid-session). Fall back to the
             # cached verdict rather than to None: forgetting a denial we already hold would run a
             # forbidden model on a transient lookup failure.
-            return self._snapshot.denial_for(value)
+            return self._last_known_denial(value)
         return next((verdict.denial for verdict in result.verdicts if verdict.denial is not None), None)
 
     def raise_if_denied(self, value: Any) -> None:
@@ -741,8 +744,8 @@ class ModelAccessComponent:
         """The denial for ``value`` if it is a model this node does not offer, else ``None``.
 
         Only reachable on a node built with ``keep_unlisted_values=True`` and
-        holding such a value; without that flag ``Options`` replaces the value
-        on assignment, so no stored selection can ever be unlisted.
+        holding such a value. Without that flag ``Options`` replaces the value on
+        assignment, or ``allow_custom_values`` makes it one the node may run.
         """
         if not self._keep_unlisted_values or value in self._model_choices:
             return None
@@ -752,6 +755,21 @@ class ModelAccessComponent:
                     detail=(
                         f"Attempted to use model '{value}'. Failed because this node does not offer "
                         "that model. Pick a model from the list."
+                    )
+                ),
+            )
+        )
+
+    def _last_known_denial(self, value: str) -> CheckpointDenial | None:
+        """The verdict to use when the engine can't answer: the cached one, or a denial if there is none."""
+        if self._snapshot.catalog_ids_for(value):
+            return self._snapshot.denial_for(value)
+        return CheckpointDenial(
+            failures=(
+                CheckpointFailure(
+                    detail=(
+                        "Griptape Nodes couldn't check whether your license allows this model. If its "
+                        "node library is reloading, wait for that to finish, then run again."
                     )
                 ),
             )

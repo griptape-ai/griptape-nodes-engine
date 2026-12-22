@@ -1338,6 +1338,18 @@ class TestAllowCustomValues:
         finally:
             engine.event_manager.remove_authorization_hook(deny_gamma)
 
+    def test_a_typed_model_is_refused_when_the_license_cannot_be_checked(self) -> None:
+        _node, helper, _param = self._build()
+
+        with patch(
+            "griptape_nodes.retained_mode.engine.Engine.handle_request",
+            return_value=QueryModelAccessForNodeResultFailure(result_details="library unregistered"),
+        ):
+            denial = helper.query_for_denial("gamma")
+            assert denial is not None
+            assert "couldn't check" in denial.reason()
+            assert helper.query_for_denial("alpha") is None
+
     def test_it_cannot_be_combined_with_keep_unlisted_values(self) -> None:
         with pytest.raises(ValueError, match="pass only one"):
             _build_probe_node_with_component(

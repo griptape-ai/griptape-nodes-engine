@@ -92,12 +92,12 @@ Use `name` for a human-readable rule and `id` when the match must be exact. Pref
 
 ### `Model`
 
-| Attribute                                                                                  | Type        | Present when                                                   |
-| ------------------------------------------------------------------------------------------ | ----------- | -------------------------------------------------------------- |
-| `id`                                                                                       | string      | Always. The stable catalog model key.                          |
-| `provider_id`                                                                              | string      | The key resolves in the model catalog.                         |
-| `model_families`                                                                           | set<string> | The resolved model declares a family. Carries that one family. |
-| To match a provider rather than a single model, see [Entity hierarchy](#entity-hierarchy). |             |                                                                |
+| Attribute                                                                                  | Type        | Present when                                                                                     |
+| ------------------------------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------ |
+| `id`                                                                                       | string      | Always. The stable catalog model key, or the name as typed for a model the catalog doesn't list. |
+| `provider_id`                                                                              | string      | The model is in the catalog, or was typed on a node that uses a single provider.                 |
+| `model_families`                                                                           | set<string> | The resolved model declares a family. Carries that one family.                                   |
+| To match a provider rather than a single model, see [Entity hierarchy](#entity-hierarchy). |             |                                                                                                  |
 
 ### `VideoCodec`
 
