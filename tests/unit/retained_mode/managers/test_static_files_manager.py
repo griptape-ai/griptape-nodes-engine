@@ -2120,12 +2120,21 @@ class TestStaticFilesManagerIdentityCheck:
     def test_reply_with_an_unresolvable_path_stays_quiet(
         self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """A hostile or corrupt reply (an embedded NUL breaks resolve()) must not warn or crash the thread."""
+        """A reply whose path cannot be resolved must not warn or crash the thread.
+
+        The raise is injected rather than provoked with a real bad path: an embedded NUL raises
+        ValueError from POSIX lstat, but Windows resolves it to an ordinary non-matching path, so
+        a real path would test the platform, not the guard.
+        """
         response = Mock(status_code=200)
-        response.json.return_value = {"workspace_directory": "/bad\x00path"}
+        response.json.return_value = {"workspace_directory": "/bad/path"}
 
         with (
             patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", return_value=response),
+            patch(
+                "griptape_nodes.retained_mode.managers.static_files_manager.canonicalize_expanded_for_identity",
+                side_effect=ValueError("embedded null byte"),
+            ),
             caplog.at_level(logging.WARNING, logger="griptape_nodes"),
         ):
             manager._verify_static_server_identity("http://localhost:8124")
