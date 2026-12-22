@@ -15,7 +15,7 @@ Griptape Nodes Desktop is a single application that includes both the engine and
 
 Download Griptape Nodes Desktop for your platform from [griptapenodes.com](https://griptapenodes.com). It is available for macOS, Windows, and Linux.
 
-To install a specific or older version, pick it from the [list of stable builds](https://downloads.griptapenodes.com/stable/index.html). To keep that version installed, set **Update Behavior** to **Silence Updates** in [App Settings](guides/desktop/app_settings.md#updates), or the app will offer to update it. Pre-release builds are listed on the [nightly index](https://downloads.griptapenodes.com/nightly/index.html), which keeps only the 14 most recent; see [Release channels](guides/desktop/app_settings.md#release-channels) before using one.
+To install a specific or older version, pick it from the [list of stable builds](https://downloads.griptapenodes.com/stable/index.html). To keep that version installed, set **Update Behavior** to **Silence Updates** in [App Settings](guides/desktop/app_settings.md#updates), or the app will offer to update it. The [nightly index](https://downloads.griptapenodes.com/nightly/index.html) has only the latest pre-release build for each platform; see [Release channels](guides/desktop/app_settings.md#release-channels) before using one.
 
 ### 2. Sign in
 
