@@ -191,7 +191,7 @@ def chat_manager(engine: Engine) -> Iterator[AgentManager]:
 class TestWorkflowContext:
     @pytest.mark.asyncio
     async def test_no_workflow_gives_the_node_types_and_says_to_open_one(self, chat_manager: AgentManager) -> None:
-        context = await chat_manager._workflow_context(None)
+        context = await chat_manager._workflow_context(None, None)
 
         assert f"Library '{_LIBRARY_NAME}':\n  text:\n    - _ContextNode: Holds a prompt" in context.node_types
         assert context.flow == _NO_WORKFLOW_INSTRUCTION
@@ -201,7 +201,7 @@ class TestWorkflowContext:
     async def test_a_workflow_with_no_flow_says_to_create_one(self, engine: Engine, chat_manager: AgentManager) -> None:
         workflow = engine.open_workflow(engine.workflow_registry.register_unsaved("flowless").workflow_id)
 
-        context = await chat_manager._workflow_context(workflow)
+        context = await chat_manager._workflow_context(workflow, workflow)
 
         assert context.flow == _NO_FLOW_INSTRUCTION
 
@@ -212,7 +212,7 @@ class TestWorkflowContext:
         engine.library_manager._libraries_loading_complete.clear()
 
         # Loading never finishes in this test, so a wait of any length would time out here.
-        context = await asyncio.wait_for(chat_manager._workflow_context(None), timeout=1)
+        context = await asyncio.wait_for(chat_manager._workflow_context(None, None), timeout=1)
 
         assert context.node_types == _NODE_TYPES_NOT_LISTED_INSTRUCTION
         assert "answers once libraries finish loading" in context.node_types
@@ -222,11 +222,11 @@ class TestWorkflowContext:
         self, engine: Engine, chat_manager: AgentManager
     ) -> None:
         engine.library_manager._libraries_loading_complete.clear()
-        assert (await chat_manager._workflow_context(None)).node_types == _NODE_TYPES_NOT_LISTED_INSTRUCTION
+        assert (await chat_manager._workflow_context(None, None)).node_types == _NODE_TYPES_NOT_LISTED_INSTRUCTION
 
         engine.library_manager._libraries_loading_complete.set()
 
-        assert f"Library '{_LIBRARY_NAME}':" in (await chat_manager._workflow_context(None)).node_types
+        assert f"Library '{_LIBRARY_NAME}':" in (await chat_manager._workflow_context(None, None)).node_types
 
     @pytest.mark.asyncio
     async def test_open_flow_gives_its_summary(self, engine: Engine, chat_manager: AgentManager) -> None:
@@ -238,7 +238,7 @@ class TestWorkflowContext:
         created = engine.handle_request(CreateNodeRequest(node_type="_ContextNode", node_name="writer"))
         assert isinstance(created, CreateNodeResultSuccess), created
 
-        context = await chat_manager._workflow_context(engine.current_workflow())
+        context = await chat_manager._workflow_context(engine.current_workflow(), engine.current_workflow())
 
         assert context.flow.startswith("Current flow: 'main',")
         assert f"  - writer (_ContextNode from '{_LIBRARY_NAME}')" in context.flow
@@ -254,8 +254,8 @@ class TestWorkflowContext:
         )
         assert isinstance(flow, CreateFlowResultSuccess), flow
 
-        handed = await chat_manager._workflow_context(described)
-        unnamed = await chat_manager._workflow_context(None)
+        handed = await chat_manager._workflow_context(described, described)
+        unnamed = await chat_manager._workflow_context(None, None)
 
         assert handed.flow.startswith("Current flow: 'main',")
         # Handed none, it describes none rather than guessing.
@@ -277,6 +277,6 @@ class TestWorkflowContext:
 
         monkeypatch.setattr(f"{AgentManager.__module__}._render_flow", unrenderable)
 
-        context = await chat_manager._workflow_context(engine.current_workflow())
+        context = await chat_manager._workflow_context(engine.current_workflow(), engine.current_workflow())
 
         assert context.flow == ""

@@ -7,6 +7,7 @@ import threading
 import uuid
 import warnings
 from abc import ABC
+from collections import Counter
 from collections.abc import Callable, Generator, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -34,6 +35,7 @@ from griptape_nodes.exe_types.local_objects import LocalObjectScope
 from griptape_nodes.exe_types.node_loading import loading_node_name
 from griptape_nodes.exe_types.param_components.execution_status_component import ExecutionStatusComponent
 from griptape_nodes.exe_types.parameter_mutation import _sanctioned_mutation
+from griptape_nodes.exe_types.saved_structure import is_replaying_saved_structure
 from griptape_nodes.exe_types.variable_resolver import VariableResolver
 from griptape_nodes.node_library.library_registry import LibraryNameAndVersion, LibraryRegistry
 from griptape_nodes.retained_mode.events.base_events import (
@@ -1002,6 +1004,8 @@ class BaseNode(ABC):
             self.get_group_by_name_or_element_id(param.parent_element_name) if param.parent_element_name else None
         )
         if parameter_group is not None:
+            # add_node_element runs this check on the other branch.
+            self._reject_shared_names(param)
             parameter_group.add_child(param)
         else:
             self.add_node_element(param)
@@ -1022,6 +1026,27 @@ class BaseNode(ABC):
             msg = f"Attempted to add list '{param.name}' to node '{self.name}'. Failed because it is driven by '{param.driven_by}', which is not a list."
             raise TypeError(msg)
         return driver
+
+    def _reject_shared_names(self, element: BaseNodeElement) -> None:
+        """Refuse an element, or anything inside it, whose name another element on the node already has.
+
+        Requests name elements, and a name lookup takes the first match, so a shared name could aim a later
+        move or add at the wrong element. Replaying a saved workflow skips this, since it may already hold one.
+        """
+        if is_replaying_saved_structure():
+            return
+        added = [element, *element.find_elements_by_type(BaseNodeElement)]
+        added_ids = {id(each) for each in added}
+        name_counts = Counter(each.name for each in added)
+        name_counts.update(
+            each.name
+            for each in self.root_ui_element.find_elements_by_type(BaseNodeElement)
+            if id(each) not in added_ids
+        )
+        for each in added:
+            if name_counts[each.name] > 1:
+                msg = f"Attempted to add '{each.name}' to the node. Failed because another parameter or group on the node already has that name."
+                raise ValueError(msg)
 
     def remove_parameter_element_by_name(self, element_name: str) -> None:
         element = self.root_ui_element.find_element_by_name(element_name)
@@ -1047,6 +1072,7 @@ class BaseNode(ABC):
         return None
 
     def add_node_element(self, ui_element: BaseNodeElement) -> None:
+        self._reject_shared_names(ui_element)
         # Set the node context before adding to ensure proper propagation
         ui_element._node_context = self
         self.root_ui_element.add_child(ui_element)

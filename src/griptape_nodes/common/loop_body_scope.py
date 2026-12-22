@@ -1,19 +1,77 @@
-"""Which canvas node each copy in a running loop body stands for.
+"""Which canvas node each copy in a running loop body stands for, and which pass it is running.
 
 A loop runs its body as renamed copies of the canvas nodes, plus a Start and an End node the engine
 adds. `NodeExecutor` sets `current_loop_body_scope` around each iteration so the node events it
 sends name the canvas node, and so it can leave the engine's own nodes out of them.
+
+`NodeExecutor` also records each pass on the flow that runs it, as an `IterationPass`, so code on
+any thread (a provenance capture hook, a library's own worker threads) can ask which pass a node is
+running with `GetLoopPassForNodeRequest`. A ContextVar doesn't reach threads a library starts itself.
 """
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
+
+# Imported at runtime: the event converters read `LoopPass.item`'s annotation to send it as a display
+# value, the way events modules import it (pyproject.toml exempts those from TC001).
+from griptape_nodes.serialization.values import DisplayValue  # noqa: TC001
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Iterator, Mapping
+
+
+@dataclass(frozen=True)
+class LoopPass:
+    """One pass of one loop.
+
+    Args:
+        loop_node_name: The loop node the artist placed: the group node of a loop group, or the
+            Start node of a Start/End loop.
+        index: The pass's position, starting at 0. It is not the value a For loop counts with.
+        count: How many passes the loop is set to run, or None for a While loop, which doesn't know
+            until it stops. A Break can end the loop before it runs them all.
+        item: The value the pass works on: the For Each item, or the number a For loop is on. None
+            for a While loop. It can be any value a node outputs, so a client receives it as a
+            display value: an item with no plain-data form arrives as its text. It is left out of
+            the hash, so a pass over dict or list items can still be a set member or dict key.
+    """
+
+    loop_node_name: str
+    index: int
+    count: int | None
+    item: DisplayValue = field(hash=False)
+
+
+@dataclass(frozen=True)
+class LoopPassForNode:
+    """The loop pass a node is running in.
+
+    Args:
+        placed_node_name: The node the artist placed that the running node is a copy of.
+        passes: The pass of each loop the node is in, outermost loop first.
+        body_node_names: Maps the name of each copy in the pass to the node the artist placed.
+    """
+
+    placed_node_name: str
+    passes: tuple[LoopPass, ...]
+    body_node_names: dict[str, str]
+
+
+@dataclass(frozen=True)
+class IterationPass:
+    """The pass a loop iteration flow is running, recorded on the flow by `NodeExecutor`.
+
+    Args:
+        loop_pass: The pass, with its loop node named as the artist placed it.
+        body_node_names: Maps each copy in the flow to the node the artist placed.
+    """
+
+    loop_pass: LoopPass
+    body_node_names: dict[str, str]
 
 
 @dataclass(frozen=True)
