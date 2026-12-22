@@ -287,6 +287,9 @@ def assign_layers(names: Sequence[str], edges: Sequence[LayoutEdge]) -> LayerAss
     outgoing: dict[str, set[str]] = {name: set() for name in names}
     in_degree: dict[str, int] = dict.fromkeys(names, 0)
     for edge in edges:
+        # Skip edges to or from nodes outside `names`, as count_crossings and the sweeps do.
+        if edge.source not in outgoing or edge.target not in in_degree:
+            continue
         if edge.target in outgoing[edge.source]:
             continue
         outgoing[edge.source].add(edge.target)
