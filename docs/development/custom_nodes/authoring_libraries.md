@@ -316,6 +316,8 @@ Any other saved value outside `model_choices` is replaced with the first choice 
 
 The dropdown still offers only `model_choices`, and a `deprecated_values` key still migrates to its replacement.
 
+If your node can run any model its provider serves, pass `allow_custom_values=True` instead. The dropdown becomes a text field that suggests `model_choices`, and the artist can type any other model id. The license is asked about a typed model by the name typed, along with the node's provider when all its declared models share one, so an allowlist refuses a model it doesn't name. A typed `deprecated_values` key still migrates, so map only models the provider no longer serves. You can't combine it with `keep_unlisted_values`, which refuses to run such a value.
+
 If your node removes the `Options` trait (for example while a driver is connected) and later restores it, call `reinstall_options()`. It replaces any `Options` trait already on the parameter, so you do not need to remove it first.
 
 ##### `model_usage`

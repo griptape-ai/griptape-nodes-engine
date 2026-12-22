@@ -97,7 +97,9 @@ class QueryModelAccessForNodeRequest(RequestPayload):
 
     The checkpoint carries ``ID`` (the model id), ``NODE_TYPE = node_type``, and
     (when the id resolves against the node's library catalog) ``PROVIDER_ID`` and
-    ``MODEL_FAMILIES``. When ``candidate_model_ids`` is ``None`` the engine
+    ``MODEL_FAMILIES``. An id outside the catalog, such as one an artist typed,
+    carries ``PROVIDER_ID`` when all of the node's declared models share one
+    provider. When ``candidate_model_ids`` is ``None`` the engine
     derives the list from the node's ``ModelUsageNodeProperty`` plus
     ``ModelProviderUsageNodeProperty`` expansion -- the canonical "populate a
     statically declared dropdown" flow.

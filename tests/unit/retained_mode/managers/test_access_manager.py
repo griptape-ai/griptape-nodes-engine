@@ -245,6 +245,39 @@ class TestAccessManager:
         assert result.verdicts[0].provider_model_id is None
         assert seen_attributes == [{"node_type": _ProbeNode.__name__, "id": "not_in_catalog"}]
 
+    def test_for_node_uncataloged_candidate_carries_the_nodes_only_provider(self, engine: Engine) -> None:
+        """A provider-scoped rule must cover a model the artist typed, not only the declared ones."""
+        from griptape_nodes.node_library.library_declarations import ModelUsageNodeProperty
+        from griptape_nodes.retained_mode.events.access_events import (
+            QueryModelAccessForNodeRequest,
+            QueryModelAccessForNodeResultSuccess,
+        )
+
+        self._register(
+            node_declarations=[ModelUsageNodeProperty(model_ids=["gtc_claude_opus_4_7"])],
+            library_declarations=[self._catalog()],
+        )
+
+        seen_attributes: list[dict[str, Any]] = []
+
+        def record(checkpoint: object) -> None:
+            seen_attributes.append(dict(checkpoint.attributes))  # type: ignore[attr-defined]
+
+        engine.event_manager.add_authorization_hook(record)
+        try:
+            result = engine.handle_request(
+                QueryModelAccessForNodeRequest(
+                    node_type=_ProbeNode.__name__,
+                    candidate_model_ids=["claude-typed"],
+                    specific_library_name=self._LIBRARY_NAME,
+                )
+            )
+        finally:
+            engine.event_manager.remove_authorization_hook(record)
+
+        assert isinstance(result, QueryModelAccessForNodeResultSuccess)
+        assert seen_attributes == [{"node_type": _ProbeNode.__name__, "id": "claude-typed", "provider_id": "anthropic"}]
+
     def test_for_node_per_candidate_loop_does_not_trip_recursion_guard(self, engine: Engine) -> None:
         from griptape_nodes.retained_mode.events.access_events import (
             QueryModelAccessForNodeRequest,

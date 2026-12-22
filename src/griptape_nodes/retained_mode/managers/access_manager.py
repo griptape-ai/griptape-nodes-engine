@@ -194,19 +194,18 @@ class AccessManager(EngineScoped):
         except _NodeLookupError as exc:
             return QueryModelAccessForNodeResultFailure(result_details=str(exc))
 
-        if request.candidate_model_ids is None:
-            candidates = self._declared_model_ids(
-                node_declarations=resolution.node_declarations,
-                catalog=resolution.catalog,
-            )
-        else:
-            candidates = list(request.candidate_model_ids)
+        declared = self._declared_model_ids(
+            node_declarations=resolution.node_declarations,
+            catalog=resolution.catalog,
+        )
+        candidates = declared if request.candidate_model_ids is None else list(request.candidate_model_ids)
 
         verdicts = self._evaluate(
             candidate_model_ids=candidates,
             node_type=request.node_type,
             resolved_by_id=resolution.resolved_by_id,
             event_manager=self.engine.event_manager,
+            uncataloged_provider_id=self._sole_provider_id(declared, resolution.resolved_by_id),
         )
         return QueryModelAccessForNodeResultSuccess(
             verdicts=verdicts,
@@ -393,6 +392,14 @@ class AccessManager(EngineScoped):
         return ordered
 
     @staticmethod
+    def _sole_provider_id(model_ids: Sequence[str], resolved_by_id: dict[str, ResolvedModel]) -> str | None:
+        """The provider behind every cataloged id in `model_ids`, or `None` when they span several."""
+        provider_ids = {resolved_by_id[model_id].provider_id for model_id in model_ids if model_id in resolved_by_id}
+        if len(provider_ids) != 1:
+            return None
+        return provider_ids.pop()
+
+    @staticmethod
     def resolve_chat_model(*, connection_id: str, model_name: str) -> ChatModelResolution | None:
         """Resolve one sidebar model name to the id/provider/family an `OfferModel` checkpoint gates on.
 
@@ -474,6 +481,7 @@ class AccessManager(EngineScoped):
         node_type: str | None,
         resolved_by_id: dict[str, ResolvedModel],
         event_manager: EventManager,
+        uncataloged_provider_id: str | None = None,
     ) -> list[ModelAccessVerdict]:
         """Ask the authorization hook chain once per candidate; collect one verdict each.
 
@@ -484,8 +492,9 @@ class AccessManager(EngineScoped):
             ``resolved_by_id`` (the per-node and catalog-scoped forms supply this;
             the bare form does not).
 
-        An unknown id is still asked of the hook with ``ID`` only, so a
-        policy can still match on the bare key.
+        An unknown id is still asked of the hook, so a policy can still match on
+        the bare key. It carries ``uncataloged_provider_id`` when the caller knows
+        which provider would serve it, so a provider-scoped rule covers it too.
 
         Sequential calls reset the hook chain's recursion guard between
         iterations; the guard only short-circuits when a hook itself re-enters a
@@ -494,7 +503,7 @@ class AccessManager(EngineScoped):
         verdicts: list[ModelAccessVerdict] = []
         for model_id in candidate_model_ids:
             resolved = resolved_by_id.get(model_id)
-            provider_id: str | None = None
+            provider_id: str | None = uncataloged_provider_id
             model_families: list[str] | None = None
             provider_model_id: str | None = None
             display_name: str | None = None
