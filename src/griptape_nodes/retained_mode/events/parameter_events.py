@@ -42,8 +42,9 @@ class AddParameterToNodeRequest(RequestPayload):
     Args:
         node_name: Name of the node to add parameter to (None for current context)
         parameter_name: Name of the new parameter (None for auto-generated). A number is appended
-            (`name_1`) when a parameter or group on the node already has the name. The name used
-            comes back as parameter_name in the result.
+            (`name_1`) when another parameter on the node already has the name, and the name used
+            comes back as parameter_name in the result. Refused when a group or other element that
+            isn't a parameter has the name.
         default_value: Default value for the parameter
         tooltip: General tooltip text or structured tooltip
         tooltip_as_input: Tooltip when parameter is used as input
@@ -123,7 +124,7 @@ class AddParameterToNodeResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess
 @dataclass
 @PayloadRegistry.register
 class AddParameterToNodeResultFailure(ResultPayloadFailure):
-    """Parameter addition failed. Common causes: node not found, invalid parameter name, type conflicts, parent element not a group or its name shared by more than one element."""
+    """Parameter addition failed. Common causes: node not found, invalid parameter name, name already used by a group, type conflicts, parent element not a group or its name shared by more than one element."""
 
 
 @dataclass

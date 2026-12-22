@@ -72,6 +72,7 @@ from griptape_nodes.exe_types.node_types import (
     connection_feed_scope,
 )
 from griptape_nodes.exe_types.parameter_mutation import sanctioned_parameter_mutation
+from griptape_nodes.exe_types.saved_structure import replaying_saved_structure
 from griptape_nodes.exe_types.trait_state import TraitStateEntry
 from griptape_nodes.files.directory import DirectoryDestinationProvider
 from griptape_nodes.files.file import FileDestinationProvider
@@ -2244,6 +2245,14 @@ class NodeManager(EngineScoped):
             # Not allowed to have a parameter with no name, so we'll give it a default name
             requested_parameter_name = "parameter"
 
+        # A taken parameter name is numbered, as it always was. A taken group name is refused instead, because
+        # a caller that asked for the exact name and kept using it would aim at a parameter that doesn't exist.
+        if not request.initial_setup:
+            taken_by = node.get_element_by_name_and_type(requested_parameter_name)
+            if taken_by is not None and not isinstance(taken_by, Parameter):
+                details = f"Attempted to add Parameter '{requested_parameter_name}' to Node '{node_name}'. Failed because the Node already has a group or other element with that name. Choose a different name."
+                return AddParameterToNodeResultFailure(result_details=details)
+
         final_param_name = self.generate_unique_parameter_name(
             node, requested_parameter_name, initial_setup=request.initial_setup
         )
@@ -2309,7 +2318,7 @@ class NodeManager(EngineScoped):
         if request.traits:
             NodeManager._apply_trait_states(new_param, request.traits)
         try:
-            with sanctioned_parameter_mutation():
+            with sanctioned_parameter_mutation(), replaying_saved_structure(active=request.initial_setup):
                 if request.parent_container_name and request.initial_setup:
                     parameter_parent = node.get_parameter_by_name(request.parent_container_name)
                     if parameter_parent is not None:
@@ -2398,10 +2407,11 @@ class NodeManager(EngineScoped):
             user_defined=request.is_user_defined,
         )
 
-        if parent_group is not None:
-            parent_group.add_child(new_group)
-        else:
-            node.add_node_element(new_group)
+        with replaying_saved_structure(active=request.initial_setup):
+            if parent_group is not None:
+                parent_group.add_child(new_group)
+            else:
+                node.add_node_element(new_group)
 
         details = f"Successfully added ParameterGroup '{request.group_name}' to Node '{node_name}'."
         logger.debug(details)
@@ -5205,10 +5215,23 @@ class NodeManager(EngineScoped):
         The reason completes the sentence "Failed because ...", so each add handler adds its own prefix.
         """
         if NodeManager._first_ambiguous_name(node, parent_element.name) is not None:
-            return "more than one parameter or group on the node has that name. Rename one of them and try again."
+            return f"more than one parameter or group on the node has that name. {NodeManager._shared_name_advice(node, parent_element.name)}"
         if not isinstance(parent_element, ParameterGroup):
             return "that element is not a group."
         return None
+
+    @staticmethod
+    def _shared_name_advice(node: BaseNode, name: str) -> str:
+        """What can be done about the elements on ``node`` that share ``name``.
+
+        Only parameters and groups added by a user can be renamed, so a built-in one leaves no way out.
+        """
+        sharing = [
+            element for element in node.root_ui_element.find_elements_by_type(BaseNodeElement) if element.name == name
+        ]
+        if all(getattr(element, "user_defined", False) for element in sharing):
+            return "Rename one of them and try again."
+        return "At least one of them is built in to the node and can't be renamed, so this can't be done on this node."
 
     @staticmethod
     def _first_ambiguous_name(node: BaseNode, *names: str | None) -> str | None:
@@ -7251,7 +7274,7 @@ class NodeManager(EngineScoped):
             request.after_element_name,
         )
         if ambiguous_name is not None:
-            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because more than one parameter or group on the Node is named '{ambiguous_name}', so the move can't tell which one is meant. Rename the parameter or group and try again."
+            details = f"Attempted to move '{request.element_name}' on Node '{node_name}'. Failed because more than one parameter or group on the Node is named '{ambiguous_name}', so the move can't tell which one is meant. {NodeManager._shared_name_advice(node, ambiguous_name)}"
             return MoveElementToPositionResultFailure(result_details=details)
 
         element = node.root_ui_element.find_element_by_name(request.element_name)

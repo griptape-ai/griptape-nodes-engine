@@ -9,6 +9,7 @@ import pytest
 
 from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, ParameterList, ParameterMode
 from griptape_nodes.exe_types.node_types import BaseNode, ErrorProxyNode
+from griptape_nodes.exe_types.saved_structure import replaying_saved_structure
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.base_events import ExecutionGriptapeNodeEvent, ResultPayload
 from griptape_nodes.retained_mode.events.connection_events import (
@@ -634,29 +635,52 @@ class _SharedNameNode(BaseNode):
 
     def __init__(self, name: str) -> None:
         super().__init__(name=name)
-        self.add_parameter(
-            Parameter(
-                name="shared",
-                type="str",
-                tooltip="",
-                allowed_modes={ParameterMode.PROPERTY},
-                private=True,
-                user_defined=True,
-            )
-        )
-        for parameter_name in ("p", "q"):
+        # A pair a node can no longer make, standing in for one a saved workflow or an older library holds.
+        with replaying_saved_structure(active=True):
             self.add_parameter(
                 Parameter(
-                    name=parameter_name,
+                    name="shared",
                     type="str",
                     tooltip="",
                     allowed_modes={ParameterMode.PROPERTY},
+                    private=True,
                     user_defined=True,
                 )
             )
-        with ParameterGroup(name="shared", user_defined=True) as group:
-            Parameter(name="z", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY}, user_defined=True)
-        self.add_node_element(group)
+            for parameter_name in ("p", "q"):
+                self.add_parameter(
+                    Parameter(
+                        name=parameter_name,
+                        type="str",
+                        tooltip="",
+                        allowed_modes={ParameterMode.PROPERTY},
+                        user_defined=True,
+                    )
+                )
+            with ParameterGroup(name="shared", user_defined=True) as group:
+                Parameter(name="z", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY}, user_defined=True)
+            self.add_node_element(group)
+
+    def process(self) -> None:
+        return None
+
+
+class _BuiltInSharedNameNode(BaseNode):
+    """A library declares a hidden parameter and a group with the same name, so neither can be renamed."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name=name)
+        # A pair a node can no longer make, standing in for one a saved workflow or an older library holds.
+        with replaying_saved_structure(active=True):
+            self.add_parameter(
+                Parameter(name="shared", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY}, private=True)
+            )
+            self.add_parameter(
+                Parameter(name="p", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY}, user_defined=True)
+            )
+            with ParameterGroup(name="shared") as group:
+                Parameter(name="z", type="str", tooltip="", allowed_modes={ParameterMode.PROPERTY})
+            self.add_node_element(group)
 
     def process(self) -> None:
         return None
@@ -715,6 +739,21 @@ class TestSharedNames:
         assert node.get_element_by_name_and_type("inner") is None
         assert node.get_parameter_by_name("new") is None
 
+    def test_a_shared_name_the_user_cannot_rename_says_so(self, engine: Engine, flow_name: str) -> None:
+        _add(engine, _BuiltInSharedNameNode(name="Node"), flow_name)
+
+        move = _move(engine, "p", before="shared")
+        add = engine.handle_request(
+            AddParameterToNodeRequest(
+                node_name="Node", parameter_name="new", type="str", tooltip="", parent_element_name="shared"
+            )
+        )
+
+        assert isinstance(move, MoveElementToPositionResultFailure)
+        assert "built in to the node" in str(move.result_details)
+        assert isinstance(add, AddParameterToNodeResultFailure)
+        assert "built in to the node" in str(add.result_details)
+
 
 class TestAddingIntoAParent:
     def test_a_parent_that_is_a_parameter_is_refused(self, engine: Engine, flow_name: str) -> None:
@@ -772,16 +811,30 @@ class TestAddingIntoAParent:
 class TestNotCreatingSharedNames:
     """A name the editor can't aim a request at is one the engine shouldn't hand out in the first place."""
 
-    def test_a_parameter_named_like_a_group_gets_a_numbered_name(self, engine: Engine, flow_name: str) -> None:
+    def test_a_parameter_named_like_a_group_is_refused(self, engine: Engine, flow_name: str) -> None:
         node = _add(engine, _Node(name="Node"), flow_name)
 
         result = engine.handle_request(
             AddParameterToNodeRequest(node_name="Node", parameter_name="settings", type="str", tooltip="")
         )
 
+        assert isinstance(result, AddParameterToNodeResultFailure)
+        assert "'settings'" in str(result.result_details)
+        assert "Choose a different name" in str(result.result_details)
+        assert _top_level_names(node) == ["a", "b", "c", "settings", "items"]
+
+    def test_a_parameter_named_like_a_parameter_still_gets_a_numbered_name(
+        self, engine: Engine, flow_name: str
+    ) -> None:
+        node = _add(engine, _Node(name="Node"), flow_name)
+
+        result = engine.handle_request(
+            AddParameterToNodeRequest(node_name="Node", parameter_name="a", type="str", tooltip="")
+        )
+
         assert isinstance(result, AddParameterToNodeResultSuccess), result.result_details
-        assert result.parameter_name == "settings_1"
-        assert _top_level_names(node) == ["a", "b", "c", "settings", "items", "settings_1"]
+        assert result.parameter_name == "a_1"
+        assert _top_level_names(node) == ["a", "b", "c", "settings", "items", "a_1"]
 
     def test_loading_a_saved_workflow_keeps_the_name_it_saved(self, engine: Engine, flow_name: str) -> None:
         node = _add(engine, _Node(name="Node"), flow_name)

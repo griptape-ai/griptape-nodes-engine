@@ -511,6 +511,7 @@ See `example_control_node.py` and `image_carousel.py` for working implementation
 - Container parameters are represented as `ParameterContainer` objects in the engine. They are **always truthy**, even when empty (they override `__bool__()` to avoid bugs with stale cached values).
 - `ParameterList` supports several UI convenience options (e.g. `collapsed`, grid display, and column count) that are merged into `ui_options` at runtime.
 - `ParameterDictionary` is an ordered collection of key/value pair children (internally represented as a list to preserve order).
+- Every parameter and group on a node needs its own name. `add_parameter()` and `add_node_element()` raise `ValueError` when another parameter or group on the node already has the name, and that includes anything inside a group you add. Requests that name an element, such as moving it, can't tell two elements with one name apart.
 
 **`parent_container_name` vs `parent_element_name` — critical distinction:**
 
