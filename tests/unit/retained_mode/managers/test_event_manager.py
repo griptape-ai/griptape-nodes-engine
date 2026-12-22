@@ -50,10 +50,11 @@ from griptape_nodes.retained_mode.managers.event_manager import (
     EventManager,
     EventTranslationContext,
     ResultContext,
+    WorkerOrigin,
     _RequestWorkflow,
     current_request_sender,
     current_request_type,
-    require_request_sender,
+    current_response_topic,
     result_context_from_request,
 )
 from griptape_nodes.retained_mode.request_handlers import RequiredSender, handles
@@ -2116,6 +2117,29 @@ class TestPostDispatchHookContextIsolation:
         assert scope.violations == []
 
 
+class TestTheResponseTopic:
+    """A handler reads where its result goes, so work it starts can address the client that asked."""
+
+    @pytest.mark.asyncio
+    async def test_a_handler_reads_its_requests_response_topic_and_a_nested_request_its_own(self) -> None:
+        seen: list[str | None] = []
+        event_manager = EventManager()
+
+        async def handler(_request: _ProbeRequest) -> _ProbeResult:
+            seen.append(current_response_topic())
+            return _ProbeResult(result_details="ok")
+
+        event_manager.assign_manager_to_request_type(_ProbeRequest, handler)
+
+        await event_manager.ahandle_request(
+            _ProbeRequest(), result_context={"response_topic": "sessions/s1/clients/c1/response"}
+        )
+        await event_manager.ahandle_request(_ProbeRequest())
+
+        assert seen == ["sessions/s1/clients/c1/response", None]
+        assert current_response_topic() is None
+
+
 class TestTheRequestSender:
     """A handler reads which engine, and which of its sessions, sent the request from its envelope."""
 
@@ -2195,18 +2219,22 @@ class TestTheRequestSender:
             (RequiredSender.SESSION, {"sender": RequestSender(engine_id="artist")}, False),
             (RequiredSender.SESSION, {"sender": RequestSender(engine_id="artist", session_id="s1")}, True),
             (RequiredSender.SESSION, {"sender": RequestSender(engine_id="artist", session_id="unknown")}, False),
+            (RequiredSender.WORKER, {}, False),
+            (RequiredSender.WORKER, {"sender": RequestSender(engine_id="artist")}, False),
+            (RequiredSender.WORKER, {"worker_origin": WorkerOrigin(worker_id="w1")}, True),
+            (RequiredSender.WORKER, {"worker_origin": WorkerOrigin(worker_id="w1", host_engine_id="gpu-01")}, True),
         ],
     )
     @pytest.mark.asyncio
     async def test_a_handler_marked_with_a_sender_runs_only_for_requests_from_it(
         self, required: RequiredSender, context: ResultContext, *, runs: bool
     ) -> None:
-        handled: list[RequestSender] = []
+        handled: list[_ProbeRequest] = []
 
         class _Owner:
             @handles(_ProbeRequest, sender=required)
-            async def handle(self, _request: _ProbeRequest) -> _ProbeResult:
-                handled.append(require_request_sender())
+            async def handle(self, request: _ProbeRequest) -> _ProbeResult:
+                handled.append(request)
                 return _ProbeResult(result_details="ok")
 
         event_manager = EventManager()
@@ -2839,4 +2867,5 @@ class TestResultContextFromRequest:
         assert context == ResultContext(
             response_topic="t", request_id="req-1", sender=sender, open_workflow_id="wf-1", origin_engine_id="w1"
         )
-        assert context.keys() == ResultContext.__annotations__.keys()
+        # Only the channel a worker's request arrives on sets `worker_origin`; no envelope carries it.
+        assert context.keys() == ResultContext.__annotations__.keys() - {"worker_origin"}

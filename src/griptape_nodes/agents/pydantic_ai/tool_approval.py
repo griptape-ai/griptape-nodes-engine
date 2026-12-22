@@ -17,14 +17,15 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
 from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, ToolReturnPart
-from pydantic_ai.tools import ToolDenied
+from pydantic_ai.tools import DeferredToolResults, ToolDenied
+
+from griptape_nodes.agents.pydantic_ai.ask_user import is_question
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from collections.abc import Set as AbstractSet
 
     from pydantic_ai.messages import ModelMessage, ModelRequestPart, ToolCallPart
-    from pydantic_ai.tools import DeferredToolResults
 
 
 TOOL_DENIED_BY_USER_MESSAGE = (
@@ -36,11 +37,24 @@ TOOL_DENIED_BY_USER_MESSAGE = (
 TOOL_DENIED_BY_NEW_MESSAGE = "The user sent a new message instead of answering this approval request."
 """What the model reads for a pending call the user skipped by sending another message."""
 
+QUESTION_ANSWERED_BY_NEW_MESSAGE = "The user replied in their next message."
+"""What the model reads as the answer to a question, whether the user clicked an option or typed."""
+
+TOOL_HELD_FOR_QUESTION_MESSAGE = (
+    "Not run, because you asked the user a question in the same step. The user has not seen or declined this call. "
+    "If it is still needed after their answer, call it again."
+)
+"""What the model reads for a call that was waiting for approval beside a question."""
+
 TOOL_STOPPED_WHILE_RUNNING_MESSAGE = (
     "The user stopped the reply after this started. It may still be running or may have finished. "
     "Check before running it again."
 )
 """What the model reads for an approved call that was running when the user cancelled the reply."""
+
+
+def _always_in_chat_workflow() -> bool:
+    return True
 
 
 @dataclass(frozen=True)
@@ -50,9 +64,13 @@ class ToolApprovalDeps:
     Attributes:
         granted: Grant keys the user approved for the whole conversation. A gated
             call runs without asking when all of its grant keys are in here.
+        in_chat_workflow: Whether the run's tool calls act on the workflow the chat is in, which
+            the user's tab shows. Read at each call, since a call can move the rest to another
+            workflow. Grants for tools that act on a workflow apply only while this is true.
     """
 
     granted: frozenset[str] = field(default_factory=frozenset)
+    in_chat_workflow: Callable[[], bool] = _always_in_chat_workflow
 
 
 def needs_approval(deps: object, grant_keys: Sequence[str]) -> bool:
@@ -66,15 +84,41 @@ def needs_approval(deps: object, grant_keys: Sequence[str]) -> bool:
     Raises:
         TypeError: ``deps`` is not a :class:`ToolApprovalDeps`.
     """
+    approval = _approval_deps(deps)
+    if not grant_keys:
+        return False
+    return not approval.granted.issuperset(grant_keys)
+
+
+def needs_workflow_approval(deps: object, grant_keys: Sequence[str], *, switches_workflow: bool = False) -> bool:
+    """Whether a call to a tool that acts on a workflow must wait for the user.
+
+    Like :func:`needs_approval`, except the conversation's grants apply only while the run acts on
+    the chat's own workflow, so a grant the user gave there never runs work in another workflow
+    without asking. ``switches_workflow`` marks a call that can move to another workflow before it
+    runs the work, such as a batch holding ``OpenWorkflowRequest``. It asks too, since this check
+    happens before the call runs.
+
+    Raises:
+        TypeError: ``deps`` is not a :class:`ToolApprovalDeps`.
+    """
+    approval = _approval_deps(deps)
+    if not grant_keys:
+        return False
+    if switches_workflow or not approval.in_chat_workflow():
+        return True
+    return not approval.granted.issuperset(grant_keys)
+
+
+def _approval_deps(deps: object) -> ToolApprovalDeps:
+    """``deps`` as the run's approval state; raises rather than letting a gated call run unasked."""
     if not isinstance(deps, ToolApprovalDeps):
         msg = (
             "Attempted to check whether a chat agent tool call needs the user's approval. Failed because the "
             f"run carried no approval state (got {type(deps).__name__})."
         )
         raise TypeError(msg)
-    if not grant_keys:
-        return False
-    return not deps.granted.issuperset(grant_keys)
+    return deps
 
 
 def pending_tool_calls(history: Sequence[ModelMessage]) -> list[ToolCallPart]:
@@ -91,6 +135,20 @@ def pending_tool_calls(history: Sequence[ModelMessage]) -> list[ToolCallPart]:
         return []
     answered = _answered_ids(tail.results)
     return [call for call in tail.response.tool_calls if call.tool_call_id not in answered]
+
+
+def results_for_new_message(waiting: Sequence[ToolCallPart]) -> DeferredToolResults:
+    """Answer every call a paused turn is waiting on, for a user who sent a message.
+
+    The message answers a waiting question, and the calls made beside the question are held back
+    for the agent to reconsider. With no question waiting, it declines the calls.
+    """
+    questions = [call for call in waiting if is_question(call)]
+    not_run_message = TOOL_HELD_FOR_QUESTION_MESSAGE if questions else TOOL_DENIED_BY_NEW_MESSAGE
+    return DeferredToolResults(
+        calls={call.tool_call_id: QUESTION_ANSWERED_BY_NEW_MESSAGE for call in questions},
+        approvals={call.tool_call_id: ToolDenied(not_run_message) for call in waiting if not is_question(call)},
+    )
 
 
 def ends_in_tool_results(history: Sequence[ModelMessage]) -> bool:
@@ -141,8 +199,9 @@ def settle_cancelled_resume(
     A call that finished keeps its result. One that started but did not report a
     result gets :data:`TOOL_STOPPED_WHILE_RUNNING_MESSAGE`, since it may still be
     running. A denied one gets its denial. An approved one that never started
-    gets nothing, so it stays pending and the user can answer it again. Returns
-    ``None`` when there is nothing to add.
+    gets nothing, so it stays pending and the user can answer it again. A question
+    gets nothing either: its answer is the cancelled message, which is not saved.
+    Returns ``None`` when there is nothing to add.
 
     Started means the run reached the call, which pydantic-ai reports for every
     call in a step before any of them executes, so a call that only got as far
@@ -158,7 +217,7 @@ def settle_cancelled_resume(
     added: list[ToolReturnPart | RetryPromptPart] = []
     synthesized: list[ToolReturnPart] = []
     for call in tail.response.tool_calls:
-        if call.tool_call_id in answered:
+        if call.tool_call_id in answered or is_question(call):
             continue
         finished = tool_results.get(call.tool_call_id)
         if finished is not None:

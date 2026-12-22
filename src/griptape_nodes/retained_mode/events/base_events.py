@@ -540,10 +540,18 @@ class ExecutionEvent[E: ExecutionPayload](BaseEvent):
 
 # Events sent as part of the lifecycle of the Griptape Nodes application.
 class AppEvent[A: AppPayload](BaseEvent):
-    """An event about the application. `open_workflow_id` names the open workflow it belongs to, or None."""
+    """An event about the application.
+
+    Args:
+        payload: What happened.
+        open_workflow_id: The open workflow it belongs to, or None.
+        response_topic: The topic it goes to, such as the reply topic of the one editor window it is
+            for. None sends it to everyone on the session.
+    """
 
     payload: A
     open_workflow_id: str | None = None
+    response_topic: str | None = None
 
     def __init__(self, **data) -> None:
         """Initialize an AppEvent, inferring the generic type if needed."""
