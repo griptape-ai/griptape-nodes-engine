@@ -92,12 +92,20 @@ Use `name` for a human-readable rule and `id` when the match must be exact. Pref
 
 ### `Model`
 
-| Attribute                                                                                  | Type        | Present when                                                                                     |
-| ------------------------------------------------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------ |
-| `id`                                                                                       | string      | Always. The stable catalog model key, or the name as typed for a model the catalog doesn't list. |
-| `provider_id`                                                                              | string      | The model is in the catalog, or was typed on a node that uses a single provider.                 |
-| `model_families`                                                                           | set<string> | The resolved model declares a family. Carries that one family.                                   |
-| To match a provider rather than a single model, see [Entity hierarchy](#entity-hierarchy). |             |                                                                                                  |
+| Attribute                                                                                  | Type        | Present when                                                                                        |
+| ------------------------------------------------------------------------------------------ | ----------- | --------------------------------------------------------------------------------------------------- |
+| `id`                                                                                       | string      | Always. The stable catalog model key, or `<provider>/<model>` for a model the catalog doesn't list. |
+| `provider_id`                                                                              | string      | The model is in the catalog, or was typed on a node that uses a single provider.                    |
+| `model_families`                                                                           | set<string> | The resolved model declares a family. Carries that one family.                                      |
+| To match a provider rather than a single model, see [Entity hierarchy](#entity-hierarchy). |             |                                                                                                     |
+
+A model the catalog doesn't list, such as a local model or one typed on a node, has its provider in its `id`, both in the chat sidebar and on nodes. To block Llama 3 on Ollama:
+
+```cedar
+forbid(principal, action, resource == Model::"ollama/llama3");
+```
+
+If a node declares several providers, a typed model's provider is unknown, so its `id` is only the name typed.
 
 ### `VideoCodec`
 

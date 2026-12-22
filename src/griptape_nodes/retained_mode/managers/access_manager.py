@@ -19,8 +19,8 @@ Three request types, named by what attribution the engine adds to each checkpoin
     carry `ID` (the model id), `NODE_TYPE = node_type`, plus catalog-resolved
     `PROVIDER_ID` and `MODEL_FAMILIES` when the id is in the node's library catalog.
     A candidate may also be a provider's own name for a model, which is asked about
-    as the catalog models it names. One that names none carries `PROVIDER_ID` when
-    the node declares a single provider.
+    as the catalog models it names. One that names none is asked about as
+    `<provider>/<model>`, with `PROVIDER_ID`, when the node declares a single provider.
 
   - `QueryModelAccessForCatalogRequest` -- catalog-scoped. Caller supplies a
     library name and ids. Checkpoint attributes carry `ID` (the model id) plus
@@ -121,7 +121,7 @@ class _NodeResolution:
 
 
 def build_derived_model_id(provider_id: str, model_name: str) -> str:
-    """Join a provider and model into the `<provider>/<model>` id a local or custom model gates on.
+    """Join a provider and model into the `<provider>/<model>` id a model outside the catalog gates on.
 
     `provider_id` must not itself contain `/`, so the join stays unambiguous: a
     provider id with one would make it impossible to tell where the provider
@@ -212,7 +212,7 @@ class AccessManager(EngineScoped):
                 node_declarations=resolution.node_declarations, catalog=resolution.catalog
             )
         else:
-            candidates = self._to_catalog_ids(
+            candidates = self._to_policy_ids(
                 request.candidate_model_ids, provider_ids=provider_ids, resolved_by_id=resolution.resolved_by_id
             )
 
@@ -221,7 +221,7 @@ class AccessManager(EngineScoped):
             node_type=request.node_type,
             resolved_by_id=resolution.resolved_by_id,
             event_manager=self.engine.event_manager,
-            uncataloged_provider_id=next(iter(provider_ids)) if len(provider_ids) == 1 else None,
+            uncataloged_provider_id=self._sole_provider_id(provider_ids),
         )
         return QueryModelAccessForNodeResultSuccess(
             verdicts=verdicts,
@@ -427,39 +427,53 @@ class AccessManager(EngineScoped):
         return provider_ids
 
     @staticmethod
-    def _to_catalog_ids(
+    def _sole_provider_id(provider_ids: set[str]) -> str | None:
+        """The one provider that would serve a model the catalog doesn't list, or `None` if that's ambiguous."""
+        return next(iter(provider_ids)) if len(provider_ids) == 1 else None
+
+    @staticmethod
+    def _to_policy_ids(
         candidate_model_ids: Sequence[str],
         *,
         provider_ids: set[str],
         resolved_by_id: dict[str, ResolvedModel],
     ) -> list[str]:
-        """Replace each provider's own model name with the catalog ids it stands for.
+        """Replace each provider's own model name with the ids policy rules name it by.
 
         Only `provider_ids` are searched, because another provider's model of the
         same name is not the one this node would run. Entries can share a
         `provider_model_id`, so one name can become several ids. An Anthropic alias or
         dated snapshot matches the entry for the same model, as it does in chat.
+
+        A name with no entry becomes chat's `<provider>/<model>` id, so one rule covers
+        both. It stays as given when the node's declarations don't settle on a provider.
         """
-        catalog_ids: list[str] = []
+        sole_provider_id = AccessManager._sole_provider_id(provider_ids)
+        policy_ids: list[str] = []
         for candidate in candidate_model_ids:
-            matches: list[str] = []
-            if candidate not in resolved_by_id:
+            if candidate in resolved_by_id:
+                policy_ids.append(candidate)
+                continue
+            matches = [
+                model_id
+                for model_id, resolved in resolved_by_id.items()
+                if resolved.provider_id in provider_ids and resolved.model.provider_model_id == candidate
+            ]
+            if not matches and ProviderID.ANTHROPIC in provider_ids:
                 matches = [
                     model_id
                     for model_id, resolved in resolved_by_id.items()
-                    if resolved.provider_id in provider_ids and resolved.model.provider_model_id == candidate
+                    if resolved.provider_id == ProviderID.ANTHROPIC
+                    and resolved.model.provider_model_id is not None
+                    and _anthropic_catalog_name(resolved.model.provider_model_id) == _anthropic_catalog_name(candidate)
                 ]
-                if not matches and ProviderID.ANTHROPIC in provider_ids:
-                    matches = [
-                        model_id
-                        for model_id, resolved in resolved_by_id.items()
-                        if resolved.provider_id == ProviderID.ANTHROPIC
-                        and resolved.model.provider_model_id is not None
-                        and _anthropic_catalog_name(resolved.model.provider_model_id)
-                        == _anthropic_catalog_name(candidate)
-                    ]
-            catalog_ids.extend(matches or [candidate])
-        return catalog_ids
+            if matches:
+                policy_ids.extend(matches)
+            elif sole_provider_id is not None:
+                policy_ids.append(build_derived_model_id(sole_provider_id, candidate))
+            else:
+                policy_ids.append(candidate)
+        return policy_ids
 
     @staticmethod
     def resolve_chat_model(*, connection_id: str, model_name: str) -> ChatModelResolution | None:

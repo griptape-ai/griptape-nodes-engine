@@ -276,7 +276,9 @@ class TestAccessManager:
             engine.event_manager.remove_authorization_hook(record)
 
         assert isinstance(result, QueryModelAccessForNodeResultSuccess)
-        assert seen_attributes == [{"node_type": _ProbeNode.__name__, "id": "claude-typed", "provider_id": "anthropic"}]
+        assert seen_attributes == [
+            {"node_type": _ProbeNode.__name__, "id": "anthropic/claude-typed", "provider_id": "anthropic"}
+        ]
 
     def test_for_node_provider_model_name_is_asked_as_its_catalog_model(self, engine: Engine) -> None:
         """Family rules and catalog-key allowlists must cover a cataloged model the node does not declare."""
@@ -375,7 +377,7 @@ class TestAccessManager:
 
         # `ollama` lists no catalog models, but it is still the only provider this node declares.
         assert seen_attributes == [
-            {"node_type": _ProbeNode.__name__, "id": "claude-sonnet-4-6", "provider_id": "ollama"}
+            {"node_type": _ProbeNode.__name__, "id": "ollama/claude-sonnet-4-6", "provider_id": "ollama"}
         ]
 
     def test_for_node_uncataloged_candidate_has_no_provider_when_the_node_declares_two(self, engine: Engine) -> None:

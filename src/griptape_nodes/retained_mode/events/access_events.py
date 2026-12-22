@@ -30,9 +30,10 @@ class ModelAccessVerdict:
 
     `model_id` is the catalog key the engine evaluated (e.g. ``gtc_claude_opus_4_7``);
     always populated, so it is the field to match a verdict back to a candidate. The
-    exception is a ``QueryModelAccessForNodeRequest`` candidate given as a
-    ``provider_model_id``: its verdicts carry the matching catalog keys, so match
-    those on `provider_model_id`.
+    exception is a ``QueryModelAccessForNodeRequest`` candidate given as a provider's
+    own model name: its verdicts carry the matching catalog keys, or a
+    ``<provider>/<model>`` id when the catalog has none. Send such a candidate on its
+    own, so every verdict returned is for it.
     `provider_model_id` is the upstream provider's name for that model (e.g.
     ``claude-opus-4-7``), populated from the library catalog when the candidate
     resolves to a known entry. It is ``None`` both when the candidate did not
@@ -103,8 +104,8 @@ class QueryModelAccessForNodeRequest(RequestPayload):
     ``MODEL_FAMILIES``. A candidate that is a provider's own name for a model
     (``provider_model_id``), such as one an artist typed, is asked about as each
     catalog model of the node's providers with that name. One that matches none is
-    asked about as given, with ``PROVIDER_ID`` when the node declares a single
-    provider. When ``candidate_model_ids`` is ``None`` the engine
+    asked about as ``<provider>/<model>``, with ``PROVIDER_ID``, when the node
+    declares a single provider, and as given otherwise. When ``candidate_model_ids`` is ``None`` the engine
     derives the list from the node's ``ModelUsageNodeProperty`` plus
     ``ModelProviderUsageNodeProperty`` expansion -- the canonical "populate a
     statically declared dropdown" flow.

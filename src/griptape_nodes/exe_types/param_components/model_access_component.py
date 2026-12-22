@@ -87,7 +87,7 @@ a license verdict.
 A node that can run any model its provider serves passes
 ``allow_custom_values=True``. The list becomes suggestions, the artist can type
 any model id, and the license is asked about a typed id as the catalog model it
-names, or by the name typed when the catalog has no match.
+names, or as ``<provider>/<model>`` when the catalog has no match.
 
 Nodes that reinstall the ``Options`` trait themselves (e.g. after a driver
 disconnect) call ``reinstall_options()`` to put the component's trait +

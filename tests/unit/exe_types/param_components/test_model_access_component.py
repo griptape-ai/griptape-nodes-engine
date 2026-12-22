@@ -1327,7 +1327,7 @@ class TestAllowCustomValues:
         from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointDenial, CheckpointFailure
 
         def deny_gamma(checkpoint: object) -> CheckpointDenial | None:
-            if checkpoint.attributes.get("id") == "gamma":  # type: ignore[attr-defined]
+            if checkpoint.attributes.get("id") == "provider/gamma":  # type: ignore[attr-defined]
                 return CheckpointDenial(failures=(CheckpointFailure(detail="Gamma not enabled."),))
             return None
 
