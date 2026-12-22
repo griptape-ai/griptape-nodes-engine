@@ -168,6 +168,10 @@ class WorkflowIdentity(BaseModel):
     engine_version_created_with: str | None = None
 
 
+LOOP_ITEM_TEXT_CHARS = 200
+"""How much of a text item `LoopPassRecord.item` keeps: a prompt's opening, short enough to read at a glance."""
+
+
 class LoopPassRecord(BaseModel):
     """One pass of one loop the save ran in."""
 
@@ -187,9 +191,10 @@ class LoopPassRecord(BaseModel):
         description=(
             "LOSSY, display-only form of the value the pass worked on: the For Each item, or the number a "
             "For loop was on. A number, true/false, short text, or short list or dict is kept as is, longer "
-            "text is cut to 200 characters, a file is its full path, and anything else is a line naming its type "
-            "(such as 'list (100 items)' or \"ImageArtifact 'render.png' (300 KB)\"). Absent for a While loop, "
-            "and for a value that only exists in a running engine's memory. Never rehydrate from this."
+            f"text is cut to {LOOP_ITEM_TEXT_CHARS} characters, a file is its full path, and anything else is a "
+            "line naming its type (such as 'list (100 items)' or \"ImageArtifact 'render.png' (300 KB)\"). "
+            "Absent for a While loop, and for a value that only exists in a running engine's memory. Never "
+            "rehydrate from this."
         ),
     )
 
