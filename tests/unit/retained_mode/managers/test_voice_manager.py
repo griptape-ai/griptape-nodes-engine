@@ -37,6 +37,7 @@ from griptape_nodes.agents.pydantic_ai.realtime import (
     build_google_cloud_realtime_model,
     build_realtime_model,
 )
+from griptape_nodes.agents.pydantic_ai.tool_approval import ToolApprovalDeps
 from griptape_nodes.agents.pydantic_ai.voice_preview import NoSampleAudioError
 from griptape_nodes.retained_mode.events.agent_events import ToolApprovalDecision
 from griptape_nodes.retained_mode.events.voice_events import (
@@ -1036,7 +1037,7 @@ def _live_session(granted: frozenset[str] = frozenset()) -> tuple[_LiveVoiceSess
     live = _LiveVoiceSession(
         session_id="s1",
         provider=RealtimeProviderID.ELEVENLABS,
-        setup=SimpleNamespace(thread_id="t1", thread_storage=storage),  # type: ignore[arg-type]
+        setup=SimpleNamespace(thread_id="t1", thread_storage=storage, deps=ToolApprovalDeps()),  # type: ignore[arg-type]
         emit=emitted.append,
         ready=asyncio.get_running_loop().create_future(),
     )
@@ -1064,6 +1065,23 @@ class TestToolApprovals:
 
         assert isinstance(results.approvals["c1"], ToolApproved)
         assert emitted == []
+
+    @pytest.mark.asyncio
+    async def test_a_granted_call_still_asks_while_the_chat_acts_on_another_workflow(self) -> None:
+        live, emitted, _ = _live_session(granted=frozenset({"mcp_tool"}))
+        live.setup.deps = ToolApprovalDeps(granted=live.granted, in_chat_workflow=lambda: False)
+        manager = _manager_with(live)
+
+        waiting = asyncio.create_task(manager._resolve_deferred(live, DeferredToolRequests(approvals=[_call("c1")])))
+        await asyncio.sleep(0)
+        assert len(emitted) == 1
+        await manager.on_handle_resolve_voice_tool_approvals_request(
+            ResolveVoiceToolApprovalsRequest(
+                session_id="s1", decisions=[ToolApprovalDecision(tool_call_id="c1", decision="approve_once")]
+            )
+        )
+
+        assert isinstance((await waiting).approvals["c1"], ToolApproved)
 
     @pytest.mark.asyncio
     async def test_an_uncovered_call_waits_for_the_users_answer(self) -> None:

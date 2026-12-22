@@ -20,6 +20,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointDenial,
     CheckpointFailure,
 )
+from griptape_nodes.retained_mode.managers.event_manager import WorkerOrigin
 from griptape_nodes.retained_mode.runtime.binding import create_task_bound_to_no_workflow
 from griptape_nodes.worker.channel import GateDecision
 from griptape_nodes.worker.wire import (
@@ -58,20 +59,23 @@ class ParentEnd:
     """Answers one local worker on behalf of `engine`, on the engine loop that owns the channel.
 
     `on_hello` decides the worker's hello and returns the reply body. `on_closed` is called once when
-    the channel ends. `relay_to_editor` sends on, untouched, something the worker would have sent the
-    editor that this engine must not act on, given its wire `event_type` (`EVENT_RESULT` or
-    `APP_EVENT`) and payload.
+    the channel ends. `worker_id` is the worker's engine ID, which marks each request it sends as
+    coming from it (see `require_worker_origin`). `relay_to_editor` sends on, untouched, something
+    the worker would have sent the editor that this engine must not act on, given its wire
+    `event_type` (`EVENT_RESULT` or `APP_EVENT`) and payload.
     """
 
     def __init__(
         self,
         engine: Engine,
         *,
+        worker_id: str,
         on_hello: Callable[[WorkerHello], Coroutine[Any, Any, dict[str, Any]]],
         on_closed: Callable[[], None],
         relay_to_editor: Callable[[str, dict[str, Any]], Coroutine[Any, Any, None]],
     ) -> None:
         self._engine = engine
+        self._worker_origin = WorkerOrigin(worker_id=worker_id)
         self._on_hello = on_hello
         self._on_closed = on_closed
         self._relay_to_editor = relay_to_editor
@@ -122,7 +126,7 @@ class ParentEnd:
 
     async def answer_worker_request(self, event_request: EventRequest) -> dict[str, Any]:
         """Handle a request the worker forwarded, in the workflow its envelope names, and return its result."""
-        return await answer_event_request(self._engine, event_request)
+        return await answer_event_request(self._engine, event_request, self._worker_origin)
 
     def answer_checkpoint(self, body: dict[str, Any]) -> dict[str, Any]:
         """Decide a worker's checkpoint with this engine's authorization hooks. Unreadable denies."""

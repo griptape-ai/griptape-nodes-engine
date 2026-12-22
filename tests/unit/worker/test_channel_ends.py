@@ -129,7 +129,9 @@ def _parent_end(engine: Engine) -> ParentEnd:
         msg = "Not part of this test."
         raise AssertionError(msg)
 
-    return ParentEnd(engine, on_hello=unexpected, on_closed=lambda: None, relay_to_editor=unexpected)
+    return ParentEnd(
+        engine, worker_id="worker", on_hello=unexpected, on_closed=lambda: None, relay_to_editor=unexpected
+    )
 
 
 def _start_plain(channel: AsyncChannel | WorkerLink, on_request: Any = None) -> threading.Event:
@@ -457,7 +459,9 @@ class TestAppEvents:
             msg = "Not part of this test."
             raise AssertionError(msg)
 
-        ParentEnd(parent_engine, on_hello=unexpected, on_closed=lambda: None, relay_to_editor=relay).attach(pair.parent)
+        ParentEnd(
+            parent_engine, worker_id="worker", on_hello=unexpected, on_closed=lambda: None, relay_to_editor=relay
+        ).attach(pair.parent)
         _start_plain(pair.worker)
 
         pair.worker.notify(

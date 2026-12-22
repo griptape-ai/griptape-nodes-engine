@@ -23,11 +23,17 @@ from pydantic_ai.models.test import TestModel
 from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolApproved, ToolDenied
 from pydantic_ai.toolsets import FunctionToolset
 
+from griptape_nodes.agents.pydantic_ai.ask_user import ASK_USER_TOOL_NAME
 from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills
+from griptape_nodes.agents.pydantic_ai.tool_approval import (
+    QUESTION_ANSWERED_BY_NEW_MESSAGE,
+    TOOL_HELD_FOR_QUESTION_MESSAGE,
+)
 from griptape_nodes.retained_mode.managers.agent_manager import (
     _MAX_IDENTICAL_VOICE_CALLS,
     _NODE_PLACEMENT_INSTRUCTIONS,
     _REPEATED_CALL_NOTE,
+    _VOICE_ASK_IN_REPLY,
     _VOICE_CALL_ENDED,
     _VOICE_DIRECT_REQUESTS,
     _VOICE_INSTRUCTIONS,
@@ -497,6 +503,46 @@ class TestAskingTheChatAgent:
             await manager._ask_chat_agent(_chat(), _setup(call_ends), "delete it")
 
     @pytest.mark.asyncio
+    async def test_a_question_comes_back_in_writing_instead_of_as_an_approval_card(self) -> None:
+        storage = _Storage()
+        paused: list[ModelMessage] = [
+            ModelRequest(parts=[UserPromptPart(content="add an image node")]),
+            ModelResponse(
+                parts=[
+                    ToolCallPart(tool_name=ASK_USER_TOOL_NAME, args={}, tool_call_id="q1"),
+                    ToolCallPart(tool_name="DeleteNode", args={}, tool_call_id="c1"),
+                ]
+            ),
+        ]
+        turns = _ChatTurns(storage, [(paused, _finished_turn("")), ([], _finished_turn("Which model, A or B?"))])
+        manager = _manager_with(turns, storage)
+
+        async def no_card(_requests: DeferredToolRequests) -> DeferredToolResults:
+            pytest.fail("a question must not ask for approval")
+
+        answer = await manager._ask_chat_agent(_chat(), _setup(no_card), "add an image node")
+
+        assert answer == "Which model, A or B?"
+        resumed = turns.calls[1]
+        assert resumed["prompt"] is None
+        assert resumed["deferred_tool_results"].calls == {"q1": _VOICE_ASK_IN_REPLY}
+        held = resumed["deferred_tool_results"].approvals["c1"]
+        assert isinstance(held, ToolDenied)
+        assert held.message == TOOL_HELD_FOR_QUESTION_MESSAGE
+
+    @pytest.mark.asyncio
+    async def test_a_request_answers_the_question_a_typed_turn_left_waiting(self) -> None:
+        question = ToolCallPart(tool_name=ASK_USER_TOOL_NAME, args={}, tool_call_id="q1")
+        storage = _Storage([ModelResponse(parts=[question])])
+        turns = _ChatTurns(storage, [([], _finished_turn())])
+        manager = _manager_with(turns, storage)
+
+        await manager._ask_chat_agent(_chat(), _setup(), "use model A")
+
+        assert turns.calls[0]["prompt"] == "use model A"
+        assert turns.calls[0]["deferred_tool_results"].calls == {"q1": QUESTION_ANSWERED_BY_NEW_MESSAGE}
+
+    @pytest.mark.asyncio
     async def test_denies_a_call_nobody_is_set_up_to_approve(self) -> None:
         storage = _Storage()
         turns = _ChatTurns(storage, [(_paused_on("c1"), _finished_turn("")), ([], _finished_turn("Left it."))])
@@ -579,7 +625,7 @@ class TestAskingTheChatAgent:
 
 
 def _manager_that_prepares_a_voice_agent(skills: Any = None) -> AgentManager:
-    async def workflow_context(_workflow: object) -> _WorkflowContext:
+    async def workflow_context(_workflow: object, _chat_workflow: object) -> _WorkflowContext:
         return _WorkflowContext(node_types="## Node types\n- TextInput", flow="")
 
     async def voice_skills() -> Any:
@@ -590,9 +636,10 @@ def _manager_that_prepares_a_voice_agent(skills: Any = None) -> AgentManager:
     manager._system_prompt = lambda: ""  # type: ignore[method-assign]
     manager._thread_storage = _Storage()  # type: ignore[assignment]
     manager._validate_thread_for_run = lambda thread_id: thread_id  # type: ignore[method-assign]
+    manager._acting_workflow = lambda _thread_id, workflow, **_: workflow  # type: ignore[method-assign]
     manager._workflow_context = workflow_context  # type: ignore[method-assign]
     manager._voice_skills = voice_skills  # type: ignore[method-assign]
-    manager._engine_mcp_toolset = lambda _workflow: FunctionToolset()  # type: ignore[method-assign]
+    manager._engine_mcp_toolset = lambda _workflow, _conversation_id: FunctionToolset()  # type: ignore[method-assign]
     manager._voice_image_config = lambda: None  # type: ignore[method-assign]
     return manager
 
@@ -690,7 +737,7 @@ class TestAVoiceStartThatIsCancelled:
     async def test_gives_back_the_thread_when_cancelled_while_reading_the_flow(self) -> None:
         reading = asyncio.Event()
 
-        async def slow_workflow_context(_workflow: object) -> _WorkflowContext:
+        async def slow_workflow_context(_workflow: object, _chat_workflow: object) -> _WorkflowContext:
             reading.set()
             await asyncio.sleep(3600)
             return _WorkflowContext(node_types="", flow="")

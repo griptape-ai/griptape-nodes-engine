@@ -291,7 +291,8 @@ class VoiceManager(EngineScoped):
             ready=asyncio.get_running_loop().create_future(),
             gate=_SpeechGate(required_ms=_INTERRUPT_GATE_MS[sensitivity]),
         )
-        setup.resolve_deferred = lambda requests: self._resolve_deferred(live, requests)
+        # A chat turn checks the latest grants itself, so a call it still asks about needs the user's answer.
+        setup.resolve_deferred = lambda requests: self._ask_for_approval(live, requests.approvals)
         task = asyncio.create_task(self._run_session(live, model))
         live.task = task
         try:
@@ -615,39 +616,49 @@ class VoiceManager(EngineScoped):
                     self._emit_state(live, "ended")
 
     async def _resolve_deferred(self, live: _LiveVoiceSession, requests: DeferredToolRequests) -> DeferredToolResults:
-        """Answer the calls that need approval: grants cover some, the user's card answers the rest."""
+        """Answer the voice agent's own calls that need approval: grants cover some, the user's card answers the rest.
+
+        The voice agent's deps keep the grants from when the call started, so grants given since are applied
+        here. Like the gate's own check, they count only while the calls act on the chat's workflow.
+        """
         approvals: dict[str, bool | ToolApproved | ToolDenied] = {}
         waiting: list[ToolCallPart] = []
+        in_chat_workflow = live.setup.deps.in_chat_workflow()
         for call in requests.approvals:
             grant_keys = grant_keys_for_call(call.tool_name, call.args_as_dict())
-            if grant_keys and live.granted.issuperset(grant_keys):
+            if in_chat_workflow and grant_keys and live.granted.issuperset(grant_keys):
                 approvals[call.tool_call_id] = ToolApproved()
             else:
                 waiting.append(call)
 
         if waiting:
-            pending = _PendingApproval(calls=waiting, answer=asyncio.get_running_loop().create_future())
-            live.pending_approvals.append(pending)
-            logger.info(
-                "Voice session %s: waiting for the user to answer an approval card for %s",
-                live.session_id,
-                ", ".join(call.tool_name for call in waiting),
-            )
-            live.emit(
-                VoiceToolApprovalEvent(
-                    session_id=live.session_id,
-                    thread_id=live.setup.thread_id,
-                    approvals=[asdict(pending_approval_for(call)) for call in waiting],
-                )
-            )
-            try:
-                answered = await pending.answer
-            finally:
-                live.pending_approvals.remove(pending)
-            logger.info("Voice session %s: the user answered the approval card", live.session_id)
+            answered = await self._ask_for_approval(live, waiting)
             approvals.update(answered.approvals)
 
         return DeferredToolResults(approvals=approvals)
+
+    async def _ask_for_approval(self, live: _LiveVoiceSession, calls: list[ToolCallPart]) -> DeferredToolResults:
+        """Show the user an approval card for ``calls`` and wait for the answer."""
+        pending = _PendingApproval(calls=calls, answer=asyncio.get_running_loop().create_future())
+        live.pending_approvals.append(pending)
+        logger.info(
+            "Voice session %s: waiting for the user to answer an approval card for %s",
+            live.session_id,
+            ", ".join(call.tool_name for call in calls),
+        )
+        live.emit(
+            VoiceToolApprovalEvent(
+                session_id=live.session_id,
+                thread_id=live.setup.thread_id,
+                approvals=[asdict(pending_approval_for(call)) for call in calls],
+            )
+        )
+        try:
+            answered = await pending.answer
+        finally:
+            live.pending_approvals.remove(pending)
+        logger.info("Voice session %s: the user answered the approval card", live.session_id)
+        return answered
 
     async def _relay(self, live: _LiveVoiceSession, session: RealtimeSession) -> str | None:
         """Pass audio, transcripts and tool activity to the editor until the session ends.

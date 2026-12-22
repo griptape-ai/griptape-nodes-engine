@@ -107,6 +107,19 @@ class RemoteWorkerSecretAnswer:
     from_serving_engine: bool = False
 
 
+@dataclass(frozen=True)
+class WorkerOrigin:
+    """The library worker of this engine's that sent a request.
+
+    `worker_id` is the worker's engine ID. `host_engine_id` is the engine that runs it for this one,
+    when that is another engine, so the worker is on another computer; None for a worker this engine
+    started itself, which shares this computer's files.
+    """
+
+    worker_id: str
+    host_engine_id: str | None = None
+
+
 class RemoteWorkerRequest(NamedTuple):
     """A request a worker another engine runs for this one sent, admitted to be handled here as this engine's own worker's."""
 
@@ -134,6 +147,9 @@ _active_request_sender: ContextVar[RequestSender | None] = ContextVar(
 )
 
 _active_request_id: ContextVar[str | None] = ContextVar("_event_manager_active_request_id", default=None)
+_active_response_topic: ContextVar[str | None] = ContextVar("_event_manager_active_response_topic", default=None)
+
+_active_worker_origin: ContextVar[WorkerOrigin | None] = ContextVar("_event_manager_active_worker_origin", default=None)
 
 # The node the current logical chain is rebuilding as a worker's copy, if any. Per chain rather than
 # process-wide, unlike the node-execution refcount: another node's aprocess can run in this process at the
@@ -277,6 +293,28 @@ def current_request_id() -> str | None:
     return _active_request_id.get()
 
 
+def current_response_topic() -> str | None:
+    """Return the topic the result of the request being dispatched on this task goes to, or None if it names none."""
+    return _active_response_topic.get()
+
+
+def require_worker_origin() -> WorkerOrigin:
+    """Return the library worker of this engine's that sent the request being dispatched, in a handler marked to require one.
+
+    Raises:
+        RuntimeError: None of this engine's workers sent the request, so the handler was not marked
+            with `@handles(..., sender=RequiredSender.WORKER)`.
+    """
+    worker_origin = _active_worker_origin.get()
+    if worker_origin is None:
+        msg = (
+            "require_worker_origin() was called for a request none of this engine's workers sent; "
+            "mark its handler with @handles(..., sender=RequiredSender.WORKER)."
+        )
+        raise RuntimeError(msg)
+    return worker_origin
+
+
 def require_request_sender() -> RequestSender:
     """Return the engine that sent the request being dispatched, in a handler marked to require one.
 
@@ -321,6 +359,10 @@ class ResultContext(TypedDict, total=False):
     # The engine this request started at, which `sender` relayed. Today that is a remote worker
     # this one runs for the engine that sent it.
     origin_engine_id: str | None
+    # The library worker of this engine's that sent this request (see `require_worker_origin`). Not an
+    # envelope field: only the channel to a local worker and `WorkerManager.admit_remote_worker_request`
+    # set it, so no client can claim it.
+    worker_origin: WorkerOrigin | None
 
 
 def result_context_from_request(event: EventRequest) -> ResultContext:
@@ -370,9 +412,13 @@ class _AssignedSenderRule:
     owner: Callable[[RequestPayload, RequestSender], str | None] | None
 
 
-def _why_local_request_is_refused(rule: _AssignedSenderRule | None) -> str | None:
+def _why_local_request_is_refused(rule: _AssignedSenderRule | None, worker_origin: WorkerOrigin | None) -> str | None:
     """Why a request no other engine sent must not run its handler, or None if it may."""
     if rule is None:
+        return None
+    if rule.required is RequiredSender.WORKER:
+        if worker_origin is None:
+            return "it did not come from one of this engine's library workers"
         return None
     if rule.required in (RequiredSender.ANY_SESSION, RequiredSender.SESSION):
         return "it did not come from another engine's session"
@@ -388,6 +434,8 @@ def _why_engine_request_is_refused(
     """Why a request another engine sent must not run its handler, or None if it may."""
     if rule is None:
         return "another engine may not send it"
+    if rule.required is RequiredSender.WORKER:
+        return "it did not come from one of this engine's library workers"
     needs_session = rule.required in (RequiredSender.ANY_SESSION, RequiredSender.SESSION)
     if needs_session and sender.session_id is None:
         return "it did not come from one of that engine's sessions"
@@ -1506,6 +1554,22 @@ class EventManager(EngineScoped):
             engine_id=self.engine.get_engine_id(),
         )
 
+    async def request_from_orchestrator(
+        self, request: RequestPayload, workflow: WorkflowRuntime | None
+    ) -> ResultPayload:
+        """Send `request` from this worker to the engine it works for, and return that engine's result.
+
+        The request runs there in the workflow `workflow` stands in for: `workflow` is one of this
+        worker's runtimes for that engine's workflows, or None for no workflow.
+
+        Raises:
+            ChannelClosedError: The channel to that engine closed before it answered.
+            ChannelRequestError: That engine could not handle the request.
+            TimeoutError: That engine did not answer in time.
+        """
+        response_payload = await self._send_from_worker(request, open_workflow_id=self._worker_workflow_id(workflow))
+        return read_forwarded_result(request, response_payload)
+
     async def _send_from_worker(self, request: RequestPayload, *, open_workflow_id: str | None = None) -> dict:
         """Send `request` from this worker to the engine it works for and await the raw reply.
 
@@ -1531,9 +1595,15 @@ class EventManager(EngineScoped):
         bound = bound_workflow.get()
         if bound is None or bound is NO_WORKFLOW:
             return None
-        if self.engine.worker_workflows.find(bound.workflow_id) is not bound:
+        return self._worker_workflow_id(bound)
+
+    def _worker_workflow_id(self, workflow: WorkflowRuntime | None) -> str | None:
+        """The orchestrator workflow id `workflow` is this worker's runtime for, else None."""
+        if workflow is None:
             return None
-        return bound.workflow_id
+        if self.engine.worker_workflows.find(workflow.workflow_id) is not workflow:
+            return None
+        return workflow.workflow_id
 
     def _refusal_for_sender(
         self, request: RequestPayload, result_context: ResultContext
@@ -1541,12 +1611,13 @@ class EventManager(EngineScoped):
         """The failure to answer with instead of running a request's handler, given who sent it, or None if it may run.
 
         A request from another engine is refused unless its handler admits that engine; one from a
-        local client is refused only by a handler that admits other engines alone.
+        local client is refused by a handler that admits other engines alone, or this engine's
+        workers when no worker sent it.
         """
         rule = self._sender_rules.get(type(request))
         sender = result_context.get("sender")
         if sender is None:
-            reason = _why_local_request_is_refused(rule)
+            reason = _why_local_request_is_refused(rule, result_context.get("worker_origin"))
             attempted = f"Attempted to handle a {type(request).__name__}."
         else:
             reason = _why_engine_request_is_refused(rule, request, sender, self._is_registered_session)
@@ -1959,6 +2030,8 @@ class EventManager(EngineScoped):
         token = _active_request_type.set(request_type)
         sender_token = _active_request_sender.set(result_context.get("sender"))
         request_id_token = _active_request_id.set(result_context.get("request_id"))
+        response_topic_token = _active_response_topic.set(result_context.get("response_topic"))
+        worker_origin_token = _active_worker_origin.set(result_context.get("worker_origin"))
         # Act on the workflow the request names, in the handler and every task it spawns.
         binding_token = self._bind_request_workflow(handler_call.request_workflow)
         try:
@@ -1981,6 +2054,8 @@ class EventManager(EngineScoped):
                 request_workflow=handler_call.request_workflow,
             )
         finally:
+            _active_worker_origin.reset(worker_origin_token)
+            _active_response_topic.reset(response_topic_token)
             _active_request_id.reset(request_id_token)
             _active_request_sender.reset(sender_token)
             _active_request_type.reset(token)
@@ -2103,6 +2178,8 @@ class EventManager(EngineScoped):
         token = _active_request_type.set(request_type)
         sender_token = _active_request_sender.set(result_context.get("sender"))
         request_id_token = _active_request_id.set(result_context.get("request_id"))
+        response_topic_token = _active_response_topic.set(result_context.get("response_topic"))
+        worker_origin_token = _active_worker_origin.set(result_context.get("worker_origin"))
         # Act on the workflow the request names, in the handler and every task it spawns.
         binding_token = self._bind_request_workflow(handler_call.request_workflow)
         try:
@@ -2122,6 +2199,8 @@ class EventManager(EngineScoped):
                 request_workflow=handler_call.request_workflow,
             )
         finally:
+            _active_worker_origin.reset(worker_origin_token)
+            _active_response_topic.reset(response_topic_token)
             _active_request_id.reset(request_id_token)
             _active_request_sender.reset(sender_token)
             _active_request_type.reset(token)
