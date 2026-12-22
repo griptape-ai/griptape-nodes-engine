@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_types import ControlNode
 from griptape_nodes.node_library.library_registry import (
@@ -29,10 +30,13 @@ from griptape_nodes.retained_mode.managers.agent_manager import (
     _MAX_NODE_DESCRIPTION_LENGTH,
     _NO_FLOW_INSTRUCTION,
     _NO_WORKFLOW_INSTRUCTION,
+    _NODE_PLACEMENT_INSTRUCTIONS,
     _NODE_TYPES_NOT_LISTED_INSTRUCTION,
     _TOOL_APPROVAL_INSTRUCTIONS,
+    _VOICE_INSTRUCTIONS,
     AgentManager,
     _build_agent_instructions,
+    _build_voice_instructions,
     _compose_run_instructions,
     _render_flow,
     _render_node_types,
@@ -89,10 +93,88 @@ class TestAgentInstructions:
         assert "Do not" not in instructions
         assert "NEVER" not in instructions
 
+    def test_base_instructions_tell_the_agent_to_give_each_new_node_a_position_beside_its_source(self) -> None:
+        instructions = _build_agent_instructions(include_image_tool=False)
+
+        assert _NODE_PLACEMENT_INSTRUCTIONS in instructions
+        assert "Set metadata.position on its GriptapeNodes_CreateNodeRequest" in instructions
+        assert "x is that node's x plus its width plus 200" in instructions
+        assert "always send both width and height" in instructions
+
     def test_run_instructions_put_the_node_types_first_and_the_flow_last(self) -> None:
         composed = _compose_run_instructions(_WorkflowContext(node_types="NODE TYPES", flow="FLOW"), "RULES")
 
         assert composed == f"NODE TYPES\n\nRULES\n\n{_TOOL_APPROVAL_INSTRUCTIONS}\n\nFLOW"
+
+
+def _voice_instructions(
+    personalization: str = "", skills: WorkspaceSkills | None = None, run_instructions: str = ""
+) -> str:
+    return _build_voice_instructions(
+        personalization=personalization, skills=skills or WorkspaceSkills(), run_instructions=run_instructions
+    )
+
+
+class TestVoiceInstructions:
+    def test_includes_the_users_personalization_after_how_to_talk(self) -> None:
+        instructions = _voice_instructions("Call me Boss.")
+
+        assert instructions.index(_VOICE_INSTRUCTIONS) < instructions.index("Call me Boss.")
+
+    def test_leaves_personalization_out_when_there_is_none(self) -> None:
+        assert _voice_instructions() == _VOICE_INSTRUCTIONS
+
+    def test_ends_with_the_node_types_and_flow_the_run_instructions_carry(self) -> None:
+        instructions = _voice_instructions("Call me Boss.", run_instructions="## Node types\nText")
+
+        assert instructions.endswith("## Node types\nText")
+        assert instructions.index("Call me Boss.") < instructions.index("## Node types")
+
+    def test_lists_each_skill_with_its_description_and_sends_the_work_to_ask_agent(self) -> None:
+        skills = WorkspaceSkills(
+            names=["blender-rig", "color-grade"],
+            descriptions={"blender-rig": "Rigs a character.", "color-grade": "Grades a shot."},
+        )
+
+        instructions = _voice_instructions(skills=skills)
+
+        assert "- blender-rig: Rigs a character." in instructions
+        assert "- color-grade: Grades a shot." in instructions
+        assert "call ask_agent, name the skill in the request" in instructions
+
+    def test_says_nothing_of_skills_when_there_are_none(self) -> None:
+        assert "Skills the assistant has" not in _voice_instructions()
+
+    def test_does_not_give_the_voice_agent_a_way_to_load_a_skill_itself(self) -> None:
+        skills = WorkspaceSkills(names=["blender-rig"], descriptions={"blender-rig": "Rigs a character."})
+
+        assert "load_skill" not in _voice_instructions(skills=skills)
+
+    def test_turns_the_saved_personalization_into_sentences(self) -> None:
+        saved = (
+            '{"name":"Jason","role":"Artist","about":"Likes Blender.","tone":"sarcastic",'
+            '"instructions":"Persona: Grippy"}'
+        )
+
+        instructions = _voice_instructions(saved)
+
+        assert "Address the user as Jason." in instructions
+        assert "The user's role: Artist." in instructions
+        assert "About the user: Likes Blender." in instructions
+        assert "Speak in a sarcastic tone." in instructions
+        assert instructions.index("Speak in a sarcastic tone.") < instructions.index("Persona: Grippy")
+        assert '{"name"' not in instructions
+
+    def test_says_nothing_of_a_default_tone_or_an_empty_field(self) -> None:
+        instructions = _voice_instructions('{"tone":"default","name":"  ","instructions":"Be brief."}')
+
+        assert "tone" not in instructions.split(_VOICE_INSTRUCTIONS)[1]
+        assert "Address the user" not in instructions
+        assert "Be brief." in instructions
+
+    @pytest.mark.parametrize("text", ["Call me Boss.", "{not json", "[1, 2]", "42"])
+    def test_keeps_personalization_that_is_not_a_saved_object_as_it_is(self, text: str) -> None:
+        assert text in _voice_instructions(text)
 
 
 class TestRenderNodeTypes:
@@ -118,6 +200,22 @@ class TestRenderNodeTypes:
             "    - Blur: Blurs",
         ]
 
+    def test_display_name_is_shown_when_it_differs_from_the_type_name(self) -> None:
+        nano_banana = NodeMetadata(
+            category="image",
+            description="Generate images",
+            display_name="Google Nano Banana Image Generation",
+        )
+        same_name = NodeMetadata(category="image", description="Blurs", display_name="Blur")
+        spaced_name = NodeMetadata(category="image", description="Loads", display_name="Load Image")
+        libraries = {"L": {"GoogleImageGeneration": nano_banana, "Blur": same_name, "LoadImage": spaced_name}}
+
+        lines = _render_node_types(libraries).splitlines()
+
+        assert '    - GoogleImageGeneration ("Google Nano Banana Image Generation"): Generate images' in lines
+        assert "    - Blur: Blurs" in lines
+        assert "    - LoadImage: Loads" in lines
+
     def test_long_description_is_cut(self) -> None:
         libraries = {"L": {"Wordy": _metadata("c", "word " * 100)}}
 
@@ -141,6 +239,7 @@ class TestRenderFlow:
                 values={"prompt": "a fox"},
                 multi_inputs=["images"],
                 position={"x": 10.0, "y": 20.5},
+                size={"width": 600, "height": 420},
             ),
             FlowSummaryNode(
                 name="save", type="Save", library="L", group=None, values={}, multi_inputs=[], position=None
@@ -152,7 +251,7 @@ class TestRenderFlow:
 
         assert lines[1:] == [
             "Nodes:",
-            "  - gen (Generate from 'L') in group 'loop' at (10.0, 20.5) values {\"prompt\": \"a fox\"} list inputs images",
+            "  - gen (Generate from 'L') in group 'loop' at (10.0, 20.5) size 600x420 values {\"prompt\": \"a fox\"} list inputs images",
             "  - save (Save from 'L')",
             "Connections:",
             "  - gen.image -> save.image",

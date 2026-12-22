@@ -141,6 +141,7 @@ if TYPE_CHECKING:
     from griptape_nodes.retained_mode.managers.version_compatibility_manager import (
         VersionCompatibilityManager,
     )
+    from griptape_nodes.retained_mode.managers.voice_manager import VoiceManager
     from griptape_nodes.retained_mode.managers.worker_manager import WorkerManager
     from griptape_nodes.retained_mode.managers.workflow_manager import WorkflowManager
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -243,6 +244,7 @@ class Engine:
     _operation_depth_manager: OperationDepthManager
     _static_files_manager: StaticFilesManager
     _agent_manager: AgentManager
+    _voice_manager: VoiceManager
     _version_compatibility_manager: VersionCompatibilityManager
     _session_manager: SessionManager
     _engine_identity_manager: EngineIdentityManager
@@ -308,6 +310,7 @@ class Engine:
         from griptape_nodes.retained_mode.managers.version_compatibility_manager import (
             VersionCompatibilityManager,
         )
+        from griptape_nodes.retained_mode.managers.voice_manager import VoiceManager
         from griptape_nodes.retained_mode.managers.worker_manager import WorkerManager
         from griptape_nodes.retained_mode.managers.workflow_manager import (
             WorkflowManager,
@@ -357,6 +360,7 @@ class Engine:
             self._config_manager, self._secrets_manager, self._event_manager, engine=self
         )
         self._agent_manager = AgentManager(self._static_files_manager, self._event_manager, engine=self)
+        self._voice_manager = VoiceManager(self._event_manager, engine=self)
         self._version_compatibility_manager = VersionCompatibilityManager(self._event_manager, engine=self)
         self._engine_identity_manager = EngineIdentityManager(
             self._event_manager, worker_engine_id=worker.engine_id if worker else None
@@ -452,6 +456,10 @@ class Engine:
     @property
     def agent_manager(self) -> AgentManager:
         return self._agent_manager
+
+    @property
+    def voice_manager(self) -> VoiceManager:
+        return self._voice_manager
 
     @property
     def version_compatibility_manager(self) -> VersionCompatibilityManager:

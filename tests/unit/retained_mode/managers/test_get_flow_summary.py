@@ -17,6 +17,7 @@ from griptape_nodes.retained_mode.events.connection_events import (
     CreateConnectionRequest,
     CreateConnectionResultSuccess,
 )
+from griptape_nodes.retained_mode.events.execution_events import StartFlowRequest, StartFlowResultFailure
 from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
     CreateFlowResultSuccess,
@@ -31,6 +32,7 @@ from griptape_nodes.retained_mode.events.node_events import (
     AddNodesToNodeGroupResultSuccess,
     CreateNodeRequest,
     CreateNodeResultSuccess,
+    SetNodeMetadataRequest,
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.events.parameter_events import (
@@ -222,6 +224,17 @@ def _node(summary: GetFlowSummaryResultSuccess, name: str) -> FlowSummaryNode:
 
 
 @pytest.mark.usefixtures("summary_flow")
+class TestStartingAFlowFromAName:
+    @pytest.mark.asyncio
+    async def test_a_flow_name_given_as_the_node_name_says_it_takes_a_node(self, engine: Engine) -> None:
+        result = await engine.ahandle_request(StartFlowRequest(flow_name="main", flow_node_name="main"))
+
+        assert isinstance(result, StartFlowResultFailure), result
+        assert "no node has that name" in str(result.result_details)
+        assert "takes the name of a node, not of a flow" in str(result.result_details)
+
+
+@pytest.mark.usefixtures("summary_flow")
 class TestGetFlowSummary:
     def test_untouched_nodes_have_no_values(self, engine: Engine) -> None:
         summary = _summary(engine)
@@ -251,6 +264,21 @@ class TestGetFlowSummary:
             ),
         ]
         assert summary.connections == []
+
+    def test_reports_a_size_only_once_the_node_has_one(self, engine: Engine) -> None:
+        engine.handle_request(
+            SetNodeMetadataRequest(node_name="source", metadata={"size": {"width": 640, "height": 480}})
+        )
+
+        summary = _summary(engine)
+
+        assert _node(summary, "source").size == {"width": 640, "height": 480}
+        assert _node(summary, "target").size is None
+
+    def test_leaves_out_a_size_that_lacks_a_width_or_height(self, engine: Engine) -> None:
+        engine.handle_request(SetNodeMetadataRequest(node_name="source", metadata={"size": {"height": 480}}))
+
+        assert _node(_summary(engine), "source").size is None
 
     def test_lists_only_values_that_differ_from_the_default(self, engine: Engine) -> None:
         _set(engine, "source", "prompt", "a red fox")

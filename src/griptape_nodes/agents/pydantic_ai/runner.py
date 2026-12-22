@@ -26,6 +26,7 @@ import contextlib
 import json
 import logging
 import time
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
@@ -657,6 +658,11 @@ class _RunCounters:
     # id is in `started_tool_call_ids`, and a cancel cannot fall between the two.
     started_tool_call_ids: set[str] = field(default_factory=set)
     tool_results: dict[str, ToolReturnPart | RetryPromptPart] = field(default_factory=dict)
+    # What the run summary reports: calls per tool name, and the time the tools took, added up. Calls that run
+    # side by side overlap, so the total can exceed the run's own time.
+    tool_names: Counter[str] = field(default_factory=Counter)
+    tool_seconds: float = 0.0
+    tool_started_at: dict[str, float] = field(default_factory=dict)
 
     async def consume(
         self,
@@ -682,6 +688,8 @@ class _RunCounters:
         elif isinstance(event, FunctionToolCallEvent):
             self.started_tool_call_ids.add(event.part.tool_call_id)
             self.tool_calls += 1
+            self.tool_names[event.part.tool_name] += 1
+            self.tool_started_at[event.part.tool_call_id] = time.monotonic()
             args_str = _args_str(event.part.args)
             logger.debug(
                 "[run %s] tool call #%d -> %s(%s) id=%s",
@@ -703,6 +711,9 @@ class _RunCounters:
             part = getattr(event, "part", None) or getattr(event, "result", None)
             if isinstance(part, (ToolReturnPart, RetryPromptPart)):
                 self.tool_results[event.tool_call_id] = part
+            started_at = self.tool_started_at.pop(event.tool_call_id, None)
+            if started_at is not None:
+                self.tool_seconds += time.monotonic() - started_at
             content = getattr(part, "content", None)
             tool_name = getattr(part, "tool_name", "?")
             is_error = isinstance(part, RetryPromptPart)
@@ -854,20 +865,23 @@ def _log_run_outcome(  # noqa: PLR0913
     Split out of :meth:`PydanticAgentRunner.run` to keep that method under the
     complexity limit; it is pure logging and has no effect on the result.
     """
-    logger.debug(
-        "[run %s] done in %.2fs: requests=%d tool_calls=%d "
-        "input_tokens=%d output_tokens=%d new_messages=%d finish_reason=%s paused_on=%d output=%r",
+    # Kept at info level so a user can see where a reply's time went, such as many small tool calls or a
+    # slow model. It names tools and counts them, and leaves out what was said.
+    logger.info(
+        "[run %s] done in %.1fs: model_requests=%d tool_calls=%d tool_seconds=%.1f "
+        "input_tokens=%d output_tokens=%d finish_reason=%s paused_on=%d tools=%s",
         run_id,
         elapsed,
         usage.requests,
         counters.tool_calls,
+        counters.tool_seconds,
         usage.input_tokens,
         usage.output_tokens,
-        len(new_messages),
         _final_finish_reason(new_messages),
         paused_on,
-        _preview(text),
+        _tool_summary(counters.tool_names),
     )
+    logger.debug("[run %s] output=%r", run_id, _preview(text))
     if paused_on:
         # A turn waiting for approval has no final text by design.
         return
@@ -893,6 +907,13 @@ def _log_run_outcome(  # noqa: PLR0913
             run_id,
             counters.tool_calls,
         )
+
+
+def _tool_summary(tool_names: Counter[str]) -> str:
+    """The tools a run called, most used first, such as ``CreateNode x3, ListNodes x1``."""
+    if not tool_names:
+        return "none"
+    return ", ".join(f"{name} x{count}" for name, count in tool_names.most_common())
 
 
 def _final_finish_reason(messages: Sequence[ModelMessage]) -> str | None:

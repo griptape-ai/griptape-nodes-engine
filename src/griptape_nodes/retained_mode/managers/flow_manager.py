@@ -1579,7 +1579,10 @@ class FlowManager(EngineScoped):
             flow_node_name = request.flow_node_name
             flow_node = workflow.objects.get_as_type(flow_node_name, BaseNode)
             if not flow_node:
-                details = f"Provided node with name {flow_node_name} does not exist"
+                details = (
+                    f"Attempted to run flow '{flow_name}' from node '{flow_node_name}'. Failed because no node has "
+                    "that name. flow_node_name takes the name of a node, not of a flow. Leave it out to run the whole flow."
+                )
                 return StartFlowResultFailure(validation_exceptions=[], result_details=details)
             # lets get the first control node in the flow!
             start_node = self.get_start_node_from_node_in(workflow, flow, flow_node)
