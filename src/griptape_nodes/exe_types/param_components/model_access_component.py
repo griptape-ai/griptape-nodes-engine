@@ -86,7 +86,8 @@ a license verdict.
 
 A node that can run any model its provider serves passes
 ``allow_custom_values=True``. The list becomes suggestions, the artist can type
-any model id, and the license is asked about a typed id by that name.
+any model id, and the license is asked about a typed id as the catalog model it
+names, or by the name typed when the catalog has no match.
 
 Nodes that reinstall the ``Options`` trait themselves (e.g. after a driver
 disconnect) call ``reinstall_options()`` to put the component's trait +
@@ -116,6 +117,7 @@ from typing import TYPE_CHECKING, Any
 
 from griptape_nodes.exe_types.elements import parameter_messages
 from griptape_nodes.exe_types.param_components.model_policy import (
+    CHECK_FAILED_DECORATION,
     UNLISTED_DECORATION,
     ModelPolicySnapshot,
     apply_denial_badge,
@@ -135,6 +137,19 @@ if TYPE_CHECKING:
     from griptape_nodes.traits.button import ButtonDetailsMessagePayload
 
 _REFRESH_ICON = "list-restart"
+
+# For a typed model when the engine can't answer. Compared by identity to word it as a failed check
+# rather than a license refusal.
+_UNCHECKED_DENIAL = CheckpointDenial(
+    failures=(
+        CheckpointFailure(
+            detail=(
+                "Griptape Nodes couldn't check whether your license allows this model. If its "
+                "node library is reloading, wait for that to finish, then run again."
+            )
+        ),
+    )
+)
 
 
 def _comparable(value: str) -> str:
@@ -365,7 +380,8 @@ class ModelAccessComponent:
             apply_denial_badge(parameter, value, unlisted_denial, decoration=UNLISTED_DECORATION)
             return
         denial = self.query_for_denial(value) if self._is_custom_value(value) else self._cached_denial(value)
-        apply_denial_badge(parameter, value, denial, decoration=self._snapshot.decoration)
+        decoration = CHECK_FAILED_DECORATION if denial is _UNCHECKED_DENIAL else self._snapshot.decoration
+        apply_denial_badge(parameter, value, denial, decoration=decoration)
 
     def on_value_set(self, parameter: Parameter, value: Any) -> None:
         """Forward from ``BaseNode.after_value_set``, ignoring every other parameter.
@@ -738,6 +754,8 @@ class ModelAccessComponent:
             return None
         if isinstance(value, str) and self._unlisted_denial(value) is not None:
             return denial.reason()
+        if denial is _UNCHECKED_DENIAL:
+            return f"Model '{value}' can't be used right now. {denial.reason()}"
         return f"Model '{value}' is not permitted. {denial.reason()}"
 
     def _unlisted_denial(self, value: str) -> CheckpointDenial | None:
@@ -764,16 +782,7 @@ class ModelAccessComponent:
         """The verdict to use when the engine can't answer: the cached one, or a denial if there is none."""
         if self._snapshot.catalog_ids_for(value):
             return self._snapshot.denial_for(value)
-        return CheckpointDenial(
-            failures=(
-                CheckpointFailure(
-                    detail=(
-                        "Griptape Nodes couldn't check whether your license allows this model. If its "
-                        "node library is reloading, wait for that to finish, then run again."
-                    )
-                ),
-            )
-        )
+        return _UNCHECKED_DENIAL
 
     def _is_custom_value(self, value: str) -> bool:
         """Whether ``value`` is a model the artist typed rather than one this node lists."""

@@ -29,13 +29,16 @@ class ModelAccessVerdict:
     """The per-model authorization verdict for one candidate.
 
     `model_id` is the catalog key the engine evaluated (e.g. ``gtc_claude_opus_4_7``);
-    always populated, so it is the field to match a verdict back to a candidate.
+    always populated, so it is the field to match a verdict back to a candidate. The
+    exception is a ``QueryModelAccessForNodeRequest`` candidate given as a
+    ``provider_model_id``: its verdicts carry the matching catalog keys, so match
+    those on `provider_model_id`.
     `provider_model_id` is the upstream provider's name for that model (e.g.
     ``claude-opus-4-7``), populated from the library catalog when the candidate
     resolves to a known entry. It is ``None`` both when the candidate did not
     resolve AND when it resolved to an entry that declares no ``provider_model_id``,
-    so ``None`` cannot be read as "unresolved" -- match on `model_id` for identity
-    and treat `provider_model_id` purely as the upstream display handle.
+    so ``None`` cannot be read as "unresolved". Apart from that exception, match on `model_id` for
+    identity and treat `provider_model_id` as the upstream display handle.
 
     `denial` is ``None`` when the model is allowed; a ``CheckpointDenial``
     otherwise, carrying the same failure tuple any other denied checkpoint
@@ -129,12 +132,14 @@ class QueryModelAccessForNodeRequest(RequestPayload):
 @dataclass
 @PayloadRegistry.register
 class QueryModelAccessForNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
-    """One verdict per candidate, in declaration order (derived) or input order (explicit).
+    """Verdicts in declaration order (derived) or input order (explicit).
+
+    Each candidate gets one verdict, except that a ``provider_model_id`` shared by
+    several catalog models gets one for each of them.
 
     De-duplication applies only to engine-derived candidates (when
     ``candidate_model_ids`` is omitted); an explicit ``candidate_model_ids`` list
-    is evaluated with any duplicates. A ``provider_model_id`` shared by several
-    catalog models gets one verdict for each of them.
+    is evaluated with any duplicates.
 
     Args:
         verdicts: Ordered list of per-model verdicts. Empty when the node
