@@ -20,6 +20,7 @@ Streaming tokens come straight off Pydantic AI's text deltas via the runner's
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import mimetypes
@@ -187,6 +188,7 @@ from griptape_nodes.retained_mode.events.mcp_events import (
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointAction
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
+from griptape_nodes.retained_mode.runtime.conversation_workflows import conversation_key
 from griptape_nodes.servers.mcp import (
     GTN_ENGINE_ACCESS_TOKEN_SECRET,
     GTN_MCP_SERVER_PORT,
@@ -264,6 +266,12 @@ _AGENT_INSTRUCTIONS_BASE = (
     "  7. Make independent tool calls in parallel when they cannot go in one batch.\n"
     "  8. When the task is done, reply with a short summary of what you did, including the names of any "
     "nodes you created or changed.\n"
+    "  9. The workflow your tool calls act on is named below, with its current flow. To work in another open "
+    "workflow, call GriptapeNodes_OpenWorkflowRequest with its workflow_id from "
+    "GriptapeNodes_ListOpenWorkflowsRequest, or with no workflow named to start a new one. Your later calls, in "
+    "this reply and in later messages of this chat, act on it until you open another. The user's tab stays where "
+    "it is, so read the flow with GriptapeNodes_GetFlowSummaryRequest before changing it and tell the user which "
+    "workflow you changed. Never close a workflow to reach another one.\n"
 )
 
 _IMAGE_TOOL_INSTRUCTION = (
@@ -329,6 +337,7 @@ class _WorkflowContext:
 
     node_types: str
     flow: str
+    workflow: str = ""
 
 
 def _compose_run_instructions(workflow_context: _WorkflowContext, server_rules: str) -> str:
@@ -337,7 +346,13 @@ def _compose_run_instructions(workflow_context: _WorkflowContext, server_rules: 
     The text that changes least comes first, and the flow, which changes with almost every
     message, comes last.
     """
-    parts = [workflow_context.node_types, server_rules, _TOOL_APPROVAL_INSTRUCTIONS, workflow_context.flow]
+    parts = [
+        workflow_context.node_types,
+        server_rules,
+        _TOOL_APPROVAL_INSTRUCTIONS,
+        workflow_context.workflow,
+        workflow_context.flow,
+    ]
     return "\n\n".join(part for part in parts if part)
 
 
@@ -360,7 +375,7 @@ def _render_node_types(libraries: Mapping[str, Mapping[str, NodeMetadata]]) -> s
 
 def _render_node_type(node_type: str, metadata: NodeMetadata) -> str:
     label = node_type
-    if metadata.deprecation is not None:
+    if metadata.deprecation_notice(node_type) is not None:
         label = f"{label} (deprecated, do not use for new work)"
     description = " ".join(metadata.description.split())
     if len(description) > _MAX_NODE_DESCRIPTION_LENGTH:
@@ -1069,7 +1084,9 @@ class AgentManager(EngineScoped):
             library_mcp_server_names=request.library_mcp_servers,
             prompt=composed.live,
             persist_prompt=composed.persist,
-            approval=ToolApprovalDeps(granted=granted),
+            approval=ToolApprovalDeps(
+                granted=granted, in_chat_workflow=functools.partial(self._acts_on_chat_workflow, thread_id, workflow)
+            ),
             deferred_tool_results=deferred_tool_results,
             workflow=workflow,
         )
@@ -1160,7 +1177,10 @@ class AgentManager(EngineScoped):
                 library_mcp_server_names=config.library_mcp_servers,
                 prompt=None,
                 persist_prompt=None,
-                approval=ToolApprovalDeps(granted=plan.granted),
+                approval=ToolApprovalDeps(
+                    granted=plan.granted,
+                    in_chat_workflow=functools.partial(self._acts_on_chat_workflow, thread_id, workflow),
+                ),
                 deferred_tool_results=plan.results,
                 workflow=workflow,
             )
@@ -1266,7 +1286,10 @@ class AgentManager(EngineScoped):
 
         runner = self._build_runner(provider, model_name=model_name)
         attribution_headers = await self._attribution_headers(provider)
-        workflow_context = await self._workflow_context(workflow)
+        acting_workflow = self._acting_workflow(thread_id, workflow, resuming=deferred_tool_results is not None)
+        workflow_context = await self._workflow_context(
+            acting_workflow, workflow, closed_workflow_id=self._closed_workflow_id(thread_id)
+        )
 
         event_manager = self.engine.event_manager
 
@@ -1282,7 +1305,8 @@ class AgentManager(EngineScoped):
                 ExecutionGriptapeNodeEvent(wrapped_event=ExecutionEvent(payload=payload, open_workflow_id=None))
             )
 
-        library_toolsets = self._library_toolsets(library_mcp_server_names, workflow)
+        # The chat is the conversation, so a workflow the agent opens stays the one it acts on in later messages.
+        library_toolsets = self._library_toolsets(library_mcp_server_names, workflow, thread_id)
         # Nothing may sit between this and the `async with` that releases
         # it: a server left with a stray use count is never shut down.
         mcp = await self._acquire_mcp_toolsets(mcp_server_names)
@@ -1294,7 +1318,11 @@ class AgentManager(EngineScoped):
                 cancel_event=active.cancel_event,
                 persist_prompt=persist_prompt,
                 history_rehydrator=_rehydrate_history,
-                extra_toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
+                extra_toolsets=[
+                    self._engine_mcp_toolset(workflow, thread_id),
+                    *mcp.lease.toolsets,
+                    *library_toolsets,
+                ],
                 extra_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
                 extra_headers=attribution_headers,
                 approval=approval,
@@ -1310,16 +1338,68 @@ class AgentManager(EngineScoped):
             action=CheckpointAction.INVOKE_MODEL, connection_id=provider.type, model_name=model_name or provider.model
         )
 
-    async def _workflow_context(self, workflow: WorkflowRuntime | None) -> _WorkflowContext:
-        """The available node types and the current flow, rendered for one run's instructions.
+    def _acting_workflow(
+        self, thread_id: str, chat_workflow: WorkflowRuntime | None, *, resuming: bool
+    ) -> WorkflowRuntime | None:
+        """The workflow the chat's tool calls act on: one the agent opened earlier in the chat, else the chat's own.
+
+        A new message forgets an opened workflow that has since closed, so it starts back in the chat's
+        own. A reply resuming after an approval keeps it, so its calls fail rather than act on another.
+        """
+        opened_id = self._conversation_workflow_id(thread_id)
+        if opened_id is None:
+            return chat_workflow
+        if self.engine.open_workflows.is_open(opened_id):
+            return self.engine.open_workflows.get(opened_id)
+        if not resuming:
+            self.engine.conversation_workflows.forget(conversation_key(thread_id))
+        return chat_workflow
+
+    def _acts_on_chat_workflow(self, thread_id: str, chat_workflow: WorkflowRuntime | None) -> bool:
+        """Whether the chat's tool calls act on the workflow the chat is in, which the user's tab shows.
+
+        A chat in no workflow has no tab to keep its grants to, so its calls count as in it anywhere.
+        """
+        opened_id = self._conversation_workflow_id(thread_id)
+        if opened_id is None or chat_workflow is None:
+            return True
+        return opened_id == chat_workflow.workflow_id
+
+    def _conversation_workflow_id(self, thread_id: str) -> str | None:
+        """The workflow the chat's calls go to after the agent moved to one, or None when it has moved to none."""
+        return self.engine.conversation_workflows.get(conversation_key(thread_id))
+
+    def _closed_workflow_id(self, thread_id: str) -> str | None:
+        """The workflow the chat's calls go to when it has closed, which only a reply resuming after an approval can hit."""
+        opened_id = self._conversation_workflow_id(thread_id)
+        if opened_id is None or self.engine.open_workflows.is_open(opened_id):
+            return None
+        return opened_id
+
+    async def _workflow_context(
+        self,
+        workflow: WorkflowRuntime | None,
+        chat_workflow: WorkflowRuntime | None,
+        *,
+        closed_workflow_id: str | None = None,
+    ) -> _WorkflowContext:
+        """The available node types, the workflow, and its current flow, rendered for one run's instructions.
+
+        ``workflow`` is the one the run acts on and ``chat_workflow`` the one the chat is in, which the
+        user's tab shows. ``closed_workflow_id`` is the workflow the chat's calls go to when it has closed:
+        the instructions say so instead of describing another workflow the calls don't reach.
 
         Read fresh every run rather than cached, so a library loaded or a node added
         between messages shows up on the next one. Only this run reads them, so they
         are not broadcast, and a failure costs the run some context rather than
         showing the user an error.
         """
+        if closed_workflow_id is not None:
+            node_types = await self._node_types_context()
+            closed_line = self._closed_workflow_line(closed_workflow_id, chat_workflow)
+            return _WorkflowContext(node_types=node_types, flow="", workflow=closed_line)
         node_types, flow = await asyncio.gather(self._node_types_context(), self._flow_context(workflow))
-        return _WorkflowContext(node_types=node_types, flow=flow)
+        return _WorkflowContext(node_types=node_types, flow=flow, workflow=self._workflow_line(workflow, chat_workflow))
 
     async def _node_types_context(self) -> str:
         # Never wait for libraries that are still loading: no timeout fits both a normal startup and a
@@ -1355,6 +1435,32 @@ class AgentManager(EngineScoped):
                 continue
             libraries[library_name] = result.node_metadata
         return _render_node_types(libraries)
+
+    def _workflow_line(self, workflow: WorkflowRuntime | None, chat_workflow: WorkflowRuntime | None) -> str:
+        """Which workflow the run acts on, and whether the user's tab shows another; empty with no workflow."""
+        if workflow is None:
+            return ""
+        name = self.engine.open_workflow_info(workflow).display_name
+        line = f"Your tool calls act on the workflow '{name}' (workflow_id {workflow.workflow_id})."
+        if chat_workflow is None or chat_workflow.workflow_id == workflow.workflow_id:
+            return line
+        tab_name = self.engine.open_workflow_info(chat_workflow).display_name
+        return (
+            f"{line} You opened it earlier in this chat. The user's tab shows '{tab_name}' "
+            f"(workflow_id {chat_workflow.workflow_id}), so open that one first if they mean it."
+        )
+
+    def _closed_workflow_line(self, closed_workflow_id: str, chat_workflow: WorkflowRuntime | None) -> str:
+        """Tells the model its workflow has closed, so it opens one instead of failing on every call."""
+        line = (
+            f"The workflow with workflow_id {closed_workflow_id}, which you opened earlier in this chat, has since "
+            "closed, so your tool calls fail until you open a workflow. Call GriptapeNodes_OpenWorkflowRequest with "
+            "a workflow_id from GriptapeNodes_ListOpenWorkflowsRequest, or with no workflow named to start a new one."
+        )
+        if chat_workflow is None:
+            return line
+        tab_name = self.engine.open_workflow_info(chat_workflow).display_name
+        return f"{line} The user's tab shows '{tab_name}' (workflow_id {chat_workflow.workflow_id})."
 
     async def _flow_context(self, workflow: WorkflowRuntime | None) -> str:
         if workflow is None:
@@ -1946,8 +2052,8 @@ class AgentManager(EngineScoped):
         """The user's `agent.system_prompt` addition, read live so a Settings write applies to the next run."""
         return self.engine.config_manager.get_config_value("agent.system_prompt", default="")
 
-    def _engine_mcp_toolset(self, workflow: WorkflowRuntime | None) -> AbstractToolset[Any]:
-        """The engine's own MCP server, addressed to `workflow`, for one run.
+    def _engine_mcp_toolset(self, workflow: WorkflowRuntime | None, conversation_id: str) -> AbstractToolset[Any]:
+        """The engine's own MCP server for one run, starting in `workflow` and switching to any it opens.
 
         Built per run because the cached runner is shared by chats about different workflows.
         """
@@ -1958,6 +2064,7 @@ class AgentManager(EngineScoped):
             f"http://localhost:{self._mcp_server_port}/mcp/",
             token=self._required_mcp_server_token(),
             workflow_id=workflow_id,
+            conversation_id=conversation_id,
         )
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
@@ -2242,8 +2349,10 @@ class AgentManager(EngineScoped):
         )
         return _MCPAttachment(lease=lease, instructions=instructions)
 
-    def _library_toolsets(self, names: list[str], workflow: WorkflowRuntime | None) -> list[AbstractToolset[Any]]:
-        """Build a toolset for each named library MCP server, addressed to `workflow`, skipping names no loaded library serves."""
+    def _library_toolsets(
+        self, names: list[str], workflow: WorkflowRuntime | None, conversation_id: str
+    ) -> list[AbstractToolset[Any]]:
+        """Build a toolset for each named library MCP server, starting in `workflow` within `conversation_id`, skipping names no loaded library serves."""
         read_only_by_slug: dict[str, set[str]] = {}
         for library in list_library_mcp_tools():
             read_only = read_only_by_slug.setdefault(library.slug, set())
@@ -2270,6 +2379,7 @@ class AgentManager(EngineScoped):
                     read_only,
                     token=self._required_mcp_server_token(),
                     workflow_id=workflow_id,
+                    conversation_id=conversation_id,
                 )
             )
         return toolsets

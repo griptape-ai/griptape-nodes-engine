@@ -43,6 +43,7 @@ from griptape_nodes.retained_mode.events.agent_events import (
 from griptape_nodes.retained_mode.events.budget_events import GetAttributionContextResultFailure
 from griptape_nodes.retained_mode.events.mcp_events import GetEnabledMCPServersResultSuccess
 from griptape_nodes.retained_mode.managers.agent_manager import AgentManager, ComposedPrompt
+from griptape_nodes.retained_mode.runtime.conversation_workflows import ConversationWorkflows
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from tests.unit.agents.pydantic_ai.test_tool_approval import ScriptedModel, ToolGate, runner_with
 
@@ -134,7 +135,7 @@ def _manager_on(
     )
     monkeypatch.setattr(manager, "_build_runner", lambda *_a, **_k: runner)
     # The runner's agent already carries the stand-in for the engine's MCP server.
-    monkeypatch.setattr(manager, "_engine_mcp_toolset", lambda _workflow: FunctionToolset())
+    monkeypatch.setattr(manager, "_engine_mcp_toolset", lambda _workflow, _conversation_id: FunctionToolset())
     monkeypatch.setattr(_AGENT_MANAGER_MODULE + "._compose_prompt", _plain_prompt)
     manager._engine = SimpleNamespace(  # type: ignore[assignment]
         event_manager=SimpleNamespace(put_event=lambda _e: None),
@@ -143,7 +144,9 @@ def _manager_on(
         # Libraries still loading and no flow open, so the run's instructions carry
         # neither the node types nor a flow.
         library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
+        conversation_workflows=ConversationWorkflows(),
         only_open_workflow_or_none=lambda: None,
+        open_workflow_info=lambda workflow: SimpleNamespace(display_name=workflow.workflow_id),
         # These tests are about the approval round trip, not policy: always allow.
         access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
         # No Cloud base URL override, so explaining a failure resolves the default Cloud host.
@@ -160,7 +163,7 @@ class TestRunWorkflow:
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
         addressed: list[WorkflowRuntime | None] = []
 
-        def engine_toolset(workflow: WorkflowRuntime | None) -> FunctionToolset:
+        def engine_toolset(workflow: WorkflowRuntime | None, _conversation_id: str) -> FunctionToolset:
             addressed.append(workflow)
             return FunctionToolset()
 

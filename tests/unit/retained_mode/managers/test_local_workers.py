@@ -152,6 +152,34 @@ class TestHello:
         assert noted.await_args_list[1].args[0].fitness == "FLAWED"
         assert noted.await_args_list[1].args[0].problem_details == "one warning"
 
+    @pytest.mark.parametrize("records", [True, False])
+    @pytest.mark.asyncio
+    async def test_its_reply_says_whether_this_engine_records_provenance(self, pair: _Pair, *, records: bool) -> None:
+        """The worker forwards its saves' provenance only to an engine with a capture hook."""
+        manager = _worker_manager()
+        cast("MagicMock", manager._event_manager).artifact_capture_hook = MagicMock() if records else None
+        _Worker(pair.worker)
+        manager.expect_worker(_LIBRARY)
+        worker_id, _ = await _connected(manager, _LIBRARY, pair)
+
+        reply = await manager._accept_hello(worker_id, _hello())
+
+        assert reply["accepted"] is True
+        assert reply["records_provenance"] is records
+
+    @pytest.mark.asyncio
+    async def test_its_reply_names_this_engine(self, pair: _Pair) -> None:
+        """The worker sends the name back with each save it forwards."""
+        manager = _worker_manager()
+        _engine(manager).engine_identity_manager.engine_name = "artist-engine"
+        _Worker(pair.worker)
+        manager.expect_worker(_LIBRARY)
+        worker_id, _ = await _connected(manager, _LIBRARY, pair)
+
+        reply = await manager._accept_hello(worker_id, _hello())
+
+        assert reply["engine_name"] == "artist-engine"
+
     @pytest.mark.asyncio
     async def test_a_refused_worker_is_cut_off_and_forgotten_even_if_its_process_stays_up(self, pair: _Pair) -> None:
         """Library code can keep a refused worker's process alive, so ending its channel is what ends it."""
