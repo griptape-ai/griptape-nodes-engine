@@ -52,11 +52,11 @@ class CheckpointSubjectType(StrEnum):
     PROJECT = "Project"
     VIDEO_CODEC = "VideoCodec"
     MCP_TOOL = "MCPTool"
-    # Provenance reads: an artifact file whose records are read or listed (absolute path: the
-    # file asked about, and the path each returned record was saved at, which for a record in
-    # other-machines/ is a path on the computer that saved it), a content hash whose records are
-    # read ("blake2b-256:<hex>"), or the whole provenance store for an inventory (the store's
-    # absolute path).
+    # Provenance reads. Subject ids:
+    #   ARTIFACT: a file's absolute path (the file asked about, or a record's saved path, which may
+    #     be on another computer).
+    #   CONTENT_HASH: "blake2b-256:<hex>".
+    #   PROVENANCE_STORE: the store's absolute path, for an inventory.
     ARTIFACT = "Artifact"
     CONTENT_HASH = "ContentHash"
     PROVENANCE_STORE = "ProvenanceStore"

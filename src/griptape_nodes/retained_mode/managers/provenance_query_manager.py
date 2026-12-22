@@ -6,12 +6,9 @@ in the store's `by-path/` mirror by default, and `by-hash/` pointers lead from a
 them. The writer leaves one pointer per record whatever the macro says, so the inventory is built
 from the pointers (see `file_metadata/provenance_record.py` for the format).
 
-Every handler asks the `ReadArtifactProvenance` authorization checkpoint before reading a record,
-and fails with `NOT_AUTHORIZED` when a hook denies it. With no hook installed, reads are allowed.
-Records belong to the file they were saved for, which may not be the spelling or copy the caller
-named, so before returning records the checkpoint is also asked about each record's saved path
-(`Artifact`), and for records found by content hash about the hash (`ContentHash`); one denial fails
-the whole request. The inventory asks about each file it lists and leaves out the ones refused.
+Every handler asks the `ReadArtifactProvenance` authorization checkpoint before reading. A by-file
+or by-hash request fails with `NOT_AUTHORIZED` on any refusal; the inventory leaves out entries
+that are refused. With no hook installed, reads are allowed.
 
 The handlers take the caller's workflow when there is one, so a location such as `{outputs}/hero.png`
 resolves to the same file the caller's node saved, in that workflow's folder. Without a workflow,
@@ -192,7 +189,7 @@ class ProvenanceQueryManager(EngineScoped):
     async def on_get_provenance_payload_request(
         self, request: GetProvenancePayloadRequest, workflow: WorkflowRuntime | None = None
     ) -> GetProvenancePayloadResultSuccess | GetProvenancePayloadResultFailure:
-        """Fetch one record's full payload: the explicit opt-in to the weight."""
+        """Fetch one record's full payload: the node or workflow it saved."""
         resolved = await self._artifact_records(request.macro_path, workflow)
         if isinstance(resolved, _ArtifactLookupFailure):
             return GetProvenancePayloadResultFailure(
@@ -309,13 +306,9 @@ class ProvenanceQueryManager(EngineScoped):
     ) -> _FolderPlacement:
         """Which file the records in `folder` belong to, and every file they could belong to.
 
-        The pointer names the file as the workflow that saved it mapped it, and `{outputs}` can be
-        inside each workflow's folder, so another workflow may resolve that name to a different
-        file. A folder under `by-path/` read as the default layout is the other candidate. A
-        candidate counts only when the project's macro puts its records in `folder`: it is then the
-        file a by-file request would read these records for, so the checkpoint is asked about it.
-        Each candidate is a guess that can miss, such as a pointer naming a directory this project
-        doesn't have, so a lookup that fails is logged at debug rather than as an error.
+        The pointer's name can resolve to a different file here than in the workflow that saved it,
+        since `{outputs}` can sit inside each workflow's folder, so the `by-path/` layout's reading
+        is tried too. Either can miss, so failed lookups log at debug.
         """
         candidates: list[Path] = []
         pointer_path = self._resolve_artifact_path(folder.artifact_location, workflow, logging.DEBUG)
@@ -412,14 +405,11 @@ class ProvenanceQueryManager(EngineScoped):
     def _resolve_artifact_path(
         self, macro_path: str | MacroPath, workflow: WorkflowRuntime | None, failure_log_level: int | None = None
     ) -> Path | None:
-        """Resolve a `str | MacroPath` location to a normalized absolute path, or None when it cannot be.
+        """Resolve a location to a normalized absolute path, or None when it cannot be.
 
-        A MacroPath is a macro by type. A string is a plain path unless the macro parser finds
-        variables in it, the same test `File` applies at its boundary; a macro resolves for
-        `workflow`. A relative plain path is relative to the workspace. `..` segments are collapsed
-        without following symlinks, the way the writer spelled the path, so a record folder can't be
-        computed outside the store. `failure_log_level` overrides how loudly a macro that can't be
-        resolved is logged, for a caller that expects some to miss.
+        A string with macro variables resolves for `workflow`; a relative plain path is relative to
+        the workspace. `..` is collapsed without following symlinks, as the writer spelled the path,
+        so a record folder can't land outside the store.
         """
         resolved = self._resolve_artifact_location(macro_path, workflow, failure_log_level)
         if resolved is None:
@@ -580,10 +570,8 @@ def _hash_regular_file(path: Path) -> str | None:
 def _record_folders(store_root: Path) -> list[_RecordFolder]:
     """Each folder of records the store's by-hash pointers lead to. Blocking: walks the store.
 
-    A folder holds one file's records wherever the project's macro put it, so the pointers find it
-    without knowing that macro. Only a record file named for a record id counts, and one that is no
-    longer there is skipped. Records under `other-machines/` are left out: they are of files on
-    another computer, which no path here reaches.
+    A record that is no longer there, or isn't named for a record id, is skipped. Records under
+    `other-machines/` are left out: no path on this computer reaches their files.
     """
     other_machines_dir = Path(os.path.normpath(store_root / OTHER_MACHINES_DIR_NAME))
     # Each folder's records, by record id, with the artifact location each record's pointer names.

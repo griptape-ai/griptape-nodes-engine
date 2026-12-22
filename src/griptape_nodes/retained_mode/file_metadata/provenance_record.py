@@ -80,11 +80,7 @@ RECORD_FILE_EXTENSION = "yaml"
 PLACEHOLDER_RECORD_ID = "_"
 _RECORD_GLOB = f"*.{RECORD_FILE_EXTENSION}"
 
-# The by-path folder that holds records of files saved outside the workspace. Files inside the
-# workspace mirror their workspace-relative path; every other file goes under this folder, then a
-# segment naming where it lives. A workspace path whose first segment could be read as this name
-# (`_could_read_as_outside_dir`) gains one more underscore. So when the situation macro puts
-# `{drive_volume_mount?:/}` right after `by-path/`, as the default does, the two never share a folder.
+# The by-path folder for files saved outside the workspace; see `_by_path_folders`.
 OUTSIDE_WORKSPACE_DIR = "_outside_workspace"
 # Kind segments under OUTSIDE_WORKSPACE_DIR. A Windows drive is its letter (`C`), a macOS volume or
 # Linux mount is its decomposed mount (`Volumes/Ext`, `mnt/nas`).
@@ -107,7 +103,7 @@ class ProvenanceRelationship(StrEnum):
 
 
 class ArtifactIdentity(BaseModel):
-    """Identity of the saved artifact: the final on-disk truth for this save event."""
+    """The saved file, as it was on disk after this save."""
 
     path_at_save: str = Field(
         description=(
@@ -200,11 +196,10 @@ class LoopPassRecord(BaseModel):
 
 
 class SourceLink(BaseModel):
-    """Lineage edge to one source artifact, hybrid form: precise reference plus summary.
+    """One source file the save used: its record when it has one, plus its path and hash.
 
-    A null record_id is a chain break: the source has no discoverable record (never saved through
-    the engine, a file older than provenance, or an input from another project). The path and hash
-    are still recorded so the break is a fact, not a blank.
+    A null record_id means the source has no record (never saved through the engine, older than
+    provenance, or from another project); its path and hash are still kept.
     """
 
     path_at_use: str = Field(description="Absolute path the source was consumed from, on the capturing machine")
@@ -264,12 +259,11 @@ class SerializedWorkflowPayload(BaseModel):
 
 
 class ProvenancePayload(BaseModel):
-    """Faithful payload block: the record's engine-deserializable truth.
+    """What an engine can rebuild from the record.
 
-    Presence of a sub-object is the answer to "do you have it": records at producing_node_only
-    carry serialized_node; full_workflow_snapshot adds serialized_workflow. An engine rebuilds the
-    node from serialized_node with the same machinery paste and workflow load use;
-    serialized_workflow's text extracts to disk as a loadable .py.
+    `producing_node_only` records carry `serialized_node`, which rebuilds the node the way paste
+    does; `full_workflow_snapshot` adds `serialized_workflow`, a loadable .py file's text. A missing
+    field means the record doesn't hold it.
     """
 
     serialized_node: SerializedNodePayload | None = None
@@ -338,8 +332,7 @@ class ProvenanceRecord(_RecordEnvelopeFields):
 class ProvenancePayloadSummary(BaseModel):
     """What a record's payload holds, without holding it.
 
-    Enough for a caller to decide whether fetching the full payload (GetProvenancePayloadRequest)
-    is worth the weight.
+    Enough for a caller to decide whether to fetch the full payload with GetProvenancePayloadRequest.
     """
 
     has_serialized_node: bool = False
@@ -759,10 +752,9 @@ def read_records_for_content_hash(store_root: Path, content_hash: str) -> list[L
 def read_pointers(store_root: Path) -> list[ByHashPointer]:
     """Every usable by-hash pointer in the store, in no particular order. Blocking: walks the store.
 
-    The writer leaves one pointer per record under `by-hash/`, wherever the project's macro put the
-    record, so the pointers list every record without knowing that macro. Only files named for a
-    record id count, and a pointer that can't be used is skipped and logged. The folder is walked
-    through its long-path form.
+    The writer leaves one pointer per record wherever the project's macro put the record, so the
+    pointers list every record. Only files named for a record id count, and a pointer that can't be
+    used is skipped and logged.
     """
     by_hash_root = store_root / BY_HASH_DIR_NAME
     io_root = canonicalize_for_io(by_hash_root)
@@ -826,9 +818,8 @@ def _load_yaml(text: str) -> Any:
 def _build_yaml() -> YAML:
     """YAML dumper with the provenance-store conventions.
 
-    Every plain string is double-quoted so YAML 1.1 coercions (the Norway problem) can never bite;
-    wide lines, block style. Literal block scalars (the embedded workflow file) keep their own
-    representer.
+    Every plain string is double-quoted, so YAML 1.1 can't read `no` as false. Literal block
+    scalars (the embedded workflow file) keep their own representer.
     """
     yaml = YAML()
     yaml.default_flow_style = False
