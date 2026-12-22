@@ -20,7 +20,7 @@ from pydantic_ai.messages import ModelRequest, ModelResponse, RetryPromptPart, T
 from pydantic_ai.tools import ToolDenied
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from collections.abc import Set as AbstractSet
 
     from pydantic_ai.messages import ModelMessage, ModelRequestPart, ToolCallPart
@@ -43,6 +43,10 @@ TOOL_STOPPED_WHILE_RUNNING_MESSAGE = (
 """What the model reads for an approved call that was running when the user cancelled the reply."""
 
 
+def _always_in_chat_workflow() -> bool:
+    return True
+
+
 @dataclass(frozen=True)
 class ToolApprovalDeps:
     """Approval state for one agent run, passed as the run's ``deps``.
@@ -50,9 +54,13 @@ class ToolApprovalDeps:
     Attributes:
         granted: Grant keys the user approved for the whole conversation. A gated
             call runs without asking when all of its grant keys are in here.
+        in_chat_workflow: Whether the run's tool calls act on the workflow the chat is in, which
+            the user's tab shows. Read at each call, since a call can move the rest to another
+            workflow. Grants for tools that act on a workflow apply only while this is true.
     """
 
     granted: frozenset[str] = field(default_factory=frozenset)
+    in_chat_workflow: Callable[[], bool] = _always_in_chat_workflow
 
 
 def needs_approval(deps: object, grant_keys: Sequence[str]) -> bool:
@@ -66,15 +74,41 @@ def needs_approval(deps: object, grant_keys: Sequence[str]) -> bool:
     Raises:
         TypeError: ``deps`` is not a :class:`ToolApprovalDeps`.
     """
+    approval = _approval_deps(deps)
+    if not grant_keys:
+        return False
+    return not approval.granted.issuperset(grant_keys)
+
+
+def needs_workflow_approval(deps: object, grant_keys: Sequence[str], *, switches_workflow: bool = False) -> bool:
+    """Whether a call to a tool that acts on a workflow must wait for the user.
+
+    Like :func:`needs_approval`, except the conversation's grants apply only while the run acts on
+    the chat's own workflow, so a grant the user gave there never runs work in another workflow
+    without asking. ``switches_workflow`` marks a call that can move to another workflow before it
+    runs the work, such as a batch holding ``OpenWorkflowRequest``. It asks too, since this check
+    happens before the call runs.
+
+    Raises:
+        TypeError: ``deps`` is not a :class:`ToolApprovalDeps`.
+    """
+    approval = _approval_deps(deps)
+    if not grant_keys:
+        return False
+    if switches_workflow or not approval.in_chat_workflow():
+        return True
+    return not approval.granted.issuperset(grant_keys)
+
+
+def _approval_deps(deps: object) -> ToolApprovalDeps:
+    """``deps`` as the run's approval state; raises rather than letting a gated call run unasked."""
     if not isinstance(deps, ToolApprovalDeps):
         msg = (
             "Attempted to check whether a chat agent tool call needs the user's approval. Failed because the "
             f"run carried no approval state (got {type(deps).__name__})."
         )
         raise TypeError(msg)
-    if not grant_keys:
-        return False
-    return not deps.granted.issuperset(grant_keys)
+    return deps
 
 
 def pending_tool_calls(history: Sequence[ModelMessage]) -> list[ToolCallPart]:

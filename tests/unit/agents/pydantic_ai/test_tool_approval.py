@@ -8,7 +8,9 @@ found in saved history, and the runner's pause and resume round trip against a
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
+import re
 from dataclasses import dataclass, field
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, cast
@@ -26,7 +28,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.models.function import AgentInfo, DeltaToolCall, FunctionModel
 from pydantic_ai.models.test import TestModel
-from pydantic_ai.tools import DeferredToolResults, ToolDenied
+from pydantic_ai.tools import DeferredToolResults, ToolDefinition, ToolDenied
 from pydantic_ai.toolsets import FunctionToolset
 from pydantic_ai.usage import RunUsage
 
@@ -35,6 +37,7 @@ from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     GTN_APPROVAL_REQUIRED_REQUESTS,
     GTN_BATCH_TOOL_NAME,
     GTN_SERVER_NAME,
+    GTN_WORKFLOW_SWITCHING_REQUESTS,
     _compose,
     _gtn_tool_requires_approval,
     _library_tool_approval,
@@ -50,24 +53,34 @@ from griptape_nodes.agents.pydantic_ai.tool_approval import (
     pending_tool_calls,
 )
 from griptape_nodes.drivers.thread_storage.local_thread_storage_driver import LocalThreadStorageDriver
+from griptape_nodes.retained_mode.events.base_events import ResultPayload
+from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.servers.mcp import EVENT_REQUEST_BATCH_TOOL_NAME, SUPPORTED_REQUEST_EVENTS
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Awaitable, Callable
     from pathlib import Path
 
-    from pydantic_ai.tools import ToolDefinition
-
 
 ON = ToolApprovalDeps()
 
 
-def _ctx(deps: ToolApprovalDeps) -> RunContext[Any]:
-    return cast("RunContext[Any]", SimpleNamespace(deps=deps))
+def _ctx(
+    deps: ToolApprovalDeps, *, response: list[ToolCallPart] | None = None, call_id: str | None = None
+) -> RunContext[Any]:
+    """A gate's context; ``response`` is the calls of the model response the checked call came in."""
+    messages: list[ModelMessage] = []
+    if response is not None:
+        messages.append(ModelResponse(parts=list(response)))
+    return cast("RunContext[Any]", SimpleNamespace(deps=deps, messages=messages, tool_call_id=call_id))
 
 
 def _tool(name: str) -> ToolDefinition:
     return cast("ToolDefinition", SimpleNamespace(name=name))
+
+
+def _call(tool_call_id: str, tool_name: str = "GriptapeNodes_StartFlowRequest") -> ToolCallPart:
+    return ToolCallPart(tool_name=tool_name, args={}, tool_call_id=tool_call_id)
 
 
 def _batch(*request_types: str) -> dict[str, Any]:
@@ -79,6 +92,23 @@ class TestGatedSetMatchesTheEngineServer:
 
     def test_every_gated_request_is_a_tool_the_server_offers(self) -> None:
         assert set(GTN_APPROVAL_REQUIRED_REQUESTS) <= set(SUPPORTED_REQUEST_EVENTS)
+
+    def test_the_switching_set_is_every_served_request_that_can_report_another_workflow(self) -> None:
+        reporting: set[str] = set()
+        for name, payload in PayloadRegistry.get_registry().items():
+            if not (
+                isinstance(payload, type) and issubclass(payload, ResultPayload) and dataclasses.is_dataclass(payload)
+            ):
+                continue
+            if "open_workflow" not in {f.name for f in dataclasses.fields(payload)}:
+                continue
+            request = re.sub(r"(Result)?(Success|Failure)$", "", name) + "Request"
+            assert PayloadRegistry.get_type(request) is not None, f"{name} names no request type {request}"
+            reporting.add(request)
+        # SaveWorkflowRequest reports the workflow it saved, which is always the one it acted on.
+        served = (reporting & set(SUPPORTED_REQUEST_EVENTS)) - {"SaveWorkflowRequest"}
+
+        assert served == GTN_WORKFLOW_SWITCHING_REQUESTS
 
     def test_batch_tool_name_matches_the_server(self) -> None:
         assert EVENT_REQUEST_BATCH_TOOL_NAME == BATCH_TOOL_BARE_NAME
@@ -168,6 +198,79 @@ class TestGtnToolRequiresApproval:
         assert _gtn_tool_requires_approval(_ctx(ON), _tool(GTN_BATCH_TOOL_NAME), args) is True
 
 
+class TestGrantsStayInTheChatsWorkflow:
+    """A grant the user gave in their tab's workflow never runs work in another workflow unasked."""
+
+    ELSEWHERE = ToolApprovalDeps(
+        granted=frozenset({"GriptapeNodes_StartFlowRequest", "acme_StartRenderRequest", "brave_search"}),
+        in_chat_workflow=lambda: False,
+    )
+
+    def test_a_granted_engine_tool_asks_in_another_workflow(self) -> None:
+        assert _gtn_tool_requires_approval(_ctx(self.ELSEWHERE), _tool("GriptapeNodes_StartFlowRequest"), {}) is True
+
+    def test_a_granted_library_tool_asks_in_another_workflow(self) -> None:
+        gate = _library_tool_approval("acme", frozenset())
+
+        assert gate(_ctx(self.ELSEWHERE), _tool("acme_StartRenderRequest"), {}) is True
+
+    def test_editing_another_workflow_still_needs_no_approval(self) -> None:
+        assert _gtn_tool_requires_approval(_ctx(self.ELSEWHERE), _tool("GriptapeNodes_CreateNodeRequest"), {}) is False
+
+    def test_a_user_server_grant_still_applies_since_it_acts_on_no_workflow(self) -> None:
+        assert _user_tool_requires_approval(_ctx(self.ELSEWHERE), _tool("brave_search"), {}) is False
+
+    @pytest.mark.parametrize("switch", sorted(GTN_WORKFLOW_SWITCHING_REQUESTS))
+    def test_a_batch_that_switches_workflow_and_runs_work_asks_even_when_granted(self, switch: str) -> None:
+        granted = ToolApprovalDeps(granted=frozenset({"GriptapeNodes_StartFlowRequest"}))
+        batch = _tool(GTN_BATCH_TOOL_NAME)
+
+        assert _gtn_tool_requires_approval(_ctx(granted), batch, _batch(switch, "StartFlowRequest"))
+
+    def test_a_batch_holding_only_a_run_that_can_switch_uses_its_grant(self) -> None:
+        granted = ToolApprovalDeps(granted=frozenset({"GriptapeNodes_RunWorkflowWithCurrentStateRequest"}))
+        args = _batch("RunWorkflowWithCurrentStateRequest")
+
+        assert not _gtn_tool_requires_approval(_ctx(granted), _tool(GTN_BATCH_TOOL_NAME), args)
+
+    @pytest.mark.parametrize(
+        "sibling",
+        [
+            _call("c1", "GriptapeNodes_OpenWorkflowRequest"),
+            _call("c1", "GriptapeNodes_SetWorkflowContextRequest"),
+            ToolCallPart(tool_name=GTN_BATCH_TOOL_NAME, args=_batch("EnsureWorkflowAndFlowRequest"), tool_call_id="c1"),
+        ],
+    )
+    def test_a_granted_run_beside_a_switch_in_the_same_response_asks(self, sibling: ToolCallPart) -> None:
+        granted = ToolApprovalDeps(granted=frozenset({"GriptapeNodes_StartFlowRequest", "acme_StartRenderRequest"}))
+        response = [sibling, _call("c2")]
+        ctx = _ctx(granted, response=response, call_id="c2")
+
+        assert _gtn_tool_requires_approval(ctx, _tool("GriptapeNodes_StartFlowRequest"), {})
+        assert _library_tool_approval("acme", frozenset())(ctx, _tool("acme_StartRenderRequest"), {})
+
+    def test_a_granted_run_beside_only_edits_uses_its_grant(self) -> None:
+        granted = ToolApprovalDeps(granted=frozenset({"GriptapeNodes_StartFlowRequest"}))
+        response = [_call("c1", "GriptapeNodes_CreateNodeRequest"), _call("c2")]
+
+        assert not _gtn_tool_requires_approval(
+            _ctx(granted, response=response, call_id="c2"), _tool("GriptapeNodes_StartFlowRequest"), {}
+        )
+
+    def test_a_granted_run_that_can_switch_is_not_its_own_sibling(self) -> None:
+        name = "GriptapeNodes_RunWorkflowWithCurrentStateRequest"
+        granted = ToolApprovalDeps(granted=frozenset({name}))
+
+        assert not _gtn_tool_requires_approval(
+            _ctx(granted, response=[_call("c1", name)], call_id="c1"), _tool(name), {}
+        )
+
+    def test_a_batch_that_switches_workflow_and_only_edits_never_asks(self) -> None:
+        batch = _tool(GTN_BATCH_TOOL_NAME)
+
+        assert not _gtn_tool_requires_approval(_ctx(ON), batch, _batch("OpenWorkflowRequest", "CreateNodeRequest"))
+
+
 class TestUserToolRequiresApproval:
     def test_every_tool_asks(self) -> None:
         assert _user_tool_requires_approval(_ctx(ON), _tool("brave_search"), {}) is True
@@ -204,10 +307,6 @@ class TestLibraryToolApproval:
         names = set(await toolset.get_tools(ctx))
 
         assert names == {"acme_ListRendersRequest"}
-
-
-def _call(tool_call_id: str, tool_name: str = "GriptapeNodes_StartFlowRequest") -> ToolCallPart:
-    return ToolCallPart(tool_name=tool_name, args={}, tool_call_id=tool_call_id)
 
 
 def _return(tool_call_id: str) -> ToolReturnPart:
@@ -338,6 +437,52 @@ def runner_with(
         toolsets.append(_StallingToolset(gate))
     runner._agent = Agent(FunctionModel(stream_function=model.stream), toolsets=toolsets)
     return runner
+
+
+class TestASwitchBesideARunAsks:
+    """A switch and a granted run in one response run at once, so the run asks instead of racing the switch."""
+
+    @pytest.mark.asyncio
+    async def test_a_granted_run_after_a_switch_in_the_same_response_asks(self, tmp_path: Path) -> None:
+        ran: list[str] = []
+        switched = asyncio.Event()
+
+        async def open_workflow(**_kwargs: Any) -> str:
+            # Yield first, as the real call does while it waits on the engine.
+            await asyncio.sleep(0)
+            switched.set()
+            ran.append("OpenWorkflowRequest")
+            return "opened"
+
+        async def start_flow(**_kwargs: Any) -> str:
+            ran.append("StartFlowRequest")
+            return "started"
+
+        tools = [
+            Tool(open_workflow, name="OpenWorkflowRequest", takes_ctx=False),
+            Tool(start_flow, name="StartFlowRequest", takes_ctx=False),
+        ]
+        model = ScriptedModel(
+            [
+                ("GriptapeNodes_OpenWorkflowRequest", {"workflow_id": "other"}, "c1"),
+                ("GriptapeNodes_StartFlowRequest", {}, "c2"),
+            ]
+        )
+        runner = runner_with(tmp_path, model, ran)
+        runner._agent = Agent(
+            FunctionModel(stream_function=model.stream),
+            toolsets=[
+                _compose(GTN_SERVER_NAME, FunctionToolset(tools=tools)).approval_required(_gtn_tool_requires_approval)
+            ],
+        )
+        approval = ToolApprovalDeps(
+            granted=frozenset({"GriptapeNodes_StartFlowRequest"}), in_chat_workflow=lambda: not switched.is_set()
+        )
+
+        result = await runner.run("Open the other workflow and run it.", approval=approval)
+
+        assert ran == ["OpenWorkflowRequest"]
+        assert [pending.tool_call_id for pending in result.pending_approvals] == ["c2"]
 
 
 class TestRunnerPauseAndResume:
