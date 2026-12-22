@@ -917,6 +917,8 @@ class FlowSerialization(EngineScoped):
         # A saved group names things by what they were called at save time, and every one of those
         # names is deduped on the way back in. Rewrite them to what this load actually created,
         # copying rather than mutating so the caller's serialized data is left as it was found.
+        # Its members come back where they were saved, so the group is restored as it was rather
+        # than fitted around them; undo and redo rebuild groups here too, with no load in progress.
         if serialized_node.is_node_group:
             create_cmd_copy = replace(
                 create_cmd,
@@ -924,6 +926,7 @@ class FlowSerialization(EngineScoped):
                     create_cmd=create_cmd, deserialized_nodes=deserialized_nodes
                 ),
                 metadata=self._remapped_group_metadata(create_cmd=create_cmd, deserialized_nodes=deserialized_nodes),
+                members_positioned=True,
             )
             serialized_node_for_deserialization = replace(serialized_node, create_node_command=create_cmd_copy)
 

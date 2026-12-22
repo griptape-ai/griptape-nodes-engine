@@ -523,6 +523,48 @@ class TestGroups:
         assert a is not None
         assert a.parent_group is _node(workflow, "group")
 
+    def test_undoing_a_delete_restores_an_unsized_group_as_it_was(
+        self, engine: Engine, workflow: WorkflowRuntime
+    ) -> None:
+        # A group with no size keeps its members where they are; undo rebuilds it the same way.
+        _ok(
+            engine,
+            workflow,
+            CreateNodeRequest(
+                node_type="_PassThrough",
+                specific_library_name=_LIBRARY,
+                node_name="a",
+                metadata={"position": {"x": 150.0, "y": 194.0}},
+            ),
+        )
+        _ok(
+            engine,
+            workflow,
+            CreateNodeRequest(
+                node_type="_Group",
+                specific_library_name=_LIBRARY,
+                node_name="group",
+                node_names_to_add=["a"],
+                members_positioned=True,
+                metadata={"position": {"x": 3000.0, "y": 3000.0}},
+            ),
+        )
+        group = _node(workflow, "group")
+        assert group is not None
+        assert "size" not in group.metadata
+
+        _ok(engine, workflow, DeleteNodeRequest(node_name="group"), group="delete")
+        _undo(engine, workflow)
+
+        group = _node(workflow, "group")
+        a = _node(workflow, "a")
+        assert group is not None
+        assert a is not None
+        assert a.parent_group is group
+        assert group.metadata["position"] == {"x": 3000.0, "y": 3000.0}
+        assert "size" not in group.metadata
+        assert a.metadata["position"] == {"x": 150.0, "y": 194.0}
+
     def test_a_change_inside_a_group_is_undone(self, engine: Engine, workflow: WorkflowRuntime) -> None:
         _add(engine, workflow, "a")
         self._group(engine, workflow, "a")
