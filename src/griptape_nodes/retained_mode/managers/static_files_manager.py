@@ -759,7 +759,9 @@ class StaticFilesManager(EngineScoped):
         # Every asset URL this engine mints from now on carries the adopted address, so make sure
         # the server answering there actually serves this workspace. On a thread because this
         # runs inside the AppInitializationComplete fan-out, which must not wait on HTTP.
-        if self._static_server_base_url != base_url_before:
+        # Not on a worker: its URL is for the artist's browser, and from a worker on another
+        # computer `localhost` reaches that computer's own server. The orchestrator checks it.
+        if self._static_server_base_url != base_url_before and not payload.is_worker:
             threading.Thread(
                 target=self._verify_static_server_identity,
                 args=(self._static_server_base_url,),
@@ -839,8 +841,10 @@ class StaticFilesManager(EngineScoped):
         identity_url = f"{base_url}{STATIC_SERVER_IDENTITY_PATH}"
         try:
             response = httpx2.get(identity_url, timeout=2.0)
-        except httpx2.HTTPError:
-            logger.debug("No static server answered at %s; skipping the workspace identity check.", identity_url)
+        except (httpx2.HTTPError, httpx2.InvalidURL, ImportError, OSError, ValueError) as e:
+            # Beyond HTTPError: a malformed configured URL, a SOCKS proxy without `socksio`, and an
+            # unreadable SSL_CERT_FILE or unsupported proxy URL all raise before any request is sent.
+            logger.debug("Could not ask %s which workspace it serves (%s); skipping the check.", identity_url, e)
             return None
         if response.status_code != HTTPStatus.OK:
             logger.debug(

@@ -28,6 +28,7 @@ from griptape_nodes.retained_mode.managers.static_files_manager import (
     StaticFilePathFailure,
     StaticFilesManager,
 )
+from griptape_nodes.servers.static import ORCHESTRATOR_STATIC_SERVER_BASE_URL_ENV
 
 # pyright: reportAttributeAccessIssue=false
 
@@ -2078,6 +2079,18 @@ class TestStaticFilesManagerIdentityCheck:
 
         thread_cls.assert_called_once()
 
+    def test_worker_does_not_check_the_url_it_was_handed(
+        self, manager: StaticFilesManager, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """From a worker on another computer, `localhost` reaches that computer's own server."""
+        monkeypatch.setenv(ORCHESTRATOR_STATIC_SERVER_BASE_URL_ENV, "http://localhost:8124")
+
+        with patch("griptape_nodes.retained_mode.managers.static_files_manager.threading.Thread") as thread_cls:
+            manager.on_app_initialization_complete(AppInitializationComplete(is_worker=True))
+
+        assert manager.static_server_base_url == "http://localhost:8124"
+        thread_cls.assert_not_called()
+
     def test_mismatched_workspace_warns(self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture) -> None:
         response = Mock(status_code=200)
         response.json.return_value = {"workspace_directory": "/somebody/elses/workspace", "pid": 999}
@@ -2247,6 +2260,27 @@ class TestStaticFilesManagerIdentityCheck:
             caplog.at_level(logging.WARNING, logger="griptape_nodes"),
         ):
             manager._verify_static_server_identity("http://localhost:8124")
+
+        assert caplog.text == ""
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            httpx2.InvalidURL("Invalid port: 'abc'"),
+            ImportError("Using SOCKS proxy, but the 'socksio' package is not installed."),
+            FileNotFoundError("No such file or directory"),
+            ValueError("Unknown scheme for proxy URL"),
+        ],
+    )
+    def test_request_that_cannot_be_sent_stays_quiet(
+        self, manager: StaticFilesManager, caplog: pytest.LogCaptureFixture, error: Exception
+    ) -> None:
+        """A bad URL, proxy or certificate setting must not crash the check's thread."""
+        with (
+            patch("griptape_nodes.retained_mode.managers.static_files_manager.httpx2.get", side_effect=error),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            manager._verify_static_server_identity("http://localhost:abc")
 
         assert caplog.text == ""
 
