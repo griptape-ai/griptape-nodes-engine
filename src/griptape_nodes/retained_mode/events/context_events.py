@@ -19,8 +19,9 @@ from griptape_nodes.retained_mode.events.workflow_events import WorkflowStatus
 class SetWorkflowContextRequest(RequestPayload):
     """Set the current workflow context.
 
-    Use when: Switching between workflows, initializing workflow sessions,
-    setting the active workflow for subsequent operations, workflow navigation.
+    Use when: Starting a session in a new unsaved workflow, or in a registered workflow that has no
+    file and isn't open yet. Fails for a workflow that is already open: to switch to an open
+    workflow, or work in one, use OpenWorkflowRequest, which returns it as it is.
 
     Args:
         workflow_name: Name of the workflow to set as current context. When None,

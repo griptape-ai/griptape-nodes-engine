@@ -273,7 +273,9 @@ _AGENT_INSTRUCTIONS_BASE = (
     "GriptapeNodes_ListOpenWorkflowsRequest, or with no workflow named to start a new one. Your later calls, in "
     "this reply and in later messages of this chat, act on it until you open another. The user's tab stays where "
     "it is, so read the flow with GriptapeNodes_GetFlowSummaryRequest before changing it and tell the user which "
-    "workflow you changed. Never close a workflow to reach another one.\n"
+    "workflow you changed. Never close a workflow to reach another one. When the user asks to switch to, go to, "
+    'or see a workflow, open it, then call GriptapeNodes_ShowUITargetRequest with target "editor.canvas", '
+    "which brings its tab forward in their editor.\n"
 )
 
 _IMAGE_TOOL_INSTRUCTION = (
