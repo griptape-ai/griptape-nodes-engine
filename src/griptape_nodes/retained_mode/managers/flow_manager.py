@@ -12,6 +12,7 @@ from queue import Queue
 from typing import TYPE_CHECKING, NamedTuple, cast
 from uuid import uuid4
 
+from griptape_nodes.common.loop_body_scope import LoopPassForNode
 from griptape_nodes.common.node_executor import NodeExecutor
 from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeStartNode
 from griptape_nodes.exe_types.connections import value_on_connection
@@ -70,6 +71,9 @@ from griptape_nodes.retained_mode.events.execution_events import (
     GetIsFlowRunningRequest,
     GetIsFlowRunningResultFailure,
     GetIsFlowRunningResultSuccess,
+    GetLoopPassForNodeRequest,
+    GetLoopPassForNodeResultFailure,
+    GetLoopPassForNodeResultSuccess,
     InvolvedNodesEvent,
     ListRunsRequest,
     ListRunsResultSuccess,
@@ -161,6 +165,7 @@ from griptape_nodes.retained_mode.request_handlers import handles
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterable, Iterator
 
+    from griptape_nodes.common.loop_body_scope import IterationPass
     from griptape_nodes.exe_types.connections import Connections
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.base_events import ResultPayload
@@ -475,6 +480,54 @@ class FlowManager(EngineScoped):
         about the loop that runs them; this records that instead. Held in memory only.
         """
         workflow.flows.iteration_flow_to_owner_flow_name[iteration_flow_name] = owner_flow_name
+
+    def record_iteration_flow_pass(
+        self, workflow: WorkflowRuntime, iteration_flow_name: str, iteration_pass: IterationPass
+    ) -> None:
+        """Remember which pass `iteration_flow_name` is running, for `GetLoopPassForNodeRequest`.
+
+        The record lasts while the pass runs: `forget_iteration_flow_pass` removes it when the pass
+        ends, and deleting the flow removes it too. Held in memory only.
+        """
+        workflow.flows.iteration_flow_to_pass[iteration_flow_name] = iteration_pass
+
+    def forget_iteration_flow_pass(self, workflow: WorkflowRuntime, iteration_flow_name: str) -> None:
+        """Forget the pass `iteration_flow_name` was running, once that pass has ended."""
+        workflow.flows.iteration_flow_to_pass.pop(iteration_flow_name, None)
+
+    def loop_pass_for_node(self, workflow: WorkflowRuntime, node_name: str) -> LoopPassForNode | None:
+        """The loop pass a node is running in, or None when it isn't a placed node's copy in a loop pass.
+
+        Walks outward from the node's flow through the flows that run it, collecting the pass each
+        loop iteration flow records. It stops at the workflow behind a Workflow node, whose nodes
+        are named as they are there, so the loops around the Workflow node don't apply to them.
+
+        Raises:
+            KeyError: No node of that name is in the workflow.
+        """
+        flows = workflow.flows
+        iteration_passes: list[IterationPass] = []
+        flow_name: str | None = workflow.nodes.parent_flow_name(node_name)
+        while flow_name is not None:
+            flow = workflow.objects.get_as_type(flow_name, ControlFlow)
+            if flow is not None and self.get_referenced_workflow_name(workflow, flow) is not None:
+                break
+            iteration_pass = flows.iteration_flow_to_pass.get(flow_name)
+            if iteration_pass is not None:
+                iteration_passes.append(iteration_pass)
+            flow_name = self.get_enclosing_flow(workflow, flow_name)
+
+        if not iteration_passes:
+            return None
+        innermost = iteration_passes[0]
+        placed_node_name = innermost.body_node_names.get(node_name)
+        if placed_node_name is None:
+            return None
+        return LoopPassForNode(
+            placed_node_name=placed_node_name,
+            passes=tuple(iteration_pass.loop_pass for iteration_pass in reversed(iteration_passes)),
+            body_node_names=dict(innermost.body_node_names),
+        )
 
     def reparent_flow_in(self, workflow: WorkflowRuntime, flow_name: str, new_parent_flow_name: str) -> None:
         """Move a Flow under a different parent Flow.
@@ -852,6 +905,7 @@ class FlowManager(EngineScoped):
         # Clean up referenced workflow tracking
         if flow in flows.flow_to_referenced_workflow_name:
             del flows.flow_to_referenced_workflow_name[flow]
+        flows.iteration_flow_to_pass.pop(flow.name, None)
         owners = flows.iteration_flow_to_owner_flow_name
         owners.pop(flow.name, None)
         # Records of iteration flows owned by the deleted flow are dropped too, so no record names an owner that no
@@ -1001,6 +1055,9 @@ class FlowManager(EngineScoped):
             renamed_owners[iteration_flow] = owner
         owners.clear()
         owners.update(renamed_owners)
+        iteration_passes = workflow.flows.iteration_flow_to_pass
+        if old_name in iteration_passes:
+            iteration_passes[new_name] = iteration_passes.pop(old_name)
 
         # Let the Node Manager know about the change, too.
         self.engine.node_manager.handle_flow_rename(workflow, old_name=old_name, new_name=new_name)
@@ -1875,6 +1932,22 @@ class FlowManager(EngineScoped):
         except ValueError as err:
             details = f"Cannot start subflow '{flow_name}'. Start node '{start_node_name}' not found: {err}"
             return StartLocalSubflowResultFailure(result_details=details)
+
+    @handles(GetLoopPassForNodeRequest)
+    def on_get_loop_pass_for_node_request(
+        self, request: GetLoopPassForNodeRequest, workflow: WorkflowRuntime
+    ) -> ResultPayload:
+        node_name = request.node_name
+        if workflow.objects.get_as_type(node_name, BaseNode) is None:
+            details = f"Attempted to find the loop pass node '{node_name}' is running in. Failed because no node with that name exists."
+            return GetLoopPassForNodeResultFailure(result_details=details)
+
+        loop_pass = self.loop_pass_for_node(workflow, node_name)
+        if loop_pass is None:
+            details = f"Node '{node_name}' isn't running in a loop pass."
+        else:
+            details = f"Node '{node_name}' is running in pass {loop_pass.passes[-1].index + 1} of '{loop_pass.passes[-1].loop_node_name}'."
+        return GetLoopPassForNodeResultSuccess(loop_pass=loop_pass, result_details=details)
 
     @handles(StartLocalSubflowRequest)
     async def on_start_local_subflow_request(  # noqa: C901, PLR0911

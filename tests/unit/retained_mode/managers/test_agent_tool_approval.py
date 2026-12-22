@@ -18,10 +18,13 @@ import pytest
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.toolsets import FunctionToolset
 
+from griptape_nodes.agents.pydantic_ai.ask_user import ASK_USER_INSTRUCTIONS, ASK_USER_TOOL_NAME
 from griptape_nodes.agents.pydantic_ai.mcp_toolset_cache import MCPToolsetCache
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
+    QUESTION_ANSWERED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_USER_MESSAGE,
+    TOOL_HELD_FOR_QUESTION_MESSAGE,
     TOOL_STOPPED_WHILE_RUNNING_MESSAGE,
 )
 from griptape_nodes.drivers.thread_storage.local_thread_storage_driver import LocalThreadStorageDriver
@@ -43,6 +46,7 @@ from griptape_nodes.retained_mode.events.agent_events import (
 from griptape_nodes.retained_mode.events.budget_events import GetAttributionContextResultFailure
 from griptape_nodes.retained_mode.events.mcp_events import GetEnabledMCPServersResultSuccess
 from griptape_nodes.retained_mode.managers.agent_manager import AgentManager, ComposedPrompt
+from griptape_nodes.retained_mode.runtime.conversation_workflows import ConversationWorkflows
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from tests.unit.agents.pydantic_ai.test_tool_approval import ScriptedModel, ToolGate, runner_with
 
@@ -109,21 +113,32 @@ class _Harness:
         }
 
 
+def _use_providers(
+    manager: AgentManager, monkeypatch: pytest.MonkeyPatch, providers: list[ProviderConfig], *, active: str
+) -> None:
+    """Stand in for the provider list and active provider the manager derives from config."""
+    monkeypatch.setattr(manager, "_providers", lambda: providers)
+    monkeypatch.setattr(manager, "_active_provider_name", lambda _providers: active)
+
+
 def _manager_on(
     storage: LocalThreadStorageDriver,
     runner: PydanticAgentRunner,
     monkeypatch: pytest.MonkeyPatch,
 ) -> AgentManager:
     manager = AgentManager.__new__(AgentManager)
-    manager._mcp_server_boot_token = "boot-token"  # noqa: S105
     manager._active_runs = {}
     manager._mcp_toolsets = MCPToolsetCache()
     manager._thread_storage = storage
-    manager._providers = []
-    manager._active_provider_name = "griptape_cloud"
+    _use_providers(
+        manager,
+        monkeypatch,
+        [ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5")],
+        active="griptape_cloud",
+    )
     monkeypatch.setattr(manager, "_build_runner", lambda *_a, **_k: runner)
     # The runner's agent already carries the stand-in for the engine's MCP server.
-    monkeypatch.setattr(manager, "_engine_mcp_toolset", lambda _workflow: FunctionToolset())
+    monkeypatch.setattr(manager, "_engine_mcp_toolset", lambda _workflow, _conversation_id: FunctionToolset())
     monkeypatch.setattr(_AGENT_MANAGER_MODULE + "._compose_prompt", _plain_prompt)
     manager._engine = SimpleNamespace(  # type: ignore[assignment]
         event_manager=SimpleNamespace(put_event=lambda _e: None),
@@ -132,9 +147,13 @@ def _manager_on(
         # Libraries still loading and no flow open, so the run's instructions carry
         # neither the node types nor a flow.
         library_manager=SimpleNamespace(_libraries_loading_complete=asyncio.Event()),
+        conversation_workflows=ConversationWorkflows(),
         only_open_workflow_or_none=lambda: None,
+        open_workflow_info=lambda workflow: SimpleNamespace(display_name=workflow.workflow_id),
         # These tests are about the approval round trip, not policy: always allow.
         access_manager=SimpleNamespace(chat_model_denial=lambda **_kw: None),
+        # No Cloud base URL override, so explaining a failure resolves the default Cloud host.
+        secrets_manager=SimpleNamespace(get_secret=lambda *_args, **_kwargs: None),
     )
     return manager
 
@@ -147,7 +166,7 @@ class TestRunWorkflow:
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
         addressed: list[WorkflowRuntime | None] = []
 
-        def engine_toolset(workflow: WorkflowRuntime | None) -> FunctionToolset:
+        def engine_toolset(workflow: WorkflowRuntime | None, _conversation_id: str) -> FunctionToolset:
             addressed.append(workflow)
             return FunctionToolset()
 
@@ -356,11 +375,15 @@ class TestResolving:
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
         thread_id = harness.thread()
         await harness.send(thread_id, "Run the flow.")
-        harness.manager._providers = [
-            ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
-            ProviderConfig(name="my-openai", type="openai", model="gpt-x"),
-        ]
-        harness.manager._active_provider_name = "my-openai"
+        _use_providers(
+            harness.manager,
+            monkeypatch,
+            [
+                ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
+                ProviderConfig(name="my-openai", type="openai", model="gpt-x"),
+            ],
+            active="my-openai",
+        )
 
         async def fails(**_kwargs: Any) -> Any:
             msg = "Forbidden"
@@ -542,10 +565,15 @@ class TestResolving:
     ) -> None:
         """The editor offers only enabled providers, so one turned off after the pause is not continued on."""
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
-        harness.manager._providers = [
-            ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
-            ProviderConfig(name="my-openai", type="openai", model="gpt-x", enabled=False),
-        ]
+        _use_providers(
+            harness.manager,
+            monkeypatch,
+            [
+                ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
+                ProviderConfig(name="my-openai", type="openai", model="gpt-x", enabled=False),
+            ],
+            active="griptape_cloud",
+        )
         thread_id = harness.thread()
         await harness.send(thread_id, "Run the flow.")
         _rewrite_runs(harness, thread_id, provider_name="my-openai", model="gpt-x")
@@ -568,11 +596,15 @@ class TestResolving:
     ) -> None:
         """Falling back to the active provider would land on the very provider that was turned off."""
         harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(START, {}, "c1")], "Started."))
-        harness.manager._providers = [
-            ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
-            ProviderConfig(name="my-openai", type="openai", model="gpt-x", enabled=False),
-        ]
-        harness.manager._active_provider_name = "my-openai"
+        _use_providers(
+            harness.manager,
+            monkeypatch,
+            [
+                ProviderConfig(name="griptape_cloud", type="griptape_cloud", model="claude-haiku-5-5"),
+                ProviderConfig(name="my-openai", type="openai", model="gpt-x", enabled=False),
+            ],
+            active="my-openai",
+        )
         thread_id = harness.thread()
         await harness.send(thread_id, "Run the flow.")
         _rewrite_runs(harness, thread_id, provider_name="my-openai", model="gpt-x")
@@ -674,6 +706,133 @@ async def test_a_new_message_declines_what_was_pending(tmp_path: Path, monkeypat
     last_request = harness.model.requests[-1][-1]
     assert isinstance(last_request, ModelRequest)
     assert [type(part) for part in last_request.parts] == [ToolReturnPart, UserPromptPart]
+
+
+def _question(description: str = "Loose and textured") -> dict[str, Any]:
+    return {
+        "questions": [
+            {
+                "header": "Style",
+                "question": "Which style?",
+                "options": [{"label": "Oil", "description": description}, {"label": "Ink", "description": "Crisp"}],
+            }
+        ]
+    }
+
+
+@pytest.mark.asyncio
+class TestAskingTheUser:
+    async def test_a_question_pauses_the_turn_and_the_next_message_answers_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harness = _Harness(
+            tmp_path, monkeypatch, ScriptedModel([(ASK_USER_TOOL_NAME, _question(), "q1")], "Ink it is.")
+        )
+        thread_id = harness.thread()
+
+        asked = await harness.send(thread_id, "Make a picture.")
+        answered = await harness.send(thread_id, "Ink")
+
+        (card,) = asked.output["pending_approvals"]
+        assert (card["tool_call_id"], card["tool_name"], card["grant_keys"]) == ("q1", ASK_USER_TOOL_NAME, [])
+        assert json.loads(card["args"]) == _question()
+        assert "waiting for your answer" in str(asked.result_details)
+        assert answered.output["text"] == "Ink it is."
+        assert answered.output["pending_approvals"] == []
+        assert harness.tool_returns(thread_id) == {"q1": QUESTION_ANSWERED_BY_NEW_MESSAGE}
+        # The model reads the answer in the same request as the result pointing to it.
+        last_request = harness.model.requests[-1][-1]
+        assert [type(part) for part in last_request.parts] == [ToolReturnPart, UserPromptPart]
+        answer = last_request.parts[-1]
+        assert isinstance(answer, UserPromptPart)
+        assert answer.content == "Ink"
+
+    async def test_a_question_holds_back_the_gated_call_beside_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The held call never shows a card; the agent proposes it again once it has the answer."""
+        harness = _Harness(
+            tmp_path,
+            monkeypatch,
+            ScriptedModel(
+                [(START, {}, "c1"), (ASK_USER_TOOL_NAME, _question(), "q1"), (LIST, {}, "c2")],
+                [(START, {}, "c3")],
+                "Started.",
+            ),
+        )
+        thread_id = harness.thread()
+
+        asked = await harness.send(thread_id, "Make a picture.")
+        answered = await harness.send(thread_id, "Ink")
+
+        assert [card["tool_call_id"] for card in asked.output["pending_approvals"]] == ["q1"]
+        returns = harness.tool_returns(thread_id)
+        assert returns["q1"] == QUESTION_ANSWERED_BY_NEW_MESSAGE
+        assert returns["c1"] == TOOL_HELD_FOR_QUESTION_MESSAGE
+        assert [card["tool_call_id"] for card in answered.output["pending_approvals"]] == ["c3"]
+        assert harness.ran == ["ListFlowsInCurrentContextRequest"]
+
+        await harness.resolve(thread_id, c3="approve_once")
+
+        assert harness.ran == ["ListFlowsInCurrentContextRequest", "StartFlowRequest"]
+
+    async def test_a_question_cannot_be_approved(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        harness = _Harness(
+            tmp_path, monkeypatch, ScriptedModel([(ASK_USER_TOOL_NAME, _question(), "q1")], "Ink it is.")
+        )
+        thread_id = harness.thread()
+        await harness.send(thread_id, "Make a picture.")
+
+        result = await harness.resolve(thread_id, q1="approve_once")
+
+        assert isinstance(result, RunAgentResultFailure)
+        assert "waiting for an answer to its question" in result.error["message"]
+        # The question is still open, so a message still answers it.
+        answered = await harness.send(thread_id, "Ink")
+        assert answered.output["text"] == "Ink it is."
+
+    async def test_cancelling_the_answer_leaves_the_question_open(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        gate = ToolGate()
+        harness = _Harness(
+            tmp_path, monkeypatch, ScriptedModel([(ASK_USER_TOOL_NAME, _question(), "q1")], "Ink it is."), gate
+        )
+        thread_id = harness.thread()
+        await harness.send(thread_id, "Make a picture.")
+
+        gate.stall_before_tools = True
+        answering = asyncio.create_task(harness.send(thread_id, "Oil"))
+        await gate.reached.wait()
+        harness.manager.on_handle_cancel_agent_request(CancelAgentRequest(thread_id=thread_id))
+        cancelled = await answering
+        gate.stall_before_tools = False
+
+        assert cancelled.output["cancelled"] is True
+        assert [card["tool_call_id"] for card in cancelled.output["pending_approvals"]] == ["q1"]
+        assert harness.tool_returns(thread_id) == {}
+        answered = await harness.send(thread_id, "Ink")
+        assert answered.output["text"] == "Ink it is."
+
+    async def test_a_long_question_is_sent_whole(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        args = _question(description="x" * 200)
+        args["questions"] = [{**args["questions"][0], "header": f"Style {n}", "question": "y" * 500} for n in range(8)]
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel([(ASK_USER_TOOL_NAME, args, "q1")]))
+
+        asked = await harness.send(harness.thread(), "Make a picture.")
+
+        assert json.loads(asked.output["pending_approvals"][0]["args"]) == args
+
+    async def test_the_agent_is_told_to_keep_ordinary_questions_in_text(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel("Hello."))
+
+        await harness.send(harness.thread(), "Hi.")
+
+        instructions = harness.model.requests[0][0].instructions or ""  # type: ignore[union-attr]
+        assert ASK_USER_INSTRUCTIONS.strip() in instructions
+        assert "burying the question in prose" not in instructions
 
 
 class TestClearToolGrants:

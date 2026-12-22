@@ -126,6 +126,10 @@ class CloseWorkflowRequest(RequestPayload):
     A workflow that is not open succeeds with `already_closed`. The engine forgets a closed unsaved
     workflow's id, so an id it never had and one that already closed get the same answer.
 
+    Sent as an MCP tool call, such as by the chat agent, it fails for a workflow with unsaved changes,
+    since closing would delete them: save it with SaveWorkflowRequest first, or ask the user to close its
+    tab. To work in another workflow, open that one with OpenWorkflowRequest instead.
+
     Args:
         workflow_id: Id of the workflow to close.
 
@@ -165,6 +169,10 @@ class OpenWorkflowRequest(RequestPayload):
     starts a new one. Name the workflow by `workflow_id` or by `workflow_name`, not both; name
     neither to start a new unsaved workflow. To switch the workflow in a tab, close the open one
     with CloseWorkflowRequest first. Ignores the envelope's `open_workflow_id`.
+
+    Sent as an MCP tool call, the workflow it opens, or gets back, becomes the one the conversation's
+    later calls act on. That is how the chat agent moves to another workflow or starts a new one,
+    leaving the one it was in open.
 
     Args:
         workflow_id: Id of the workflow to open, as ListAllWorkflowsRequest or
@@ -286,8 +294,8 @@ class EnsureWorkflowAndFlowRequest(RequestPayload, GraphAccessMixin):
     flow only if it has none. With it left out, it opens the workflow `workflow_name` names, or a
     new unsaved one, even while other workflows are open, so calling it twice without naming a
     workflow opens two. Send the result's `workflow_id` as `open_workflow_id` on every later
-    request. An MCP session that sends no `X-Griptape-Workflow-Id` header remembers the workflow
-    for its later calls instead.
+    request. An MCP session that sends no `X-Griptape-Workflow-Id` header, or that sends
+    `X-Griptape-Conversation-Id`, remembers the workflow for its later calls instead.
 
     Args:
         workflow_name: Registered workflow to open when the envelope names none. Ignored when it

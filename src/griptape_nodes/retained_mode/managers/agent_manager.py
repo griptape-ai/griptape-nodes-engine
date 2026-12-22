@@ -20,10 +20,10 @@ Streaming tokens come straight off Pydantic AI's text deltas via the runner's
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import mimetypes
-import secrets
 import textwrap
 import threading
 from dataclasses import asdict, dataclass, replace
@@ -34,11 +34,13 @@ from urllib.parse import urlsplit
 
 import anthropic
 import httpx2
+from pydantic import ValidationError
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
 from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
 from pydantic_ai.usage import UsageLimits
 
+from griptape_nodes.agents.pydantic_ai.ask_user import ASK_USER_TOOL_NAME, is_question
 from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
     grant_keys_for_call,
@@ -60,11 +62,11 @@ from griptape_nodes.agents.pydantic_ai.runner import (
     ToolResult,
 )
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
-    TOOL_DENIED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_USER_MESSAGE,
     ToolApprovalDeps,
     pending_response_index,
     pending_tool_calls,
+    results_for_new_message,
 )
 from griptape_nodes.drivers.cloud_credentials import (
     MISSING_CREDENTIAL_MESSAGE,
@@ -159,7 +161,6 @@ from griptape_nodes.retained_mode.events.agent_events import (
     UpdateAgentProviderResultSuccess,
     UpdateProviderPayload,
 )
-from griptape_nodes.retained_mode.events.app_events import AppInitializationComplete, ConfigChanged
 from griptape_nodes.retained_mode.events.base_events import ExecutionEvent, ExecutionGriptapeNodeEvent, ResultPayload
 from griptape_nodes.retained_mode.events.budget_events import (
     GetAttributionContextRequest,
@@ -186,18 +187,16 @@ from griptape_nodes.retained_mode.events.mcp_events import (
     ListLibraryMCPServersResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointAction
-from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
-from griptape_nodes.servers import bind_free_socket
+from griptape_nodes.retained_mode.runtime.conversation_workflows import conversation_key
 from griptape_nodes.servers.mcp import (
     GTN_ENGINE_ACCESS_TOKEN_SECRET,
-    GTN_MCP_SERVER_HOST,
     GTN_MCP_SERVER_PORT,
-    GTN_REQUIRE_ENGINE_ACCESS_TOKEN,
     LIBRARIES_PATH_SEGMENT,
+    MCPEndpoint,
     list_library_mcp_tools,
-    start_mcp_server,
+    require_engine_access_token,
 )
 from griptape_nodes.utils.budget_refusal import BUDGET_REPLY_HALT_PREFIX, refusal_from_exception
 from griptape_nodes.utils.budget_refusal import describe_reply as describe_budget_refusal
@@ -213,6 +212,7 @@ if TYPE_CHECKING:
 
     from griptape_nodes.node_library.library_registry import NodeMetadata
     from griptape_nodes.retained_mode.engine import Engine
+    from griptape_nodes.retained_mode.events.config_events import ConfigValueSource
     from griptape_nodes.retained_mode.managers.event_manager import EventManager
     from griptape_nodes.retained_mode.managers.static_files_manager import StaticFilesManager
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -229,9 +229,6 @@ _VALID_PROVIDER_TYPES: frozenset[str] = frozenset(PROVIDER_CATALOG.providers)
 
 # The built-in provider that is always present and may never be deleted.
 _PROTECTED_PROVIDER_NAME = ProviderID.GRIPTAPE_CLOUD
-
-config_manager = ConfigManager()
-secrets_manager = SecretsManager(config_manager)
 
 
 _AGENT_INSTRUCTIONS_BASE = (
@@ -270,6 +267,12 @@ _AGENT_INSTRUCTIONS_BASE = (
     "  7. Make independent tool calls in parallel when they cannot go in one batch.\n"
     "  8. When the task is done, reply with a short summary of what you did, including the names of any "
     "nodes you created or changed.\n"
+    "  9. The workflow your tool calls act on is named below, with its current flow. To work in another open "
+    "workflow, call GriptapeNodes_OpenWorkflowRequest with its workflow_id from "
+    "GriptapeNodes_ListOpenWorkflowsRequest, or with no workflow named to start a new one. Your later calls, in "
+    "this reply and in later messages of this chat, act on it until you open another. The user's tab stays where "
+    "it is, so read the flow with GriptapeNodes_GetFlowSummaryRequest before changing it and tell the user which "
+    "workflow you changed. Never close a workflow to reach another one.\n"
 )
 
 _IMAGE_TOOL_INSTRUCTION = (
@@ -335,6 +338,7 @@ class _WorkflowContext:
 
     node_types: str
     flow: str
+    workflow: str = ""
 
 
 def _compose_run_instructions(workflow_context: _WorkflowContext, server_rules: str) -> str:
@@ -343,7 +347,13 @@ def _compose_run_instructions(workflow_context: _WorkflowContext, server_rules: 
     The text that changes least comes first, and the flow, which changes with almost every
     message, comes last.
     """
-    parts = [workflow_context.node_types, server_rules, _TOOL_APPROVAL_INSTRUCTIONS, workflow_context.flow]
+    parts = [
+        workflow_context.node_types,
+        server_rules,
+        _TOOL_APPROVAL_INSTRUCTIONS,
+        workflow_context.workflow,
+        workflow_context.flow,
+    ]
     return "\n\n".join(part for part in parts if part)
 
 
@@ -366,7 +376,7 @@ def _render_node_types(libraries: Mapping[str, Mapping[str, NodeMetadata]]) -> s
 
 def _render_node_type(node_type: str, metadata: NodeMetadata) -> str:
     label = node_type
-    if metadata.deprecation is not None:
+    if metadata.deprecation_notice(node_type) is not None:
         label = f"{label} (deprecated, do not use for new work)"
     description = " ".join(metadata.description.split())
     if len(description) > _MAX_NODE_DESCRIPTION_LENGTH:
@@ -650,6 +660,10 @@ class ChatModelDeniedError(Exception):
     """An agent run refused because policy denies its provider and model."""
 
 
+class EngineAccessTokenMissingError(Exception):
+    """An agent run needs the engine access token to reach the engine's MCP tools, but none is configured."""
+
+
 class _PausedRunConfig(NamedTuple):
     """How the run a resolve continues was configured: its provider, model, and MCP servers."""
 
@@ -666,6 +680,11 @@ class _RunnerCacheKey(NamedTuple):
     :class:`MCPToolsetCache`, so two runs differing only in which servers they
     use share one agent - and one conversation-shaped agent no longer has to be
     rebuilt when a server's config changes.
+
+    ``workspace_root``, ``system_prompt`` and ``cloud_base_url`` are included because the runner
+    bakes all three in too: without them, a workspace change, a `Settings` edit to
+    `agent.system_prompt`, or a template-env/workspace-`.env` change to Griptape Cloud's base URL
+    would keep reusing a runner built against the old value.
     """
 
     provider_type: str
@@ -673,6 +692,9 @@ class _RunnerCacheKey(NamedTuple):
     image_model_name: str
     base_url: str
     api_key: str
+    workspace_root: str
+    system_prompt: str
+    cloud_base_url: str
 
 
 class _ModelOfferSplit(NamedTuple):
@@ -733,20 +755,18 @@ class AgentManager(EngineScoped):
         super().__init__(engine)
         self.static_files_manager = static_files_manager
         self._mcp_server_port = GTN_MCP_SERVER_PORT
-        # Authenticates the chat agent to the engine's MCP server while no token is configured.
-        # Never shown to anyone, so an external client can't be set up with a token that changes on restart.
-        self._mcp_server_boot_token = secrets.token_urlsafe(32)
+        self._mcp_endpoint: MCPEndpoint | None = None
+        self._mcp_endpoint_lock = threading.Lock()
 
-        self._providers: list[ProviderConfig] = []
-        self._active_provider_name: str = _PROTECTED_PROVIDER_NAME
-        self._load_providers_from_config()
+        # (raw entry as JSON, source file/layer) pairs already logged as invalid, so a bad
+        # entry warns once rather than on every chat turn's live provider derivation.
+        self._invalid_provider_entries_logged: set[tuple[str, str]] = set()
 
-        self._image_model_name: str = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-1-mini"
-        self._system_prompt_extra: str = config_manager.get_config_value("agent.system_prompt", default="")
+        self._image_model_name: str = IMAGE_MODEL_CHOICES[0] if IMAGE_MODEL_CHOICES else "gpt-image-2"
 
         self._threads_dir: Path = engine_data_dir() / "threads"
         self._thread_storage: LocalThreadStorageDriver = LocalThreadStorageDriver(
-            self._threads_dir, config_manager, secrets_manager
+            self._threads_dir, self.engine.config_manager, self.engine.secrets_manager
         )
 
         # Cache one runner per model identity; see `_RunnerCacheKey`.
@@ -762,52 +782,139 @@ class AgentManager(EngineScoped):
 
         if event_manager is not None:
             event_manager.register_request_handlers(self)
-            event_manager.add_listener_to_app_event(
-                AppInitializationComplete,
-                self.on_app_initialization_complete,
-            )
-            event_manager.add_listener_to_app_event(
-                ConfigChanged,
-                self._on_config_changed,
-            )
 
-    def on_app_initialization_complete(self, payload: AppInitializationComplete) -> None:
-        # Clients and the chat agent reach the orchestrator's server; a worker's would sit on a
-        # random port that nothing knows.
-        if payload.is_worker:
-            return
-        sock = bind_free_socket(GTN_MCP_SERVER_HOST, GTN_MCP_SERVER_PORT)
-        self._mcp_server_port = sock.getsockname()[1]
-        threading.Thread(
-            target=start_mcp_server,
-            args=(sock,),
-            kwargs={"token": self._mcp_server_token},
-            daemon=True,
-            name="mcp-server",
-        ).start()
+    def mcp_endpoint(self) -> MCPEndpoint:
+        """The engine's MCP endpoint, started on first call, for the host serving it at the URLs this manager hands out.
+
+        Only an orchestrator's host serves it; a worker's engine never starts one.
+        """
+        with self._mcp_endpoint_lock:
+            if self._mcp_endpoint is None:
+                self._mcp_endpoint = MCPEndpoint()
+            return self._mcp_endpoint
 
     def _get_provider(self, name: str | None) -> ProviderConfig:
-        """Return the ProviderConfig for name, or the active provider's for None, falling back to Griptape Cloud."""
-        provider = self._find_provider(name or self._active_provider_name)
+        """Return the ProviderConfig for `name`, or the active provider's for `None`.
+
+        Derives the current provider list from config on every call (see `_providers`), so a
+        project or workspace layer activated mid-session is seen on the very next read. `None`
+        always resolves: it means "whatever is active", and Griptape Cloud is always present.
+        A `name` that is not in the current list is a caller error, not a fallback case - it
+        would otherwise run a stale or mistyped provider's request on Griptape Cloud silently.
+
+        Raises:
+            ValueError: `name` is given but names no provider in the current list. The
+                message is meant for the user.
+        """
+        providers = self._providers()
+        if name is None:
+            return self._provider_by_name(self._active_provider_name(providers), providers) or self._cloud_provider()
+        provider = self._provider_by_name(name, providers)
         if provider is None:
-            return self._cloud_provider()
+            msg = f"Attempted to use chat provider '{name}'. Failed because {self._unlisted_provider_reason()}."
+            raise ValueError(msg)
         return provider
+
+    def _resolve_provider_leniently(self, name: str | None) -> ProviderConfig:
+        """The provider for `name` (None for the active one), falling back to Griptape Cloud instead of raising.
+
+        For code that runs once a turn has started: a provider deleted or renamed since then must
+        not turn that turn into a new failure.
+        """
+        if name is None:
+            return self._get_provider(None)
+        return self._find_provider(name) or self._cloud_provider()
+
+    def _unlisted_provider_reason(self) -> str:
+        """Why a named provider can't be used: it isn't listed, and which config supplies the list."""
+        source = self.engine.config_manager.value_source("agent.providers")
+        if source.layer in ("default", "user"):
+            return "it is not in the current provider list"
+        return f"it is not in the current provider list, which comes from {self._source_label(source)}"
+
+    def _provider_list_refusal(self, attempted: str) -> str | None:
+        """The refusal for an edit to `agent.providers` that a higher config layer owns, else None.
+
+        Args:
+            attempted: The edit, worded to follow "Attempted to", e.g. "add provider 'studio'".
+        """
+        shadow = self.engine.config_manager.shadowed_by("agent.providers")
+        if shadow is None:
+            return None
+        return f"Attempted to {attempted}. Failed because the provider list comes from {self._source_label(shadow)}."
 
     def _find_provider(self, name: str) -> ProviderConfig | None:
         """The provider named `name`, or None if there is none. Griptape Cloud always exists, configured or not."""
-        if name == _PROTECTED_PROVIDER_NAME:
-            return self._cloud_provider()
-        for p in self._providers:
-            if p.name == name:
-                return p
-        return None
+        return self._provider_by_name(name, self._providers())
 
     def _cloud_provider(self) -> ProviderConfig:
         """Griptape Cloud's provider: as configured, or with its default model when it isn't."""
-        for p in self._providers:
-            if p.name == _PROTECTED_PROVIDER_NAME:
-                return p
-        return ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=DEFAULT_CHAT_MODEL)
+        return self._providers()[0]
+
+    @staticmethod
+    def _provider_by_name(name: str, providers: list[ProviderConfig]) -> ProviderConfig | None:
+        return next((p for p in providers if p.name == name), None)
+
+    @staticmethod
+    def _source_label(source: ConfigValueSource) -> str:
+        """Name the config that supplies a value: its file, then its env var, then its layer."""
+        return source.path or source.env_var or f"the {source.layer} config"
+
+    def _providers(self) -> list[ProviderConfig]:
+        """Derive the current chat provider list from config: Griptape Cloud, then the user's own.
+
+        Computed fresh on every call, never cached: a project or workspace config layer can
+        supply `agent.providers` after boot, and a cache would hand the write handlers (create,
+        update, delete) a shared, mutable `ProviderConfig` they could edit in place without ever
+        touching the config that is really the source of truth. Griptape Cloud is always
+        synthesized here - it never needs to appear in the config file - and its model override
+        lives separately under `agent.griptape_cloud_model`.
+        """
+        config_manager = self.engine.config_manager
+        gc_model = str(config_manager.get_config_value("agent.griptape_cloud_model") or DEFAULT_CHAT_MODEL)
+        gc_provider = ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=gc_model)
+
+        raw_providers = config_manager.get_config_value("agent.providers")
+        if isinstance(raw_providers, list):
+            user_providers = self._parse_raw_providers(raw_providers)
+        else:
+            user_providers = self._migrate_legacy_user_providers()
+        return [gc_provider, *user_providers]
+
+    def _parse_raw_providers(self, raw_providers: list[Any]) -> list[ProviderConfig]:
+        """Validate each raw `agent.providers` entry, skipping one that fails `ProviderConfig` validation.
+
+        A skipped entry is logged once per (entry, source file) rather than on every read, since
+        this runs on every chat turn. The griptape_cloud entry, if present, is dropped here - it
+        is always synthesized separately.
+        """
+        source_label = self._source_label(self.engine.config_manager.value_source("agent.providers"))
+        parsed: list[ProviderConfig] = []
+        for entry in raw_providers:
+            if not isinstance(entry, dict) or entry.get("name") == _PROTECTED_PROVIDER_NAME:
+                continue
+            try:
+                parsed.append(ProviderConfig.model_validate(entry))
+            except ValidationError as e:
+                seen_key = (json.dumps(entry, sort_keys=True, default=str), source_label)
+                if seen_key not in self._invalid_provider_entries_logged:
+                    self._invalid_provider_entries_logged.add(seen_key)
+                    logger.error(
+                        "Skipped chat provider entry %r from %s. Failed validation: %s", entry, source_label, e
+                    )
+        return parsed
+
+    def _active_provider_name(self, providers: list[ProviderConfig]) -> str:
+        """The configured active provider's name, validated against `providers`.
+
+        Falls back to Griptape Cloud when the stored name is missing or names a provider that no
+        longer exists in the current list (e.g. after a project switch or a deletion).
+        """
+        saved_active = self.engine.config_manager.get_config_value("agent.active_provider")
+        provider_names = {p.name for p in providers}
+        if isinstance(saved_active, str) and saved_active in provider_names:
+            return saved_active
+        return _PROTECTED_PROVIDER_NAME
 
     def _update_provider_denial_message(self, existing: ProviderConfig, pd: UpdateProviderPayload) -> str | None:
         """The `OfferModel` refusal for an update's resulting type+model pair, or `None` when it's permitted.
@@ -876,18 +983,6 @@ class AgentManager(EngineScoped):
                 denied[name] = denial_message
         return _ModelOfferSplit(allowed=allowed, denied=denied)
 
-    def _on_config_changed(self, event: ConfigChanged) -> None:
-        _provider_keys = ("agent.providers", "agent.active_provider", "agent.griptape_cloud_model", "agent", "")
-        if event.key not in ("agent.system_prompt", *_provider_keys):
-            return
-        new_value = config_manager.get_config_value("agent.system_prompt", default="")
-        if new_value != self._system_prompt_extra:
-            self._system_prompt_extra = new_value
-            self._runner_cache.clear()
-        if event.key in _provider_keys:
-            self._load_providers_from_config()
-            self._runner_cache.clear()
-
     @handles(RunAgentRequest)
     async def on_handle_run_agent_request(
         self, request: RunAgentRequest, workflow: WorkflowRuntime | None = None
@@ -932,10 +1027,13 @@ class AgentManager(EngineScoped):
         if halt is not None:
             return halt
 
-        if self._get_provider(provider_name).type != _PROTECTED_PROVIDER_NAME:
+        # Resolved without raising on an unknown name: this runs while already explaining a
+        # failure, and a provider that was valid when the run started may have been deleted or
+        # renamed by the time it fails.
+        if self._resolve_provider_leniently(provider_name).type != _PROTECTED_PROVIDER_NAME:
             return str(exc)
 
-        cloud_host = resolve_cloud_host(secrets_manager)
+        cloud_host = resolve_cloud_host(self.engine.secrets_manager)
 
         refusal = refusal_from_exception(exc, cloud_host=cloud_host)
         if refusal is not None:
@@ -944,7 +1042,9 @@ class AgentManager(EngineScoped):
 
         if _cloud_http_status_of(exc, cloud_host) != HTTPStatus.FORBIDDEN:
             return str(exc)
-        if not is_license_credential(resolve_cloud_credential(secrets_manager, secret_name=API_KEY_ENV_VAR)):
+        if not is_license_credential(
+            resolve_cloud_credential(self.engine.secrets_manager, secret_name=API_KEY_ENV_VAR)
+        ):
             return str(exc)
         return f"Griptape Cloud refused the request because {POLICY_DENIED_HINT} ({exc})"
 
@@ -964,14 +1064,12 @@ class AgentManager(EngineScoped):
         history = self._thread_storage.load_history(thread_id)
         is_first_run = len(history) == 0
 
-        # Sending a message instead of answering an approval card declines every
-        # call the card was asking about, in the same request as the message.
+        # A message answers the question the turn is waiting on, or declines every
+        # call an approval card was asking about, in the same request as the message.
         deferred_tool_results: DeferredToolResults | None = None
         waiting = pending_tool_calls(history)
         if waiting:
-            deferred_tool_results = DeferredToolResults(
-                approvals={call.tool_call_id: ToolDenied(TOOL_DENIED_BY_NEW_MESSAGE) for call in waiting}
-            )
+            deferred_tool_results = results_for_new_message(waiting)
 
         granted = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
 
@@ -985,7 +1083,9 @@ class AgentManager(EngineScoped):
             library_mcp_server_names=request.library_mcp_servers,
             prompt=composed.live,
             persist_prompt=composed.persist,
-            approval=ToolApprovalDeps(granted=granted),
+            approval=ToolApprovalDeps(
+                granted=granted, in_chat_workflow=functools.partial(self._acts_on_chat_workflow, thread_id, workflow)
+            ),
             deferred_tool_results=deferred_tool_results,
             workflow=workflow,
         )
@@ -1041,6 +1141,10 @@ class AgentManager(EngineScoped):
             details = f"Attempted to answer the approval request in conversation {thread_id}. Failed because the agent is not waiting for approval there."
             return RunAgentResultFailure(error={"message": details}, result_details=details)
 
+        if any(is_question(call) for call in waiting):
+            details = f"Attempted to answer the approval request in conversation {thread_id}. Failed because the agent is waiting for an answer to its question. Send a message to answer it."
+            return RunAgentResultFailure(error={"message": details}, result_details=details)
+
         granted_before = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
         try:
             plan = _plan_tool_approvals(waiting, request.decisions, granted_before)
@@ -1076,7 +1180,10 @@ class AgentManager(EngineScoped):
                 library_mcp_server_names=config.library_mcp_servers,
                 prompt=None,
                 persist_prompt=None,
-                approval=ToolApprovalDeps(granted=plan.granted),
+                approval=ToolApprovalDeps(
+                    granted=plan.granted,
+                    in_chat_workflow=functools.partial(self._acts_on_chat_workflow, thread_id, workflow),
+                ),
                 deferred_tool_results=plan.results,
                 workflow=workflow,
             )
@@ -1171,19 +1278,21 @@ class AgentManager(EngineScoped):
         ``active`` is the thread's claim from :meth:`_claim_thread`; its cancel event
         is what ``CancelAgentRequest`` sets. The instructions describe ``workflow``'s current flow.
 
-        The `InvokeModel` gate runs here, before `_build_runner`.
+        The `InvokeModel` gate runs here, before `_build_runner`. The provider is resolved once, so
+        the gate, the runner and the attribution header always describe the same one.
         """
-        denial_message = self._invoke_denial(self._get_provider(provider_name), model_name)
+        provider = self._get_provider(provider_name)
+        denial_message = self._invoke_denial(provider, model_name)
         if denial_message is not None:
             msg = f"Attempted to run the agent. Failed because {denial_message}"
             raise ChatModelDeniedError(msg)
 
-        runner = self._build_runner(
-            provider_name=provider_name,
-            model_name=model_name,
+        runner = self._build_runner(provider, model_name=model_name)
+        attribution_headers = await self._attribution_headers(provider)
+        acting_workflow = self._acting_workflow(thread_id, workflow, resuming=deferred_tool_results is not None)
+        workflow_context = await self._workflow_context(
+            acting_workflow, workflow, closed_workflow_id=self._closed_workflow_id(thread_id)
         )
-        attribution_headers = await self._attribution_headers(provider_name)
-        workflow_context = await self._workflow_context(workflow)
 
         event_manager = self.engine.event_manager
 
@@ -1199,7 +1308,8 @@ class AgentManager(EngineScoped):
                 ExecutionGriptapeNodeEvent(wrapped_event=ExecutionEvent(payload=payload, open_workflow_id=None))
             )
 
-        library_toolsets = self._library_toolsets(library_mcp_server_names, workflow)
+        # The chat is the conversation, so a workflow the agent opens stays the one it acts on in later messages.
+        library_toolsets = self._library_toolsets(library_mcp_server_names, workflow, thread_id)
         # Nothing may sit between this and the `async with` that releases
         # it: a server left with a stray use count is never shut down.
         mcp = await self._acquire_mcp_toolsets(mcp_server_names)
@@ -1211,7 +1321,11 @@ class AgentManager(EngineScoped):
                 cancel_event=active.cancel_event,
                 persist_prompt=persist_prompt,
                 history_rehydrator=_rehydrate_history,
-                extra_toolsets=[self._engine_mcp_toolset(workflow), *mcp.lease.toolsets, *library_toolsets],
+                extra_toolsets=[
+                    self._engine_mcp_toolset(workflow, thread_id),
+                    *mcp.lease.toolsets,
+                    *library_toolsets,
+                ],
                 extra_instructions=_compose_run_instructions(workflow_context, mcp.instructions),
                 extra_headers=attribution_headers,
                 approval=approval,
@@ -1227,16 +1341,68 @@ class AgentManager(EngineScoped):
             action=CheckpointAction.INVOKE_MODEL, connection_id=provider.type, model_name=model_name or provider.model
         )
 
-    async def _workflow_context(self, workflow: WorkflowRuntime | None) -> _WorkflowContext:
-        """The available node types and the current flow, rendered for one run's instructions.
+    def _acting_workflow(
+        self, thread_id: str, chat_workflow: WorkflowRuntime | None, *, resuming: bool
+    ) -> WorkflowRuntime | None:
+        """The workflow the chat's tool calls act on: one the agent opened earlier in the chat, else the chat's own.
+
+        A new message forgets an opened workflow that has since closed, so it starts back in the chat's
+        own. A reply resuming after an approval keeps it, so its calls fail rather than act on another.
+        """
+        opened_id = self._conversation_workflow_id(thread_id)
+        if opened_id is None:
+            return chat_workflow
+        if self.engine.open_workflows.is_open(opened_id):
+            return self.engine.open_workflows.get(opened_id)
+        if not resuming:
+            self.engine.conversation_workflows.forget(conversation_key(thread_id))
+        return chat_workflow
+
+    def _acts_on_chat_workflow(self, thread_id: str, chat_workflow: WorkflowRuntime | None) -> bool:
+        """Whether the chat's tool calls act on the workflow the chat is in, which the user's tab shows.
+
+        A chat in no workflow has no tab to keep its grants to, so its calls count as in it anywhere.
+        """
+        opened_id = self._conversation_workflow_id(thread_id)
+        if opened_id is None or chat_workflow is None:
+            return True
+        return opened_id == chat_workflow.workflow_id
+
+    def _conversation_workflow_id(self, thread_id: str) -> str | None:
+        """The workflow the chat's calls go to after the agent moved to one, or None when it has moved to none."""
+        return self.engine.conversation_workflows.get(conversation_key(thread_id))
+
+    def _closed_workflow_id(self, thread_id: str) -> str | None:
+        """The workflow the chat's calls go to when it has closed, which only a reply resuming after an approval can hit."""
+        opened_id = self._conversation_workflow_id(thread_id)
+        if opened_id is None or self.engine.open_workflows.is_open(opened_id):
+            return None
+        return opened_id
+
+    async def _workflow_context(
+        self,
+        workflow: WorkflowRuntime | None,
+        chat_workflow: WorkflowRuntime | None,
+        *,
+        closed_workflow_id: str | None = None,
+    ) -> _WorkflowContext:
+        """The available node types, the workflow, and its current flow, rendered for one run's instructions.
+
+        ``workflow`` is the one the run acts on and ``chat_workflow`` the one the chat is in, which the
+        user's tab shows. ``closed_workflow_id`` is the workflow the chat's calls go to when it has closed:
+        the instructions say so instead of describing another workflow the calls don't reach.
 
         Read fresh every run rather than cached, so a library loaded or a node added
         between messages shows up on the next one. Only this run reads them, so they
         are not broadcast, and a failure costs the run some context rather than
         showing the user an error.
         """
+        if closed_workflow_id is not None:
+            node_types = await self._node_types_context()
+            closed_line = self._closed_workflow_line(closed_workflow_id, chat_workflow)
+            return _WorkflowContext(node_types=node_types, flow="", workflow=closed_line)
         node_types, flow = await asyncio.gather(self._node_types_context(), self._flow_context(workflow))
-        return _WorkflowContext(node_types=node_types, flow=flow)
+        return _WorkflowContext(node_types=node_types, flow=flow, workflow=self._workflow_line(workflow, chat_workflow))
 
     async def _node_types_context(self) -> str:
         # Never wait for libraries that are still loading: no timeout fits both a normal startup and a
@@ -1272,6 +1438,32 @@ class AgentManager(EngineScoped):
                 continue
             libraries[library_name] = result.node_metadata
         return _render_node_types(libraries)
+
+    def _workflow_line(self, workflow: WorkflowRuntime | None, chat_workflow: WorkflowRuntime | None) -> str:
+        """Which workflow the run acts on, and whether the user's tab shows another; empty with no workflow."""
+        if workflow is None:
+            return ""
+        name = self.engine.open_workflow_info(workflow).display_name
+        line = f"Your tool calls act on the workflow '{name}' (workflow_id {workflow.workflow_id})."
+        if chat_workflow is None or chat_workflow.workflow_id == workflow.workflow_id:
+            return line
+        tab_name = self.engine.open_workflow_info(chat_workflow).display_name
+        return (
+            f"{line} You opened it earlier in this chat. The user's tab shows '{tab_name}' "
+            f"(workflow_id {chat_workflow.workflow_id}), so open that one first if they mean it."
+        )
+
+    def _closed_workflow_line(self, closed_workflow_id: str, chat_workflow: WorkflowRuntime | None) -> str:
+        """Tells the model its workflow has closed, so it opens one instead of failing on every call."""
+        line = (
+            f"The workflow with workflow_id {closed_workflow_id}, which you opened earlier in this chat, has since "
+            "closed, so your tool calls fail until you open a workflow. Call GriptapeNodes_OpenWorkflowRequest with "
+            "a workflow_id from GriptapeNodes_ListOpenWorkflowsRequest, or with no workflow named to start a new one."
+        )
+        if chat_workflow is None:
+            return line
+        tab_name = self.engine.open_workflow_info(chat_workflow).display_name
+        return f"{line} The user's tab shows '{tab_name}' (workflow_id {chat_workflow.workflow_id})."
 
     async def _flow_context(self, workflow: WorkflowRuntime | None) -> str:
         if workflow is None:
@@ -1322,7 +1514,9 @@ class AgentManager(EngineScoped):
         """Record a finished turn and build the result the editor renders it from."""
         # A cancelled run saves no model response, so there is no response to record.
         if not result.cancelled:
-            resolved_provider = self._get_provider(provider_name)
+            # The run already happened; a provider that vanished mid-turn must not turn a
+            # successful reply into a failure here, so this falls back instead of raising.
+            resolved_provider = self._resolve_provider_leniently(provider_name)
             self._thread_storage.append_run_record(
                 result.thread_id,
                 RunRecord(
@@ -1375,6 +1569,8 @@ class AgentManager(EngineScoped):
         result_details = "Agent execution completed successfully."
         if pending_approvals:
             result_details = "The agent is waiting for your approval before it continues."
+            if pending_approvals[0]["tool_name"] == ASK_USER_TOOL_NAME:
+                result_details = "The agent is waiting for your answer before it continues."
         return RunAgentResultSuccess(
             output={
                 "text": result.output,
@@ -1414,7 +1610,7 @@ class AgentManager(EngineScoped):
             token=token,
             token_source=token_source,
             token_secret_name=GTN_ENGINE_ACCESS_TOKEN_SECRET,
-            require_token=GTN_REQUIRE_ENGINE_ACCESS_TOKEN,
+            require_token=require_engine_access_token(),
             result_details="Got the engine's MCP server connection details.",
         )
 
@@ -1587,18 +1783,22 @@ class AgentManager(EngineScoped):
 
         Prompt driver keys honored: ``provider``, ``model``, ``base_url``,
         ``api_key``. Image generation driver key honored: ``model``. Other
-        keys are accepted but ignored. Any change that affects the runner
-        flushes the runner cache so the next run picks up the new settings.
+        keys are accepted but ignored. Each key is written only when it
+        actually changed, and only the key that changed - an image model
+        change never persists provider state as a side effect.
 
         Refused when any pair the request actually writes is denied by license
-        policy; see `_configure_request_denial_message`.
+        policy; see `_configure_request_denial_message`. A write a lower-priority
+        config layer cannot make (see `_apply_prompt_driver_config`,
+        `_set_active_provider`) fails or is skipped rather than silently lost.
         """
-        if request.active_provider:
-            provider_names = {p.name for p in self._providers}
-            if request.active_provider not in provider_names:
-                return ConfigureAgentResultFailure(
-                    result_details=f"Attempted to set active provider '{request.active_provider}'. Failed because it does not exist."
+        if request.active_provider and self._find_provider(request.active_provider) is None:
+            return ConfigureAgentResultFailure(
+                result_details=(
+                    f"Attempted to set active provider '{request.active_provider}'. Failed because "
+                    f"{self._unlisted_provider_reason()}."
                 )
+            )
 
         denial_message = self._configure_request_denial_message(request)
         if denial_message is not None:
@@ -1606,45 +1806,88 @@ class AgentManager(EngineScoped):
                 result_details=f"Attempted to configure agent. Failed because {denial_message}"
             )
 
-        pd = request.prompt_driver
         try:
-            changed = self._apply_prompt_driver_config(pd)
+            failure = self._apply_prompt_driver_config(request.prompt_driver)
+            if failure is not None:
+                return ConfigureAgentResultFailure(result_details=failure)
+
             if "model" in request.image_generation_driver:
                 new_image_model = str(request.image_generation_driver["model"])
                 if new_image_model != self._image_model_name:
                     self._image_model_name = new_image_model
-                    changed = True
-            if request.active_provider and request.active_provider != self._active_provider_name:
-                self._active_provider_name = request.active_provider
-                changed = True
-            if changed:
-                self._persist_providers()
-                self._runner_cache.clear()
+
+            result_details = "Agent configured successfully."
+            if request.active_provider:
+                result_details = self._set_active_provider(request.active_provider)
         except Exception as e:
             details = f"Error configuring agent: {e}"
             logger.exception(details)
             return ConfigureAgentResultFailure(result_details=details)
-        return ConfigureAgentResultSuccess(result_details="Agent configured successfully.")
+        return ConfigureAgentResultSuccess(result_details=result_details)
 
-    def _apply_prompt_driver_config(self, pd: PromptDriverConfig) -> bool:
-        """Apply prompt driver config fields to the active provider, return True if any value changed."""
+    def _apply_prompt_driver_config(self, pd: PromptDriverConfig) -> str | None:
+        """Write the prompt-driver fields `pd` sets onto the active provider; return a failure message, else None.
+
+        A Griptape Cloud edit honors only `model` (stored separately, see
+        `_apply_cloud_model_prompt_driver`): Cloud is synthesized, not a stored provider entry, so
+        its other fields are not user-editable through this path. A non-Cloud edit updates that
+        provider's own raw `agent.providers` entry, and only when the edit actually changes
+        something - the editor re-pushes its saved values on every load.
+        """
         provider = self._get_provider(None)
-        changed = False
+        if provider.type == _PROTECTED_PROVIDER_NAME:
+            return self._apply_cloud_model_prompt_driver(provider, pd)
+
+        updated = provider.model_copy(deep=True)
         if "model" in pd.model_fields_set:
-            new_value = pd.model or ""
-            if provider.model != new_value:
-                provider.model = new_value
-                changed = True
+            updated.model = pd.model or ""
         if "base_url" in pd.model_fields_set:
-            new_value = pd.base_url or None
-            if provider.base_url != new_value:
-                provider.base_url = new_value
-                changed = True
-        if "api_key_secret_name" in pd.model_fields_set and provider_accepts_customer_key(provider.type):
+            updated.base_url = pd.base_url or None
+        if "api_key_secret_name" in pd.model_fields_set and provider_accepts_customer_key(updated.type):
             raw = pd.api_key_secret_name or ""
-            provider.api_key_secret_name = SecretsManager._apply_secret_name_compliance(raw) if raw else None
-            changed = True
-        return changed
+            updated.api_key_secret_name = SecretsManager._apply_secret_name_compliance(raw) if raw else None
+        if updated == provider:
+            return None
+
+        refusal = self._provider_list_refusal(f"update provider '{provider.name}'")
+        if refusal is not None:
+            return refusal
+        self._write_provider_entry(updated)
+        self._runner_cache.clear()
+        return None
+
+    def _apply_cloud_model_prompt_driver(self, provider: ProviderConfig, pd: PromptDriverConfig) -> str | None:
+        """The Cloud-only slice of `_apply_prompt_driver_config`: just the model, stored under its own key."""
+        if "model" not in pd.model_fields_set:
+            return None
+        new_model = pd.model or DEFAULT_CHAT_MODEL
+        if new_model == provider.model:
+            return None
+        shadow = self.engine.config_manager.shadowed_by("agent.griptape_cloud_model")
+        if shadow is not None:
+            source_label = self._source_label(shadow)
+            return f"Attempted to change the Griptape Cloud model. Failed because it is set by {source_label}."
+        self.engine.config_manager.set_config_value("agent.griptape_cloud_model", new_model)
+        self._runner_cache.clear()
+        return None
+
+    def _set_active_provider(self, name: str) -> str:
+        """Write `agent.active_provider`, or explain why it was not saved.
+
+        `name` is already known to be in the current provider list. Writing it would be
+        pointless, and misleading, when a project or workspace layer owns either
+        `agent.active_provider` or `agent.providers`: the next activation of that layer
+        would keep resolving its own default regardless of what was just written here.
+        """
+        config_manager = self.engine.config_manager
+        shadow = config_manager.shadowed_by("agent.active_provider") or config_manager.shadowed_by("agent.providers")
+        if shadow is not None:
+            source_label = self._source_label(shadow)
+            return f"Agent configured, but the active provider was not saved because {source_label} sets it."
+        if config_manager.get_config_value("agent.active_provider") != name:
+            config_manager.set_config_value("agent.active_provider", name)
+            self._runner_cache.clear()
+        return "Agent configured successfully."
 
     @handles(ListAgentModelsRequest)
     def on_handle_list_agent_models_request(self, _: ListAgentModelsRequest) -> ResultPayload:
@@ -1721,7 +1964,7 @@ class AgentManager(EngineScoped):
             logger.exception(details)
             return GetConversationMemoryResultFailure(result_details=details)
 
-    async def _attribution_headers(self, provider_name: str | None) -> dict[str, str]:
+    async def _attribution_headers(self, provider: ProviderConfig) -> dict[str, str]:
         """Return the budget attribution header for a Griptape Cloud run, or ``{}``.
 
         Cloud checks project budgets against this header, so without it a chat reply is
@@ -1730,18 +1973,14 @@ class AgentManager(EngineScoped):
         project to bill is not a reason to refuse the reply, and the handler has already
         logged why.
         """
-        if self._get_provider(provider_name).type != _PROTECTED_PROVIDER_NAME:
+        if provider.type != _PROTECTED_PROVIDER_NAME:
             return {}
         result = await self.engine.ahandle_request(GetAttributionContextRequest())
         if not isinstance(result, GetAttributionContextResultSuccess):
             return {}
         return {result.header_name: result.header_value}
 
-    def _build_runner(
-        self,
-        provider_name: str | None = None,
-        model_name: str | None = None,
-    ) -> PydanticAgentRunner:
+    def _build_runner(self, provider: ProviderConfig, model_name: str | None = None) -> PydanticAgentRunner:
         """Return the cached agent for this provider/model, building it if needed.
 
         The runner carries only what is fixed for the life of an agent: the
@@ -1751,27 +1990,35 @@ class AgentManager(EngineScoped):
         :meth:`PydanticAgentRunner.run` instead, so it takes effect on the next run
         rather than the next engine restart.
         """
-        provider = self._get_provider(provider_name)
         provider_type = provider.type
         model_name = model_name or provider.model
         base_url = provider.base_url or ""
+        workspace_root = Path(self.engine.config_manager.workspace_path)
+        system_prompt = self._system_prompt()
 
         if provider_type == _PROTECTED_PROVIDER_NAME:
-            api_key = resolve_cloud_credential(secrets_manager, secret_name=API_KEY_ENV_VAR)
+            api_key = resolve_cloud_credential(self.engine.secrets_manager, secret_name=API_KEY_ENV_VAR)
             if not api_key:
                 msg = f"Attempted to start the agent. Failed because {MISSING_CREDENTIAL_MESSAGE}"
                 raise ValueError(msg)
-            cloud_base_url = resolve_cloud_base_url()
+            cloud_base_url = resolve_cloud_base_url(self.engine.secrets_manager)
             model_base_url: str | None = cloud_base_url
             image_config: ImageGenerationToolsetConfig | None = ImageGenerationToolsetConfig(
                 api_key=api_key, model=self._image_model_name, base_url=cloud_base_url
             )
         else:
             secret_name = provider.api_key_secret_name or ""
-            api_key = (
-                secrets_manager.get_secret(secret_name, should_error_on_not_found=False) or "" if secret_name else ""
-            )
+            api_key = ""
+            if secret_name:
+                api_key = self.engine.secrets_manager.get_secret(secret_name, should_error_on_not_found=False) or ""
+            if secret_name and not api_key:
+                msg = (
+                    f"Attempted to start the agent with provider '{provider.name}'. "
+                    f"Failed because secret '{secret_name}' is not set."
+                )
+                raise ValueError(msg)
             model_base_url = base_url or None
+            cloud_base_url = ""
             # Image generation is Griptape Cloud-specific; disable for other providers.
             image_config = None
 
@@ -1781,11 +2028,13 @@ class AgentManager(EngineScoped):
             image_model_name=self._image_model_name,
             base_url=base_url,
             api_key=api_key,
+            workspace_root=str(workspace_root),
+            system_prompt=system_prompt,
+            cloud_base_url=cloud_base_url,
         )
         if (cached := self._runner_cache.get(cache_key)) is not None:
             return cached
 
-        workspace_root = Path(config_manager.workspace_path)
         self._ensure_skills_directory(workspace_root)
         runner = PydanticAgentRunner(
             model_name=model_name,
@@ -1795,7 +2044,7 @@ class AgentManager(EngineScoped):
             workspace_root=workspace_root,
             storage=self._thread_storage,
             instructions=_build_agent_instructions(include_image_tool=image_config is not None),
-            system_prompt=self._system_prompt_extra or None,
+            system_prompt=system_prompt or None,
             image_config=image_config,
             static_files_manager=self.static_files_manager,
             access_manager=self.engine.access_manager,
@@ -1804,8 +2053,12 @@ class AgentManager(EngineScoped):
         self._runner_cache[cache_key] = runner
         return runner
 
-    def _engine_mcp_toolset(self, workflow: WorkflowRuntime | None) -> AbstractToolset[Any]:
-        """The engine's own MCP server, addressed to `workflow`, for one run.
+    def _system_prompt(self) -> str:
+        """The user's `agent.system_prompt` addition, read live so a Settings write applies to the next run."""
+        return self.engine.config_manager.get_config_value("agent.system_prompt", default="")
+
+    def _engine_mcp_toolset(self, workflow: WorkflowRuntime | None, conversation_id: str) -> AbstractToolset[Any]:
+        """The engine's own MCP server for one run, starting in `workflow` and switching to any it opens.
 
         Built per run because the cached runner is shared by chats about different workflows.
         """
@@ -1813,7 +2066,10 @@ class AgentManager(EngineScoped):
         if workflow is not None:
             workflow_id = workflow.workflow_id
         return streamable_http_local(
-            f"http://localhost:{self._mcp_server_port}/mcp/", token=self._mcp_server_token(), workflow_id=workflow_id
+            f"http://localhost:{self._mcp_server_port}/mcp/",
+            token=self._required_mcp_server_token(),
+            workflow_id=workflow_id,
+            conversation_id=conversation_id,
         )
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
@@ -1836,9 +2092,11 @@ class AgentManager(EngineScoped):
 
     @handles(ListAgentProvidersRequest)
     def on_handle_list_agent_providers_request(self, _: ListAgentProvidersRequest) -> ResultPayload:
+        providers = self._providers()
         return ListAgentProvidersResultSuccess(
-            providers=list(self._providers),
-            active_provider=self._active_provider_name,
+            providers=list(providers),
+            active_provider=self._active_provider_name(providers),
+            providers_source=self.engine.config_manager.value_source("agent.providers"),
             result_details="Chat providers retrieved successfully.",
         )
 
@@ -1854,7 +2112,7 @@ class AgentManager(EngineScoped):
             return CreateAgentProviderResultFailure(
                 result_details=f"Attempted to create provider '{name}'. Failed because type '{pd.type}' is not a known preset id."
             )
-        if any(p.name == name for p in self._providers):
+        if any(p.name == name for p in self._providers()):
             return CreateAgentProviderResultFailure(
                 result_details=f"Attempted to create provider. Failed because a provider named '{name}' already exists."
             )
@@ -1866,6 +2124,9 @@ class AgentManager(EngineScoped):
             return CreateAgentProviderResultFailure(
                 result_details=f"Attempted to create provider '{name}'. Failed because {denial_message}"
             )
+        refusal = self._provider_list_refusal(f"add provider '{name}'")
+        if refusal is not None:
+            return CreateAgentProviderResultFailure(result_details=refusal)
         raw_secret_name = pd.api_key_secret_name or ""
         api_key_secret_name = None
         if raw_secret_name and provider_accepts_customer_key(pd.type):
@@ -1879,14 +2140,13 @@ class AgentManager(EngineScoped):
             enabled=pd.enabled,
             icon=pd.icon or None,
         )
-        self._providers.append(provider)
-        self._persist_providers()
+        self._write_provider_entry(provider)
         self._runner_cache.clear()
         return CreateAgentProviderResultSuccess(name=name, result_details=f"Provider '{name}' created successfully.")
 
     @handles(UpdateAgentProviderRequest)
-    def on_handle_update_agent_provider_request(self, request: UpdateAgentProviderRequest) -> ResultPayload:
-        existing = next((p for p in self._providers if p.name == request.name), None)
+    def on_handle_update_agent_provider_request(self, request: UpdateAgentProviderRequest) -> ResultPayload:  # noqa: PLR0911
+        existing = self._find_provider(request.name)
         if existing is None:
             return UpdateAgentProviderResultFailure(
                 result_details=f"Attempted to update provider '{request.name}'. Failed because it does not exist."
@@ -1905,10 +2165,53 @@ class AgentManager(EngineScoped):
             return UpdateAgentProviderResultFailure(
                 result_details=f"Attempted to update provider '{request.name}'. Failed because {denial_message}"
             )
-        self._apply_provider_update(existing, pd)
-        self._persist_providers()
+
+        if request.name == _PROTECTED_PROVIDER_NAME:
+            return self._update_cloud_provider(existing, pd)
+
+        refusal = self._provider_list_refusal(f"update provider '{request.name}'")
+        if refusal is not None:
+            return UpdateAgentProviderResultFailure(result_details=refusal)
+        updated = existing.model_copy(deep=True)
+        self._apply_provider_update(updated, pd)
+        self._write_provider_entry(updated)
         self._runner_cache.clear()
         return UpdateAgentProviderResultSuccess(result_details=f"Provider '{request.name}' updated successfully.")
+
+    def _update_cloud_provider(self, existing: ProviderConfig, pd: UpdateProviderPayload) -> ResultPayload:
+        """Griptape Cloud is synthesized, not a stored `agent.providers` entry: only its model is user-editable.
+
+        `type`, `base_url`, `api_key_secret_name`, `icon`, and `enabled` have nowhere to persist
+        for Cloud, so an update setting any of them is refused rather than reporting success for
+        an edit that would vanish on the next reload.
+        """
+        non_model_fields = pd.model_fields_set - {"model"}
+        if non_model_fields:
+            fields = ", ".join(sorted(non_model_fields))
+            return UpdateAgentProviderResultFailure(
+                result_details=(
+                    f"Attempted to update provider '{_PROTECTED_PROVIDER_NAME}'. Failed because Griptape Cloud's "
+                    f"{fields} can't be changed; only its model can."
+                )
+            )
+        if pd.model is None or pd.model == existing.model:
+            return UpdateAgentProviderResultSuccess(
+                result_details=f"Provider '{_PROTECTED_PROVIDER_NAME}' updated successfully."
+            )
+        shadow = self.engine.config_manager.shadowed_by("agent.griptape_cloud_model")
+        if shadow is not None:
+            source_label = self._source_label(shadow)
+            return UpdateAgentProviderResultFailure(
+                result_details=(
+                    f"Attempted to update provider '{_PROTECTED_PROVIDER_NAME}'. Failed because its model comes "
+                    f"from {source_label}."
+                )
+            )
+        self.engine.config_manager.set_config_value("agent.griptape_cloud_model", pd.model)
+        self._runner_cache.clear()
+        return UpdateAgentProviderResultSuccess(
+            result_details=f"Provider '{_PROTECTED_PROVIDER_NAME}' updated successfully."
+        )
 
     @staticmethod
     def _apply_provider_update(existing: ProviderConfig, pd: UpdateProviderPayload) -> None:
@@ -1933,59 +2236,34 @@ class AgentManager(EngineScoped):
             return DeleteAgentProviderResultFailure(
                 result_details=f"Attempted to delete provider '{request.name}'. Failed because it is a protected provider."
             )
-        idx = next((i for i, p in enumerate(self._providers) if p.name == request.name), None)
-        if idx is None:
+        providers = self._providers()
+        if self._provider_by_name(request.name, providers) is None:
             return DeleteAgentProviderResultFailure(
                 result_details=f"Attempted to delete provider '{request.name}'. Failed because it does not exist."
             )
-        if len(self._providers) <= 1:
+        if len(providers) <= 1:
             return DeleteAgentProviderResultFailure(
                 result_details=f"Attempted to delete provider '{request.name}'. Failed because it is the last remaining provider."
             )
-        self._providers.pop(idx)
-        if self._active_provider_name == request.name:
-            self._active_provider_name = self._providers[0].name
-        self._persist_providers()
+        refusal = self._provider_list_refusal(f"delete provider '{request.name}'")
+        if refusal is not None:
+            return DeleteAgentProviderResultFailure(result_details=refusal)
+        self._remove_provider_entry(request.name)
         self._runner_cache.clear()
         return DeleteAgentProviderResultSuccess(
             name=request.name, result_details=f"Provider '{request.name}' deleted successfully."
         )
 
-    def _load_providers_from_config(self) -> None:
-        """Load providers list and active provider from config, with legacy migration.
-
-        The griptape_cloud provider is always synthesized — it never needs to appear
-        in the config file. Its model override lives in agent.griptape_cloud_model.
-        """
-        default_model = DEFAULT_CHAT_MODEL
-        gc_model = str(config_manager.get_config_value("agent.griptape_cloud_model") or default_model)
-        gc_provider = ProviderConfig(name=_PROTECTED_PROVIDER_NAME, type=_PROTECTED_PROVIDER_NAME, model=gc_model)
-
-        raw_providers = config_manager.get_config_value("agent.providers")
-        if isinstance(raw_providers, list):
-            # Strip any griptape_cloud entry — it is always synthesized above.
-            user_providers = [
-                ProviderConfig.model_validate(p)
-                for p in raw_providers
-                if isinstance(p, dict) and p.get("name") != _PROTECTED_PROVIDER_NAME
-            ]
-            self._providers = [gc_provider, *user_providers]
-        else:
-            self._providers = [gc_provider, *self._migrate_legacy_user_providers()]
-
-        saved_active = config_manager.get_config_value("agent.active_provider")
-        provider_names = {p.name for p in self._providers}
-        if isinstance(saved_active, str) and saved_active in provider_names:
-            self._active_provider_name = saved_active
-        else:
-            self._active_provider_name = _PROTECTED_PROVIDER_NAME
-
     def _migrate_legacy_user_providers(self) -> list[ProviderConfig]:
         """Return user-defined providers migrated from the old flat agent.provider config.
 
-        Returns only non-griptape_cloud entries; gc is always synthesized separately.
+        Returns only non-griptape_cloud entries; gc is always synthesized separately. Reads the
+        user layer only: no shadow check covers `agent.provider`, so a legacy entry from a project
+        or workspace layer would be copied into the user's `agent.providers` by the next edit.
         """
-        legacy = config_manager.get_config_value("agent.provider") or {}
+        config_source = "user_config"
+        config_manager = self.engine.config_manager
+        legacy = config_manager.get_config_value("agent.provider", config_source=config_source) or {}
         if isinstance(legacy, str):
             legacy = {"id": legacy}
         if not isinstance(legacy, dict) or not legacy:
@@ -1996,7 +2274,11 @@ class AgentManager(EngineScoped):
         default_model = DEFAULT_CHAT_MODEL
         # agent.model was a sibling key some users set intuitively; fall back to it
         # before the catalog default so the migration preserves their intent.
-        model = str(legacy.get("model") or config_manager.get_config_value("agent.model") or default_model)
+        model = str(
+            legacy.get("model")
+            or config_manager.get_config_value("agent.model", config_source=config_source)
+            or default_model
+        )
         return [
             ProviderConfig(
                 name=type_id,
@@ -2006,23 +2288,36 @@ class AgentManager(EngineScoped):
             )
         ]
 
-    def _persist_providers(self) -> None:
-        """Write chat provider state to config.
+    def _raw_user_providers(self) -> list[dict[str, Any]]:
+        """The user layer's own raw `agent.providers` entries, migrating a legacy entry when it has none.
 
-        The griptape_cloud entry is never written to agent.providers — it is
-        always synthesized on load. Its model is stored separately under
-        agent.griptape_cloud_model once it differs from the model that key
-        resolves to, so a choice survives a later change of DEFAULT_CHAT_MODEL
-        and a user who never chose keeps following it.
+        Reads the USER layer specifically, never the merged value: a higher layer's provider list
+        must never be copied into the user's file just because one entry in it is being edited.
+        Raw entries that fail `ProviderConfig` validation are kept as-is, so editing one entry by
+        name never drops another that is merely malformed.
         """
-        user_providers = [p for p in self._providers if p.name != _PROTECTED_PROVIDER_NAME]
-        config_manager.set_config_value("agent.providers", [p.model_dump(exclude_none=True) for p in user_providers])
-        config_manager.set_config_value("agent.active_provider", self._active_provider_name)
+        user_layer = self.engine.config_manager.get_config_value("agent.providers", config_source="user_config")
+        if isinstance(user_layer, list):
+            return [entry for entry in user_layer if isinstance(entry, dict)]
+        legacy = self._migrate_legacy_user_providers()
+        return [p.model_dump(exclude_none=True) for p in legacy]
 
-        gc = next((p for p in self._providers if p.name == _PROTECTED_PROVIDER_NAME), None)
-        stored_model = config_manager.get_config_value("agent.griptape_cloud_model") or DEFAULT_CHAT_MODEL
-        if gc and gc.model != stored_model:
-            config_manager.set_config_value("agent.griptape_cloud_model", gc.model)
+    def _write_provider_entry(self, provider: ProviderConfig) -> None:
+        """Replace (by name) or append `provider`'s raw entry in the user layer's `agent.providers`."""
+        raw = self._raw_user_providers()
+        entry = provider.model_dump(exclude_none=True)
+        for i, existing_entry in enumerate(raw):
+            if existing_entry.get("name") == provider.name:
+                raw[i] = entry
+                break
+        else:
+            raw.append(entry)
+        self.engine.config_manager.set_config_value("agent.providers", raw)
+
+    def _remove_provider_entry(self, name: str) -> None:
+        """Remove the raw entry named `name` from the user layer's `agent.providers`."""
+        raw = [entry for entry in self._raw_user_providers() if entry.get("name") != name]
+        self.engine.config_manager.set_config_value("agent.providers", raw)
 
     async def _acquire_mcp_toolsets(self, server_names: list[str]) -> _MCPAttachment:
         """Lease a live toolset for each requested MCP server, plus its rules.
@@ -2059,8 +2354,10 @@ class AgentManager(EngineScoped):
         )
         return _MCPAttachment(lease=lease, instructions=instructions)
 
-    def _library_toolsets(self, names: list[str], workflow: WorkflowRuntime | None) -> list[AbstractToolset[Any]]:
-        """Build a toolset for each named library MCP server, addressed to `workflow`, skipping names no loaded library serves."""
+    def _library_toolsets(
+        self, names: list[str], workflow: WorkflowRuntime | None, conversation_id: str
+    ) -> list[AbstractToolset[Any]]:
+        """Build a toolset for each named library MCP server, starting in `workflow` within `conversation_id`, skipping names no loaded library serves."""
         read_only_by_slug: dict[str, set[str]] = {}
         for library in list_library_mcp_tools():
             read_only = read_only_by_slug.setdefault(library.slug, set())
@@ -2085,8 +2382,9 @@ class AgentManager(EngineScoped):
                     name,
                     self._library_mcp_url(name),
                     read_only,
-                    token=self._mcp_server_token(),
+                    token=self._required_mcp_server_token(),
                     workflow_id=workflow_id,
+                    conversation_id=conversation_id,
                 )
             )
         return toolsets
@@ -2094,19 +2392,28 @@ class AgentManager(EngineScoped):
     def _library_mcp_url(self, slug: str) -> str:
         return f"http://localhost:{self._mcp_server_port}/mcp/{LIBRARIES_PATH_SEGMENT}/{slug}/"
 
-    def _mcp_server_token(self) -> str:
-        """The token requests to the engine's MCP server must carry: the configured one, else this boot's."""
-        token = self._configured_mcp_server_token()
-        if token is None:
-            return self._mcp_server_boot_token
-        return token
-
     def _configured_mcp_server_token(self) -> str | None:
         token = self.engine.secrets_manager.get_secret(GTN_ENGINE_ACCESS_TOKEN_SECRET, should_error_on_not_found=False)
         # Clients can't send trailing whitespace in a header, so it isn't part of the token.
         token = (token or "").strip()
         if not token:
             return None
+        return token
+
+    def _required_mcp_server_token(self) -> str | None:
+        """The configured engine access token, for an MCP toolset to authenticate with.
+
+        Raises:
+            EngineAccessTokenMissingError: No token is configured but the engine requires one, so
+                every call the toolset makes would otherwise send no Authorization header and 401.
+        """
+        token = self._configured_mcp_server_token()
+        if token is None and require_engine_access_token():
+            msg = (
+                "Attempted to give the agent its MCP tools. Failed because the engine access token is "
+                "missing. Restart the engine to create one."
+            )
+            raise EngineAccessTokenMissingError(msg)
         return token
 
     def _mcp_server_token_source(self, token: str) -> Literal["environment", "secrets"]:

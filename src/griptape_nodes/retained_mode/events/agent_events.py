@@ -12,6 +12,7 @@ from griptape_nodes.retained_mode.events.base_events import (
     SkipTheLineMixin,
     WorkflowNotAlteredMixin,
 )
+from griptape_nodes.retained_mode.events.config_events import ConfigValueSource
 from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 
 
@@ -20,7 +21,7 @@ class ProviderConfig(BaseModel):
 
     name: str
     type: str
-    model: str
+    model: str = ""
     base_url: str | None = None
     api_key_secret_name: str | None = None
     enabled: bool = True
@@ -83,8 +84,9 @@ class RunAgentRequest(RequestPayload):
 
     Use when: Executing conversational AI interactions, processing user queries,
     running autonomous agents, handling multi-modal inputs with URLs. On a thread
-    whose last turn is waiting on ``pending_approvals``, the message declines
-    every waiting call and the agent answers the message instead.
+    whose last turn is waiting on ``pending_approvals``, the message answers a
+    waiting ``ask_user_question``; otherwise it declines every waiting call and
+    the agent answers the message instead.
 
     Args:
         input: Text input to send to the agent
@@ -132,7 +134,11 @@ class RunAgentResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
             user decides, each ``{"tool_call_id", "tool_name", "args", "grant_keys"}``
             where ``args`` is JSON truncated like ``AgentToolCallEvent.args`` and
             ``grant_keys`` is what "Approve for conversation" grants. Answer them
-            with ``ResolveToolApprovalsRequest``. Always present; ``[]`` when the
+            with ``ResolveToolApprovalsRequest``. An entry named
+            ``ask_user_question`` is a question instead, with untruncated ``args``
+            and no ``grant_keys``: answer it by sending the next message with
+            ``RunAgentRequest``. While one waits it is all that is listed, and
+            calls made beside it do not run. Always present; ``[]`` when the
             turn did not pause).
         thread_id: The thread ID used for this conversation
     """
@@ -922,10 +928,13 @@ class ListAgentProvidersResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSucc
         providers: Ordered list of provider configs. ``griptape_cloud`` is
             always the first entry and cannot be deleted.
         active_provider: ``name`` of the currently active provider.
+        providers_source: Which config layer supplies the provider list. A layer other
+            than ``user`` or ``default`` owns the whole list; the editor shows it read-only.
     """
 
     providers: list[ProviderConfig] = field(default_factory=list)
     active_provider: str = ""
+    providers_source: ConfigValueSource = field(default_factory=lambda: ConfigValueSource(layer="default"))
 
 
 @dataclass

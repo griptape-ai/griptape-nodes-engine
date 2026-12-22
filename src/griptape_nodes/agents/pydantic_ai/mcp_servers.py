@@ -42,8 +42,9 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp.client.transports import ClientTransport, SSETransport, StdioTransport, StreamableHttpTransport
 from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.messages import ModelResponse
 
-from griptape_nodes.agents.pydantic_ai.tool_approval import needs_approval
+from griptape_nodes.agents.pydantic_ai.tool_approval import needs_approval, needs_workflow_approval
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
@@ -98,6 +99,27 @@ Each name must be a key of ``servers.mcp.SUPPORTED_REQUEST_EVENTS``; a test hold
 the two in step.
 """
 
+GTN_WORKFLOW_SWITCHING_REQUESTS: frozenset[str] = frozenset(
+    {
+        "OpenWorkflowRequest",
+        "EnsureWorkflowAndFlowRequest",
+        "SetWorkflowContextRequest",
+        "RunWorkflowWithCurrentStateRequest",
+    }
+)
+"""Engine MCP tools (bare names) that can move the chat's later calls to another workflow.
+
+Each one's result reports the workflow open after it (``ReportsOpenWorkflow``), and the engine's
+MCP server makes that the conversation's workflow. ``SaveWorkflowRequest`` reports one too, but
+always the workflow it saved, which is the one it acted on, so it is left out. A test holds this
+set to the served requests.
+
+A gated call is checked for approval when it starts, before it reaches the engine, so a switch
+that lands in between would run it in another workflow on a grant given for the chat's own. So a
+gated call asks when a switch sits beside it: another call in the same model response, since
+those run at the same time, or another request in the same batch.
+"""
+
 BATCH_TOOL_BARE_NAME = "EventRequestBatch"
 """Bare name of the batch tool the engine's MCP server serves on every address.
 
@@ -107,10 +129,23 @@ Must equal ``servers.mcp.EVENT_REQUEST_BATCH_TOOL_NAME``; a test holds the two i
 GTN_BATCH_TOOL_NAME = f"{GTN_SERVER_NAME}_{BATCH_TOOL_BARE_NAME}"
 """Prefixed name of the engine's batch tool, whose inner requests are gated one by one."""
 
+_GTN_SWITCHING_TOOL_NAMES: frozenset[str] = frozenset(
+    f"{GTN_SERVER_NAME}_{name}" for name in GTN_WORKFLOW_SWITCHING_REQUESTS
+)
+"""The prefixed names the agent calls :data:`GTN_WORKFLOW_SWITCHING_REQUESTS` by."""
+
 GTN_WORKFLOW_ID_HEADER = "X-Griptape-Workflow-Id"
 """Header naming the open workflow the engine's MCP server acts on for an agent run.
 
 Must equal ``servers.mcp.WORKFLOW_ID_HEADER``; a test holds the two in step.
+"""
+
+GTN_CONVERSATION_ID_HEADER = "X-Griptape-Conversation-Id"
+"""Header grouping one chat's calls across the engine's toolset and each library's.
+
+A workflow the chat opens becomes the one its later calls act on, in every toolset and later
+message, so :data:`GTN_WORKFLOW_ID_HEADER` only names where the chat starts. Must equal
+``servers.mcp.CONVERSATION_ID_HEADER``; a test holds the two in step.
 """
 
 
@@ -221,36 +256,48 @@ async def disconnect_transport(name: str, transport: ClientTransport) -> None:
         logger.warning("Attempted to shut down MCP server '%s'. Failed because of: %s", name, e)
 
 
-def streamable_http_local(url: str, *, token: str, workflow_id: str | None) -> AbstractToolset[Any]:
+def streamable_http_local(
+    url: str, *, token: str | None, workflow_id: str | None, conversation_id: str | None = None
+) -> AbstractToolset[Any]:
     """Convenience builder for the engine's own MCP server (streamable HTTP).
 
     Always prefixed with :data:`GTN_SERVER_NAME`: the approval gate and grant keys
-    match the engine's tools by that prefix. ``token`` is the server's bearer token.
+    match the engine's tools by that prefix. ``token`` is the engine access token; None sends no
+    ``Authorization`` header, as under ``GTN_REQUIRE_ENGINE_ACCESS_TOKEN=false``.
     ``workflow_id`` names the open workflow the tool calls act on, sent as
-    :data:`GTN_WORKFLOW_ID_HEADER`; None sends no header.
+    :data:`GTN_WORKFLOW_ID_HEADER`; None sends no header. ``conversation_id``, sent as
+    :data:`GTN_CONVERSATION_ID_HEADER`, lets the calls switch to a workflow they open; None sends no
+    header, and the calls stay on ``workflow_id``.
     """
     return _compose(
         GTN_SERVER_NAME,
         MCPToolset(
-            StreamableHttpTransport(url=url, headers=_engine_server_headers(token, workflow_id)),
+            StreamableHttpTransport(url=url, headers=_engine_server_headers(token, workflow_id, conversation_id)),
             max_retries=DEFAULT_TOOL_MAX_RETRIES,
         ),
         tool_blocklist=DEFAULT_GTN_TOOL_BLOCKLIST,
     ).approval_required(_gtn_tool_requires_approval)
 
 
-def streamable_http_library(
-    name: str, url: str, read_only_tools: frozenset[str], *, token: str, workflow_id: str | None
+def streamable_http_library(  # noqa: PLR0913
+    name: str,
+    url: str,
+    read_only_tools: frozenset[str],
+    *,
+    token: str | None,
+    workflow_id: str | None,
+    conversation_id: str | None = None,
 ) -> AbstractToolset[Any]:
     """Build the chat agent's toolset for one library's tools on the engine's MCP server.
 
     Prefixed with ``name``, the library's slug. Calls to tools in ``read_only_tools`` (bare names)
     run without asking and every other call waits for the user. The batch tool is hidden, since
     approving it would approve every library tool inside it. ``workflow_id`` names the open
-    workflow the calls act on and ``token`` authenticates them, as for :func:`streamable_http_local`.
+    workflow the calls act on, ``conversation_id`` lets them switch, and ``token`` authenticates
+    them, as for :func:`streamable_http_local`.
     """
     toolset = MCPToolset(
-        StreamableHttpTransport(url=url, headers=_engine_server_headers(token, workflow_id)),
+        StreamableHttpTransport(url=url, headers=_engine_server_headers(token, workflow_id, conversation_id)),
         max_retries=DEFAULT_TOOL_MAX_RETRIES,
     )
     return _library_toolset(name, toolset, read_only_tools)
@@ -292,11 +339,15 @@ def grant_keys_for_call(tool_name: str, args: Mapping[str, Any]) -> list[str]:
     return keys
 
 
-def _engine_server_headers(token: str, workflow_id: str | None) -> dict[str, str]:
-    """The headers authenticating to the engine's MCP server and naming the open workflow `workflow_id`, if any."""
-    headers = {"Authorization": f"Bearer {token}"}
+def _engine_server_headers(token: str | None, workflow_id: str | None, conversation_id: str | None) -> dict[str, str]:
+    """The headers authenticating to the engine's MCP server with `token`, naming the open workflow `workflow_id` and the conversation `conversation_id`, each if any."""
+    headers: dict[str, str] = {}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
     if workflow_id is not None:
         headers[GTN_WORKFLOW_ID_HEADER] = workflow_id
+    if conversation_id is not None:
+        headers[GTN_CONVERSATION_ID_HEADER] = conversation_id
     return headers
 
 
@@ -305,7 +356,58 @@ def _gtn_tool_requires_approval(ctx: RunContext[Any], tool_def: ToolDefinition, 
     bare_name = tool_def.name.removeprefix(f"{GTN_SERVER_NAME}_")
     if tool_def.name != GTN_BATCH_TOOL_NAME and bare_name not in GTN_APPROVAL_REQUIRED_REQUESTS:
         return False
-    return needs_approval(ctx.deps, grant_keys_for_call(tool_def.name, tool_args))
+    return needs_workflow_approval(
+        ctx.deps,
+        grant_keys_for_call(tool_def.name, tool_args),
+        switches_workflow=_batch_switches_beside_gated_request(tool_def.name, tool_args)
+        or _sibling_switches_workflow(ctx),
+    )
+
+
+def _sibling_switches_workflow(ctx: RunContext[Any]) -> bool:
+    """Whether another call in the model response this call came in can switch workflows.
+
+    See :data:`GTN_WORKFLOW_SWITCHING_REQUESTS` for why that makes a gated call ask.
+    """
+    if not ctx.messages:
+        return False
+    response = ctx.messages[-1]
+    if not isinstance(response, ModelResponse):
+        return False
+    for call in response.tool_calls:
+        if call.tool_call_id == ctx.tool_call_id:
+            continue
+        if call.tool_name in _GTN_SWITCHING_TOOL_NAMES:
+            return True
+        batched = _batch_request_types(call.tool_name, call.args_as_dict())
+        if any(request_type in GTN_WORKFLOW_SWITCHING_REQUESTS for request_type in batched):
+            return True
+    return False
+
+
+def _batch_switches_beside_gated_request(tool_name: str, args: Mapping[str, Any]) -> bool:
+    """Whether a call is the batch tool holding a request that can switch workflows and a different, gated one."""
+    request_types = _batch_request_types(tool_name, args)
+    switching = [i for i, request_type in enumerate(request_types) if request_type in GTN_WORKFLOW_SWITCHING_REQUESTS]
+    gated = [i for i, request_type in enumerate(request_types) if request_type in GTN_APPROVAL_REQUIRED_REQUESTS]
+    return any(i != j for i in switching for j in gated)
+
+
+def _batch_request_types(tool_name: str, args: Mapping[str, Any]) -> list[str]:
+    """The request types inside a call to the engine's batch tool, in order; empty for any other call."""
+    if tool_name != GTN_BATCH_TOOL_NAME:
+        return []
+    requests = args.get("requests")
+    if not isinstance(requests, list):
+        return []
+    request_types: list[str] = []
+    for entry in requests:
+        if not isinstance(entry, dict):
+            continue
+        request_type = entry.get("request_type")
+        if isinstance(request_type, str):
+            request_types.append(request_type)
+    return request_types
 
 
 def _user_tool_requires_approval(ctx: RunContext[Any], tool_def: ToolDefinition, tool_args: dict[str, Any]) -> bool:
@@ -327,7 +429,9 @@ def _library_tool_approval(
     def requires_approval(ctx: RunContext[Any], tool_def: ToolDefinition, tool_args: dict[str, Any]) -> bool:
         if tool_def.name.removeprefix(f"{name}_") in read_only_tools:
             return False
-        return needs_approval(ctx.deps, grant_keys_for_call(tool_def.name, tool_args))
+        return needs_workflow_approval(
+            ctx.deps, grant_keys_for_call(tool_def.name, tool_args), switches_workflow=_sibling_switches_workflow(ctx)
+        )
 
     return requires_approval
 

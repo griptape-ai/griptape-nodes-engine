@@ -6,7 +6,7 @@ import threading
 import uuid
 from dataclasses import dataclass
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -16,6 +16,8 @@ from starlette.requests import Request
 
 from griptape_nodes.node_library.advanced_node_library import MCPTool
 from griptape_nodes.retained_mode.events.base_events import RequestPayload
+from griptape_nodes.retained_mode.events.context_events import CloseWorkflowRequest
+from griptape_nodes.retained_mode.events.payload_registry import PayloadRegistry
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     AuthorizationCheckpoint,
     CheckpointAction,
@@ -24,7 +26,13 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
     CheckpointFailure,
     CheckpointSubjectType,
 )
+from griptape_nodes.retained_mode.managers.event_manager import RequestGateDecision
 from griptape_nodes.retained_mode.managers.mcp_tool_policy import ENGINE_MCP_SERVER
+from griptape_nodes.retained_mode.runtime.conversation_workflows import (
+    ConversationWorkflows,
+    conversation_key,
+    session_key,
+)
 from griptape_nodes.servers import mcp as mcp_module
 from griptape_nodes.servers.mcp import (
     _BATCH_MAX_AUTO_TIMEOUT_MS,
@@ -33,6 +41,7 @@ from griptape_nodes.servers.mcp import (
     EVENT_REQUEST_BATCH_TOOL_NAME,
     MCP_DOC_PAGE_LIMIT_CHARS,
     SUPPORTED_REQUEST_EVENTS,
+    MCPEndpoint,
     ServedTool,
     ToolCall,
     ToolCallSender,
@@ -48,12 +57,14 @@ from griptape_nodes.servers.mcp import (
     _trim_response,
     call_tool,
     list_tools,
+    require_engine_access_token,
 )
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from mcp.server.context import ServerRequestContext
+    from starlette.types import Message
 
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
@@ -375,6 +386,20 @@ class TestEventRequestBatchToolName:
         assert EVENT_REQUEST_BATCH_TOOL_NAME not in SUPPORTED_REQUEST_EVENTS
 
 
+class TestRequireEngineAccessToken:
+    def test_defaults_true(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.delenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", raising=False)
+
+        assert require_engine_access_token() is True
+
+    def test_honors_a_value_the_environment_gets_after_this_module_imported(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("GTN_REQUIRE_ENGINE_ACCESS_TOKEN", "false")
+
+        assert require_engine_access_token() is False
+
+
 class TestListTools:
     @pytest.mark.asyncio
     async def test_advertises_every_request_event_plus_the_batch_envelope(self) -> None:
@@ -668,6 +693,20 @@ class ProbeStartRenderRequest(RequestPayload):
     frame: int = 1
 
 
+@dataclass
+class _ProbeOpts:
+    """A nested dataclass field, the shape an MCP tool's generated schema produces as a plain dict."""
+
+    a: int = 0
+
+
+@dataclass
+class ProbeOptsRequest(RequestPayload):
+    """A request whose field is a nested dataclass the request's own class does not structure."""
+
+    opts: _ProbeOpts | None = None
+
+
 _PROBE_LIBRARY_NAME = "Probe Render Library"
 _PROBE_LIBRARY_SLUG = "probe_render_library"
 _PROBE_TOOLS = [MCPTool(ProbeListRendersRequest, read_only=True), MCPTool(ProbeStartRenderRequest)]
@@ -865,10 +904,7 @@ class TestToolCallWorkflow:
         ) -> dict[str, Any]:
             return await mcp_module._handle_request_on_engine_loop(call, sender)
 
-        with (
-            patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline),
-            patch.dict(mcp_module._session_workflow_ids, {}, clear=True),
-        ):
+        with patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline):
             yield
 
     @pytest.fixture
@@ -1201,20 +1237,20 @@ class TestToolCallWorkflow:
     @pytest.mark.asyncio
     async def test_only_the_most_recently_used_sessions_keep_their_workflow(
         self,
-        engine: Engine,  # noqa: ARG002
+        engine: Engine,
         two_open: tuple[WorkflowRuntime, WorkflowRuntime],
     ) -> None:
         """Sessions end without telling the server, so the least recently used are forgotten."""
         first, _ = two_open
         open_first = CallToolRequestParams(name="OpenWorkflowRequest", arguments={"workflow_id": first.workflow_id})
 
-        with patch.object(mcp_module, "_MAX_SESSION_WORKFLOWS", 2):
+        with patch.object(engine, "_conversation_workflows", ConversationWorkflows(limit=2)):
             await call_tool(_http_context({"mcp-session-id": "oldest"}), open_first)
             await call_tool(_http_context({"mcp-session-id": "used"}), open_first)
             await call_tool(_http_context({"mcp-session-id": "oldest"}), _create_flow_call("canvas"))
             await call_tool(_http_context({"mcp-session-id": "newest"}), open_first)
 
-        assert list(mcp_module._session_workflow_ids) == ["oldest", "newest"]
+            assert engine.conversation_workflows.keys() == [session_key("oldest"), session_key("newest")]
 
     @pytest.mark.asyncio
     async def test_a_header_naming_a_closed_workflow_does_not_stop_a_close_naming_its_workflow(
@@ -1240,7 +1276,7 @@ class TestToolCallWorkflow:
 
     @pytest.mark.asyncio
     async def test_a_session_that_sends_a_header_keeps_no_workflow_of_its_own(
-        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:
         first, _ = two_open
 
@@ -1250,7 +1286,7 @@ class TestToolCallWorkflow:
         )
 
         assert _payload(opened)["ok"], opened
-        assert mcp_module._session_workflow_ids == {}
+        assert engine.conversation_workflows.keys() == []
 
     @pytest.mark.asyncio
     async def test_a_header_keeps_reaching_its_workflow_after_a_save_as_continues_in_the_copy(
@@ -1298,6 +1334,258 @@ class TestToolCallWorkflow:
         assert _payload(result)["ok"], result
         assert "canvas" in first.flows.name_to_parent_name
         assert "canvas" not in third.flows.name_to_parent_name
+
+
+class TestConversationSwitchesWorkflow:
+    """A conversation starts in its header's workflow and moves to any workflow it opens, in every session."""
+
+    @pytest.fixture(autouse=True)
+    def dispatch_on_this_loop(self) -> Iterator[None]:
+        async def dispatch_inline(
+            call: ToolCall,
+            sender: ToolCallSender,
+            timeout_ms: int | None = None,  # noqa: ARG001
+        ) -> dict[str, Any]:
+            return await mcp_module._handle_request_on_engine_loop(call, sender)
+
+        with patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline):
+            yield
+
+    @pytest.fixture
+    def two_open(self, engine: Engine) -> tuple[WorkflowRuntime, WorkflowRuntime]:
+        opened = []
+        for name in ("first", "second"):
+            entry = engine.workflow_registry.register_unsaved(name, listed=False)
+            opened.append(engine.open_workflow(entry.workflow_id))
+        return opened[0], opened[1]
+
+    @staticmethod
+    def _agent(start: WorkflowRuntime, conversation: str, session: str) -> Any:
+        """A call from one of an agent run's toolsets: its own MCP session, the run's start and conversation."""
+        return _http_context(
+            {
+                "mcp-session-id": session,
+                "X-Griptape-Workflow-Id": start.workflow_id,
+                "X-Griptape-Conversation-Id": conversation,
+            }
+        )
+
+    @pytest.mark.asyncio
+    async def test_a_conversation_starts_in_its_headers_workflow(
+        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        first, second = two_open
+
+        result = await call_tool(self._agent(first, "reply-1", "engine-tools"), _create_flow_call("canvas"))
+
+        assert _payload(result)["ok"], result
+        assert "canvas" in first.flows.name_to_parent_name
+        assert "canvas" not in second.flows.name_to_parent_name
+
+    @pytest.mark.asyncio
+    async def test_opening_another_workflow_moves_every_later_call_in_every_session(
+        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        first, second = two_open
+        opened = await call_tool(
+            self._agent(first, "reply-1", "engine-tools"),
+            CallToolRequestParams(name="OpenWorkflowRequest", arguments={"workflow_id": second.workflow_id}),
+        )
+
+        engine_call = await call_tool(self._agent(first, "reply-1", "engine-tools"), _create_flow_call("from_engine"))
+        # A library's tools are another MCP session in the same run.
+        library_call = await call_tool(
+            self._agent(first, "reply-1", "library-tools"), _create_flow_call("from_library")
+        )
+
+        assert _payload(opened)["ok"], opened
+        assert _payload(opened)["already_open"]
+        assert _payload(engine_call)["ok"], engine_call
+        assert _payload(library_call)["ok"], library_call
+        assert {"from_engine", "from_library"} <= set(second.flows.name_to_parent_name)
+        assert not {"from_engine", "from_library"} & set(first.flows.name_to_parent_name)
+        assert not first.closed
+
+    @pytest.mark.asyncio
+    async def test_a_new_workflow_the_conversation_opens_is_the_one_it_builds_into(
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        first, _ = two_open
+        agent = self._agent(first, "reply-1", "engine-tools")
+        opened = await call_tool(
+            agent, CallToolRequestParams(name="OpenWorkflowRequest", arguments={"display_name": "new"})
+        )
+        new = engine.open_workflows.all_open()[-1]
+
+        result = await call_tool(agent, _create_flow_call("canvas"))
+
+        assert _payload(opened)["ok"], opened
+        assert _payload(result)["ok"], result
+        assert "canvas" in new.flows.name_to_parent_name
+        assert "canvas" not in first.flows.name_to_parent_name
+
+    @pytest.mark.asyncio
+    async def test_a_call_that_stays_in_its_workflow_does_not_pin_the_conversation_there(
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        """A save or run in the chat's own workflow reports it too, but the user's tab can still move on."""
+        first, second = two_open
+        stayed = await call_tool(
+            self._agent(first, "reply-1", "engine-tools"),
+            CallToolRequestParams(name="EnsureWorkflowAndFlowRequest", arguments={}),
+        )
+        assert _payload(stayed)["ok"], stayed
+        assert engine.conversation_workflows.get(conversation_key("reply-1")) is None
+
+        # The next message of the same chat comes from the other tab.
+        result = await call_tool(self._agent(second, "reply-1", "engine-tools"), _create_flow_call("canvas"))
+
+        assert _payload(result)["ok"], result
+        assert "canvas" in second.flows.name_to_parent_name
+        assert "canvas" not in first.flows.name_to_parent_name
+
+    @pytest.mark.asyncio
+    async def test_the_workflow_a_conversation_opened_is_kept_on_the_engine_under_its_key(
+        self, engine: Engine, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        """The agent manager reads the engine's store by conversation key, so a call's header must record there."""
+        first, second = two_open
+        assert engine.conversation_workflows.get(conversation_key("reply-1")) is None
+
+        await call_tool(
+            self._agent(first, "reply-1", "engine-tools"),
+            CallToolRequestParams(name="OpenWorkflowRequest", arguments={"workflow_id": second.workflow_id}),
+        )
+
+        assert engine.conversation_workflows.get(conversation_key("reply-1")) == second.workflow_id
+        engine.conversation_workflows.forget(conversation_key("reply-1"))
+        assert engine.conversation_workflows.get(conversation_key("reply-1")) is None
+
+    @pytest.mark.asyncio
+    async def test_another_conversation_stays_in_its_own_start(
+        self, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        first, second = two_open
+        await call_tool(
+            self._agent(first, "reply-1", "engine-tools"),
+            CallToolRequestParams(name="OpenWorkflowRequest", arguments={"workflow_id": second.workflow_id}),
+        )
+
+        result = await call_tool(self._agent(first, "reply-2", "engine-tools-2"), _create_flow_call("canvas"))
+
+        assert _payload(result)["ok"], result
+        assert "canvas" in first.flows.name_to_parent_name
+        assert "canvas" not in second.flows.name_to_parent_name
+
+
+class TestCloseKeepsUnsavedWork:
+    """A tool call never closes a workflow with changes nobody saved, since closing deletes its nodes."""
+
+    @pytest.fixture(autouse=True)
+    def dispatch_on_this_loop(self) -> Iterator[None]:
+        async def dispatch_inline(
+            call: ToolCall,
+            sender: ToolCallSender,
+            timeout_ms: int | None = None,  # noqa: ARG001
+        ) -> dict[str, Any]:
+            return await mcp_module._handle_request_on_engine_loop(call, sender)
+
+        with patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline):
+            yield
+
+    @pytest.fixture
+    def changed(self, engine: Engine) -> WorkflowRuntime:
+        """An unsaved workflow named Sketch, with nothing in it yet."""
+        entry = engine.workflow_registry.register_unsaved("Sketch", listed=False)
+        return engine.open_workflow(entry.workflow_id)
+
+    @staticmethod
+    async def _change(workflow: WorkflowRuntime) -> None:
+        result = await call_tool(
+            _http_context({"X-Griptape-Workflow-Id": workflow.workflow_id}), _create_flow_call("canvas")
+        )
+        assert _payload(result)["ok"], result
+        assert workflow.has_unsaved_changes
+
+    @pytest.mark.asyncio
+    async def test_a_never_saved_workflow_with_changes_is_not_closed(self, changed: WorkflowRuntime) -> None:
+        await self._change(changed)
+
+        result = await call_tool(
+            _NO_CONTEXT,
+            CallToolRequestParams(name="CloseWorkflowRequest", arguments={"workflow_id": changed.workflow_id}),
+        )
+
+        assert not _payload(result)["ok"]
+        details = result.content[0].text  # type: ignore[union-attr]
+        assert "never been saved" in details
+        assert "SaveWorkflowRequest" in details
+        assert not changed.closed
+
+    @pytest.mark.asyncio
+    async def test_a_saved_workflow_with_changes_since_is_not_closed(self, changed: WorkflowRuntime) -> None:
+        header = _http_context({"X-Griptape-Workflow-Id": changed.workflow_id})
+        await self._change(changed)
+        saved = await call_tool(
+            header,
+            CallToolRequestParams(name="SaveWorkflowRequest", arguments={"file_name": f"mcp_{uuid.uuid4().hex}"}),
+        )
+        assert _payload(saved)["ok"], saved
+        await call_tool(header, _create_flow_call("after_save"))
+
+        result = await call_tool(
+            _NO_CONTEXT,
+            CallToolRequestParams(name="CloseWorkflowRequest", arguments={"workflow_id": changed.workflow_id}),
+        )
+
+        assert not _payload(result)["ok"]
+        assert "changes that aren't saved" in result.content[0].text  # type: ignore[union-attr]
+        assert not changed.closed
+
+    @pytest.mark.asyncio
+    async def test_a_saved_workflow_with_no_changes_closes(self, changed: WorkflowRuntime) -> None:
+        header = _http_context({"X-Griptape-Workflow-Id": changed.workflow_id})
+        await self._change(changed)
+        await call_tool(
+            header,
+            CallToolRequestParams(name="SaveWorkflowRequest", arguments={"file_name": f"mcp_{uuid.uuid4().hex}"}),
+        )
+
+        result = await call_tool(
+            _NO_CONTEXT,
+            CallToolRequestParams(name="CloseWorkflowRequest", arguments={"workflow_id": changed.workflow_id}),
+        )
+
+        assert _payload(result)["ok"], result
+        assert changed.closed
+
+    @pytest.mark.asyncio
+    async def test_clearing_everything_is_refused_while_a_workflow_has_unsaved_changes(
+        self, changed: WorkflowRuntime
+    ) -> None:
+        await self._change(changed)
+
+        result = await call_tool(
+            _NO_CONTEXT,
+            CallToolRequestParams(name="ClearAllObjectStateRequest", arguments={"i_know_what_im_doing": True}),
+        )
+
+        assert not _payload(result)["ok"]
+        text = result.content[0].text  # type: ignore[union-attr]
+        assert "Sketch" in text
+        # A workflow that was saved and then edited is not "never saved", so the message doesn't claim it.
+        assert "never saved" not in text
+        assert not changed.closed
+
+    @pytest.mark.asyncio
+    async def test_the_editor_can_still_close_it(self, engine: Engine, changed: WorkflowRuntime) -> None:
+        """Only tool calls are guarded. The editor closes a tab after asking the user."""
+        await self._change(changed)
+
+        result = await engine.ahandle_request(CloseWorkflowRequest(workflow_id=changed.workflow_id))
+
+        assert result.succeeded()
+        assert changed.closed
 
 
 class TestUndoGroups:
@@ -1498,3 +1786,352 @@ class TestInvokeMCPToolPolicy:
             "Failed because Arbitrary tools are off for this show.",
         }
         assert permitted["ok"] is True
+
+
+class TestRequestGates:
+    """Every tool call's request passes the engine's request gates, as a worker's request does."""
+
+    @pytest.fixture(autouse=True)
+    def dispatch_on_this_loop(self) -> Iterator[None]:
+        async def dispatch_inline(
+            call: ToolCall,
+            sender: ToolCallSender,
+            timeout_ms: int | None = None,  # noqa: ARG001
+        ) -> dict[str, Any]:
+            return await mcp_module._handle_request_on_engine_loop(call, sender)
+
+        with patch.object(mcp_module, "_dispatch_to_engine", dispatch_inline):
+            yield
+
+    @pytest.fixture
+    def gated(self, engine: Engine) -> Iterator[list[dict]]:
+        """Record every envelope the gate sees, refusing the request types in `refused`."""
+        seen: list[dict] = []
+
+        def gate(envelope: dict) -> RequestGateDecision:
+            seen.append(envelope)
+            request_type = envelope["payload"]["request_type"]
+            if request_type in self.refused:
+                return RequestGateDecision(forward=None, denials=[f"{request_type} is off for this show."])
+            return RequestGateDecision(forward=self.rewrite(envelope), denials=[])
+
+        self.refused: set[str] = set()
+        self.rewrite: Callable[[dict], dict] = lambda envelope: envelope
+        engine.event_manager.add_request_gate(gate)
+        yield seen
+        engine.event_manager.remove_request_gate(gate)
+
+    @pytest.mark.asyncio
+    async def test_a_tool_calls_request_reaches_the_gate_as_its_wire_envelope(self, gated: list[dict]) -> None:
+        result = await call_tool(
+            _NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={})
+        )
+
+        assert result.is_error is False
+        [envelope] = gated
+        assert envelope["type"] == "EventRequest"
+        assert envelope["payload"]["request_type"] == "ListRegisteredLibrariesRequest"
+
+    @pytest.mark.asyncio
+    async def test_a_refused_request_is_an_error_naming_it_and_the_reason_and_is_never_handled(
+        self, gated: list[dict]
+    ) -> None:
+        self.refused = {"ListRegisteredLibrariesRequest"}
+
+        with patch.object(mcp_module.GriptapeNodes, "get_instance") as get_instance:
+            result = await call_tool(
+                _NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={})
+            )
+
+        assert len(gated) == 1
+        assert result.is_error is True
+        assert result.content[0].text == (  # type: ignore[union-attr]
+            "Attempted to run 'ListRegisteredLibrariesRequest' from an MCP tool call. Failed because the license "
+            "policy refused it. ListRegisteredLibrariesRequest is off for this show."
+        )
+        get_instance.assert_not_called()
+
+    @pytest.mark.usefixtures("probe_library")
+    @pytest.mark.asyncio
+    async def test_an_unregistered_request_type_is_reported_as_such_not_as_a_refusal(self, gated: list[dict]) -> None:
+        result = await call_tool(
+            _context_for(f"/mcp/libraries/{_PROBE_LIBRARY_SLUG}/"),
+            CallToolRequestParams(name="ProbeListRendersRequest", arguments={}),
+        )
+
+        assert gated == []
+        assert result.is_error is True
+        text = result.content[0].text  # type: ignore[union-attr]
+        assert "'ProbeListRendersRequest' is not a registered request type" in text
+        assert "refused" not in text
+
+    @pytest.mark.asyncio
+    async def test_each_batch_entry_is_gated_and_a_refused_one_fails_in_its_slot(self, gated: list[dict]) -> None:
+        self.refused = {"ListRegisteredLibrariesRequest"}
+        batch = {
+            "requests": [
+                {"request_type": "ListRegisteredLibrariesRequest", "request": {}},
+                {"request_type": "ListOpenWorkflowsRequest", "request": {}},
+            ]
+        }
+
+        result = await call_tool(
+            _NO_CONTEXT, CallToolRequestParams(name=EVENT_REQUEST_BATCH_TOOL_NAME, arguments=batch)
+        )
+
+        assert sorted(envelope["payload"]["request_type"] for envelope in gated) == [
+            "ListOpenWorkflowsRequest",
+            "ListRegisteredLibrariesRequest",
+        ]
+        refused, permitted = json.loads(result.content[0].text)  # type: ignore[union-attr]
+        assert refused["ok"] is False
+        assert "ListRegisteredLibrariesRequest is off for this show." in refused["details"]
+        assert permitted["ok"] is True
+
+    @pytest.mark.asyncio
+    async def test_the_request_handled_is_the_one_the_gate_forwards(self, gated: list[dict]) -> None:
+        def relabel(envelope: dict) -> dict:
+            forwarded = json.loads(json.dumps(envelope))
+            forwarded["payload"]["request"]["undo_label"] = "from the gate"
+            return forwarded
+
+        self.rewrite = relabel
+        engine_instance = mcp_module.GriptapeNodes.get_instance()
+        handle = engine_instance.ahandle_request
+        handled: list[RequestPayload] = []
+
+        async def spy(request: RequestPayload, **kwargs: Any) -> Any:
+            handled.append(request)
+            return await handle(request, **kwargs)
+
+        with patch.object(engine_instance, "ahandle_request", spy):
+            await call_tool(_NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={}))
+
+        assert len(gated) == 1
+        [request] = handled
+        assert request.undo_label == "from the gate"
+
+    @pytest.mark.asyncio
+    async def test_the_request_handled_is_the_one_built_when_no_gate_rewrites_it(self, gated: list[dict]) -> None:
+        built: list[RequestPayload] = []
+        original_build = mcp_module.ToolCall.build
+
+        def spy_build(self: ToolCall) -> RequestPayload:
+            request = original_build(self)
+            built.append(request)
+            return request
+
+        engine_instance = mcp_module.GriptapeNodes.get_instance()
+        handle = engine_instance.ahandle_request
+        handled: list[RequestPayload] = []
+
+        async def spy_handle(request: RequestPayload, **kwargs: Any) -> Any:
+            handled.append(request)
+            return await handle(request, **kwargs)
+
+        with (
+            patch.object(mcp_module.ToolCall, "build", spy_build),
+            patch.object(engine_instance, "ahandle_request", spy_handle),
+        ):
+            await call_tool(_NO_CONTEXT, CallToolRequestParams(name="ListRegisteredLibrariesRequest", arguments={}))
+
+        assert len(gated) == 1
+        [request] = built
+        [handled_request] = handled
+        assert handled_request is request
+
+
+class TestAdmitThroughRequestGatesPreservesStructuredFields:
+    """A request a gate doesn't rewrite, or no gate is registered for, is handed on as built."""
+
+    @pytest.fixture(autouse=True)
+    def registered(self) -> Iterator[None]:
+        PayloadRegistry.register(ProbeOptsRequest)
+        try:
+            yield
+        finally:
+            del PayloadRegistry._registry[ProbeOptsRequest.__name__]
+
+    def test_build_structures_a_nested_dataclass_field(self) -> None:
+        call = ToolCall(
+            served=ServedTool(tool=MCPTool(ProbeOptsRequest), server=ENGINE_MCP_SERVER),
+            arguments={"opts": {"a": 1}},
+            undo_group="test",
+        )
+
+        request = call.build()
+
+        assert isinstance(request.opts, _ProbeOpts)  # type: ignore[attr-defined]
+        assert request.opts.a == 1  # type: ignore[attr-defined]
+
+    def test_admitted_without_a_gate_registered(self) -> None:
+        request = ProbeOptsRequest(opts=_ProbeOpts(a=1))
+
+        admitted = mcp_module._admit_through_request_gates(request)
+
+        assert admitted is request
+
+    def test_admitted_under_a_pass_through_gate(self, engine: Engine) -> None:
+        def gate(envelope: dict) -> RequestGateDecision:
+            return RequestGateDecision(forward=envelope, denials=[])
+
+        engine.event_manager.add_request_gate(gate)
+        try:
+            request = ProbeOptsRequest(opts=_ProbeOpts(a=1))
+
+            admitted = mcp_module._admit_through_request_gates(request)
+
+            assert admitted is request
+        finally:
+            engine.event_manager.remove_request_gate(gate)
+
+
+@dataclass
+class ProbeUnwritableRequest(RequestPayload):
+    """A request whose field holds a value cattrs has no hook for, so it can't reach the wire format."""
+
+    val: Any = None
+
+
+class TestAdmitThroughRequestGatesWireFormatError:
+    @pytest.fixture(autouse=True)
+    def registered(self) -> Iterator[None]:
+        PayloadRegistry.register(ProbeUnwritableRequest)
+        try:
+            yield
+        finally:
+            del PayloadRegistry._registry[ProbeUnwritableRequest.__name__]
+
+    def test_a_value_the_wire_format_cant_write_is_a_format_error_under_a_gate(self, engine: Engine) -> None:
+        def gate(envelope: dict) -> RequestGateDecision:
+            return RequestGateDecision(forward=envelope, denials=[])
+
+        engine.event_manager.add_request_gate(gate)
+        try:
+            with pytest.raises(ValueError, match="wire format"):
+                mcp_module._admit_through_request_gates(ProbeUnwritableRequest(val=object()))
+        finally:
+            engine.event_manager.remove_request_gate(gate)
+
+
+@dataclass
+class _ProbeClashRequestFirst(RequestPayload):
+    """Registered under the same name as `_ProbeClashRequestSecond`, simulating a name clash."""
+
+
+@dataclass
+class _ProbeClashRequestSecond(RequestPayload):
+    """Registered under the same name as `_ProbeClashRequestFirst`, simulating a name clash."""
+
+
+_ProbeClashRequestFirst.__name__ = _ProbeClashRequestFirst.__qualname__ = "ProbeClashRequest"
+_ProbeClashRequestSecond.__name__ = _ProbeClashRequestSecond.__qualname__ = "ProbeClashRequest"
+
+
+class TestAdmitThroughRequestGatesNameClash:
+    """Two request classes registered under the same name: the registry only ever holds one.
+
+    A built request whose class isn't the one currently registered under its name is still
+    admitted as long as nothing re-reads it from the wire format: the registered-name check only
+    asks whether the name is registered to anything, and a gate that doesn't rewrite the envelope
+    hands the built request back unchanged.
+    """
+
+    @pytest.fixture(autouse=True)
+    def registered(self) -> Iterator[None]:
+        PayloadRegistry.register(_ProbeClashRequestSecond)
+        try:
+            yield
+        finally:
+            del PayloadRegistry._registry[_ProbeClashRequestFirst.__name__]
+
+    def test_admitted_without_a_gate_registered(self) -> None:
+        request = _ProbeClashRequestFirst()
+
+        admitted = mcp_module._admit_through_request_gates(request)
+
+        assert admitted is request
+
+    def test_admitted_under_a_pass_through_gate(self, engine: Engine) -> None:
+        def gate(envelope: dict) -> RequestGateDecision:
+            return RequestGateDecision(forward=envelope, denials=[])
+
+        engine.event_manager.add_request_gate(gate)
+        try:
+            request = _ProbeClashRequestFirst()
+
+            admitted = mcp_module._admit_through_request_gates(request)
+
+            assert admitted is request
+        finally:
+            engine.event_manager.remove_request_gate(gate)
+
+    def test_admitted_under_a_gate_that_forwards_an_equal_copy(self, engine: Engine) -> None:
+        def gate(envelope: dict) -> RequestGateDecision:
+            return RequestGateDecision(forward=json.loads(json.dumps(envelope)), denials=[])
+
+        engine.event_manager.add_request_gate(gate)
+        try:
+            request = _ProbeClashRequestFirst()
+
+            admitted = mcp_module._admit_through_request_gates(request)
+
+            assert admitted is request
+        finally:
+            engine.event_manager.remove_request_gate(gate)
+
+
+class TestMCPEndpoint:
+    _INITIALIZE: ClassVar[dict[str, Any]] = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "test", "version": "0"}},
+    }
+
+    @pytest.mark.asyncio
+    async def test_the_endpoint_answers_a_request_its_host_hands_it_with_no_check_of_its_own(self) -> None:
+        endpoint = MCPEndpoint()
+        body = json.dumps(self._INITIALIZE).encode()
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/mcp/",
+            "raw_path": b"/mcp/",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"accept", b"application/json, text/event-stream"),
+                (b"content-type", b"application/json"),
+            ],
+            "client": ("127.0.0.1", 50000),
+            "server": ("127.0.0.1", 8125),
+        }
+        # receive and send run on the endpoint's own loop, so they share state through threading primitives.
+        sent: list[Message] = []
+        response_ended = threading.Event()
+        body_sent = threading.Event()
+
+        async def receive() -> Message:
+            if not body_sent.is_set():
+                body_sent.set()
+                return {"type": "http.request", "body": body, "more_body": False}
+            await asyncio.to_thread(response_ended.wait)
+            return {"type": "http.disconnect"}
+
+        async def send(message: Message) -> None:
+            sent.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                response_ended.set()
+
+        await asyncio.wait_for(asyncio.wrap_future(endpoint.handle(scope, receive, send)), timeout=10)
+
+        start = sent[0]
+        assert start["type"] == "http.response.start"
+        assert start["status"] == 200  # noqa: PLR2004
+        assert any(name == b"mcp-session-id" for name, _ in start["headers"])
+        response_body = b"".join(message.get("body", b"") for message in sent[1:])
+        assert b"serverInfo" in response_body
