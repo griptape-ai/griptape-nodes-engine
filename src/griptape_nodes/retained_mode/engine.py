@@ -81,6 +81,7 @@ from griptape_nodes.retained_mode.runtime.binding import (
     WorkflowNotOpenError,
     bound_workflow,
 )
+from griptape_nodes.retained_mode.runtime.conversation_workflows import ConversationWorkflows
 from griptape_nodes.retained_mode.runtime.open_workflow_set import (
     NoOpenWorkflowError,
     OpenWorkflowError,
@@ -259,6 +260,7 @@ class Engine:
     _lifecycle: EngineLifecycle
     _workflow_registry: _WorkflowRegistry
     _open_workflows: OpenWorkflowSet
+    _conversation_workflows: ConversationWorkflows
     _worker_workflows: WorkerWorkflowSet
 
     def __init__(self, *, worker: WorkerProcess | None = None) -> None:  # noqa: PLR0915
@@ -317,6 +319,7 @@ class Engine:
         # Questions put to the editors, such as where a part of the interface is, until one answers.
         self._ui_asks = PendingUIAsks()
         self._open_workflows = OpenWorkflowSet(self)
+        self._conversation_workflows = ConversationWorkflows()
         # Each open workflow still being built, which clients have not been told of, set once its
         # build ends. See `opening_workflow`.
         self._opening_workflows: dict[WorkflowRuntime, asyncio.Event] = {}
@@ -517,6 +520,10 @@ class Engine:
     @property
     def open_workflows(self) -> OpenWorkflowSet:
         return self._open_workflows
+
+    @property
+    def conversation_workflows(self) -> ConversationWorkflows:
+        return self._conversation_workflows
 
     @property
     def worker_workflows(self) -> WorkerWorkflowSet:
