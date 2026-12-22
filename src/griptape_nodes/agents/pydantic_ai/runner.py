@@ -690,7 +690,7 @@ class _RunCounters:
                 ToolCall(
                     tool_call_id=event.part.tool_call_id,
                     tool_name=event.part.tool_name,
-                    args=_call_args_json(event.part),
+                    args=_call_args_json(event.part, is_valid=bool(event.args_valid)),
                 ),
             )
         elif isinstance(event, FunctionToolResultEvent):
@@ -972,12 +972,13 @@ def _truncate(value: str, limit: int) -> str:
     return value[:limit] + "..."
 
 
-def _call_args_json(call: ToolCallPart) -> str:
+def _call_args_json(call: ToolCallPart, *, is_valid: bool) -> str:
     """The call's arguments for transport to the UI.
 
-    A question's are sent whole: the UI parses them to draw the options, and the tool's own limits bound them.
+    A valid question's are sent whole: the UI parses them to draw the options, and the tool's own limits
+    bound them. Nothing bounds the ones that failed validation.
     """
-    if is_question(call):
+    if is_valid and is_question(call):
         return call.args_as_json_str()
     return _args_json(call.args)
 
@@ -1013,6 +1014,6 @@ def pending_approval_for(call: ToolCallPart) -> PendingApproval:
     return PendingApproval(
         tool_call_id=call.tool_call_id,
         tool_name=call.tool_name,
-        args=_call_args_json(call),
+        args=_call_args_json(call, is_valid=True),
         grant_keys=grant_keys,
     )
