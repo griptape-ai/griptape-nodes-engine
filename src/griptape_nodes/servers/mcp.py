@@ -32,6 +32,7 @@ from griptape_nodes.node_library.library_registry import LibraryRegistry
 from griptape_nodes.retained_mode.beta_features import library_config_slug
 from griptape_nodes.retained_mode.events import converters
 from griptape_nodes.retained_mode.events.app_events import (
+    HideUITargetRequest,
     ListUITargetsRequest,
     ReportsOpenWorkflow,
     ShowUITargetRequest,
@@ -192,8 +193,9 @@ SUPPORTED_REQUEST_EVENTS: dict[str, type[RequestPayload]] = {
     "SetSelectionRequest": SetSelectionRequest,
     # Bring nodes into view in the editor, fit or center
     "FrameNodesRequest": FrameNodesRequest,
-    # Open a part of the editor and point at it, to show the user where something is, and list what can be shown
+    # Open a part of the editor and point at it, to show the user where something is, close it, and list what can be shown
     "ShowUITargetRequest": ShowUITargetRequest,
+    "HideUITargetRequest": HideUITargetRequest,
     "ListUITargetsRequest": ListUITargetsRequest,
     # Connections
     "CreateConnectionRequest": CreateConnectionRequest,
