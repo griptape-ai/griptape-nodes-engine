@@ -54,6 +54,7 @@ from griptape_nodes.retained_mode.managers.event_manager import (
     _RequestWorkflow,
     current_request_sender,
     current_request_type,
+    current_response_topic,
     result_context_from_request,
 )
 from griptape_nodes.retained_mode.request_handlers import RequiredSender, handles
@@ -2114,6 +2115,29 @@ class TestPostDispatchHookContextIsolation:
 
         assert seen_request_types == [None]
         assert scope.violations == []
+
+
+class TestTheResponseTopic:
+    """A handler reads where its result goes, so work it starts can address the client that asked."""
+
+    @pytest.mark.asyncio
+    async def test_a_handler_reads_its_requests_response_topic_and_a_nested_request_its_own(self) -> None:
+        seen: list[str | None] = []
+        event_manager = EventManager()
+
+        async def handler(_request: _ProbeRequest) -> _ProbeResult:
+            seen.append(current_response_topic())
+            return _ProbeResult(result_details="ok")
+
+        event_manager.assign_manager_to_request_type(_ProbeRequest, handler)
+
+        await event_manager.ahandle_request(
+            _ProbeRequest(), result_context={"response_topic": "sessions/s1/clients/c1/response"}
+        )
+        await event_manager.ahandle_request(_ProbeRequest())
+
+        assert seen == ["sessions/s1/clients/c1/response", None]
+        assert current_response_topic() is None
 
 
 class TestTheRequestSender:

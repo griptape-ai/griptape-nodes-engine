@@ -417,6 +417,30 @@ class TestWorkflowScope:
         assert event.payload.workflow_id is None
 
 
+class TestAskedForOneClient:
+    """A question asked for one client goes to that client's topic alone."""
+
+    @pytest.mark.asyncio
+    async def test_a_question_for_one_client_goes_to_its_topic(self, engine: Engine, queue: asyncio.Queue) -> None:
+        topic = "sessions/s1/clients/window-2/response"
+        with ui_asks.asking_for_client(topic):
+            task = asyncio.create_task(_send(engine, ShowUITargetRequest(target="editor.settings")))
+        event = await _next_app_event(queue, ShowUITargetEvent)
+        engine._ui_asks.answer(ReportUITargetAnswerRequest(ask_id=event.payload.ask_id, shown=True))
+        await task
+
+        assert event.response_topic == topic
+
+    @pytest.mark.asyncio
+    async def test_a_question_for_no_client_goes_to_everyone(self, engine: Engine, queue: asyncio.Queue) -> None:
+        task = asyncio.create_task(_send(engine, ListUITargetsRequest()))
+        event = await _next_app_event(queue, ListUITargetsEvent)
+        engine._ui_asks.answer(ReportUITargetAnswerRequest(ask_id=event.payload.ask_id, targets=[]))
+        await task
+
+        assert event.response_topic is None
+
+
 class TestWiring:
     @pytest.mark.parametrize("request_type", [ShowUITargetRequest, ListUITargetsRequest])
     def test_show_and_list_run_in_the_callers_workflow(

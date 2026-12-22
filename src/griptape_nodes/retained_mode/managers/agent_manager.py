@@ -187,6 +187,7 @@ from griptape_nodes.retained_mode.events.mcp_events import (
     ListLibraryMCPServersResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointAction
+from griptape_nodes.retained_mode.managers.event_manager import current_response_topic
 from griptape_nodes.retained_mode.managers.secrets_manager import ENV_VAR_PATH, SecretsManager
 from griptape_nodes.retained_mode.request_handlers import handles
 from griptape_nodes.retained_mode.runtime.conversation_workflows import conversation_key
@@ -2060,7 +2061,8 @@ class AgentManager(EngineScoped):
     def _engine_mcp_toolset(self, workflow: WorkflowRuntime | None, conversation_id: str) -> AbstractToolset[Any]:
         """The engine's own MCP server for one run, starting in `workflow` and switching to any it opens.
 
-        Built per run because the cached runner is shared by chats about different workflows.
+        Built per run because the cached runner is shared by chats about different workflows. Its questions
+        to the editor go to the client whose request started the run (`current_response_topic`).
         """
         workflow_id = None
         if workflow is not None:
@@ -2070,6 +2072,7 @@ class AgentManager(EngineScoped):
             token=self._required_mcp_server_token(),
             workflow_id=workflow_id,
             conversation_id=conversation_id,
+            client_topic=current_response_topic(),
         )
 
     def _ensure_skills_directory(self, workspace_root: Path) -> None:
@@ -2357,7 +2360,10 @@ class AgentManager(EngineScoped):
     def _library_toolsets(
         self, names: list[str], workflow: WorkflowRuntime | None, conversation_id: str
     ) -> list[AbstractToolset[Any]]:
-        """Build a toolset for each named library MCP server, starting in `workflow` within `conversation_id`, skipping names no loaded library serves."""
+        """Build a toolset for each named library MCP server, starting in `workflow` within `conversation_id`, skipping names no loaded library serves.
+
+        Their questions to the editor go to the client whose request started the run (`current_response_topic`).
+        """
         read_only_by_slug: dict[str, set[str]] = {}
         for library in list_library_mcp_tools():
             read_only = read_only_by_slug.setdefault(library.slug, set())
@@ -2385,6 +2391,7 @@ class AgentManager(EngineScoped):
                     token=self._required_mcp_server_token(),
                     workflow_id=workflow_id,
                     conversation_id=conversation_id,
+                    client_topic=current_response_topic(),
                 )
             )
         return toolsets

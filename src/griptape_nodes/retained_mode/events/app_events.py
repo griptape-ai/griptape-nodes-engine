@@ -883,11 +883,13 @@ class ShowUITargetResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
 class ShowUITargetEvent(AppPayload):
     """Ask the connected editors to open a part of the interface and point at it.
 
-    The engine does not check `target`, since the editor owns the ids. The event goes to every editor window
-    on the session, and each answers with ReportUITargetAnswerRequest, naming `ask_id`. The engine uses the
-    first answer that says `shown`, and otherwise the first answer. Asking only the window whose agent made
-    the request is #6654. The envelope names no workflow, since most targets belong to the editor as a
-    whole. `workflow_id` says which workflow canvas targets are in.
+    The engine does not check `target`, since the editor owns the ids. The event goes to the editor window
+    whose agent made the request, on the envelope's `response_topic`, or to every window on the session when
+    the request names none. A client that is not an editor, such as a script that sent the agent request, gets
+    it the same way, so it subscribes to its topic and answers, or the request times out. Each window answers
+    with ReportUITargetAnswerRequest, naming `ask_id`. The engine
+    uses the first answer that says `shown`, and otherwise the first answer. The envelope names no workflow,
+    since most targets belong to the editor as a whole. `workflow_id` says which workflow canvas targets are in.
 
     Args:
         ask_id: Names the question, for the answer
