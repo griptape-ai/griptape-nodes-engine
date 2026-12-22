@@ -87,6 +87,7 @@ from griptape_nodes.retained_mode.events.workflow_events import (
     SaveWorkflowFileFromSerializedFlowResultSuccess,
 )
 from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
+from griptape_nodes.retained_mode.publishing.project_packager import PROJECT_TEMPLATE_FILENAME
 from griptape_nodes.retained_mode.runtime.publishing_target import publishing_target
 
 if TYPE_CHECKING:
@@ -121,7 +122,7 @@ RESERVED_BUNDLE_PATHS: tuple[Path, ...] = (
     Path("griptape_nodes_config.json"),
     Path("pyproject.toml"),
     Path(".env"),
-    Path("project.yml"),
+    Path(PROJECT_TEMPLATE_FILENAME),
 )
 
 
@@ -520,22 +521,25 @@ class WorkflowPackager:
 
     @staticmethod
     def write_project_template(destination: Path) -> None:
-        """Write the current project template (project.yml) to the destination.
+        """Write the current project template where workspace discovery looks for it.
 
         Failing to *retrieve* a template is legitimate (no current project) and leaves the
-        bundle without one. Failing to *write* one that was retrieved raises: project.yml
+        bundle without one. Failing to *write* one that was retrieved raises: the template
         governs where published outputs land, so dropping it silently ships a wrong bundle.
         """
         result = GriptapeNodes.handle_request(GetCurrentProjectRequest())
         if not isinstance(result, GetCurrentProjectResultSuccess):
-            logger.warning("Could not retrieve current project template. No project.yml will be written.")
+            logger.warning(
+                "Could not retrieve current project template. No %s will be written.", PROJECT_TEMPLATE_FILENAME
+            )
             return
         project_yaml = result.project_info.template.to_yaml()
+        template_path = destination / PROJECT_TEMPLATE_FILENAME
         write_result = GriptapeNodes.handle_request(
-            WriteFileRequest(file_path=str(destination / "project.yml"), content=project_yaml, encoding="utf-8")
+            WriteFileRequest(file_path=str(template_path), content=project_yaml, encoding="utf-8")
         )
         if not isinstance(write_result, WriteFileResultSuccess):
-            msg = f"Failed to write the project template (project.yml) to '{destination}'."
+            msg = f"Failed to write the project template to '{template_path}'."
             raise TypeError(msg)
 
     # -- Dependencies --
