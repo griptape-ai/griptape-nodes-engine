@@ -59,12 +59,30 @@
       }
     },
     {
+      "class_name": "DropIndexTwoControlNode",
+      "file_path": "iterative_group_nodes.py",
+      "metadata": {
+        "category": "test",
+        "description": "Loop filter that exits through drop on index 2",
+        "display_name": "Drop Index Two"
+      }
+    },
+    {
       "class_name": "CounterControlNode",
       "file_path": "iterative_group_nodes.py",
       "metadata": {
         "category": "test",
         "description": "Control node that recomputes from its own instance state, no external input",
         "display_name": "Counter"
+      }
+    },
+    {
+      "class_name": "LockHoldingControlNode",
+      "file_path": "iterative_group_nodes.py",
+      "metadata": {
+        "category": "test",
+        "description": "Loop body that outputs a lock, a value with no plain-data form",
+        "display_name": "Lock Holder"
       }
     },
     {
@@ -92,6 +110,15 @@
         "category": "test",
         "description": "Iterative node group over a fixed list",
         "display_name": "Probe For Each Group"
+      }
+    },
+    {
+      "class_name": "FrameGroupNode",
+      "file_path": "iterative_group_nodes.py",
+      "metadata": {
+        "category": "test",
+        "description": "Plain subflow group that runs its contents once",
+        "display_name": "Frame Group"
       }
     }
   ]

@@ -25,6 +25,7 @@ These tests cover small, near-pure helpers that decide loop control flow:
 
 import asyncio
 import logging
+from pathlib import Path
 from typing import Any, cast
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
@@ -32,12 +33,18 @@ import pytest
 
 from griptape_nodes.common import failure_trees
 from griptape_nodes.common.failure_trees import IterationFailure, IterationOutcome
-from griptape_nodes.common.loop_body_scope import LoopBodyScope
+from griptape_nodes.common.loop_body_scope import (
+    IterationPass,
+    LoopBodyScope,
+    LoopPass,
+    LoopPassSnapshot,
+    LoopPassSnapshots,
+)
 from griptape_nodes.common.node_executor import IterationControlAction, NodeExecutor
 from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeEndNode, BaseIterativeStartNode
 from griptape_nodes.exe_types.node_groups.base_iterative_node_group import BaseIterativeNodeGroup
 from griptape_nodes.exe_types.node_groups.base_while_node_group import BaseWhileNodeGroup
-from griptape_nodes.exe_types.node_types import LOCAL_EXECUTION
+from griptape_nodes.exe_types.node_types import ISOLATED_EXECUTION, LOCAL_EXECUTION
 from griptape_nodes.exe_types.param_components.progress_bar_component import ProgressBarComponent
 from griptape_nodes.retained_mode.engine import Engine
 from griptape_nodes.retained_mode.events.base_events import ResultDetail, ResultDetails
@@ -67,6 +74,8 @@ from griptape_nodes.retained_mode.events.node_events import (
     ListConnectionsForNodeResultSuccess,
     NodeDependencies,
     SerializedNodeCommands,
+    SerializeNodeToCommandsResultFailure,
+    SerializeNodeToCommandsResultSuccess,
 )
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
@@ -74,7 +83,9 @@ from griptape_nodes.retained_mode.managers.flow_manager import FlowManager
 from griptape_nodes.retained_mode.managers.node_manager import NodeManager
 from griptape_nodes.retained_mode.runtime.context import WorkflowContextStack
 from griptape_nodes.retained_mode.runtime.nodes import WorkflowNodes
+from griptape_nodes.retained_mode.runtime.objects import WorkflowObjects
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
+from griptape_nodes.serialization.values import ValueEncodeError
 
 WHILE_TOTAL_ITERATIONS = 5
 
@@ -882,6 +893,9 @@ def _holding_workflow() -> Mock:
     workflow.nodes.parent_flow_name.return_value = "Holding_flow"
     workflow.context = Mock(spec=WorkflowContextStack)
     workflow.context.has_current_flow.return_value = False
+    # No copy in these loops runs a nested loop.
+    workflow.objects = Mock(spec=WorkflowObjects)
+    workflow.objects.get_as_type.return_value = None
     workflow.ahandle_request = AsyncMock(spec=WorkflowRuntime.ahandle_request)
     return workflow
 
@@ -1001,6 +1015,7 @@ class TestIterationFlowOwner(LoopIterationFixtures):
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
         end_node.get_pass_items.return_value = []
+        end_node.pass_snapshots = LoopPassSnapshots()
 
         with pytest.raises(_StopAfterDeserializingError):
             await executor._execute_loop_iterations_locally(
@@ -1026,6 +1041,7 @@ class TestExecuteLoopIterationsSequentially(LoopIterationFixtures):
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
         end_node.get_pass_items.return_value = []
+        end_node.pass_snapshots = LoopPassSnapshots()
         return await executor._execute_loop_iterations_sequentially(
             package_result=package_result,
             total_iterations=self.SEQUENTIAL_ITERATIONS,
@@ -1156,6 +1172,7 @@ class TestExecuteLoopIterationsLocally(LoopIterationFixtures):
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
         end_node.get_pass_items.return_value = []
+        end_node.pass_snapshots = LoopPassSnapshots()
         return await executor._execute_loop_iterations_locally(
             package_result=package_result,
             total_iterations=self.PARALLEL_ITERATIONS,
@@ -1185,6 +1202,7 @@ class TestExecuteLoopIterationsLocally(LoopIterationFixtures):
         end_node.name = "Loop"
         end_node._require_workflow.return_value = workflow
         end_node.get_pass_items.return_value = []
+        end_node.pass_snapshots = LoopPassSnapshots()
 
         await executor._execute_loop_iterations_locally(
             package_result=package_result,
@@ -1390,6 +1408,7 @@ class TestRunWhileLoopIterations:
         node = Mock(spec=BaseWhileNodeGroup)
         node.name = "While"
         node._require_workflow.return_value = workflow
+        node.pass_snapshots = LoopPassSnapshots()
         return await executor._run_while_loop_iterations(
             node=node,
             flow_name="flow",
@@ -1462,3 +1481,114 @@ class TestRunWhileLoopIterations:
         assert await self._run(executor, workflow) is False
 
         assert workflow.ahandle_request.await_count == 2  # noqa: PLR2004
+
+
+class TestPassSnapshotsOfALoopRunElsewhere(LoopIterationFixtures):
+    """A loop whose passes run in another process has none of their copies here to keep."""
+
+    @pytest.mark.asyncio
+    async def test_a_loop_run_in_another_process_keeps_no_passes(
+        self, executor: NodeExecutor, package_result: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        monkeypatch.setattr(
+            executor,
+            "get_node_parameter_mappings",
+            Mock(spec=NodeExecutor.get_node_parameter_mappings, side_effect=_StopAfterDeserializingError),
+        )
+        end_node = Mock(spec=BaseIterativeEndNode)
+        end_node.name = "Loop End"
+        end_node.pass_snapshots = LoopPassSnapshots()
+        # A pass from an earlier run in this process, which must not pass for this run's.
+        end_node.pass_snapshots.keep(
+            LoopPassSnapshot(loop_pass=LoopPass(loop_node_name="Loop Start", index=0, count=1, item="old"), nodes=())
+        )
+
+        with pytest.raises(_StopAfterDeserializingError):
+            await executor._execute_loop_iterations_via_subprocess(
+                package_result=package_result,
+                total_iterations=1,
+                parameter_values_per_iteration={0: {}},
+                end_loop_node=end_node,
+                workflow_path=tmp_path / "loop.py",
+                workflow_result=None,
+                file_name_prefix="loop",
+                execution_type=ISOLATED_EXECUTION,
+                run_sequentially=True,
+            )
+
+        assert end_node.pass_snapshots.passes() is None
+
+
+class TestACopyLeftOutOfItsPass:
+    """A copy that can't be kept is left out with a warning, and the pass is kept without it."""
+
+    _PASS = IterationPass(
+        loop_pass=LoopPass(loop_node_name="For Each", index=0, count=1, item="a"),
+        body_node_names={"Bad_1": "Bad"},
+    )
+
+    def _keep(self, executor: NodeExecutor, workflow: Mock) -> list[LoopPassSnapshot]:
+        pass_snapshots = LoopPassSnapshots()
+        executor._keep_pass_snapshot(workflow, pass_snapshots, self._PASS)
+        passes = pass_snapshots.passes()
+        assert passes is not None
+        return passes
+
+    def test_a_copy_that_fails_to_serialize_is_left_out(self, caplog: pytest.LogCaptureFixture) -> None:
+        workflow = Mock()
+        workflow.handle_request.return_value = SerializeNodeToCommandsResultFailure(result_details="no such node")
+
+        with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+            passes = self._keep(_make_executor(), workflow)
+
+        assert [(kept.loop_pass.index, kept.nodes) for kept in passes] == [(0, ())]
+        assert "'Bad_1' (a copy of 'Bad')" in caplog.text
+
+    def test_a_copy_whose_commands_have_no_plain_form_is_left_out(self, caplog: pytest.LogCaptureFixture) -> None:
+        workflow = Mock()
+        workflow.handle_request.return_value = Mock(
+            spec=SerializeNodeToCommandsResultSuccess,
+            serialized_node_commands=Mock(spec=SerializedNodeCommands, node_uuid="uuid", lock_node_command=None),
+            set_parameter_value_commands=[],
+        )
+
+        with (
+            patch("griptape_nodes.common.node_executor.encode_commands", side_effect=ValueEncodeError("a socket")),
+            caplog.at_level(logging.WARNING, logger="griptape_nodes"),
+        ):
+            passes = self._keep(_make_executor(), workflow)
+
+        assert [(kept.loop_pass.index, kept.nodes) for kept in passes] == [(0, ())]
+        assert "'Bad_1' (a copy of 'Bad')" in caplog.text
+
+
+class TestInnerLoopPassesOfACopy:
+    """A loop nested in a pass gives that pass its passes, and the next pass starts it empty."""
+
+    def _inner_group_with_a_pass(self) -> tuple[Mock, LoopPassSnapshot]:
+        inner_group = Mock(spec=BaseIterativeNodeGroup)
+        inner_group.pass_snapshots = LoopPassSnapshots()
+        inner_pass = LoopPassSnapshot(loop_pass=LoopPass(loop_node_name="Inner", index=0, count=1, item="a"), nodes=())
+        inner_group.pass_snapshots.keep(inner_pass)
+        return inner_group, inner_pass
+
+    def test_reading_the_passes_of_a_copy_leaves_them_in_place(self) -> None:
+        executor = _make_executor()
+        inner_group, inner_pass = self._inner_group_with_a_pass()
+        workflow = Mock()
+        workflow.objects.get_as_type.return_value = inner_group
+
+        assert executor._inner_loop_passes(workflow, "Inner_1") == (inner_pass,)
+        assert executor._inner_loop_passes(workflow, "Inner_1") == (inner_pass,)
+
+    def test_a_new_pass_empties_each_loop_copy_it_reuses(self) -> None:
+        executor = _make_executor()
+        inner_group, _ = self._inner_group_with_a_pass()
+        body = Mock()
+        workflow = Mock()
+        workflow.objects.get_as_type.side_effect = lambda name, _type: {"Inner_1": inner_group, "Body_1": body}[name]
+        scope = LoopBodyScope(canvas_node_names={"Inner_1": "Inner", "Body_1": "Body"}, engine_node_names=frozenset())
+
+        executor._forget_inner_loop_passes(workflow, scope)
+
+        assert executor._inner_loop_passes(workflow, "Inner_1") == ()
