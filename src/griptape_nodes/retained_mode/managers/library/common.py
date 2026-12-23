@@ -113,3 +113,7 @@ class LibraryInfo:
     # Node types this library registered from its `workflow_nodes` entries. Every workflow registry
     # refresh lists their backing workflows again, keyed for the current workspace.
     workflow_node_classes: list[type[WorkflowNode]] = field(default_factory=list)
+    # True when this library's last registration left its helper packages in memory, because an open
+    # workflow held nodes that had imported them and re-importing would split those nodes from the
+    # ones created afterwards. Nodes created since then still run the older helper code.
+    kept_helpers_for_open_nodes: bool = False

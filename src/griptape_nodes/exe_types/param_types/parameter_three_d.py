@@ -3,8 +3,6 @@
 from collections.abc import Callable
 from typing import Any
 
-from griptape_nodes_library.three_d.three_d_artifact import ThreeDUrlArtifact  # pyright: ignore[reportMissingImports]
-
 from griptape_nodes.exe_types.core_types import BadgeData, Parameter, ParameterDeprecation, ParameterMode, Trait
 from griptape_nodes.utils.artifact_normalization import normalize_artifact_input
 
@@ -134,6 +132,12 @@ class Parameter3D(Parameter):
         if accept_any:
             # Create a converter function that uses normalize_artifact_input with ThreeDUrlArtifact
             def _normalize_three_d(value: Any) -> Any:
+                # Imported per call: registering the library evicts its modules, and a class held from
+                # an earlier import would never match the artifacts its nodes now create.
+                from griptape_nodes_library.three_d.three_d_artifact import (  # pyright: ignore[reportMissingImports]
+                    ThreeDUrlArtifact,
+                )
+
                 return normalize_artifact_input(value, ThreeDUrlArtifact)
 
             three_d_converters.insert(0, _normalize_three_d)
