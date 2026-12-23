@@ -12,6 +12,26 @@ the engine's request API from working without edits. Migration steps live in
 
 <!-- Entries go in changelog.d/, one file each. See changelog.d/README.md. -->
 
+## [0.121.1] - 2026-12-23
+
+### Added
+
+- The chat agent's approval card now names the workflow a tool call runs in when the agent has moved
+  to a different workflow than your tab shows, so you can tell which workflow you are approving a
+  change to.
+  [#6658](https://github.com/griptape-ai/griptape-nodes-engine/issues/6658)
+- A node using `ModelAccessComponent` can let artists type a model its list doesn't offer. Pass
+  `allow_custom_values=True`: the list becomes suggestions, and the license is checked for the
+  typed model too, so an allowlist refuses a model it doesn't name.
+  [griptape-nodes-library-standard#1223](https://github.com/griptape-ai/griptape-nodes-library-standard/issues/1223)
+
+### Fixed
+
+- `GetFlowSummaryRequest` with an empty `flow_name` now summarizes the current flow, as a missing
+  name does, instead of failing to find a flow named `''`. The chat agent sends one at times.
+- When Griptape Nodes can't check which models a node may use, the run error says the model can't be
+  used right now. It used to say the model is not permitted, as if your license blocked it.
+
 ## [0.121.0] - 2026-12-22
 
 ### Added
@@ -2112,7 +2132,8 @@ the engine's request API from working without edits. Migration steps live in
   than a copy of it, and a value that refers to itself no longer fails the node with a
   `RecursionError`. Inline `{VAR}` substitution returns a value it did not rewrite unchanged.
 
-[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.121.0...HEAD
+[Unreleased]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.121.1...HEAD
+[0.121.1]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.121.0...v0.121.1
 [0.121.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.120.0...v0.121.0
 [0.120.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.119.0...v0.120.0
 [0.119.0]: https://github.com/griptape-ai/griptape-nodes-engine/compare/v0.118.0...v0.119.0
