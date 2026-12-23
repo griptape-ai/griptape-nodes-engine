@@ -31,6 +31,7 @@ These servers run locally on your machine and provide direct access to your soft
 These servers connect to web-based applications and services:
 
 - **[Exa](./exa.md)** - Advanced web search and research capabilities
+- **[Health Vietnam](./health-vietnam.md)** - Zero-auth multilingual medical reference and 37 clinical calculators
 
 ## Need More Options?
 
