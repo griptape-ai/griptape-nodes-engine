@@ -1534,7 +1534,7 @@ class TestLoopPassForNode:
 
 
 class TestIsImportedWorkflowTopFlow:
-    """`is_imported_workflow_top_flow` picks out the flow a Workflow node runs from the other flows of an import."""
+    """`is_imported_workflow_top_flow` picks out the top flow of an import from its other flows."""
 
     @pytest.fixture
     def flows(self, engine: Engine, request: pytest.FixtureRequest) -> dict[str, ControlFlow]:
