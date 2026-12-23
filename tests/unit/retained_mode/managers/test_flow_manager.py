@@ -15,7 +15,7 @@ from griptape.artifacts import ImageUrlArtifact
 from PIL import Image, ImageFile
 from PIL.PngImagePlugin import PngInfo
 
-from griptape_nodes.common.loop_body_scope import IterationPass, LoopPass, LoopPassForNode
+from griptape_nodes.common.loop_body_scope import IterationPass, LoopBodyScope, LoopPass, LoopPassForNode
 from griptape_nodes.exe_types.connections import Connections
 from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, ParameterList, ParameterMode
 from griptape_nodes.exe_types.flow import ControlFlow
@@ -1373,9 +1373,9 @@ class TestGetEnclosingFlow:
 def _iteration_pass(loop_node_name: str, index: int, body_node_names: dict[str, str]) -> IterationPass:
     return IterationPass(
         loop_pass=LoopPass(loop_node_name=loop_node_name, index=index, count=3, item=f"item {index}"),
-        body_node_names=body_node_names,
-        copied_from=body_node_names,
-        engine_node_names=frozenset(),
+        scope=LoopBodyScope(
+            canvas_node_names=body_node_names, engine_node_names=frozenset(), copied_from=body_node_names
+        ),
     )
 
 

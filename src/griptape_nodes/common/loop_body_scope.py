@@ -72,19 +72,12 @@ class IterationPass:
 
     Args:
         loop_pass: The pass, with its loop node named as the artist placed it.
-        body_node_names: Maps each copy in the flow to the node the artist placed.
-        copied_from: Maps each copy in the flow to the node it was copied from, in the flow the loop
-            runs in: the placed node for a loop on the canvas, or the enclosing pass's copy for a
-            loop nested in another loop's body. `GetParameterSourcesRequest` follows it to find what
-            feeds a copy from outside the pass.
-        engine_node_names: Names of the copies the engine added to the flow (its Start and End
-            nodes), which stand for no node the artist placed.
+        scope: The copies the pass runs: the node the artist placed for each, the node each was
+            copied from, and the engine's own Start and End nodes.
     """
 
     loop_pass: LoopPass
-    body_node_names: dict[str, str]
-    copied_from: dict[str, str]
-    engine_node_names: frozenset[str]
+    scope: LoopBodyScope
 
 
 @dataclass(frozen=True)

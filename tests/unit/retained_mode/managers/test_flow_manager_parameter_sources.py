@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
-from griptape_nodes.common.loop_body_scope import IterationPass, LoopPass
+from griptape_nodes.common.loop_body_scope import IterationPass, LoopBodyScope, LoopPass
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_groups import SubflowNodeGroup
 from griptape_nodes.exe_types.node_types import DataNode
@@ -345,9 +345,11 @@ def _record_pass(
         flow_name,
         IterationPass(
             loop_pass=LoopPass(loop_node_name=loop_node_name, index=1, count=2, item="item 1"),
-            body_node_names=copied_from,
-            copied_from=copied_from,
-            engine_node_names=frozenset(engine_node_names),
+            scope=LoopBodyScope(
+                canvas_node_names=copied_from,
+                engine_node_names=frozenset(engine_node_names),
+                copied_from=copied_from,
+            ),
         ),
     )
 

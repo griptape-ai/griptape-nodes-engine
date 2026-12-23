@@ -3243,12 +3243,7 @@ class NodeExecutor(EngineScoped):
             # nearest one there is.
             if placed_loop_node_name is not None:
                 loop_pass = replace(loop_pass, loop_node_name=placed_loop_node_name)
-        iteration_pass = IterationPass(
-            loop_pass=loop_pass,
-            body_node_names=dict(loop_body_scope.canvas_node_names),
-            copied_from=dict(loop_body_scope.copied_from),
-            engine_node_names=loop_body_scope.engine_node_names,
-        )
+        iteration_pass = IterationPass(loop_pass=loop_pass, scope=loop_body_scope)
         self.engine.flow_manager.record_iteration_flow_pass(workflow, flow_name, iteration_pass)
         try:
             yield iteration_pass
@@ -3272,7 +3267,7 @@ class NodeExecutor(EngineScoped):
             iteration_pass: The pass, as `_recorded_loop_pass` recorded it.
         """
         node_snapshots = []
-        for copy_name, placed_node_name in iteration_pass.body_node_names.items():
+        for copy_name, placed_node_name in iteration_pass.scope.canvas_node_names.items():
             node_snapshot = self._snapshot_pass_node(workflow, pass_snapshots, copy_name, placed_node_name)
             if node_snapshot is not None:
                 node_snapshots.append(node_snapshot)

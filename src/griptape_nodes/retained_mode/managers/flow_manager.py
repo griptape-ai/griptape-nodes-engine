@@ -465,13 +465,13 @@ class FlowManager(EngineScoped):
         if not iteration_passes:
             return None
         innermost = iteration_passes[0]
-        placed_node_name = innermost.body_node_names.get(node_name)
+        placed_node_name = innermost.scope.canvas_name_for(node_name)
         if placed_node_name is None:
             return None
         return LoopPassForNode(
             placed_node_name=placed_node_name,
             passes=tuple(iteration_pass.loop_pass for iteration_pass in reversed(iteration_passes)),
-            body_node_names=dict(innermost.body_node_names),
+            body_node_names=dict(innermost.scope.canvas_node_names),
         )
 
     def _iteration_passes_around(self, workflow: WorkflowRuntime, node_name: str) -> list[IterationPass]:
@@ -2048,7 +2048,7 @@ class FlowManager(EngineScoped):
             )
 
         iteration_passes = self._iteration_passes_around(workflow, connection.target_node.name)
-        if iteration_passes and source_node.name in iteration_passes[0].engine_node_names:
+        if iteration_passes and iteration_passes[0].scope.is_engine_node(source_node.name):
             copied_parameter = self._copied_parameter(workflow, connection, iteration_passes[0])
             if copied_parameter is not None:
                 # The engine's Start node hands the copy what feeds the node it was copied from.
@@ -2075,7 +2075,7 @@ class FlowManager(EngineScoped):
         """
         copy_name = connection.target_node.name
         parameter_name = connection.target_parameter.name
-        copied_from_name = iteration_pass.copied_from.get(copy_name)
+        copied_from_name = iteration_pass.scope.copied_from.get(copy_name)
         if copied_from_name is None:
             logger.warning(
                 "Attempted to find what feeds '%s' on '%s' from outside its loop pass. Failed because the pass names no node it was copied from.",

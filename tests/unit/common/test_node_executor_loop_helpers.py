@@ -1528,9 +1528,9 @@ class TestACopyLeftOutOfItsPass:
 
     _PASS = IterationPass(
         loop_pass=LoopPass(loop_node_name="For Each", index=0, count=1, item="a"),
-        body_node_names={"Bad_1": "Bad"},
-        copied_from={"Bad_1": "Bad"},
-        engine_node_names=frozenset(),
+        scope=LoopBodyScope(
+            canvas_node_names={"Bad_1": "Bad"}, engine_node_names=frozenset(), copied_from={"Bad_1": "Bad"}
+        ),
     )
 
     def _keep(self, executor: NodeExecutor, workflow: Mock) -> list[LoopPassSnapshot]:
