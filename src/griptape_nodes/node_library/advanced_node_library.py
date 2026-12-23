@@ -53,15 +53,16 @@ class ExecutionEventListener:
     Attributes:
         event_type: The execution event type to listen for.
         callback: The function to run each time one happens.
-        with_workflow_id: Whether to call the callback as ``callback(event, workflow_id)``, where
-            ``workflow_id`` is the id of the open workflow the event belongs to, or None for an
-            event that belongs to no workflow. Several workflows can run at once, and a listener
-            hears events from all of them.
+        with_envelope: Whether to call the callback with the ``ExecutionEvent`` that wraps the
+            event, the same envelope clients receive, in place of the event. Its ``payload`` is
+            the event, and its ``open_workflow_id`` is the id of the open workflow the event
+            belongs to, or None for an event that belongs to no workflow. Several workflows can
+            run at once, and a listener hears events from all of them.
     """
 
     event_type: type[ExecutionPayload]
     callback: Callable[..., None]
-    with_workflow_id: bool = False
+    with_envelope: bool = False
 
 
 class AdvancedNodeLibrary:
@@ -305,13 +306,13 @@ class AdvancedNodeLibrary:
 
         **Several workflows can run at once.** A callback hears events from every open workflow.
         To be told which one an event belongs to, return an ``ExecutionEventListener`` with
-        ``with_workflow_id=True`` in place of the pair.
+        ``with_envelope=True`` in place of the pair.
 
         Example:
             def get_execution_event_listeners(self):
                 return [
                     (NodeStartProcessEvent, self._on_node_start),
-                    ExecutionEventListener(NodeFinishProcessEvent, self._on_node_finish, with_workflow_id=True),
+                    ExecutionEventListener(NodeFinishProcessEvent, self._on_node_finish, with_envelope=True),
                 ]
         """
         return []

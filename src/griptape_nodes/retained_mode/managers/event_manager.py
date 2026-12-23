@@ -12,7 +12,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast, overload
 
 from asyncio_thread_runner import ThreadRunner
 from typing_extensions import TypedDict, TypeVar
@@ -426,7 +426,7 @@ class EventManager(EngineScoped):
         # Dictionary to store ALL SUBSCRIBERS to execution events (the live feed of
         # ExecutionPayloads emitted during a run, e.g. AgentStreamEvent). Lets a node
         # tap the feed while it runs and react (e.g. stream tokens to a parameter).
-        # Each listener maps to whether it asked to be called with the event's workflow id.
+        # Each listener maps to whether it asked to be called with the event's envelope.
         self._execution_event_listeners: dict[type[ExecutionPayload], dict[Callable, bool]] = {}
         # put_event/aput_event dispatch this feed on whatever thread emitted the event
         # (often a worker thread), while subscribe/unsubscribe happen on the run's
@@ -2237,12 +2237,26 @@ class EventManager(EngineScoped):
 
             listener_set.add(callback)
 
+    @overload
+    def add_listener_to_execution_event(
+        self, execution_event_type: type[EP], callback: Callable[[EP], None], *, with_envelope: Literal[False] = False
+    ) -> None: ...
+
+    @overload
     def add_listener_to_execution_event(
         self,
         execution_event_type: type[EP],
-        callback: Callable[[EP], None] | Callable[[EP, str | None], None],
+        callback: Callable[[ExecutionEvent], None],
         *,
-        with_workflow_id: bool = False,
+        with_envelope: Literal[True],
+    ) -> None: ...
+
+    def add_listener_to_execution_event(
+        self,
+        execution_event_type: type[EP],
+        callback: Callable[[EP], None] | Callable[[ExecutionEvent], None],
+        *,
+        with_envelope: bool = False,
     ) -> None:
         """Subscribe to a type of execution event on the live event feed.
 
@@ -2265,10 +2279,11 @@ class EventManager(EngineScoped):
         this feed is deliberately independent of ``should_suppress_event``.
 
         Several workflows can run at once, and a subscriber hears events from all of them.
-        Pass ``with_workflow_id=True`` to be called as ``callback(payload, workflow_id)``,
-        where ``workflow_id`` is the id of the open workflow the event belongs to, or None
-        for an event that belongs to no workflow. Registering a callback again replaces
-        its choice.
+        Pass ``with_envelope=True`` to be called with the ``ExecutionEvent`` that wraps the
+        payload, the same envelope clients receive. Its ``open_workflow_id`` is the id of
+        the open workflow the event belongs to, or None for an event that belongs to no
+        workflow, and its ``payload`` is the event itself. Registering a callback again
+        replaces its choice.
 
         Most events carry no run identifier. Within one workflow, a subscriber that only
         wants its own run's events subscribes immediately before it triggers the run and
@@ -2297,12 +2312,12 @@ class EventManager(EngineScoped):
             if listeners is None:
                 listeners = {}
                 self._execution_event_listeners[execution_event_type] = listeners
-            listeners[callback] = with_workflow_id
+            listeners[callback] = with_envelope
 
     def remove_listener_for_execution_event(
         self,
         execution_event_type: type[EP],
-        callback: Callable[[EP], None] | Callable[[EP, str | None], None],
+        callback: Callable[[EP], None] | Callable[[ExecutionEvent], None],
     ) -> None:
         """Unsubscribe a callback previously registered with ``add_listener_to_execution_event``.
 
@@ -2329,8 +2344,8 @@ class EventManager(EngineScoped):
         snapshotted under the lock and callbacks are invoked outside it -- holding the
         lock across a callback that re-enters ``put_event`` would deadlock.
 
-        The workflow id comes from the envelope, which names the workflow even when nothing
-        is bound here, as for an event a worker relayed.
+        A subscriber that asked gets the envelope, which names the workflow even when
+        nothing is bound here, as for an event a worker relayed.
         """
         if not isinstance(event, ExecutionGriptapeNodeEvent):
             return
@@ -2340,11 +2355,10 @@ class EventManager(EngineScoped):
             if not listeners:
                 return
             snapshot = list(listeners.items())
-        workflow_id = event.wrapped_event.open_workflow_id
-        for callback, with_workflow_id in snapshot:
+        for callback, with_envelope in snapshot:
             try:
-                if with_workflow_id:
-                    callback(payload, workflow_id)
+                if with_envelope:
+                    callback(event.wrapped_event)
                 else:
                     callback(payload)
             except Exception:

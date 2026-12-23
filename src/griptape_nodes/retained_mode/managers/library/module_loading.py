@@ -757,11 +757,11 @@ class LibraryModuleLoading(EngineScoped):
                 advanced_library, getter_name
             )()
             for entry in listeners:
-                with_workflow_id = False
+                with_envelope = False
                 if isinstance(entry, ExecutionEventListener):
                     event_type = entry.event_type
                     callback = entry.callback
-                    with_workflow_id = entry.with_workflow_id
+                    with_envelope = entry.with_envelope
                 else:
                     event_type, callback = entry
                 # Listeners match on the exact payload type, so a key from the wrong event family
@@ -784,8 +784,8 @@ class LibraryModuleLoading(EngineScoped):
                     raise TypeError(msg)  # noqa: TRY301
                 # add_listener_to_execution_event rejects an async callback with a TypeError that
                 # already explains why.
-                if with_workflow_id:
-                    add_listener(event_type, callback, with_workflow_id=True)
+                if with_envelope:
+                    add_listener(event_type, callback, with_envelope=True)
                 else:
                     add_listener(event_type, callback)
                 registered_listeners.append((event_type, callback))

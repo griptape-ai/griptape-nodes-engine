@@ -243,8 +243,8 @@ class TestEventListenerRegistration:
 class TestExecutionEventListenerEntries:
     """A library may return an ExecutionEventListener in place of a pair, to say how to call its callback."""
 
-    def test_an_entry_asking_for_the_workflow_id_is_registered_that_way_and_tracked(self, engine: Engine) -> None:
-        entry = ExecutionEventListener(NodeFinishProcessEvent, _listener, with_workflow_id=True)
+    def test_an_entry_asking_for_the_envelope_is_registered_that_way_and_tracked(self, engine: Engine) -> None:
+        entry = ExecutionEventListener(NodeFinishProcessEvent, _listener, with_envelope=True)
         library = _make_library(_library_returning(EXECUTION, lambda: [entry]))
         library_info = _make_library_info()
         event_manager = MagicMock()
@@ -252,7 +252,7 @@ class TestExecutionEventListenerEntries:
         _load(engine, library, library_info, event_manager)
 
         event_manager.add_listener_to_execution_event.assert_called_once_with(
-            NodeFinishProcessEvent, _listener, with_workflow_id=True
+            NodeFinishProcessEvent, _listener, with_envelope=True
         )
         assert library.get_registered_execution_event_listeners() == [(NodeFinishProcessEvent, _listener)]
         assert library_info.problems == []
@@ -269,7 +269,7 @@ class TestExecutionEventListenerEntries:
         event_manager.add_listener_to_execution_event.assert_called_once_with(NodeFinishProcessEvent, _listener)
 
     def test_entries_and_pairs_register_together(self, engine: Engine) -> None:
-        def other(_payload: Any, _workflow_id: str | None) -> None:
+        def other(_envelope: Any) -> None:
             return None
 
         library = _make_library(
@@ -277,7 +277,7 @@ class TestExecutionEventListenerEntries:
                 EXECUTION,
                 lambda: [
                     (NodeFinishProcessEvent, _listener),
-                    ExecutionEventListener(NodeFinishProcessEvent, other, with_workflow_id=True),
+                    ExecutionEventListener(NodeFinishProcessEvent, other, with_envelope=True),
                 ],
             )
         )
@@ -292,7 +292,7 @@ class TestExecutionEventListenerEntries:
         ]
 
     def test_an_entry_with_a_non_callable_listener_appends_problem(self, engine: Engine) -> None:
-        entry = ExecutionEventListener(NodeFinishProcessEvent, "not callable", with_workflow_id=True)  # type: ignore[arg-type]
+        entry = ExecutionEventListener(NodeFinishProcessEvent, "not callable", with_envelope=True)  # type: ignore[arg-type]
         library = _make_library(_library_returning(EXECUTION, lambda: [entry]))
         library_info = _make_library_info()
 
@@ -301,10 +301,10 @@ class TestExecutionEventListenerEntries:
         assert ExecutionEventListenerRegistrationProblem in _problem_types(library_info)
         assert library.get_registered_execution_event_listeners() == []
 
-    def test_a_loaded_entry_is_called_with_the_events_workflow(self, engine: Engine) -> None:
+    def test_a_loaded_entry_is_called_with_the_events_envelope(self, engine: Engine) -> None:
         calls: list[str | None] = []
         entry = ExecutionEventListener(
-            NodeFinishProcessEvent, lambda _payload, workflow_id: calls.append(workflow_id), with_workflow_id=True
+            NodeFinishProcessEvent, lambda envelope: calls.append(envelope.open_workflow_id), with_envelope=True
         )
         library = _make_library(_library_returning(EXECUTION, lambda: [entry]))
         event_manager = EventManager()

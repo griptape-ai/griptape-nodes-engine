@@ -2563,8 +2563,8 @@ class TestExecutionEventSubscription:
         assert received == []
 
 
-class TestListenersCalledWithTheEventsWorkflow:
-    """A listener that asks is called with the open workflow the envelope names, not the caller's binding."""
+class TestListenersCalledWithTheEnvelope:
+    """A listener that asks is called with the event's envelope, which names its open workflow whatever is bound."""
 
     @staticmethod
     def _event(text: str, open_workflow_id: str | None) -> ExecutionGriptapeNodeEvent:
@@ -2577,8 +2577,8 @@ class TestListenersCalledWithTheEventsWorkflow:
         calls: list[tuple[str, str | None]] = []
         manager.add_listener_to_execution_event(
             _FakeStreamEvent,
-            lambda payload, workflow_id: calls.append((payload.text, workflow_id)),
-            with_workflow_id=True,
+            lambda envelope: calls.append((envelope.payload.text, envelope.open_workflow_id)),
+            with_envelope=True,
         )
         return calls
 
@@ -2622,6 +2622,17 @@ class TestListenersCalledWithTheEventsWorkflow:
 
         assert calls == [("a", None)]
 
+    def test_a_listener_that_asks_gets_the_same_envelope_that_is_queued_for_clients(self) -> None:
+        manager = EventManager()
+        queue: asyncio.Queue = asyncio.Queue()
+        manager.initialize_queue(queue)
+        received: list[ExecutionEvent] = []
+        manager.add_listener_to_execution_event(_FakeStreamEvent, received.append, with_envelope=True)
+
+        manager.put_event(self._event("a", "wf-1"))
+
+        assert received[0] is queue.get_nowait().wrapped_event
+
     def test_a_listener_that_did_not_ask_is_called_with_the_event_alone(self) -> None:
         manager = EventManager()
         manager.initialize_queue(asyncio.Queue())
@@ -2648,7 +2659,7 @@ class TestListenersCalledWithTheEventsWorkflow:
         manager = EventManager()
         manager.initialize_queue(asyncio.Queue())
         listener = MagicMock()
-        manager.add_listener_to_execution_event(_FakeStreamEvent, listener, with_workflow_id=True)
+        manager.add_listener_to_execution_event(_FakeStreamEvent, listener, with_envelope=True)
         manager.add_listener_to_execution_event(_FakeStreamEvent, listener)
 
         manager.put_event(self._event("a", "wf-1"))
@@ -2659,7 +2670,7 @@ class TestListenersCalledWithTheEventsWorkflow:
         manager = EventManager()
         manager.initialize_queue(asyncio.Queue())
         listener = MagicMock()
-        manager.add_listener_to_execution_event(_FakeStreamEvent, listener, with_workflow_id=True)
+        manager.add_listener_to_execution_event(_FakeStreamEvent, listener, with_envelope=True)
         manager.remove_listener_for_execution_event(_FakeStreamEvent, listener)
 
         manager.put_event(self._event("a", "wf-1"))
@@ -2671,12 +2682,12 @@ class TestListenersCalledWithTheEventsWorkflow:
         manager.initialize_queue(asyncio.Queue())
         calls: list[tuple[str, str | None]] = []
 
-        def listener(payload: _FakeStreamEvent, workflow_id: str | None) -> None:
-            if payload.text == "outer":
+        def listener(envelope: ExecutionEvent) -> None:
+            if envelope.payload.text == "outer":
                 manager.put_event(self._event("inner", "wf-inner"))
-            calls.append((payload.text, workflow_id))
+            calls.append((envelope.payload.text, envelope.open_workflow_id))
 
-        manager.add_listener_to_execution_event(_FakeStreamEvent, listener, with_workflow_id=True)
+        manager.add_listener_to_execution_event(_FakeStreamEvent, listener, with_envelope=True)
 
         manager.put_event(self._event("outer", "wf-outer"))
 
