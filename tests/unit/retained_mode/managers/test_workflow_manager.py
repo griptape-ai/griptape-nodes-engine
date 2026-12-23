@@ -5892,7 +5892,9 @@ class TestExecuteWorkflowImport:
             for name in ("ControlFlow_2", "Group_subflow"):
                 workflow.objects.add(name, ControlFlow(name, engine))
                 recorded_flows.append(name)
-            return WorkflowExecutionResult(execution_successful=True, execution_details="ok")
+            return WorkflowExecutionResult(
+                execution_successful=True, execution_details="ok", file_hash="blake2b-256:00"
+            )
 
         run_workflow_mock.side_effect = run_workflow
 
@@ -5917,7 +5919,9 @@ class TestExecuteWorkflowImport:
         self, engine: Engine, import_inputs: ImportInputs, recorded_flows: list[str], run_workflow_mock: AsyncMock
     ) -> None:
         request, imported, workflow = import_inputs
-        run_workflow_mock.return_value = WorkflowExecutionResult(execution_successful=True, execution_details="ok")
+        run_workflow_mock.return_value = WorkflowExecutionResult(
+            execution_successful=True, execution_details="ok", file_hash="blake2b-256:00"
+        )
 
         result = await engine.workflow_manager.referenced_import._execute_workflow_import(
             workflow, request, imported, "ParentFlow"
@@ -5935,7 +5939,9 @@ class TestExecuteWorkflowImport:
 
         async def run_workflow(_path: str, _workflow: WorkflowRuntime | None) -> WorkflowExecutionResult:
             recorded_flows.append("DeletedFlow")
-            return WorkflowExecutionResult(execution_successful=True, execution_details="ok")
+            return WorkflowExecutionResult(
+                execution_successful=True, execution_details="ok", file_hash="blake2b-256:00"
+            )
 
         run_workflow_mock.side_effect = run_workflow
 
@@ -5999,7 +6005,9 @@ class TestConcurrentWorkflowImports:
             assert isinstance(result, CreateFlowResultSuccess)
             if task_name == "A":
                 a_created.set()
-            return WorkflowExecutionResult(execution_successful=True, execution_details="ok")
+            return WorkflowExecutionResult(
+                execution_successful=True, execution_details="ok", file_hash="blake2b-256:00"
+            )
 
         monkeypatch.setattr(workflow_manager.runner, "run_workflow", run_workflow)
         return imported

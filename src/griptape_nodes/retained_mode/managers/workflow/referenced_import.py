@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 import semver
 
+from griptape_nodes.common.workflow_nesting import ImportedWorkflow
 from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.node_library.workflow_registry import WorkflowAddressError
 from griptape_nodes.retained_mode.engine import EngineScoped
@@ -183,7 +184,7 @@ class ReferencedWorkflowImport(EngineScoped):
         opened = registry.get(workflow.workflow_id)
         return registry.seed_source(opened) is imported
 
-    async def _execute_workflow_import(
+    async def _execute_workflow_import(  # noqa: PLR0911
         self,
         workflow: WorkflowRuntime,
         request: ImportWorkflowAsReferencedSubFlowRequest,
@@ -219,6 +220,11 @@ class ReferencedWorkflowImport(EngineScoped):
             details = f"Attempted to import workflow '{imported.name}' as referenced sub flow. Failed because workflow execution failed: {workflow_result.execution_details}"
             return self._failed_import(workflow, created_flows, details, workflow_result=workflow_result)
 
+        file_hash = workflow_result.file_hash
+        if file_hash is None:
+            details = f"Attempted to import workflow '{imported.name}' as referenced sub flow. Failed because running its file did not report the file's hash"
+            return self._failed_import(workflow, created_flows, details, workflow_result=workflow_result)
+
         if not created_flows:
             details = f"Attempted to import workflow '{imported.name}' as referenced sub flow. Failed because no new flow was created"
             return self._failed_import(workflow, created_flows, details)
@@ -245,6 +251,14 @@ class ReferencedWorkflowImport(EngineScoped):
 
             logger.debug(
                 "Applied imported flow metadata to '%s': %s", created_flow_name, request.imported_flow_metadata
+            )
+
+        if request.track_as_referenced:
+            created_flow = flow_manager.get_flow_by_name_in(workflow, created_flow_name)
+            flow_manager.record_imported_workflow(
+                workflow,
+                created_flow,
+                ImportedWorkflow(file_path=workflow_file_path, file_hash=file_hash),
             )
 
         details = f"Successfully imported workflow '{imported.name}' as referenced sub flow '{created_flow_name}'"

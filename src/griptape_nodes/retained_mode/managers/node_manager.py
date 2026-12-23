@@ -934,6 +934,9 @@ class NodeManager(EngineScoped):
         # Record keeping.
         self.engine.object_manager.add_object_by_name_in(workflow, node.name, node)
         workflow.nodes.name_to_parent_flow_name[node.name] = parent_flow_name
+        # A node an import creates keeps the name its workflow file gave it, which the import may have had to change.
+        if self.engine.workflow_manager.has_current_referenced_workflow():
+            workflow.nodes.name_in_imported_workflow[node.name] = requested_node_name
 
         # We don't want to start in a resolving state, bump it back to unresolved.
         state = request.resolution
@@ -1625,7 +1628,7 @@ class NodeManager(EngineScoped):
         parent_flow.remove_node(node.name)
 
         self.engine.object_manager.del_obj_by_name_in(workflow, node.name)
-        del workflow.nodes.name_to_parent_flow_name[node.name]
+        workflow.nodes.forget_node(node.name)
 
     @handles(MoveNodeToNewFlowRequest)
     def on_move_node_to_new_flow_request(  # noqa: PLR0911

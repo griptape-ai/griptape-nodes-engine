@@ -50,6 +50,7 @@ from griptape_nodes.retained_mode.events.workflow_events import (
     RunWorkflowWithCurrentStateResultSuccess,
     WorkflowStatus,
 )
+from griptape_nodes.retained_mode.file_metadata.provenance import hash_content
 from griptape_nodes.retained_mode.managers.context_manager import ContextManager
 from griptape_nodes.retained_mode.managers.event_manager import EventSuppressionContext
 from griptape_nodes.retained_mode.managers.fitness_problems.workflows import (
@@ -99,6 +100,8 @@ class WorkflowExecutionResult(NamedTuple):
     problems: tuple[WorkflowProblem, ...] = ()
     # The workflow the file built into, which may have closed since, or None when it opened none.
     workflow_id: str | None = None
+    # The hash of the file's bytes as they were run ('blake2b-256:<hex>'), or None when the file was never read.
+    file_hash: str | None = None
 
 
 @dataclass(frozen=True)
@@ -668,9 +671,13 @@ class WorkflowRunner(EngineScoped):
         workflow: WorkflowRuntime,
     ) -> WorkflowExecutionResult:
         """Read, resolve libraries for, and exec one workflow file into `workflow`, recording problems in `frame`."""
+        file_hash = None
         try:
-            async with await anyio.open_file(Path(complete_file_path), encoding="utf-8") as file:
-                workflow_content = await file.read()
+            # The hash is of the bytes that are run, so an edit to the file afterwards doesn't change it.
+            async with await anyio.open_file(Path(complete_file_path), "rb") as file:
+                workflow_bytes = await file.read()
+            file_hash = hash_content(workflow_bytes)
+            workflow_content = workflow_bytes.decode("utf-8")
 
             # Resolve the workflow's declared library dependencies before exec.
             # The metadata header lists every library the workflow uses; each must
@@ -712,6 +719,7 @@ class WorkflowRunner(EngineScoped):
                 status=WorkflowStatus.UNUSABLE,
                 problems=tuple(frame.problems),
                 workflow_id=workflow.workflow_id,
+                file_hash=file_hash,
             )
         if workflow.top_level_flow() is None:
             return WorkflowExecutionResult(
@@ -720,6 +728,7 @@ class WorkflowRunner(EngineScoped):
                 status=WorkflowStatus.UNUSABLE,
                 problems=tuple(frame.problems),
                 workflow_id=workflow.workflow_id,
+                file_hash=file_hash,
             )
         return WorkflowExecutionResult(
             execution_successful=True,
@@ -729,6 +738,7 @@ class WorkflowRunner(EngineScoped):
             status=WorkflowStatus.FLAWED if frame.problems else WorkflowStatus.GOOD,
             problems=tuple(frame.problems),
             workflow_id=workflow.workflow_id,
+            file_hash=file_hash,
         )
 
     async def _ensure_libraries_for_workflow(self, *, relative_file_path: str) -> list[WorkflowProblem]:

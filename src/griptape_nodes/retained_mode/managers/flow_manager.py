@@ -158,6 +158,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
     from griptape_nodes.common.loop_body_scope import IterationPass
+    from griptape_nodes.common.workflow_nesting import ImportedWorkflow
     from griptape_nodes.exe_types.connections import Connections
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.base_events import ResultPayload
@@ -422,6 +423,19 @@ class FlowManager(EngineScoped):
     def forget_iteration_flow_pass(self, workflow: WorkflowRuntime, iteration_flow_name: str) -> None:
         """Forget the pass `iteration_flow_name` was running, once that pass has ended."""
         workflow.flows.iteration_flow_to_pass.pop(iteration_flow_name, None)
+
+    def record_imported_workflow(
+        self, workflow: WorkflowRuntime, flow: ControlFlow, imported: ImportedWorkflow
+    ) -> None:
+        """Remember which file the import whose top flow is `flow` ran, and the hash of the bytes it ran.
+
+        Deleting the flow removes the record. Held in memory only.
+        """
+        workflow.flows.flow_to_imported_workflow[flow] = imported
+
+    def imported_workflow_for(self, workflow: WorkflowRuntime, flow: ControlFlow) -> ImportedWorkflow | None:
+        """The workflow file the import whose top flow is `flow` ran, or None when `flow` isn't an import's top flow."""
+        return workflow.flows.flow_to_imported_workflow.get(flow)
 
     def loop_pass_for_node(self, workflow: WorkflowRuntime, node_name: str) -> LoopPassForNode | None:
         """The loop pass a node is running in, or None when it isn't a placed node's copy in a loop pass.
@@ -843,6 +857,7 @@ class FlowManager(EngineScoped):
         # Clean up referenced workflow tracking
         if flow in flows.flow_to_referenced_workflow_name:
             del flows.flow_to_referenced_workflow_name[flow]
+        flows.flow_to_imported_workflow.pop(flow, None)
         flows.iteration_flow_to_pass.pop(flow.name, None)
         owners = flows.iteration_flow_to_owner_flow_name
         owners.pop(flow.name, None)
