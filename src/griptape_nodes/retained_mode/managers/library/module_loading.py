@@ -7,7 +7,7 @@ import logging
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from pydantic.errors import PydanticUserError
 
@@ -22,7 +22,7 @@ from griptape_nodes.files.path_utils import (
     relative_to_keeping_or_following_links,
     resolve_workspace_path,
 )
-from griptape_nodes.node_library.advanced_node_library import MCPTool
+from griptape_nodes.node_library.advanced_node_library import ExecutionEventListener, MCPTool
 from griptape_nodes.node_library.library_registry import (
     Library,
     LibraryRegistry,
@@ -740,7 +740,7 @@ class LibraryModuleLoading(EngineScoped):
         family: _ListenerFamily,
         *,
         advanced_library: AdvancedNodeLibrary,
-        add_listener: Callable[[Any, Any], None],
+        add_listener: Callable[..., None],
         registered_listeners: list[tuple[type, Callable]],
         library_name: str,
         library_info: LibraryInfo,
@@ -754,8 +754,17 @@ class LibraryModuleLoading(EngineScoped):
         getter_name = family.getter_name
         try:
             # Looked up on the instance so a library's override of the getter is the one called.
-            listeners: Sequence[tuple[type, Callable]] = getattr(advanced_library, getter_name)()
-            for event_type, callback in listeners:
+            listeners: Sequence[tuple[type, Callable] | ExecutionEventListener] = getattr(
+                advanced_library, getter_name
+            )()
+            for entry in listeners:
+                with_envelope = False
+                if isinstance(entry, ExecutionEventListener):
+                    event_type = entry.event_type
+                    callback = entry.callback
+                    with_envelope = entry.with_envelope
+                else:
+                    event_type, callback = entry
                 # Listeners match on the exact payload type, so a key from the wrong event family
                 # would register cleanly and then never fire. Fail loudly instead.
                 if not isinstance(event_type, type) or not issubclass(event_type, family.payload_base_type):
@@ -776,7 +785,10 @@ class LibraryModuleLoading(EngineScoped):
                     raise TypeError(msg)  # noqa: TRY301
                 # add_listener_to_execution_event rejects an async callback with a TypeError that
                 # already explains why.
-                add_listener(event_type, callback)
+                if with_envelope:
+                    add_listener(event_type, callback, with_envelope=True)
+                else:
+                    add_listener(event_type, callback)
                 registered_listeners.append((event_type, callback))
             if listeners:
                 logger.debug(

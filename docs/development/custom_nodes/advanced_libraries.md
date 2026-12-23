@@ -415,19 +415,19 @@ bad one stay active, and are still removed when the library unloads.
 ### `get_execution_event_listeners`
 
 ```python
-def get_execution_event_listeners(self) -> list[tuple[type[ExecutionPayload], Callable]]: ...
+def get_execution_event_listeners(self) -> list[tuple[type[ExecutionPayload], Callable] | ExecutionEventListener]: ...
 ```
 
 Returns `(event_type, callback)` pairs. While Griptape Nodes runs a workflow, it calls
 your callback with the event each time one of that type happens. The engine registers
 the pairs when your library loads and removes them when it unloads.
 
-|               | `get_post_dispatch_hooks`    | `get_execution_event_listeners`  | `get_app_event_listeners`          |
-| ------------- | ---------------------------- | -------------------------------- | ---------------------------------- |
-| Reacts to     | A request the engine handled | Something that happened in a run | Something that happened to the app |
-| Called with   | `(request, result)`          | The event                        | The event                          |
-| Sync or async | Both                         | Sync only                        | Both                               |
-| When it runs  | After the request is handled | As the event happens             | As the event happens               |
+|               | `get_post_dispatch_hooks`    | `get_execution_event_listeners`              | `get_app_event_listeners`          |
+| ------------- | ---------------------------- | -------------------------------------------- | ---------------------------------- |
+| Reacts to     | A request the engine handled | Something that happened in a run             | Something that happened to the app |
+| Called with   | `(request, result)`          | The event, or its envelope if you ask for it | The event                          |
+| Sync or async | Both                         | Sync only                                    | Both                               |
+| When it runs  | After the request is handled | As the event happens                         | As the event happens               |
 
 Rules for writing a listener:
 
@@ -441,11 +441,39 @@ Rules for writing a listener:
 - **Don't modify the event.** Other listeners receive the same one.
 - **Exact type matching.** A listener for an event type hears that type only, never its
     subclasses.
+- **Several workflows can run at once.** Your callback hears events from every open workflow.
+    See [Which workflow an event came from](#which-workflow-an-event-came-from).
 
 A pair is malformed when its callback is not callable or its key is not an execution event
 type. A malformed pair is reported as an `ExecutionEventListenerRegistrationProblem` and
 stops the rest of the list from registering, leaving the library `FLAWED`. Pairs
 registered before the bad one stay active, and are still removed when the library unloads.
+
+#### Which workflow an event came from
+
+Return an `ExecutionEventListener` with `with_envelope=True` in place of the pair. Your callback
+is then called with the envelope that wraps the event, the same one clients receive, in place of
+the event:
+
+- `payload` is the event.
+- `open_workflow_id` is the id of the open workflow the event came from, or `None` for an event
+    that belongs to no workflow.
+
+```python
+from griptape_nodes.node_library.advanced_node_library import ExecutionEventListener
+from griptape_nodes.retained_mode.events.base_events import ExecutionEvent
+
+
+def get_execution_event_listeners(self):
+    return [
+        ExecutionEventListener(NodeFinishProcessEvent, self._on_node_finish, with_envelope=True),
+    ]
+
+
+def _on_node_finish(self, envelope: ExecutionEvent) -> None:
+    event = envelope.payload
+    workflow_id = envelope.open_workflow_id
+```
 
 ### `get_app_event_listeners`
 

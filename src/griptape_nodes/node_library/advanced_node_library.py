@@ -44,6 +44,28 @@ class MCPTool:
         return TypeAdapter(self.request_type).json_schema()
 
 
+@dataclass(frozen=True)
+class ExecutionEventListener:
+    """An execution event listener that says how it wants to be called.
+
+    Return these from get_execution_event_listeners() in place of an (event_type, callback) pair
+    when the callback needs more than the event.
+
+    Attributes:
+        event_type: The execution event type to listen for.
+        callback: The function to run each time one happens.
+        with_envelope: Whether to call the callback with the ``ExecutionEvent`` that wraps the
+            event, the same envelope clients receive, in place of the event. Its ``payload`` is
+            the event, and its ``open_workflow_id`` is the id of the open workflow the event
+            belongs to, or None for an event that belongs to no workflow. Several workflows can
+            run at once, and a listener hears events from all of them.
+    """
+
+    event_type: type[ExecutionPayload]
+    callback: Callable[..., None]
+    with_envelope: bool = False
+
+
 class AdvancedNodeLibrary:
     """Base class for advanced node libraries with callback support.
 
@@ -259,11 +281,12 @@ class AdvancedNodeLibrary:
 
     def get_execution_event_listeners(
         self,
-    ) -> list[tuple[type[ExecutionPayload], Callable[[ExecutionPayload], None]]]:
+    ) -> list[tuple[type[ExecutionPayload], Callable[[ExecutionPayload], None]] | ExecutionEventListener]:
         """Return execution event listeners to register with the engine.
 
-        Each entry is an (event_type, callback) pair. While Griptape Nodes runs a workflow, it
-        calls the callback with the event each time one of that type happens. Where
+        Each entry is an (event_type, callback) pair, or an ``ExecutionEventListener``. While
+        Griptape Nodes runs a workflow, it calls the callback with the event each time one of
+        that type happens. Where
         get_post_dispatch_hooks() reacts to a request the engine handled, these react to what
         happens during a run. ``NodeStartProcessEvent`` and ``NodeFinishProcessEvent`` report
         every node a workflow runs.
@@ -284,11 +307,15 @@ class AdvancedNodeLibrary:
 
         **Don't modify the event.** Other listeners receive the same one.
 
+        **Several workflows can run at once.** A callback hears events from every open workflow.
+        To be told which one an event belongs to, return an ``ExecutionEventListener`` with
+        ``with_envelope=True`` in place of the pair.
+
         Example:
             def get_execution_event_listeners(self):
                 return [
                     (NodeStartProcessEvent, self._on_node_start),
-                    (NodeFinishProcessEvent, self._on_node_finish),
+                    ExecutionEventListener(NodeFinishProcessEvent, self._on_node_finish, with_envelope=True),
                 ]
         """
         return []

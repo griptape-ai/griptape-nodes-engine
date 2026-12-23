@@ -48,6 +48,7 @@ from griptape_nodes.retained_mode.managers.authorization_checkpoint import (
 from griptape_nodes.retained_mode.managers.event_manager import (
     COALESCE_INTERVAL_S,
     EventManager,
+    EventSuppressionContext,
     EventTranslationContext,
     ResultContext,
     WorkerOrigin,
@@ -2588,6 +2589,158 @@ class TestExecutionEventSubscription:
         manager.put_event(ProgressEvent(value="x", node_name="n", parameter_name="output"))
 
         assert received == []
+
+
+class TestListenersCalledWithTheEnvelope:
+    """A listener that asks is called with the event's envelope, which names its open workflow whatever is bound."""
+
+    @staticmethod
+    def _event(text: str, open_workflow_id: str | None) -> ExecutionGriptapeNodeEvent:
+        return ExecutionGriptapeNodeEvent(
+            wrapped_event=ExecutionEvent(payload=_FakeStreamEvent(text=text), open_workflow_id=open_workflow_id)
+        )
+
+    @staticmethod
+    def _recording(manager: EventManager) -> list[tuple[str, str | None]]:
+        calls: list[tuple[str, str | None]] = []
+        manager.add_listener_to_execution_event(
+            _FakeStreamEvent,
+            lambda envelope: calls.append((envelope.payload.text, envelope.open_workflow_id)),
+            with_envelope=True,
+        )
+        return calls
+
+    def test_a_listener_that_asks_gets_the_workflow_an_event_names_while_nothing_is_bound(self) -> None:
+        """An event a worker relays names its workflow, but arrives with nothing bound."""
+        manager = EventManager()
+        manager.initialize_queue(asyncio.Queue())
+        calls = self._recording(manager)
+
+        manager.put_event(self._event("a", "wf-relayed"))
+
+        assert calls == [("a", "wf-relayed")]
+
+    def test_a_listener_that_asks_gets_the_bound_workflow_an_event_was_named_from(self) -> None:
+        engine = Engine()
+        engine.event_manager.initialize_queue(asyncio.Queue())
+        calls = self._recording(engine.event_manager)
+        event = ExecutionGriptapeNodeEvent(wrapped_event=ExecutionEvent(payload=_FakeStreamEvent(text="a")))
+
+        with engine.bind_workflow(WorkflowRuntime("bound", MagicMock())):
+            engine.event_manager.put_event(event)
+
+        assert calls == [("a", "bound")]
+
+    @pytest.mark.asyncio
+    async def test_a_listener_that_asks_gets_the_workflow_of_an_event_queued_from_async_code(self) -> None:
+        manager = EventManager()
+        manager.initialize_queue(asyncio.Queue())
+        calls = self._recording(manager)
+
+        await manager.aput_event(self._event("a", "wf-async"))
+
+        assert calls == [("a", "wf-async")]
+
+    def test_a_listener_that_asks_gets_none_for_an_event_that_belongs_to_no_workflow(self) -> None:
+        manager = EventManager()
+        manager.initialize_queue(asyncio.Queue())
+        calls = self._recording(manager)
+
+        manager.put_event(self._event("a", None))
+
+        assert calls == [("a", None)]
+
+    def test_a_listener_that_asks_gets_the_same_envelope_that_is_queued_for_clients(self) -> None:
+        manager = EventManager()
+        queue: asyncio.Queue = asyncio.Queue()
+        manager.initialize_queue(queue)
+        received: list[ExecutionEvent] = []
+        manager.add_listener_to_execution_event(_FakeStreamEvent, received.append, with_envelope=True)
+
+        manager.put_event(self._event("a", "wf-1"))
+
+        assert received[0] is queue.get_nowait().wrapped_event
+
+    def test_a_listener_that_did_not_ask_is_called_with_the_event_alone(self) -> None:
+        manager = EventManager()
+        manager.initialize_queue(asyncio.Queue())
+        listener = MagicMock()
+        manager.add_listener_to_execution_event(_FakeStreamEvent, listener)
+
+        manager.put_event(self._event("a", "wf-1"))
+
+        listener.assert_called_once_with(_FakeStreamEvent(text="a"))
+
+    def test_listeners_for_one_event_type_are_each_called_the_way_they_asked(self) -> None:
+        manager = EventManager()
+        manager.initialize_queue(asyncio.Queue())
+        calls = self._recording(manager)
+        plain = MagicMock()
+        manager.add_listener_to_execution_event(_FakeStreamEvent, plain)
+
+        manager.put_event(self._event("a", "wf-1"))
+
+        assert calls == [("a", "wf-1")]
+        plain.assert_called_once_with(_FakeStreamEvent(text="a"))
+
+    def test_registering_a_listener_again_replaces_how_it_is_called(self) -> None:
+        manager = EventManager()
+        manager.initialize_queue(asyncio.Queue())
+        listener = MagicMock()
+        manager.add_listener_to_execution_event(_FakeStreamEvent, listener, with_envelope=True)
+        manager.add_listener_to_execution_event(_FakeStreamEvent, listener)
+
+        manager.put_event(self._event("a", "wf-1"))
+
+        listener.assert_called_once_with(_FakeStreamEvent(text="a"))
+
+    def test_a_removed_listener_that_asked_is_no_longer_called(self) -> None:
+        manager = EventManager()
+        manager.initialize_queue(asyncio.Queue())
+        listener = MagicMock()
+        manager.add_listener_to_execution_event(_FakeStreamEvent, listener, with_envelope=True)
+        manager.remove_listener_for_execution_event(_FakeStreamEvent, listener)
+
+        manager.put_event(self._event("a", "wf-1"))
+
+        listener.assert_not_called()
+
+    def test_an_event_a_listener_emits_reaches_listeners_with_its_own_workflow(self) -> None:
+        manager = EventManager()
+        manager.initialize_queue(asyncio.Queue())
+        calls: list[tuple[str, str | None]] = []
+
+        def listener(envelope: ExecutionEvent) -> None:
+            if envelope.payload.text == "outer":
+                manager.put_event(self._event("inner", "wf-inner"))
+            calls.append((envelope.payload.text, envelope.open_workflow_id))
+
+        manager.add_listener_to_execution_event(_FakeStreamEvent, listener, with_envelope=True)
+
+        manager.put_event(self._event("outer", "wf-outer"))
+
+        assert calls == [("inner", "wf-inner"), ("outer", "wf-outer")]
+
+    def test_a_suppressed_event_still_names_its_workflow_to_listeners(self) -> None:
+        manager = EventManager()
+        manager.initialize_queue(asyncio.Queue())
+        calls = self._recording(manager)
+
+        with EventSuppressionContext(manager, {_FakeStreamEvent}):
+            manager.put_event(self._event("a", "wf-hidden"))
+
+        assert calls == [("a", "wf-hidden")]
+
+    def test_each_coalesced_event_names_its_workflow_when_it_is_put(self) -> None:
+        """Coalescing only holds the broadcast back; every event still reaches listeners as it is put."""
+        manager = EventManager()
+        manager.initialize_queue(asyncio.Queue())
+        calls = self._recording(manager)
+
+        manager.put_event(self._event("a", "wf-1"), coalesce_key="progress")
+        manager.put_event(self._event("b", "wf-2"), coalesce_key="progress")
+
+        assert calls == [("a", "wf-1"), ("b", "wf-2")]
 
 
 class TestExecutionEventsNameTheBoundWorkflow:

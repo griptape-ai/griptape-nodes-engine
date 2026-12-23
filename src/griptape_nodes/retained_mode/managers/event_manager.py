@@ -12,7 +12,7 @@ from collections import defaultdict
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, fields
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol, cast, overload
 
 from asyncio_thread_runner import ThreadRunner
 from typing_extensions import TypedDict, TypeVar
@@ -474,7 +474,8 @@ class EventManager(EngineScoped):
         # Dictionary to store ALL SUBSCRIBERS to execution events (the live feed of
         # ExecutionPayloads emitted during a run, e.g. AgentStreamEvent). Lets a node
         # tap the feed while it runs and react (e.g. stream tokens to a parameter).
-        self._execution_event_listeners: dict[type[ExecutionPayload], set[Callable]] = {}
+        # Each listener maps to whether it asked to be called with the event's envelope.
+        self._execution_event_listeners: dict[type[ExecutionPayload], dict[Callable, bool]] = {}
         # put_event/aput_event dispatch this feed on whatever thread emitted the event
         # (often a worker thread), while subscribe/unsubscribe happen on the run's
         # thread, so guard the dict and snapshot the target set before iterating.
@@ -2322,7 +2323,27 @@ class EventManager(EngineScoped):
 
             listener_set.add(callback)
 
-    def add_listener_to_execution_event(self, execution_event_type: type[EP], callback: Callable[[EP], None]) -> None:
+    @overload
+    def add_listener_to_execution_event(
+        self, execution_event_type: type[EP], callback: Callable[[EP], None], *, with_envelope: Literal[False] = False
+    ) -> None: ...
+
+    @overload
+    def add_listener_to_execution_event(
+        self,
+        execution_event_type: type[EP],
+        callback: Callable[[ExecutionEvent], None],
+        *,
+        with_envelope: Literal[True],
+    ) -> None: ...
+
+    def add_listener_to_execution_event(
+        self,
+        execution_event_type: type[EP],
+        callback: Callable[[EP], None] | Callable[[ExecutionEvent], None],
+        *,
+        with_envelope: bool = False,
+    ) -> None:
         """Subscribe to a type of execution event on the live event feed.
 
         Execution events (``ExecutionPayload`` subclasses such as ``AgentStreamEvent``
@@ -2343,9 +2364,16 @@ class EventManager(EngineScoped):
         UI consumer suppresses them (suppression is applied downstream, not here), so
         this feed is deliberately independent of ``should_suppress_event``.
 
-        Most events carry no run identifier, so a subscriber that only wants its own
-        run's events should subscribe immediately before it triggers the run and
-        unsubscribe as soon as the run returns (see
+        Several workflows can run at once, and a subscriber hears events from all of them.
+        Pass ``with_envelope=True`` to be called with the ``ExecutionEvent`` that wraps the
+        payload, the same envelope clients receive. Its ``open_workflow_id`` is the id of
+        the open workflow the event belongs to, or None for an event that belongs to no
+        workflow, and its ``payload`` is the event itself. Registering a callback again
+        replaces its choice.
+
+        Most events carry no run identifier. Within one workflow, a subscriber that only
+        wants its own run's events subscribes immediately before it triggers the run and
+        unsubscribes as soon as the run returns (see
         ``remove_listener_for_execution_event``). The agent payloads are the exception:
         they carry the ``thread_id`` of their conversation, so a subscriber can filter
         on that instead.
@@ -2366,14 +2394,16 @@ class EventManager(EngineScoped):
             )
             raise TypeError(msg)
         with self._execution_event_listeners_lock:
-            listener_set = self._execution_event_listeners.get(execution_event_type)
-            if listener_set is None:
-                listener_set = set()
-                self._execution_event_listeners[execution_event_type] = listener_set
-            listener_set.add(callback)
+            listeners = self._execution_event_listeners.get(execution_event_type)
+            if listeners is None:
+                listeners = {}
+                self._execution_event_listeners[execution_event_type] = listeners
+            listeners[callback] = with_envelope
 
     def remove_listener_for_execution_event(
-        self, execution_event_type: type[EP], callback: Callable[[EP], None]
+        self,
+        execution_event_type: type[EP],
+        callback: Callable[[EP], None] | Callable[[ExecutionEvent], None],
     ) -> None:
         """Unsubscribe a callback previously registered with ``add_listener_to_execution_event``.
 
@@ -2383,10 +2413,10 @@ class EventManager(EngineScoped):
         must tolerate a late invocation after they have been removed.
         """
         with self._execution_event_listeners_lock:
-            listener_set = self._execution_event_listeners.get(execution_event_type)
-            if listener_set is not None:
-                listener_set.discard(callback)
-                if not listener_set:
+            listeners = self._execution_event_listeners.get(execution_event_type)
+            if listeners is not None:
+                listeners.pop(callback, None)
+                if not listeners:
                     del self._execution_event_listeners[execution_event_type]
 
     def _dispatch_to_execution_listeners(self, event: Any) -> None:
@@ -2399,18 +2429,24 @@ class EventManager(EngineScoped):
         Runs on the emitting thread (frequently a worker thread), so the listener set is
         snapshotted under the lock and callbacks are invoked outside it -- holding the
         lock across a callback that re-enters ``put_event`` would deadlock.
+
+        A subscriber that asked gets the envelope, which names the workflow even when
+        nothing is bound here, as for an event a worker relayed.
         """
         if not isinstance(event, ExecutionGriptapeNodeEvent):
             return
         payload = event.wrapped_event.payload
         with self._execution_event_listeners_lock:
-            listener_set = self._execution_event_listeners.get(type(payload))
-            if not listener_set:
+            listeners = self._execution_event_listeners.get(type(payload))
+            if not listeners:
                 return
-            callbacks = list(listener_set)
-        for callback in callbacks:
+            snapshot = list(listeners.items())
+        for callback, with_envelope in snapshot:
             try:
-                callback(payload)
+                if with_envelope:
+                    callback(event.wrapped_event)
+                else:
+                    callback(payload)
             except Exception:
                 logging.getLogger("griptape_nodes").exception(
                     "Execution-event listener for %s raised; continuing event delivery.",

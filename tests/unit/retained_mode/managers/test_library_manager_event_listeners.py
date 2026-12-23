@@ -6,6 +6,7 @@ each kind of listener.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Never
@@ -13,10 +14,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from griptape_nodes.node_library.advanced_node_library import AdvancedNodeLibrary
+from griptape_nodes.node_library.advanced_node_library import AdvancedNodeLibrary, ExecutionEventListener
 from griptape_nodes.node_library.library_registry import Library, LibrarySchema
 from griptape_nodes.retained_mode.events.app_events import ConfigChanged
-from griptape_nodes.retained_mode.events.execution_events import NodeFinishProcessEvent
+from griptape_nodes.retained_mode.events.base_events import ExecutionEvent, ExecutionGriptapeNodeEvent
+from griptape_nodes.retained_mode.events.execution_events import NodeFinishProcessEvent, NodeProcessOutcome
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
 from griptape_nodes.retained_mode.managers.fitness_problems.libraries import (
     AppEventListenerRegistrationProblem,
@@ -236,3 +238,90 @@ class TestEventListenerRegistration:
 
         event_manager.add_listener_to_execution_event.assert_not_called()
         event_manager.add_listener_to_app_event.assert_not_called()
+
+
+class TestExecutionEventListenerEntries:
+    """A library may return an ExecutionEventListener in place of a pair, to say how to call its callback."""
+
+    def test_an_entry_asking_for_the_envelope_is_registered_that_way_and_tracked(self, engine: Engine) -> None:
+        entry = ExecutionEventListener(NodeFinishProcessEvent, _listener, with_envelope=True)
+        library = _make_library(_library_returning(EXECUTION, lambda: [entry]))
+        library_info = _make_library_info()
+        event_manager = MagicMock()
+
+        _load(engine, library, library_info, event_manager)
+
+        event_manager.add_listener_to_execution_event.assert_called_once_with(
+            NodeFinishProcessEvent, _listener, with_envelope=True
+        )
+        assert library.get_registered_execution_event_listeners() == [(NodeFinishProcessEvent, _listener)]
+        assert library_info.problems == []
+
+    def test_an_entry_not_asking_is_registered_like_a_pair(self, engine: Engine) -> None:
+        library = _make_library(
+            _library_returning(EXECUTION, lambda: [ExecutionEventListener(NodeFinishProcessEvent, _listener)])
+        )
+        library_info = _make_library_info()
+        event_manager = MagicMock()
+
+        _load(engine, library, library_info, event_manager)
+
+        event_manager.add_listener_to_execution_event.assert_called_once_with(NodeFinishProcessEvent, _listener)
+
+    def test_entries_and_pairs_register_together(self, engine: Engine) -> None:
+        def other(_envelope: Any) -> None:
+            return None
+
+        library = _make_library(
+            _library_returning(
+                EXECUTION,
+                lambda: [
+                    (NodeFinishProcessEvent, _listener),
+                    ExecutionEventListener(NodeFinishProcessEvent, other, with_envelope=True),
+                ],
+            )
+        )
+        library_info = _make_library_info()
+
+        _load(engine, library, library_info, EventManager())
+
+        assert library_info.problems == []
+        assert library.get_registered_execution_event_listeners() == [
+            (NodeFinishProcessEvent, _listener),
+            (NodeFinishProcessEvent, other),
+        ]
+
+    def test_an_entry_with_a_non_callable_listener_appends_problem(self, engine: Engine) -> None:
+        entry = ExecutionEventListener(NodeFinishProcessEvent, "not callable", with_envelope=True)  # type: ignore[arg-type]
+        library = _make_library(_library_returning(EXECUTION, lambda: [entry]))
+        library_info = _make_library_info()
+
+        _load(engine, library, library_info, MagicMock())
+
+        assert ExecutionEventListenerRegistrationProblem in _problem_types(library_info)
+        assert library.get_registered_execution_event_listeners() == []
+
+    def test_a_loaded_entry_is_called_with_the_events_envelope(self, engine: Engine) -> None:
+        calls: list[str | None] = []
+        entry = ExecutionEventListener(
+            NodeFinishProcessEvent, lambda envelope: calls.append(envelope.open_workflow_id), with_envelope=True
+        )
+        library = _make_library(_library_returning(EXECUTION, lambda: [entry]))
+        event_manager = EventManager()
+        event_manager.initialize_queue(asyncio.Queue())
+        _load(engine, library, _make_library_info(), event_manager)
+        payload = NodeFinishProcessEvent(
+            node_name="Blur",
+            node_type="BlurNode",
+            specific_library_name="Library",
+            flow_name="Canvas Flow",
+            execution_id="run-1",
+            parent_execution_id=None,
+            outcome=NodeProcessOutcome.SUCCEEDED,
+        )
+
+        event_manager.put_event(
+            ExecutionGriptapeNodeEvent(wrapped_event=ExecutionEvent(payload=payload, open_workflow_id="wf-1"))
+        )
+
+        assert calls == ["wf-1"]
