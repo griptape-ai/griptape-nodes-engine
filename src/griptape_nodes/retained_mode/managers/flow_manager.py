@@ -497,7 +497,7 @@ class FlowManager(EngineScoped):
         Walks outward from the node's flow through the flows that run it. A loop iteration flow adds
         its pass. An import's top flow that a node runs ends one workflow: the walk carries on from
         the flow holding the node that runs it. None when the node runs in neither
-        a loop pass nor an imported workflow.
+        a loop pass nor an imported workflow, or when the walk comes back to a flow it has passed.
 
         Raises:
             KeyError: No node of that name is in the workflow.
@@ -508,7 +508,19 @@ class FlowManager(EngineScoped):
         running_name = node_name
         iteration_passes: list[IterationPass] = []
         flow_name: str | None = workflow.nodes.parent_flow_name(node_name)
+        visited_flow_names: set[str] = set()
         while flow_name is not None:
+            # A node inside the import it runs would send the walk round forever.
+            if flow_name in visited_flow_names:
+                logger.warning(
+                    "Attempted to find the workflows around node '%s' in workflow '%s'. Failed because flow '%s' "
+                    "runs inside itself, so the node is reported as not nested.",
+                    node_name,
+                    workflow.workflow_id,
+                    flow_name,
+                )
+                return None
+            visited_flow_names.add(flow_name)
             iteration_pass = workflow.flows.iteration_flow_to_pass.get(flow_name)
             if iteration_pass is not None:
                 iteration_passes.append(iteration_pass)

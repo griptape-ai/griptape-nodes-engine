@@ -3,6 +3,7 @@
 import asyncio
 import itertools
 import json
+import logging
 from collections.abc import Awaitable, Callable, Generator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -1656,6 +1657,21 @@ class TestNodeNesting:
             ("Runner", 1, (group_pass.loop_pass,)),
             ("Again", 2, ()),
         ]
+
+    @pytest.mark.usefixtures("clean_object_state", "placement")
+    def test_a_runner_inside_the_import_it_runs_ends_the_walk(
+        self, engine: Engine, flows: dict[str, ControlFlow], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Runners that each sit inside the other's import would walk round forever, so the node is not nested."""
+        workflow = engine.current_workflow()
+        _place_runner(engine, flows["inner_import"], "Runner", runs=flows["outer_import"])
+        _place_runner(engine, flows["outer_import"], "Again", runs=flows["inner_import"])
+
+        with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+            found = engine.flow_manager.node_nesting_for(workflow, "Save")
+
+        assert found is None
+        assert "runs inside itself" in caplog.text
 
 
 class TestIsImportedWorkflowTopFlow:
