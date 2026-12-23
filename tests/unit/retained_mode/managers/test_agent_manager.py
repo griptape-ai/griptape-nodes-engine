@@ -340,6 +340,14 @@ class TestBuildAgentInstructions:
         result = _build_agent_instructions(include_image_tool=True)
         assert "generate_image" in result
 
+    def test_slot_rule_is_scoped_to_parameter_list_inputs(self) -> None:
+        # A list type alone does not mean an input accepts per-item slots; only
+        # ParameterList inputs do, and element_type is how the agent tells.
+        result = _build_agent_instructions(include_image_tool=False)
+        assert "Only a ParameterList input takes one item per slot" in result
+        assert 'element_type is "ParameterList"' in result
+        assert "never add slots to it" in result
+
 
 class TestComposeServerRules:
     """Per-MCP-server `rules` become run-level instructions, not dropped."""
