@@ -2066,8 +2066,13 @@ class NodeManager(EngineScoped):
             )
             raise _ConnectedDestinationError(msg)
 
-        sources = self._sources_through_group_proxies(workflow, node, parameter)
-        provider = next((source for source in sources if isinstance(source, provider_type)), None)
+        # The walk looks through group proxies and out of a loop pass, to the nodes the artist wired in.
+        provider = None
+        for source in self.engine.flow_manager.parameter_sources(workflow, node, parameter):
+            source_node = workflow.objects.get_as_type(source.source_node_name, BaseNode)
+            if isinstance(source_node, provider_type):
+                provider = source_node
+                break
         if provider is None:
             return _ConnectedDestination(spec=None, details=f"No output settings are connected to {target}.")
         provider_name = cast("BaseNode", provider).name
@@ -2081,22 +2086,6 @@ class NodeManager(EngineScoped):
         return _ConnectedDestination(
             spec=destination.to_spec(), details=f"Read the destination '{provider_name}' supplies to {target}."
         )
-
-    def _sources_through_group_proxies(
-        self, workflow: WorkflowRuntime, node: BaseNode, parameter: Parameter
-    ) -> list[BaseNode]:
-        """The nodes feeding ``node.parameter``, looking through group proxy parameters.
-
-        A wire that crosses a group's boundary, into it or out of it, runs through a proxy parameter on the
-        group, so the source a node sees can be the group. `FlowManager.parameter_sources` follows what
-        feeds that proxy to the node at the other end.
-        """
-        sources: list[BaseNode] = []
-        for source in self.engine.flow_manager.parameter_sources(workflow, node, parameter):
-            source_node = workflow.objects.get_as_type(source.source_node_name, BaseNode)
-            if source_node is not None:
-                sources.append(source_node)
-        return sources
 
     @handles(ListParametersOnNodeRequest)
     def on_list_parameters_on_node_request(

@@ -313,6 +313,32 @@ class TestWiresAndProxies:
             _source("c", target_parameter_name="other"),
         ]
 
+    def test_two_groups_whose_proxies_feed_each_other_end_the_walk(self, engine: Engine) -> None:
+        _node(engine, "a")
+        _node(engine, "b")
+        _node(engine, "c")
+        _node(engine, "d")
+        _connect(engine, "a", "b")
+        _connect(engine, "c", "d")
+        _group(engine, "G1", ["b"])
+        _group(engine, "G2", ["d"])
+        g1_proxy = _proxy_feeding(engine, "G1", "b")
+        g2_proxy = _proxy_feeding(engine, "G2", "d")
+        for source_node, target_node, proxy in (("a", "G1", g1_proxy), ("c", "G2", g2_proxy)):
+            deleted = engine.handle_request(
+                DeleteConnectionRequest(
+                    source_node_name=source_node,
+                    source_parameter_name="out",
+                    target_node_name=target_node,
+                    target_parameter_name=proxy,
+                )
+            )
+            assert isinstance(deleted, DeleteConnectionResultSuccess), deleted
+        _connect(engine, "G2", "G1", source_parameter=g2_proxy, target_parameter=g1_proxy)
+        _connect(engine, "G1", "G2", source_parameter=g1_proxy, target_parameter=g2_proxy)
+
+        assert _sources(engine, "b") == []
+
     def test_an_unknown_node_fails_naming_it(self, engine: Engine) -> None:
         result = engine.handle_request(GetParameterSourcesRequest(node_name="missing", parameter_name="prompt"))
 
