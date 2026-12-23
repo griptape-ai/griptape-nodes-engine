@@ -3222,7 +3222,9 @@ class NodeExecutor(EngineScoped):
     def _recorded_loop_pass(
         self, workflow: WorkflowRuntime, flow_name: str, loop_body_scope: LoopBodyScope, loop_pass: LoopPass
     ) -> Iterator[IterationPass]:
-        """Record on an iteration flow the pass it runs, for `GetLoopPassForNodeRequest`, while the pass runs.
+        """Record on an iteration flow the pass it runs, while the pass runs.
+
+        `GetLoopPassForNodeRequest` and `GetParameterSourcesRequest` read the record.
 
         Enter it before the pass's scope, so `current_loop_body_scope` is the pass this loop is
         nested in, if any. There, the loop node is the outer pass's copy, so it is recorded under
@@ -3241,7 +3243,7 @@ class NodeExecutor(EngineScoped):
             # nearest one there is.
             if placed_loop_node_name is not None:
                 loop_pass = replace(loop_pass, loop_node_name=placed_loop_node_name)
-        iteration_pass = IterationPass(loop_pass=loop_pass, body_node_names=dict(loop_body_scope.canvas_node_names))
+        iteration_pass = IterationPass(loop_pass=loop_pass, scope=loop_body_scope)
         self.engine.flow_manager.record_iteration_flow_pass(workflow, flow_name, iteration_pass)
         try:
             yield iteration_pass
@@ -3265,7 +3267,7 @@ class NodeExecutor(EngineScoped):
             iteration_pass: The pass, as `_recorded_loop_pass` recorded it.
         """
         node_snapshots = []
-        for copy_name, placed_node_name in iteration_pass.body_node_names.items():
+        for copy_name, placed_node_name in iteration_pass.scope.canvas_node_names.items():
             node_snapshot = self._snapshot_pass_node(workflow, pass_snapshots, copy_name, placed_node_name)
             if node_snapshot is not None:
                 node_snapshots.append(node_snapshot)

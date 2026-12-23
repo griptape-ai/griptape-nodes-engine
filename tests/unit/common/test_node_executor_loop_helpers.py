@@ -929,7 +929,9 @@ class LoopIterationFixtures:
             Mock(
                 spec=executor._loop_body_scope,
                 return_value=LoopBodyScope(
-                    canvas_node_names={"Body_1": "Body"}, engine_node_names=frozenset({"Start_1"})
+                    canvas_node_names={"Body_1": "Body"},
+                    engine_node_names=frozenset({"Start_1"}),
+                    copied_from={"Body_1": "Body"},
                 ),
             ),
         )
@@ -1419,7 +1421,9 @@ class TestRunWhileLoopIterations:
             iteration_startflow_params=[],
             reverse_node_mapping={"Inner Workflow_1": "Inner Workflow"},
             loop_body_scope=LoopBodyScope(
-                canvas_node_names={"Inner Workflow_1": "Inner Workflow"}, engine_node_names=frozenset()
+                canvas_node_names={"Inner Workflow_1": "Inner Workflow"},
+                engine_node_names=frozenset(),
+                copied_from={"Inner Workflow_1": "Inner Workflow"},
             ),
             event_manager=Mock(spec=EventManager),
             max_iterations=WHILE_TOTAL_ITERATIONS - 1,
@@ -1524,7 +1528,9 @@ class TestACopyLeftOutOfItsPass:
 
     _PASS = IterationPass(
         loop_pass=LoopPass(loop_node_name="For Each", index=0, count=1, item="a"),
-        body_node_names={"Bad_1": "Bad"},
+        scope=LoopBodyScope(
+            canvas_node_names={"Bad_1": "Bad"}, engine_node_names=frozenset(), copied_from={"Bad_1": "Bad"}
+        ),
     )
 
     def _keep(self, executor: NodeExecutor, workflow: Mock) -> list[LoopPassSnapshot]:
@@ -1587,7 +1593,11 @@ class TestInnerLoopPassesOfACopy:
         body = Mock()
         workflow = Mock()
         workflow.objects.get_as_type.side_effect = lambda name, _type: {"Inner_1": inner_group, "Body_1": body}[name]
-        scope = LoopBodyScope(canvas_node_names={"Inner_1": "Inner", "Body_1": "Body"}, engine_node_names=frozenset())
+        scope = LoopBodyScope(
+            canvas_node_names={"Inner_1": "Inner", "Body_1": "Body"},
+            engine_node_names=frozenset(),
+            copied_from={"Inner_1": "Inner", "Body_1": "Body"},
+        )
 
         executor._forget_inner_loop_passes(workflow, scope)
 

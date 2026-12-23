@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from griptape_nodes.retained_mode.events.base_events import (
     GraphAccessMixin,
@@ -121,7 +121,7 @@ class ListConnectionsForNodeRequest(RequestPayload, GraphAccessMixin):
 
     Args:
         node_name: Name of the node to list connections for (None for current context)
-        include_internal: Whether to include internal connections (connections where both nodes are in the same group). Defaults to True.
+        include_internal: Whether to include internal connections: the legs between a group and its members, such as the inner leg of a wire into the group through a proxy. Defaults to True.
 
     Results: ListConnectionsForNodeResultSuccess (with connection lists) | ListConnectionsForNodeResultFailure (node not found)
     """
@@ -164,3 +164,97 @@ class ListConnectionsForNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayload
 @PayloadRegistry.register
 class ListConnectionsForNodeResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
     """Node connections listing failed. Common causes: node not found, no current context."""
+
+
+@dataclass
+@PayloadRegistry.register
+class GetParameterSourcesRequest(RequestPayload, GraphAccessMixin):
+    """Find the node and output each of a node's inputs really takes its value from.
+
+    Use when: Recording what a node ran with, such as a provenance capture hook walking upstream
+    from a saved file. A wire into a group arrives on a proxy parameter the group carries it across
+    its edge on, and in a loop pass a copy takes each value from outside the pass through a Start
+    node the engine adds. A connection names only the near end of either; this follows them to
+    the node the value came from. Sent through the node's workflow (`node.workflow.handle_request`),
+    it answers from any thread.
+
+    Inside a loop pass, ask while the pass runs: the engine forgets the pass, and deletes its
+    copies, once the pass ends. A source outside the pass is the node as placed, or, for a loop
+    nested in another loop's body, the enclosing pass's copy.
+
+    Args:
+        node_name: Name of the node whose inputs to look up, such as a loop body's copy.
+        parameter_name: The input to look up, or None for every input with a data wire into it. On
+            a group, None leaves out the group's proxies, whose values feed its members rather
+            than the group.
+
+    Results: GetParameterSourcesResultSuccess | GetParameterSourcesResultFailure (no node or parameter by that name)
+    """
+
+    node_name: str
+    parameter_name: str | None = None
+    # Only the code that asked needs the answer, and a capture hook asks for each node upstream of a save.
+    broadcast_result: bool = field(default=False, kw_only=True)
+
+
+@dataclass
+class ProxyHop:
+    """A group proxy a value passed through on its way to an input.
+
+    Args:
+        group_node_name: The group that carries the proxy, named as it runs: a copy, when the group
+            is in a loop pass.
+        parameter_name: The proxy parameter on that group.
+        placed_group_node_name: The group the artist placed that this group is a copy of, when the
+            group is a copy in a loop pass and traces back to one; otherwise None.
+    """
+
+    group_node_name: str
+    parameter_name: str
+    placed_group_node_name: str | None
+
+
+@dataclass
+class ParameterSource:
+    """Where one input takes its value from.
+
+    Args:
+        target_parameter_name: The input on the node asked about.
+        source_node_name: The node the value comes from, named as it runs: a copy, when the source
+            is in a loop pass.
+        source_parameter_name: The output on that node, or the proxy the value was set on when
+            `value_set_on_proxy` is true.
+        placed_source_node_name: The node the artist placed that the source is a copy of, when the
+            source is a copy in a loop pass and traces back to one; otherwise None.
+        value_set_on_proxy: True when no wire feeds the proxy the value arrives through, so the
+            value was set on the group's proxy itself, such as one typed in after its outside wire
+            was deleted. The source is then the group and that proxy.
+        via_proxies: The group proxies the value passed through, nearest the asked node first. It
+            leaves out the proxy a value was set on.
+    """
+
+    target_parameter_name: str
+    source_node_name: str
+    source_parameter_name: str
+    placed_source_node_name: str | None
+    value_set_on_proxy: bool
+    via_proxies: list[ProxyHop]
+
+
+@dataclass
+@PayloadRegistry.register
+class GetParameterSourcesResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """The sources of the node's inputs.
+
+    Args:
+        sources: One per data wire into the inputs asked about. An input with no data wire into it
+            has none.
+    """
+
+    sources: list[ParameterSource]
+
+
+@dataclass
+@PayloadRegistry.register
+class GetParameterSourcesResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
+    """The sources could not be looked up. Check result_details for the reason."""

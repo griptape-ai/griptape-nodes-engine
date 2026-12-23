@@ -34,6 +34,7 @@ from griptape_nodes.exe_types.node_groups import (
 )
 from griptape_nodes.exe_types.node_types import (
     BaseNode,
+    Connection,
     ErrorProxyNode,
     NodeResolutionState,
     StartNode,
@@ -52,6 +53,11 @@ from griptape_nodes.retained_mode.events.connection_events import (
     DeleteConnectionRequest,
     DeleteConnectionResultFailure,
     DeleteConnectionResultSuccess,
+    GetParameterSourcesRequest,
+    GetParameterSourcesResultFailure,
+    GetParameterSourcesResultSuccess,
+    ParameterSource,
+    ProxyHop,
     ReplacedConnection,
 )
 from griptape_nodes.retained_mode.events.execution_events import (
@@ -237,6 +243,22 @@ class DagExecutionType(StrEnum):
     START_NODE = "start_node"
     CONTROL_NODE = "control_node"
     DATA_NODE = "data_node"
+
+
+@dataclass(frozen=True, slots=True)
+class _NodeParameter:
+    """A parameter, with the node it is on."""
+
+    node: BaseNode
+    parameter: Parameter
+
+
+@dataclass(frozen=True, slots=True)
+class _ParameterKey:
+    """Names a parameter by its node's name and its own, so it can go in a set."""
+
+    node_name: str
+    parameter_name: str
 
 
 class QueueItem(NamedTuple):
@@ -439,6 +461,29 @@ class FlowManager(EngineScoped):
         Raises:
             KeyError: No node of that name is in the workflow.
         """
+        iteration_passes = self._iteration_passes_around(workflow, node_name)
+        if not iteration_passes:
+            return None
+        innermost = iteration_passes[0]
+        placed_node_name = innermost.scope.canvas_name_for(node_name)
+        if placed_node_name is None:
+            return None
+        return LoopPassForNode(
+            placed_node_name=placed_node_name,
+            passes=tuple(iteration_pass.loop_pass for iteration_pass in reversed(iteration_passes)),
+            body_node_names=dict(innermost.scope.canvas_node_names),
+        )
+
+    def _iteration_passes_around(self, workflow: WorkflowRuntime, node_name: str) -> list[IterationPass]:
+        """The passes recorded on the flows that run a node, innermost first.
+
+        Walks outward from the node's flow through the flows that run it. It stops at the workflow
+        behind a Workflow node, whose nodes are named as they are there, so the loops around the
+        Workflow node don't apply to them.
+
+        Raises:
+            KeyError: No node of that name is in the workflow.
+        """
         flows = workflow.flows
         iteration_passes: list[IterationPass] = []
         flow_name: str | None = workflow.nodes.parent_flow_name(node_name)
@@ -450,18 +495,7 @@ class FlowManager(EngineScoped):
             if iteration_pass is not None:
                 iteration_passes.append(iteration_pass)
             flow_name = self.get_enclosing_flow(workflow, flow_name)
-
-        if not iteration_passes:
-            return None
-        innermost = iteration_passes[0]
-        placed_node_name = innermost.body_node_names.get(node_name)
-        if placed_node_name is None:
-            return None
-        return LoopPassForNode(
-            placed_node_name=placed_node_name,
-            passes=tuple(iteration_pass.loop_pass for iteration_pass in reversed(iteration_passes)),
-            body_node_names=dict(innermost.body_node_names),
-        )
+        return iteration_passes
 
     def reparent_flow_in(self, workflow: WorkflowRuntime, flow_name: str, new_parent_flow_name: str) -> None:
         """Move a Flow under a different parent Flow.
@@ -1908,6 +1942,202 @@ class FlowManager(EngineScoped):
         else:
             details = f"Found {len(passes)} passes of loop '{node_name}'."
         return GetLoopPassSnapshotsResultSuccess(passes=passes, result_details=details)
+
+    @handles(GetParameterSourcesRequest)
+    def on_get_parameter_sources_request(
+        self, request: GetParameterSourcesRequest, workflow: WorkflowRuntime
+    ) -> ResultPayload:
+        node_name = request.node_name
+        node = workflow.objects.get_as_type(node_name, BaseNode)
+        if node is None:
+            details = f"Attempted to find the sources of the inputs of node '{node_name}'. Failed because no node with that name exists."
+            return GetParameterSourcesResultFailure(result_details=details)
+
+        if request.parameter_name is None:
+            parameters = [
+                parameter
+                for parameter in node.parameters
+                if not (isinstance(node, SubflowNodeGroup) and node.is_proxy_parameter(parameter))
+            ]
+        else:
+            parameter = node.get_parameter_by_name(request.parameter_name)
+            if parameter is None:
+                details = f"Attempted to find the sources of input '{request.parameter_name}' on node '{node_name}'. Failed because the node has no parameter with that name."
+                return GetParameterSourcesResultFailure(result_details=details)
+            parameters = [parameter]
+
+        sources: list[ParameterSource] = []
+        for parameter in parameters:
+            sources.extend(self.parameter_sources(workflow, node, parameter))
+        details = f"Found {len(sources)} sources of the inputs of node '{node_name}'."
+        return GetParameterSourcesResultSuccess(sources=sources, result_details=details)
+
+    def parameter_sources(
+        self, workflow: WorkflowRuntime, node: BaseNode, parameter: Parameter
+    ) -> list[ParameterSource]:
+        """The sources of the values the data wires into `node`'s `parameter` carry; see `GetParameterSourcesRequest`."""
+        return self._sources_feeding(workflow, parameter.name, node, parameter, via_proxies=[], path=frozenset())
+
+    def _sources_feeding(  # noqa: PLR0913 Each argument is part of the walk back along one wire.
+        self,
+        workflow: WorkflowRuntime,
+        target_parameter_name: str,
+        node: BaseNode,
+        parameter: Parameter,
+        *,
+        via_proxies: list[ProxyHop],
+        path: frozenset[_ParameterKey],
+    ) -> list[ParameterSource]:
+        """The sources of the values the data wires into `node`'s `parameter` carry, for `GetParameterSourcesRequest`.
+
+        Follows each wire back through the group proxies and loop pass Start nodes it comes through,
+        to the node the value came from.
+
+        Args:
+            workflow: The workflow the nodes are in.
+            target_parameter_name: The input asked about, which every source found is listed under.
+            node: The node the wires lead into: the node asked about, or on the way back a proxy's
+                group or the node a pass's copy was copied from.
+            parameter: The parameter on `node` the wires lead into.
+            via_proxies: The proxies passed through so far, nearest the asked node first.
+            path: The parameters already on the way back, so a wiring loop ends.
+        """
+        here = _ParameterKey(node_name=node.name, parameter_name=parameter.name)
+        if here in path:
+            return []
+        path = path | {here}
+        sources: list[ParameterSource] = []
+        for connection in self._data_wires_into(workflow, node, parameter):
+            sources.extend(
+                self._sources_of_wire(workflow, target_parameter_name, connection, via_proxies=via_proxies, path=path)
+            )
+        return sources
+
+    def _sources_of_wire(
+        self,
+        workflow: WorkflowRuntime,
+        target_parameter_name: str,
+        connection: Connection,
+        *,
+        via_proxies: list[ProxyHop],
+        path: frozenset[_ParameterKey],
+    ) -> list[ParameterSource]:
+        """The sources of the value one data wire carries; see `_sources_feeding`."""
+        source_node = connection.source_node
+        source_parameter = connection.source_parameter
+
+        if isinstance(source_node, SubflowNodeGroup) and source_node.is_proxy_parameter(source_parameter):
+            if not self._data_wires_into(workflow, source_node, source_parameter):
+                return [
+                    self._source(
+                        workflow, target_parameter_name, connection, via_proxies=via_proxies, value_set_on_proxy=True
+                    )
+                ]
+            hop = ProxyHop(
+                group_node_name=source_node.name,
+                parameter_name=source_parameter.name,
+                placed_group_node_name=self._placed_node_name(workflow, source_node.name),
+            )
+            return self._sources_feeding(
+                workflow,
+                target_parameter_name,
+                source_node,
+                source_parameter,
+                via_proxies=[*via_proxies, hop],
+                path=path,
+            )
+
+        iteration_passes = self._iteration_passes_around(workflow, connection.target_node.name)
+        if iteration_passes and iteration_passes[0].scope.is_engine_node(source_node.name):
+            copied_parameter = self._copied_parameter(workflow, connection, iteration_passes[0])
+            if copied_parameter is not None:
+                # The engine's Start node hands the copy what feeds the node it was copied from.
+                return self._sources_feeding(
+                    workflow,
+                    target_parameter_name,
+                    copied_parameter.node,
+                    copied_parameter.parameter,
+                    via_proxies=via_proxies,
+                    path=path,
+                )
+
+        return [
+            self._source(workflow, target_parameter_name, connection, via_proxies=via_proxies, value_set_on_proxy=False)
+        ]
+
+    def _copied_parameter(
+        self, workflow: WorkflowRuntime, connection: Connection, iteration_pass: IterationPass
+    ) -> _NodeParameter | None:
+        """The parameter a pass's copy was copied from, for a wire from the pass's Start node into the copy.
+
+        None, logged, when the copy names no node it was copied from that still has the parameter;
+        the wire's own source then stands.
+        """
+        copy_name = connection.target_node.name
+        parameter_name = connection.target_parameter.name
+        copied_from_name = iteration_pass.scope.copied_from.get(copy_name)
+        if copied_from_name is None:
+            logger.warning(
+                "Attempted to find what feeds '%s' on '%s' from outside its loop pass. Failed because the pass names no node it was copied from.",
+                parameter_name,
+                copy_name,
+            )
+            return None
+        copied_from = workflow.objects.get_as_type(copied_from_name, BaseNode)
+        if copied_from is None:
+            logger.warning(
+                "Attempted to find what feeds '%s' on '%s' from outside its loop pass. Failed because '%s', which it was copied from, no longer exists.",
+                parameter_name,
+                copy_name,
+                copied_from_name,
+            )
+            return None
+        copied_parameter = copied_from.get_parameter_by_name(parameter_name)
+        if copied_parameter is None:
+            logger.warning(
+                "Attempted to find what feeds '%s' on '%s' from outside its loop pass. Failed because '%s', which it was copied from, has no such parameter.",
+                parameter_name,
+                copy_name,
+                copied_from_name,
+            )
+            return None
+        return _NodeParameter(node=copied_from, parameter=copied_parameter)
+
+    def _source(
+        self,
+        workflow: WorkflowRuntime,
+        target_parameter_name: str,
+        connection: Connection,
+        *,
+        via_proxies: list[ProxyHop],
+        value_set_on_proxy: bool,
+    ) -> ParameterSource:
+        """The source a wire's own source node is, named as the artist placed it when it is a pass's copy."""
+        source_node_name = connection.source_node.name
+        return ParameterSource(
+            target_parameter_name=target_parameter_name,
+            source_node_name=source_node_name,
+            source_parameter_name=connection.source_parameter.name,
+            placed_source_node_name=self._placed_node_name(workflow, source_node_name),
+            value_set_on_proxy=value_set_on_proxy,
+            via_proxies=via_proxies,
+        )
+
+    def _placed_node_name(self, workflow: WorkflowRuntime, node_name: str) -> str | None:
+        """The node the artist placed that `node_name` is a loop pass's copy of, or None for a node in no pass."""
+        loop_pass = self.loop_pass_for_node(workflow, node_name)
+        if loop_pass is None:
+            return None
+        return loop_pass.placed_node_name
+
+    def _data_wires_into(self, workflow: WorkflowRuntime, node: BaseNode, parameter: Parameter) -> list[Connection]:
+        """The wires into `node`'s `parameter` that carry a value rather than control flow."""
+        return [
+            connection
+            for connection in workflow.flows.connections.get_incoming_connections_to_parameter(node, parameter)
+            if ParameterType.attempt_get_builtin(connection.source_parameter.output_type)
+            != ParameterTypeBuiltin.CONTROL_TYPE
+        ]
 
     @handles(StartLocalSubflowRequest)
     async def on_start_local_subflow_request(  # noqa: C901, PLR0911
