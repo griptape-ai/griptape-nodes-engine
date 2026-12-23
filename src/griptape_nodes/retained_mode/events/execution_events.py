@@ -167,7 +167,7 @@ class GetLoopPassForNodeRequest(RequestPayload):
     which pass it is, how many passes the loop is set to run, and the item the pass works on. A
     node that runs a workflow (a Workflow node, or the standard library's `SubflowWorkflowNode`)
     runs a copy of that workflow's file; this also names each such node around the node, outermost
-    first, with the workflow file, the hash of the bytes that ran and the recursion depth. Sent
+    first, with the workflow file, the hash of the bytes that ran and the nesting depth. Sent
     through the node's workflow (`node.workflow.handle_request`), it answers from any thread,
     including threads a node library starts itself.
 

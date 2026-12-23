@@ -41,7 +41,8 @@ class WorkflowNodeLevel:
         workflow_name: The registry name of the workflow the node runs.
         workflow_file_path: That workflow's file, as the registry records it.
         workflow_file_hash: The hash of the file's bytes as they ran ('blake2b-256:<hex>').
-        depth: The level's position, starting at 1 for the node on the canvas.
+        depth: The level's nesting depth, starting at 1 for the node on the canvas and counting every
+            level, whichever workflow it runs.
         loop_passes: The pass of each loop around the node, in the workflow holding it, outermost
             loop first. Loop nodes are named the way `node_name` is.
     """

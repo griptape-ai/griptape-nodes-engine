@@ -1972,7 +1972,7 @@ class FlowManager(EngineScoped):
         nesting = self.node_nesting_for(workflow, node_name)
         if nesting is not None and nesting.workflow_nodes:
             innermost = nesting.workflow_nodes[-1]
-            details = f"{details} It runs inside '{innermost.node_name}', which runs workflow '{innermost.workflow_name}' at depth {innermost.depth}."
+            details = f"{details} It runs inside '{innermost.node_name}', which runs workflow '{innermost.workflow_name}' at nesting depth {innermost.depth}."
         return GetLoopPassForNodeResultSuccess(loop_pass=loop_pass, nesting=nesting, result_details=details)
 
     @handles(StartLocalSubflowRequest)
