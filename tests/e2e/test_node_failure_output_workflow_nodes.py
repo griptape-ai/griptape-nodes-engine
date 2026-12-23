@@ -13,7 +13,6 @@ manager. One test leaves it on and pins what it appends.
 
 from __future__ import annotations
 
-import json
 import re
 from pathlib import PureWindowsPath
 from typing import TYPE_CHECKING, Any
@@ -26,7 +25,6 @@ from griptape_nodes.retained_mode.events.library_events import (
     RegisterLibraryFromFileRequest,
     RegisterLibraryFromFileResultSuccess,
 )
-from griptape_nodes.utils.version_utils import engine_version
 from tests.e2e.node_failure_support import (
     DEBUG_LEVEL,
     FIXTURES_DIR,
@@ -41,6 +39,7 @@ from tests.e2e.node_failure_support import (
     register_fixture_library,
     start_flow,
 )
+from tests.e2e.workflow_node_support import write_workflow_node_library
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -87,35 +86,7 @@ def host_directory(engine: Engine, tmp_path: Path, materialize_library: Callable
     directory = tmp_path / "host_library"
     directory.mkdir()
     (directory / "fail_workflow.py").write_text((WORKFLOW_LIBRARY_DIR / "fail_workflow.py").read_text())
-    schema = {
-        "name": HOST_LIBRARY_NAME,
-        "library_schema_version": "0.11.0",
-        "metadata": {
-            "author": "Test Fixture",
-            "description": "Library holding a Workflow node whose workflow fails in a leaf node",
-            "library_version": "0.1.0",
-            "engine_version": engine_version,
-            "tags": ["test"],
-            "dependencies": {"pip_dependencies": []},
-        },
-        "categories": [
-            {"test": {"title": "test", "description": "Test nodes", "color": "border-gray-500", "icon": "Folder"}}
-        ],
-        "nodes": [],
-        "workflow_nodes": [
-            {
-                "node_type": WORKFLOW_NODE_TYPE,
-                "workflow_path": "fail_workflow.py",
-                "metadata": {
-                    "category": "test",
-                    "description": "Runs the failing workflow",
-                    "display_name": "Failing Workflow",
-                },
-            }
-        ],
-    }
-    library_json = directory / "griptape_nodes_library.json"
-    library_json.write_text(json.dumps(schema, indent=2))
+    library_json = write_workflow_node_library(directory, HOST_LIBRARY_NAME, WORKFLOW_NODE_TYPE, "fail_workflow.py")
     result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
     assert isinstance(result, RegisterLibraryFromFileResultSuccess), result
     return directory

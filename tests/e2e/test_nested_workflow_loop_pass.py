@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from griptape_nodes.common.loop_body_scope import LoopPass
-from griptape_nodes.common.workflow_nesting import NodeNesting, WorkflowNodeLevel
+from griptape_nodes.common.workflow_nesting import NodeNesting
 from griptape_nodes.node_library.library_registry import LibraryRegistry
 from griptape_nodes.retained_mode.events.connection_events import (
     CreateConnectionRequest,
@@ -27,8 +27,8 @@ from griptape_nodes.retained_mode.events.library_events import (
     RegisterLibraryFromFileResultSuccess,
 )
 from griptape_nodes.retained_mode.events.parameter_events import SetParameterValueRequest
-from griptape_nodes.retained_mode.file_metadata.provenance import hash_content
 from tests.e2e.node_failure_support import create_node_in_flow, new_flow
+from tests.e2e.workflow_node_support import expected_level
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -175,23 +175,6 @@ async def _run_in_outer_loop(engine: Engine, library_dir: Path, runner_kind: str
     assert isinstance(result, StartFlowResultSuccess), result
 
 
-def _level(
-    engine: Engine, workflow_path: Path, node_name: str, depth: int, loop_passes: tuple[LoopPass, ...] = ()
-) -> WorkflowNodeLevel:
-    """The level a node running the fixture workflow at `workflow_path` adds, with the file's hash as it is on disk."""
-    registered = engine.workflow_registry.find_by_path(workflow_path)
-    assert registered is not None
-    assert registered.file_path is not None
-    return WorkflowNodeLevel(
-        node_name=node_name,
-        workflow_name=registered.name,
-        workflow_file_path=registered.file_path,
-        workflow_file_hash=hash_content(workflow_path.read_bytes()),
-        depth=depth,
-        loop_passes=loop_passes,
-    )
-
-
 @pytest.mark.parametrize("runner_kind", ["workflow_node", "subflow_workflow_node"])
 @pytest.mark.asyncio
 async def test_a_loop_inside_an_imported_workflow_in_a_loop_names_the_inner_placed_node(
@@ -242,7 +225,7 @@ async def test_the_node_running_a_workflow_in_a_loop_holds_the_outer_pass_and_th
         NodeNesting(
             node_name=PROBE_NAME,
             workflow_nodes=(
-                _level(
+                expected_level(
                     engine,
                     workflow_path,
                     RUNNER_NAME,
@@ -285,7 +268,7 @@ async def test_each_level_of_a_workflow_that_runs_itself_names_its_node_file_and
         NodeNesting(
             node_name=PROBE_NAME,
             workflow_nodes=tuple(
-                _level(engine, workflow_path, level_names[index], index + 1) for index in range(depth)
+                expected_level(engine, workflow_path, level_names[index], index + 1) for index in range(depth)
             ),
             loop_passes=(),
         )
