@@ -291,7 +291,7 @@ class TestExecuteWorkflowImportCleanup:
         result = await importer._execute_workflow_import(workflow, request_payload, self._imported, PARENT)
 
         assert isinstance(result, ImportWorkflowAsReferencedSubFlowResultFailure)
-        assert "Failed because its file could not be read" in str(result.result_details)
+        assert "Failed because running its file did not report the file's hash" in str(result.result_details)
         assert deleted == [OUTER]
 
     @pytest.mark.asyncio

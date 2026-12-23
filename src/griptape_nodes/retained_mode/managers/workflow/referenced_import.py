@@ -222,7 +222,7 @@ class ReferencedWorkflowImport(EngineScoped):
 
         file_hash = workflow_result.file_hash
         if file_hash is None:
-            details = f"Attempted to import workflow '{imported.name}' as referenced sub flow. Failed because its file could not be read"
+            details = f"Attempted to import workflow '{imported.name}' as referenced sub flow. Failed because running its file did not report the file's hash"
             return self._failed_import(workflow, created_flows, details, workflow_result=workflow_result)
 
         if not created_flows:
