@@ -22,6 +22,8 @@ Workflow node between Start Flow and End Flow:
   iterations all at once.
 - `mixed_loop_fail_workflow.py` runs a loop whose body node fails differently for even and odd
   iterations.
+- `loop_probe_workflow.py` runs a for-each loop group whose body node records the loop pass the
+  engine reports for it.
 
 Run with `uv run python tests/e2e/fixtures/generate_shout_workflow_fixture.py` from the repo root when
 the workflow file format changes.
@@ -354,6 +356,24 @@ RECURSIVE_LOOP_PARALLEL = WorkflowTarget(
     ],
     connections=RECURSIVE_LOOP.connections,
 )
+PROBE_NODE_NAME = "Probe"
+# A for-each loop group whose body asks the engine which pass it runs in.
+LOOP_PROBE = WorkflowTarget(
+    stem="loop_probe_workflow",
+    description="Runs a loop whose body records the loop pass it runs in.",
+    nodes=[
+        NodeSpec("TextStartNode", START_NODE_NAME),
+        NodeSpec("ProbeForEachGroupNode", LOOP_NODE_NAME, library_name=LOOP_LIBRARY_NAME),
+        NodeSpec("NestingProbeNode", PROBE_NODE_NAME, parent_group=LOOP_NODE_NAME),
+        NodeSpec("TextEndNode", END_NODE_NAME),
+    ],
+    connections=[
+        ConnectionSpec(START_NODE_NAME, "exec_out", LOOP_NODE_NAME, "exec_in"),
+        ConnectionSpec(LOOP_NODE_NAME, "on_each", PROBE_NODE_NAME, "exec_in"),
+        ConnectionSpec(PROBE_NODE_NAME, "exec_out", LOOP_NODE_NAME, "loop_complete"),
+        ConnectionSpec(LOOP_NODE_NAME, "exec_out", END_NODE_NAME, "exec_in"),
+    ],
+)
 # Generated in this order: nested runs shout, so shout comes first.
 TARGETS = [
     SHOUT,
@@ -372,6 +392,7 @@ TARGETS = [
     MIXED_LOOP_FAIL,
     RECURSIVE_LOOP,
     RECURSIVE_LOOP_PARALLEL,
+    LOOP_PROBE,
 ]
 # Workflow node types registered against placeholder files so the real files can reference them.
 EXTRA_WORKFLOW_NODES = {

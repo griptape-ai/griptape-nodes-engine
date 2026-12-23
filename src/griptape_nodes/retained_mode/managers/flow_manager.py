@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, NamedTuple, cast
 from uuid import uuid4
 
 from griptape_nodes.common.loop_body_scope import LoopPassForNode
+from griptape_nodes.common.nested_workflow_scope import entered_nested_workflow
 from griptape_nodes.common.node_executor import NodeExecutor
 from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeStartNode
 from griptape_nodes.exe_types.connections import value_on_connection
@@ -28,6 +29,7 @@ from griptape_nodes.exe_types.elements.parameter_types import accepts_incoming_t
 from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_groups import BaseNodeGroup, SubflowNodeGroup
 from griptape_nodes.exe_types.node_types import (
+    NODE_GROUP_FLOW,
     BaseNode,
     ErrorProxyNode,
     NodeResolutionState,
@@ -520,6 +522,16 @@ class FlowManager(EngineScoped):
         or None if this flow was created standalone.
         """
         return workflow.flows.flow_to_referenced_workflow_name.get(flow)
+
+    def is_imported_workflow_top_flow(self, workflow: WorkflowRuntime, flow: ControlFlow) -> bool:
+        """Whether `flow` is the top flow of an imported workflow, the flow a Workflow node runs.
+
+        Every flow created while a workflow is imported is tagged with that workflow, including the subflows of
+        the groups inside it, so a group's subflow is excluded.
+        """
+        if flow.metadata.get("flow_type") == NODE_GROUP_FLOW:
+            return False
+        return self.is_referenced_workflow(workflow, flow)
 
     @handles(GetTopLevelFlowRequest)
     def on_get_top_level_flow_request(
@@ -1936,7 +1948,8 @@ class FlowManager(EngineScoped):
         )
 
         try:
-            await subflow_machine.start_flow(start_node)
+            with self._subflow_run_scope(workflow, flow):
+                await subflow_machine.start_flow(start_node)
         except asyncio.CancelledError:
             # The caller (e.g. a ForEach iteration) was cancelled. This isolated machine spawns its
             # own asyncio tasks for the body nodes; cancelling the awaiting coroutine does NOT cancel
@@ -1958,6 +1971,16 @@ class FlowManager(EngineScoped):
             ).attach_failure_tree(subflow_machine.resolution_machine.get_error_failure_tree())
 
         return StartLocalSubflowResultSuccess(result_details=f"Successfully executed local subflow '{flow_name}'")
+
+    def _subflow_run_scope(self, workflow: WorkflowRuntime, flow: ControlFlow) -> AbstractContextManager[None]:
+        """The scope to run `flow` in as a local subflow.
+
+        An imported workflow's nodes are named as its file names them, so an enclosing loop's mapping from body
+        copies to placed nodes doesn't apply inside it, whichever node runs it.
+        """
+        if self.is_imported_workflow_top_flow(workflow, flow):
+            return entered_nested_workflow()
+        return contextlib.nullcontext()
 
     @handles(GetFlowStateRequest)
     def on_get_flow_state_request(self, event: GetFlowStateRequest, workflow: WorkflowRuntime) -> ResultPayload:

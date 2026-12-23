@@ -6,7 +6,6 @@ from typing import TYPE_CHECKING
 import semver
 
 from griptape_nodes.exe_types.flow import ControlFlow
-from griptape_nodes.exe_types.node_types import NODE_GROUP_FLOW
 from griptape_nodes.node_library.workflow_registry import WorkflowAddressError
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.base_events import ResultDetails
@@ -161,7 +160,7 @@ class ReferencedWorkflowImport(EngineScoped):
             # node it holds is what nests.
             if (
                 flow is not None
-                and flow.metadata.get("flow_type") != NODE_GROUP_FLOW
+                and flow_manager.is_imported_workflow_top_flow(workflow, flow)
                 and flow_manager.get_referenced_workflow_name(workflow, flow) == imported.name
             ):
                 count += 1

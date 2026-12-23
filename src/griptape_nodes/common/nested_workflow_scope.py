@@ -19,8 +19,10 @@ if TYPE_CHECKING:
 def entered_nested_workflow() -> Iterator[None]:
     """Enter a scope for running a nested workflow, without the state that belongs only to the enclosing workflow.
 
-    The loop body scope is cleared: the workflow behind a Workflow node runs in its own subflow, whose
-    nodes are named as they are there, so an enclosing loop's node-name mappings do not apply to them.
+    The loop body scope is cleared: an imported workflow runs in its own subflow, whose nodes are named as
+    its file names them, so an enclosing loop's node-name mappings do not apply to them. The engine enters
+    this scope whenever StartLocalSubflowRequest starts an imported workflow, so a node that runs one
+    doesn't need to.
     """
     token = current_loop_body_scope.set(None)
     try:

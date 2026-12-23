@@ -21,7 +21,7 @@ from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, Param
 from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
 from griptape_nodes.exe_types.node_loading import node_loading
-from griptape_nodes.exe_types.node_types import BaseNode, ControlNode, DataNode, StartNode
+from griptape_nodes.exe_types.node_types import NODE_GROUP_FLOW, BaseNode, ControlNode, DataNode, StartNode
 from griptape_nodes.machines.dag_builder import DagNodeCategories
 from griptape_nodes.node_library.advanced_node_library import AdvancedNodeLibrary
 from griptape_nodes.node_library.library_registry import LibraryRegistry
@@ -1531,6 +1531,49 @@ class TestLoopPassForNode:
         finally:
             # Only the manager's maps were renamed, so put the name back for the object cleanup.
             flow_manager.handle_flow_rename(workflow, "renamed", flows["outer_iteration"])
+
+
+class TestIsImportedWorkflowTopFlow:
+    """`is_imported_workflow_top_flow` picks out the flow a Workflow node runs from the other flows of an import."""
+
+    @pytest.fixture
+    def flows(self, engine: Engine, request: pytest.FixtureRequest) -> dict[str, ControlFlow]:
+        """A canvas flow, an imported workflow's flow inside it, and a group's subflow inside that import."""
+        engine.context_manager.push_workflow(f"imported_top_flow_{request.node.name}")
+        workflow = engine.current_workflow()
+        flows: dict[str, ControlFlow] = {}
+        for key, parent, metadata in (
+            ("canvas", None, {}),
+            ("imported", "canvas", {}),
+            ("group", "imported", {"flow_type": NODE_GROUP_FLOW}),
+        ):
+            created = engine.handle_request(
+                CreateFlowRequest(
+                    parent_flow_name=flows[parent].name if parent else None,
+                    flow_name=key,
+                    set_as_new_context=False,
+                    metadata=metadata,
+                )
+            )
+            assert isinstance(created, CreateFlowResultSuccess)
+            flow = workflow.objects.get_as_type(created.flow_name, ControlFlow)
+            assert flow is not None
+            flows[key] = flow
+        # An import tags every flow it creates with the workflow it imported, its groups' subflows too.
+        for key in ("imported", "group"):
+            workflow.flows.flow_to_referenced_workflow_name[flows[key]] = "inner_workflow"
+        return flows
+
+    @pytest.mark.usefixtures("clean_object_state")
+    def test_only_the_imported_workflows_own_flow_is_its_top_flow(
+        self, engine: Engine, flows: dict[str, ControlFlow]
+    ) -> None:
+        workflow = engine.current_workflow()
+        flow_manager = engine.flow_manager
+
+        assert flow_manager.is_imported_workflow_top_flow(workflow, flows["imported"])
+        assert not flow_manager.is_imported_workflow_top_flow(workflow, flows["group"])
+        assert not flow_manager.is_imported_workflow_top_flow(workflow, flows["canvas"])
 
 
 class TestReparentFlow:
