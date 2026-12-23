@@ -245,6 +245,175 @@ class TestAccessManager:
         assert result.verdicts[0].provider_model_id is None
         assert seen_attributes == [{"node_type": _ProbeNode.__name__, "id": "not_in_catalog"}]
 
+    def test_for_node_uncataloged_candidate_carries_the_nodes_only_provider(self, engine: Engine) -> None:
+        """A provider-scoped rule must cover a model the artist typed, not only the declared ones."""
+        from griptape_nodes.node_library.library_declarations import ModelUsageNodeProperty
+        from griptape_nodes.retained_mode.events.access_events import (
+            QueryModelAccessForNodeRequest,
+            QueryModelAccessForNodeResultSuccess,
+        )
+
+        self._register(
+            node_declarations=[ModelUsageNodeProperty(model_ids=["gtc_claude_opus_4_7"])],
+            library_declarations=[self._catalog()],
+        )
+
+        seen_attributes: list[dict[str, Any]] = []
+
+        def record(checkpoint: object) -> None:
+            seen_attributes.append(dict(checkpoint.attributes))  # type: ignore[attr-defined]
+
+        engine.event_manager.add_authorization_hook(record)
+        try:
+            result = engine.handle_request(
+                QueryModelAccessForNodeRequest(
+                    node_type=_ProbeNode.__name__,
+                    candidate_model_ids=["claude-typed"],
+                    specific_library_name=self._LIBRARY_NAME,
+                )
+            )
+        finally:
+            engine.event_manager.remove_authorization_hook(record)
+
+        assert isinstance(result, QueryModelAccessForNodeResultSuccess)
+        assert seen_attributes == [
+            {"node_type": _ProbeNode.__name__, "id": "anthropic/claude-typed", "provider_id": "anthropic"}
+        ]
+
+    def test_for_node_provider_model_name_is_asked_as_its_catalog_model(self, engine: Engine) -> None:
+        """Family rules and catalog-key allowlists must cover a cataloged model the node does not declare."""
+        from griptape_nodes.node_library.library_declarations import ModelUsageNodeProperty
+        from griptape_nodes.retained_mode.events.access_events import (
+            QueryModelAccessForNodeRequest,
+            QueryModelAccessForNodeResultSuccess,
+        )
+
+        self._register(
+            node_declarations=[ModelUsageNodeProperty(model_ids=["gtc_claude_opus_4_7"])],
+            library_declarations=[self._catalog()],
+        )
+
+        result = engine.handle_request(
+            QueryModelAccessForNodeRequest(
+                node_type=_ProbeNode.__name__,
+                candidate_model_ids=["claude-sonnet-4-6"],
+                specific_library_name=self._LIBRARY_NAME,
+            )
+        )
+
+        assert isinstance(result, QueryModelAccessForNodeResultSuccess)
+        assert [(v.model_id, v.provider_model_id) for v in result.verdicts] == [
+            ("gtc_claude_sonnet_4_6", "claude-sonnet-4-6")
+        ]
+
+    @pytest.mark.parametrize(
+        ("catalog_name", "typed"),
+        [
+            ("claude-4-5-sonnet", "claude-sonnet-4-5"),
+            ("claude-4-5-sonnet", "claude-sonnet-4-5-20250929"),
+            ("claude-haiku-4-5", "claude-haiku-4-5-20251001"),
+            ("claude-sonnet-4-5", "claude-sonnet-4-5-20250929"),
+        ],
+    )
+    def test_for_node_anthropic_alias_is_asked_as_its_catalog_model(
+        self, engine: Engine, catalog_name: str, typed: str
+    ) -> None:
+        """A family rule that stops a Claude model in chat must stop it under the same name on a node."""
+        from griptape_nodes.node_library.library_declarations import ModelProviderUsageNodeProperty
+        from griptape_nodes.retained_mode.events.access_events import QueryModelAccessForNodeRequest
+
+        catalog = self._catalog()
+        models = catalog.providers["anthropic"].models
+        models["typed_target"] = models["gtc_claude_opus_4_7"].model_copy(update={"provider_model_id": catalog_name})
+        self._register(
+            node_declarations=[ModelProviderUsageNodeProperty(provider_ids=["anthropic"])],
+            library_declarations=[catalog],
+        )
+
+        seen_attributes: list[dict[str, Any]] = []
+
+        def record(checkpoint: object) -> None:
+            seen_attributes.append(dict(checkpoint.attributes))  # type: ignore[attr-defined]
+
+        engine.event_manager.add_authorization_hook(record)
+        try:
+            engine.handle_request(
+                QueryModelAccessForNodeRequest(
+                    node_type=_ProbeNode.__name__,
+                    candidate_model_ids=[typed],
+                    specific_library_name=self._LIBRARY_NAME,
+                )
+            )
+        finally:
+            engine.event_manager.remove_authorization_hook(record)
+
+        assert [(seen["id"], seen["model_families"]) for seen in seen_attributes] == [("typed_target", ["Claude 4"])]
+
+    def test_for_node_provider_model_name_is_not_matched_to_another_provider(self, engine: Engine) -> None:
+        from griptape_nodes.node_library.library_declarations import ModelProviderUsageNodeProperty
+        from griptape_nodes.retained_mode.events.access_events import QueryModelAccessForNodeRequest
+
+        self._register(
+            node_declarations=[ModelProviderUsageNodeProperty(provider_ids=["ollama"])],
+            library_declarations=[self._catalog()],
+        )
+
+        seen_attributes: list[dict[str, Any]] = []
+
+        def record(checkpoint: object) -> None:
+            seen_attributes.append(dict(checkpoint.attributes))  # type: ignore[attr-defined]
+
+        engine.event_manager.add_authorization_hook(record)
+        try:
+            engine.handle_request(
+                QueryModelAccessForNodeRequest(
+                    node_type=_ProbeNode.__name__,
+                    candidate_model_ids=["claude-sonnet-4-6"],
+                    specific_library_name=self._LIBRARY_NAME,
+                )
+            )
+        finally:
+            engine.event_manager.remove_authorization_hook(record)
+
+        # `ollama` lists no catalog models, but it is still the only provider this node declares.
+        assert seen_attributes == [
+            {"node_type": _ProbeNode.__name__, "id": "ollama/claude-sonnet-4-6", "provider_id": "ollama"}
+        ]
+
+    def test_for_node_uncataloged_candidate_has_no_provider_when_the_node_declares_two(self, engine: Engine) -> None:
+        from griptape_nodes.node_library.library_declarations import (
+            ModelProviderUsageNodeProperty,
+            ModelUsageNodeProperty,
+        )
+        from griptape_nodes.retained_mode.events.access_events import QueryModelAccessForNodeRequest
+
+        self._register(
+            node_declarations=[
+                ModelUsageNodeProperty(model_ids=["gtc_claude_opus_4_7"]),
+                ModelProviderUsageNodeProperty(provider_ids=["ollama"]),
+            ],
+            library_declarations=[self._catalog()],
+        )
+
+        seen_attributes: list[dict[str, Any]] = []
+
+        def record(checkpoint: object) -> None:
+            seen_attributes.append(dict(checkpoint.attributes))  # type: ignore[attr-defined]
+
+        engine.event_manager.add_authorization_hook(record)
+        try:
+            engine.handle_request(
+                QueryModelAccessForNodeRequest(
+                    node_type=_ProbeNode.__name__,
+                    candidate_model_ids=["typed"],
+                    specific_library_name=self._LIBRARY_NAME,
+                )
+            )
+        finally:
+            engine.event_manager.remove_authorization_hook(record)
+
+        assert seen_attributes == [{"node_type": _ProbeNode.__name__, "id": "typed"}]
+
     def test_for_node_per_candidate_loop_does_not_trip_recursion_guard(self, engine: Engine) -> None:
         from griptape_nodes.retained_mode.events.access_events import (
             QueryModelAccessForNodeRequest,
