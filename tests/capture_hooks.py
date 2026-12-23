@@ -1,4 +1,7 @@
-"""A capture hook for tests that records each call and writes a real record file through the engine."""
+"""A capture hook for tests that records each call and writes a real record file through the engine.
+
+Also registers the image artifact provider, which a test needs before any `.png` save reaches a hook.
+"""
 
 import asyncio
 from collections.abc import Mapping
