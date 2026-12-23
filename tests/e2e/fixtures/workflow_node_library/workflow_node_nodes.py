@@ -3,15 +3,17 @@
 Provides the Start Flow / End Flow pair and a transform node that ``shout_workflow.py`` wires
 together, plus ``CountdownNode``, a branching node that ``countdown_workflow.py`` uses to stop
 its own recursion, ``FailingNode``, which always raises, ``IndexFailingNode``, which raises a
-different error for even and odd indexes, and ``FixtureGroupNode``, a group that runs its
-members. The library JSON declares ``shout_workflow.py`` in its ``workflow_nodes`` list, so
+different error for even and odd indexes, ``FixtureGroupNode``, a group that runs its
+members, ``ImportAndRunWorkflowNode``, which runs a workflow the way the standard library's
+``SubflowWorkflowNode`` does, and ``NestingProbeNode``, which records the loop pass the engine
+reports for it. The library JSON declares ``shout_workflow.py`` in its ``workflow_nodes`` list, so
 registering this library also produces a ``ShoutWorkflow`` node type generated from the workflow
 file.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from griptape_nodes.exe_types.core_types import (
     ControlParameterInput,
@@ -22,6 +24,22 @@ from griptape_nodes.exe_types.core_types import (
 )
 from griptape_nodes.exe_types.node_groups.subflow_node_group import SubflowNodeGroup
 from griptape_nodes.exe_types.node_types import BaseNode, ControlNode, EndNode, StartNode
+from griptape_nodes.retained_mode.events.execution_events import (
+    GetLoopPassForNodeRequest,
+    GetLoopPassForNodeResultSuccess,
+    StartLocalSubflowRequest,
+    StartLocalSubflowResultSuccess,
+)
+from griptape_nodes.retained_mode.events.node_events import (
+    GetFlowForNodeRequest,
+    GetFlowForNodeResultSuccess,
+    SetNodeMetadataRequest,
+)
+from griptape_nodes.retained_mode.events.workflow_events import (
+    ImportWorkflowAsReferencedSubFlowRequest,
+    ImportWorkflowAsReferencedSubFlowResultSuccess,
+)
+from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
 
 
 class TextStartNode(StartNode):
@@ -150,6 +168,66 @@ class FixtureGroupNode(SubflowNodeGroup):
 
     def process(self) -> Any:
         pass
+
+
+class ImportAndRunWorkflowNode(ControlNode):
+    """Runs the workflow named by ``workflow_name`` the way the standard library's Subflow Workflow node does.
+
+    It imports the workflow into its own flow, records the imported flow under the ``subflow_name`` metadata
+    key and starts it, without entering a nested-workflow scope of its own.
+    """
+
+    def __init__(self, name: str, metadata: dict[Any, Any] | None = None) -> None:
+        super().__init__(name, metadata)
+        self.add_parameter(
+            Parameter(
+                name="workflow_name",
+                type="str",
+                default_value="",
+                tooltip="Registry key of the workflow to run",
+                allowed_modes={ParameterMode.PROPERTY},
+            )
+        )
+
+    async def aprocess(self) -> None:
+        flow_result = GriptapeNodes.handle_request(GetFlowForNodeRequest(node_name=self.name))
+        if not isinstance(flow_result, GetFlowForNodeResultSuccess):
+            msg = f"Could not find the flow holding the node: {flow_result.result_details}"
+            raise NodeError(msg)
+        import_result = await GriptapeNodes.ahandle_request(
+            ImportWorkflowAsReferencedSubFlowRequest(
+                workflow_name=self.get_parameter_value("workflow_name"),
+                flow_name=flow_result.flow_name,
+                imported_flow_metadata={"transient": True},
+            )
+        )
+        if not isinstance(import_result, ImportWorkflowAsReferencedSubFlowResultSuccess):
+            msg = f"Could not import the workflow: {import_result.result_details}"
+            raise NodeError(msg)
+        subflow_name = import_result.created_flow_name
+        GriptapeNodes.handle_request(
+            SetNodeMetadataRequest(node_name=self.name, metadata={"subflow_name": subflow_name})
+        )
+        run_result = await GriptapeNodes.ahandle_request(StartLocalSubflowRequest(flow_name=subflow_name))
+        if not isinstance(run_result, StartLocalSubflowResultSuccess):
+            msg = f"The workflow failed: {run_result.result_details}"
+            raise NodeError(msg)
+
+    def process(self) -> None:
+        pass
+
+
+class NestingProbeNode(ControlNode):
+    """Asks the engine for the loop pass it runs in, and keeps every answer in ``found``."""
+
+    found: ClassVar[list[GetLoopPassForNodeResultSuccess]] = []
+
+    def process(self) -> None:
+        result = GriptapeNodes.handle_request(GetLoopPassForNodeRequest(node_name=self.name))
+        if not isinstance(result, GetLoopPassForNodeResultSuccess):
+            msg = f"Could not look up the loop pass: {result.result_details}"
+            raise NodeError(msg)
+        NestingProbeNode.found.append(result)
 
 
 class TextEndNode(EndNode):

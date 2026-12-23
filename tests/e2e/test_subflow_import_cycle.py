@@ -702,8 +702,8 @@ class TestSubflowImportCycle:
         # then the failing node. Each loop's iteration copies of its body nodes are reported under the
         # names the artist sees; the names are unique across flows, so the second import's nodes carry
         # suffixes of their own. The names inside the Workflow node, such as `Inner Workflow_2`, also
-        # depend on the enclosing loop's scope not applying inside its subflow, which
-        # `entered_nested_workflow` ensures.
+        # depend on the enclosing loop's scope not applying inside its subflow, which the engine
+        # ensures whenever it starts an imported workflow.
         assert "node 'Failing_2', inside 2 nested Workflow nodes, failed" in outer.error.message, outer.error
         assert outer.error.fields[FAILED_NODE_PATH_FIELD].split(PATH_SEPARATOR) == [
             "Loop",

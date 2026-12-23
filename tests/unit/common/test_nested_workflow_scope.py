@@ -1,4 +1,4 @@
-"""Tests for running the workflow behind a Workflow node without the enclosing loop's naming context."""
+"""Tests for running an imported workflow without the enclosing loop's naming context."""
 
 import asyncio
 
