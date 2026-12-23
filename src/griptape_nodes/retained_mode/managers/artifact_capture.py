@@ -36,7 +36,11 @@ hook writes its own records with a plain-path `WriteFileRequest` that sets neith
 
 A save from inside a loop comes from a copy of the node the artist placed, one copy per pass
 (`Save Image_2` for `Save Image`). Send `GetLoopPassForNodeRequest` with the saving node's name to
-learn the placed node and which pass of each loop around it made the file.
+learn the placed node and which pass of each loop around it made the file. A save from inside a
+workflow that a Workflow node runs comes from a copy of that workflow's file, renamed where its
+names were taken; the same request's `nesting` names each Workflow node around the save, outermost
+first, with the workflow file, the hash of the bytes that ran and the recursion depth, and the loop
+passes around each. That tells apart saves from different levels of a workflow that runs itself.
 
 The hook is installed on the engine the artist works in. A library worker writes files in its own
 engine, straight into the shared workspace, and forwards each step to that engine, whose

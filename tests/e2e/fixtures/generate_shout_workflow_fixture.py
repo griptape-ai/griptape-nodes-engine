@@ -24,6 +24,8 @@ Workflow node between Start Flow and End Flow:
   iterations.
 - `loop_probe_workflow.py` runs a for-each loop group whose body node records the loop pass the
   engine reports for it.
+- `countdown_probe_workflow.py` is `countdown_workflow.py` with a node ahead of the Countdown that
+  records what the engine reports for it, so each level of the recursion records once.
 
 Run with `uv run python tests/e2e/fixtures/generate_shout_workflow_fixture.py` from the repo root when
 the workflow file format changes.
@@ -374,6 +376,29 @@ LOOP_PROBE = WorkflowTarget(
         ConnectionSpec(LOOP_NODE_NAME, "exec_out", END_NODE_NAME, "exec_in"),
     ],
 )
+COUNTDOWN_PROBE_NODE_NAME = "Countdown Workflow"
+# Like COUNTDOWN, with a probe ahead of the Countdown node, so every level of the recursion records its nesting.
+COUNTDOWN_PROBE = WorkflowTarget(
+    stem="countdown_probe_workflow",
+    description="Records what the engine reports, counts text down and runs this workflow again while text is left.",
+    nodes=[
+        NodeSpec("TextStartNode", START_NODE_NAME),
+        NodeSpec("NestingProbeNode", PROBE_NODE_NAME),
+        NodeSpec("CountdownNode", "Countdown"),
+        NodeSpec("CountdownProbeWorkflow", COUNTDOWN_PROBE_NODE_NAME),
+        NodeSpec("TextEndNode", END_NODE_NAME),
+    ],
+    connections=[
+        ConnectionSpec(START_NODE_NAME, "exec_out", PROBE_NODE_NAME, "exec_in"),
+        ConnectionSpec(PROBE_NODE_NAME, "exec_out", "Countdown", "exec_in"),
+        ConnectionSpec(START_NODE_NAME, "text", "Countdown", "text"),
+        ConnectionSpec("Countdown", "Then", COUNTDOWN_PROBE_NODE_NAME, "exec_in"),
+        ConnectionSpec("Countdown", "rest", COUNTDOWN_PROBE_NODE_NAME, "text"),
+        ConnectionSpec(COUNTDOWN_PROBE_NODE_NAME, "exec_out", END_NODE_NAME, "exec_in"),
+        ConnectionSpec("Countdown", "Else", END_NODE_NAME, "exec_in"),
+        ConnectionSpec("Countdown", "rest", END_NODE_NAME, "result"),
+    ],
+)
 # Generated in this order: nested runs shout, so shout comes first.
 TARGETS = [
     SHOUT,
@@ -393,6 +418,7 @@ TARGETS = [
     RECURSIVE_LOOP,
     RECURSIVE_LOOP_PARALLEL,
     LOOP_PROBE,
+    COUNTDOWN_PROBE,
 ]
 # Workflow node types registered against placeholder files so the real files can reference them.
 EXTRA_WORKFLOW_NODES = {
@@ -410,6 +436,7 @@ EXTRA_WORKFLOW_NODES = {
     "CountdownLoopWorkflow": COUNTDOWN_LOOP.stem,
     "RecursiveLoopWorkflow": RECURSIVE_LOOP.stem,
     "RecursiveLoopParallelWorkflow": RECURSIVE_LOOP_PARALLEL.stem,
+    "CountdownProbeWorkflow": COUNTDOWN_PROBE.stem,
 }
 
 
