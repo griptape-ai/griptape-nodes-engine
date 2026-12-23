@@ -1,0 +1,177 @@
+# Griptape Nodes artifact provenance record (schema 1.0.0).
+# One immutable record per save event; never edited or overwritten.
+# The 'payload' block is the ONLY faithful representation of node/workflow state.
+# Everything else is identity, lineage, and display-level context.
+"schema_version": "1.0.0"
+"record_id": "20261204T213618634016Z-61120a11"
+"saved_at": "2026-12-04T21:36:18.638457+00:00"
+"capture_policy": "producing_node_only"
+"relationship": "produced"
+"engine_version": "v0.114.0"
+"summary_line": "Make Video [MakeVideo, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — output_file='made_video.mp4' → {outputs}/videos/made_video_v001.mp4"
+
+# The saved file's identity: final on-disk truth for this save event.
+"artifact":
+  "path_at_save": "/home/artist/workspace/outputs/videos/made_video_v001.mp4"
+  "macro_path": "{outputs}/videos/made_video_v001.mp4"
+  "file_name": "made_video_v001.mp4"
+  "content_hash": "blake2b-256:003a524a6b020e294fdee5be1d3f71c0c2608d3b8d3abf7ce08ef04f963f1934"
+  "size_bytes": 2197
+
+# Which node performed the save; identity_source says attested vs inferred.
+"producing_node":
+  "name": "Make Video"
+  "node_type": "MakeVideo"
+  "library_name": "Provenance Demo"
+  "library_version": "0.1.0"
+  "identity_source": "explicit"
+
+# LOSSY display-only projection of parameter values. Do not rehydrate from this;
+# the payload block is the truth. exclude_from_metadata parameters are omitted
+# here (and named in parameters_omitted) but present in the payload, when the
+# payload holds the node.
+"parameters_preview":
+  "image":
+    "$type": "griptape.artifacts.image_url_artifact:ImageUrlArtifact"
+    "type": "ImageUrlArtifact"
+    "id": "1eb6945124d44a3f8976a0a408743ec3"
+    "reference":
+    "meta": {}
+    "name": "1eb6945124d44a3f8976a0a408743ec3"
+    "value": "{outputs}/images/edited_image_v001.png"
+  "output_file": "made_video.mp4"
+
+# Workflow context at save time; absent means the workflow was never saved.
+"workflow":
+  "name": "provenance_demo_workflow"
+  "flow_name": "ControlFlow_1"
+  "created": "2026-11-30T12:00:00+00:00"
+  "modified": "2026-11-30T12:00:00+00:00"
+  "engine_version_created_with": "0.114.0"
+"situation":
+  "name": "save_node_output"
+  "macro": "{outputs}/{file_extension_directory?:/}{sub_dirs?:/}{file_name_base}_v{###}.{file_extension}"
+  "policy":
+    "on_collision": "create_new"
+    "create_dirs": true
+  "variables":
+    "file_name_base": "made_video"
+    "file_extension": "mp4"
+    "node_name": "Make Video"
+
+# Lineage: one entry per artifact this save was made from. record_id null =
+# chain break (the source has no record). content_hash is the source AS CONSUMED.
+"sources":
+- "path_at_use": "/home/artist/workspace/outputs/images/edited_image_v001.png"
+  "macro_path": "{outputs}/images/edited_image_v001.png"
+  "parameter_name": "image"
+  "record_id": "20261204T213618436196Z-8fe19291"
+  "content_hash": "blake2b-256:d14a1e49765787d6e1f4179188dd901b4dfc990228f9253acaa1d1d4202fd810"
+  "matches_latest_record": true
+  "summary": "Edit Image [EditImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — output_file='edited_image.png' → {outputs}/images/edited_image_v001.png"
+
+# Engine-deserializable truth; each field explains itself below.
+"payload":
+# The producing node, rebuildable by an engine. node_commands holds the engine's
+# plain-data commands layout (readable AND faithful); its set-value commands key
+# into parameter_values, the encoded unique-values pool -- the same transport the
+# clipboard path uses.
+  "serialized_node":
+    "node_commands":
+      "version": 1
+      "commands":
+        "serialized_node_commands":
+        - "create_node_command":
+            "broadcast_result": true
+            "request_id":
+            "failure_log_level":
+            "fields":
+            "undo_group":
+            "undo_label":
+            "node_type": "MakeVideo"
+            "specific_library_name": "Provenance Demo"
+            "node_name": "Make Video"
+            "override_parent_flow_name":
+            "metadata":
+              "library": "Provenance Demo"
+              "node_type": "MakeVideo"
+              "position":
+                "x": 2100.0
+                "y": 0.0
+              "library_node_metadata":
+                "category": "provenance-demo"
+                "description": "Turns an input image into a short MP4 with ffmpeg"
+                "display_name": "Make Video"
+                "tags":
+                "icon":
+                "color":
+                "group":
+                "deprecation":
+                "is_node_group":
+                "declarations": []
+            "resolution": "resolving"
+            "initial_setup": true
+            "set_as_new_context": false
+            "create_error_proxy_on_failure": true
+            "node_names_to_add":
+            "subflow_name":
+            "parent_group_name":
+          "element_modification_commands": []
+          "node_dependencies":
+            "referenced_workflows": []
+            "static_files": []
+            "imports": []
+            "libraries":
+            - - "Provenance Demo"
+              - "0.1.0"
+            "variable_references": []
+          "lock_node_command":
+          "is_node_group": false
+          "node_uuid": "Make Video"
+        "set_parameter_value_commands":
+          "Make Video":
+          - "set_parameter_value_command":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "parameter_name": "image"
+              "value":
+              "node_name":
+              "data_type":
+              "initial_setup": true
+              "is_output": false
+              "incoming_connection_source_node_name":
+              "incoming_connection_source_parameter_name":
+            "unique_value_uuid": "908cf38353d43ded144bc5c000786dca"
+          - "set_parameter_value_command":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "parameter_name": "output_file"
+              "value":
+              "node_name":
+              "data_type":
+              "initial_setup": true
+              "is_output": false
+              "incoming_connection_source_node_name":
+              "incoming_connection_source_parameter_name":
+            "unique_value_uuid": "05b4177e1b6d3304d9915cfef2867de4"
+        "set_lock_commands_per_node": {}
+        "serialized_connection_commands": []
+    "parameter_values":
+      "908cf38353d43ded144bc5c000786dca":
+        "$type": "griptape.artifacts.image_url_artifact:ImageUrlArtifact"
+        "type": "ImageUrlArtifact"
+        "id": "1eb6945124d44a3f8976a0a408743ec3"
+        "reference":
+        "meta": {}
+        "name": "1eb6945124d44a3f8976a0a408743ec3"
+        "value": "{outputs}/images/edited_image_v001.png"
+      "05b4177e1b6d3304d9915cfef2867de4": "made_video.mp4"
+    "format": "gtn-commands-json-v1"

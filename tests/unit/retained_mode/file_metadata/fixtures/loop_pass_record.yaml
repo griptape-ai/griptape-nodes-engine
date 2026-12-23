@@ -1,0 +1,581 @@
+# Griptape Nodes artifact provenance record (schema 1.0.0).
+# One immutable record per save event; never edited or overwritten.
+# The 'payload' block is the ONLY faithful representation of node/workflow state.
+# Everything else is identity, lineage, and display-level context.
+"schema_version": "1.0.0"
+"record_id": "20261216T002129945253Z-7928a088"
+"saved_at": "2026-12-16T00:21:29.964565+00:00"
+"capture_policy": "full_workflow_snapshot"
+"relationship": "produced"
+"engine_version": "v0.118.0"
+"summary_line": "Generate Image [GenerateImage, Loop Prompt Demo 0.1.0] (pass 1 of 4 in For Each Subject) in 'loop_prompt_per_pass' — prompt='a watercolour of a fox' → {outputs}/images/generated_v037.png"
+
+# The engine that wrote this record, and the computer it runs on.
+"recorded_by":
+  "engine_id": "e881cb34-d56a-4dd1-9426-87e741982de9"
+  "engine_name": "cozy-newt"
+  "hostname": "artist-laptop.local"
+
+# The engine that saved the file, and the computer it runs on.
+"ran_on":
+  "engine_id": "e881cb34-d56a-4dd1-9426-87e741982de9"
+  "engine_name": "cozy-newt"
+  "hostname": "artist-laptop.local"
+
+# The saved file's identity: final on-disk truth for this save event.
+"artifact":
+  "path_at_save": "/home/artist/workspace/outputs/images/generated_v037.png"
+  "macro_path": "{outputs}/images/generated_v037.png"
+  "file_name": "generated_v037.png"
+  "content_hash": "blake2b-256:7297e114e50bbf30b58f59d6a82e90f9f161ad39b518d77375b8e3f83b51e6ed"
+  "size_bytes": 2504
+
+# Which node performed the save; identity_source says attested vs inferred.
+"producing_node":
+  "name": "Generate Image"
+  "node_type": "GenerateImage"
+  "library_name": "Loop Prompt Demo"
+  "library_version": "0.1.0"
+  "identity_source": "explicit"
+
+# Which pass of each loop made this file, outermost first; index starts at 0.
+# count is how many passes the loop runs; item is a LOSSY display form of the value the pass
+# worked on: a file is its path, and a value too big to show is a line naming its type.
+# Both are absent for a While loop.
+# producing_node is the placed node; node names in payload and situation are the loop's copy.
+# Absent outside loops.
+"loop_passes":
+- "loop_node": "For Each Subject"
+  "index": 0
+  "count": 4
+  "item": "a fox"
+
+# LOSSY display-only projection of parameter values. Do not rehydrate from this;
+# the payload block is the truth. exclude_from_metadata parameters are omitted
+# here (and named in parameters_omitted) but present in the payload, when the
+# payload holds the node.
+"parameters_preview":
+  "prompt": "a watercolour of a fox"
+  "output_file": "generated.png"
+
+# Workflow context at save time; absent means the workflow was never saved.
+"workflow":
+  "name": "loop_prompt_per_pass"
+  "flow_name": "ControlFlow_1"
+  "created": "2026-12-15T22:40:53.770332+00:00"
+  "modified": "2026-12-16T00:20:33.467046+00:00"
+  "engine_version_created_with": "0.118.0"
+"situation":
+  "name": "save_node_output"
+  "macro": "{outputs}/{file_extension_directory?:/}{sub_dirs?:/}{file_name_base}_v{###}.{file_extension}"
+  "policy":
+    "on_collision": "create_new"
+    "create_dirs": true
+  "variables":
+    "file_name_base": "generated"
+    "file_extension": "png"
+    "node_name": "Generate Image_1"
+
+# Lineage: one entry per artifact this save was made from. record_id null =
+# chain break (the source has no record). content_hash is the source AS CONSUMED.
+"sources": []
+
+# Engine-deserializable truth; each field explains itself below.
+"payload":
+# The producing node, rebuildable by an engine. node_commands holds the engine's
+# plain-data commands layout (readable AND faithful); its set-value commands key
+# into parameter_values, the encoded unique-values pool -- the same transport the
+# clipboard path uses.
+  "serialized_node":
+    "node_commands":
+      "version": 1
+      "commands":
+        "serialized_node_commands":
+        - "create_node_command":
+            "broadcast_result": true
+            "request_id":
+            "failure_log_level":
+            "fields":
+            "undo_group":
+            "undo_label":
+            "node_type": "GenerateImage"
+            "specific_library_name": "Loop Prompt Demo"
+            "node_name": "Generate Image_1"
+            "override_parent_flow_name":
+            "metadata":
+              "library_node_metadata":
+                "category": "loop-prompt-demo"
+                "description": "Paints a picture from a prompt and saves it (free stand-in for an image model)"
+                "display_name": "Generate Image (stand-in)"
+                "tags":
+                "icon":
+                "color":
+                "group":
+                "deprecation":
+                "is_node_group":
+                "hidden_from_library":
+                "declarations": []
+              "library": "Loop Prompt Demo"
+              "node_type": "GenerateImage"
+              "position":
+                "x": 2050
+                "y": 267
+              "size":
+                "width": 600
+                "height": 476
+            "resolution": "resolving"
+            "initial_setup": true
+            "set_as_new_context": false
+            "create_error_proxy_on_failure": true
+            "node_names_to_add":
+            "subflow_name":
+            "parent_group_name":
+          "element_modification_commands":
+          - "request_type": "AlterParameterDetailsRequest"
+            "request":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "parameter_name": "prompt"
+              "node_name":
+              "type":
+              "input_types":
+              "output_type":
+              "default_value":
+              "clear_default_value": false
+              "tooltip":
+              "tooltip_as_input":
+              "tooltip_as_property":
+              "tooltip_as_output":
+              "mode_allowed_input":
+              "mode_allowed_property":
+              "mode_allowed_output": true
+              "settable":
+              "allow_variable_substitution":
+              "ui_options":
+              "traits":
+              "initial_setup": true
+          - "request_type": "AlterParameterDetailsRequest"
+            "request":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "parameter_name": "output_file"
+              "node_name":
+              "type":
+              "input_types":
+              "output_type":
+              "default_value":
+              "clear_default_value": false
+              "tooltip":
+              "tooltip_as_input":
+              "tooltip_as_property":
+              "tooltip_as_output":
+              "mode_allowed_input":
+              "mode_allowed_property":
+              "mode_allowed_output": true
+              "settable":
+              "allow_variable_substitution":
+              "ui_options":
+              "traits":
+              "initial_setup": true
+          "node_dependencies":
+            "referenced_workflows": []
+            "static_files": []
+            "imports": []
+            "libraries":
+            - - "Loop Prompt Demo"
+              - "0.1.0"
+            "variable_references": []
+          "lock_node_command":
+          "is_node_group": false
+          "node_uuid": "Generate Image_1"
+        "set_parameter_value_commands":
+          "Generate Image_1":
+          - "set_parameter_value_command":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "parameter_name": "prompt"
+              "value":
+              "node_name":
+              "data_type":
+              "initial_setup": true
+              "is_output": false
+              "incoming_connection_source_node_name":
+              "incoming_connection_source_parameter_name":
+            "unique_value_uuid": "5545fff7306d3a6a85679dd1baba8e94"
+          - "set_parameter_value_command":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "parameter_name": "output_file"
+              "value":
+              "node_name":
+              "data_type":
+              "initial_setup": true
+              "is_output": false
+              "incoming_connection_source_node_name":
+              "incoming_connection_source_parameter_name":
+            "unique_value_uuid": "c00325398d6ebf8f2fe2d3b982111c2e"
+        "set_lock_commands_per_node": {}
+        "serialized_connection_commands": []
+    "parameter_values":
+      "5545fff7306d3a6a85679dd1baba8e94": "a watercolour of a fox"
+      "c00325398d6ebf8f2fe2d3b982111c2e": "generated.png"
+    "format": "gtn-commands-json-v1"
+# The ENTIRE workflow as a runnable .py workflow file's text.
+# Extract workflow_file_content to disk and any Griptape Nodes engine loads it.
+  "serialized_workflow":
+    "workflow_file_content": |
+      # /// script
+      # dependencies = []
+      # 
+      # [tool.griptape-nodes]
+      # name = "loop_prompt_per_pass"
+      # schema_version = "0.21.0"
+      # engine_version_created_with = "0.118.0"
+      # node_libraries_referenced = [["Loop Prompt Demo", "0.1.0"], ["Griptape Nodes Library", "0.93.0"]]
+      # node_types_used = [["Griptape Nodes Library", "ForEachEndNode"], ["Griptape Nodes Library", "ForEachStartNode"], ["Loop Prompt Demo", "GenerateImage"], ["Loop Prompt Demo", "SubjectList"], ["Loop Prompt Demo", "Text"], ["Loop Prompt Demo", "WritePrompt"]]
+      # is_griptape_provided = false
+      # is_internal = false
+      # creation_date = 2026-12-16T00:21:29.968344Z
+      # last_modified_date = 2026-12-16T00:21:29.968494Z
+      # 
+      # ///
+
+      from griptape_nodes.node_library.library_registry import IconVariant, NodeDeprecationMetadata, NodeMetadata
+      from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest
+      from griptape_nodes.retained_mode.events.library_events import RegisterLibraryFromFileRequest
+      from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest
+      from griptape_nodes.retained_mode.events.parameter_events import AddParameterToNodeRequest, AlterParameterDetailsRequest, SetParameterValueRequest
+      from griptape_nodes.retained_mode.griptape_nodes import GriptapeNodes
+      from griptape_nodes.serialization.values import decode_value
+
+      async def build_workflow() -> None:
+          await GriptapeNodes.ahandle_request(RegisterLibraryFromFileRequest(library_name='Loop Prompt Demo', perform_discovery_if_not_found=True))
+          await GriptapeNodes.ahandle_request(RegisterLibraryFromFileRequest(library_name='Griptape Nodes Library', perform_discovery_if_not_found=True))
+          # Every unique parameter value, stored once and keyed by a hash of its content.
+          # Values that aren't plain data carry a '$type' naming their class; decode_value rebuilds them.
+          top_level_unique_values_dict = {'94ba997c4d4e8c5286d29b36406accfb': ['a fox', 'a lighthouse', 'a teapot', 'a tram'], 'fcbcf165908dd18a9e49f7ff27810176': False, '5feceb66ffc86f38d952786c6d696c79': 0, 'b5bea41b6c623f7c09f1bf24dcae58eb': True, '8aed642bf5118b9d3c859bd4be35ecac': 0.0, '0e6bdac6a7965c2bf82652c6ebf88037': 'a fox', 'c23f791ab53fae7fd489b54b775b2802': 'a watercolour of {subject}', '5545fff7306d3a6a85679dd1baba8e94': 'a watercolour of a fox', '12ae32cb1ec02d01eda3581b127c1fee': '', 'c00325398d6ebf8f2fe2d3b982111c2e': 'generated.png', 'd63196eafc5e830f54a5b77656070640': 'a fox\na lighthouse\na teapot\na tram'}
+          with GriptapeNodes.ContextManager().flow(GriptapeNodes.ContextManager().get_current_flow().flow_name):
+              node0_name = (await GriptapeNodes.ahandle_request(CreateNodeRequest(node_type='ForEachStartNode', specific_library_name='Griptape Nodes Library', node_name='For Each Subject', metadata={'library_node_metadata': {'category': 'execution_flow', 'description': 'Start node for iterating through a list of items and running a flow for each one', 'display_name': 'ForEach Start', 'tags': ['workflow', 'execution', 'loop'], 'icon': 'list-start', 'color': None, 'group': 'iteration', 'deprecation': None, 'is_node_group': None, 'hidden_from_library': None, 'declarations': []}, 'library': 'Griptape Nodes Library', 'node_type': 'ForEachStartNode', 'position': {'x': 16.89993002099368, 'y': 533.1168649405178}, 'size': {'width': 600, 'height': 520}, 'showaddparameter': False}, initial_setup=True))).node_name
+              node1_name = (await GriptapeNodes.ahandle_request(CreateNodeRequest(node_type='ForEachEndNode', specific_library_name='Griptape Nodes Library', node_name='ForEach End', metadata={'library_node_metadata': {'category': 'execution_flow', 'description': 'End node that completes a loop iteration and connects back to the ForEachStartNode', 'display_name': 'ForEach End', 'tags': ['workflow', 'execution', 'loop'], 'icon': 'list-end', 'color': None, 'group': 'iteration', 'deprecation': None, 'is_node_group': None, 'hidden_from_library': None, 'declarations': []}, 'library': 'Griptape Nodes Library', 'node_type': 'ForEachEndNode', 'position': {'x': 2900, 'y': 43}, 'size': {'width': 600, 'height': 372}}, resolution='resolving', initial_setup=True))).node_name
+              node2_name = (await GriptapeNodes.ahandle_request(CreateNodeRequest(node_type='WritePrompt', specific_library_name='Loop Prompt Demo', node_name='Write Prompt', metadata={'library_node_metadata': {'category': 'loop-prompt-demo', 'description': 'Fills {subject} in a template to make a prompt', 'display_name': 'Write Prompt', 'tags': None, 'icon': None, 'color': None, 'group': None, 'deprecation': None, 'is_node_group': None, 'hidden_from_library': None, 'declarations': []}, 'library': 'Loop Prompt Demo', 'node_type': 'WritePrompt', 'position': {'x': 740.9377186843947, 'y': 12.079776067179836}, 'size': {'width': 736, 'height': 588}, 'showaddparameter': False}, resolution='resolved', initial_setup=True))).node_name
+              node3_name = (await GriptapeNodes.ahandle_request(CreateNodeRequest(node_type='GenerateImage', specific_library_name='Loop Prompt Demo', node_name='Generate Image', metadata={'library_node_metadata': {'category': 'loop-prompt-demo', 'description': 'Paints a picture from a prompt and saves it (free stand-in for an image model)', 'display_name': 'Generate Image (stand-in)', 'tags': None, 'icon': None, 'color': None, 'group': None, 'deprecation': None, 'is_node_group': None, 'hidden_from_library': None, 'declarations': []}, 'library': 'Loop Prompt Demo', 'node_type': 'GenerateImage', 'position': {'x': 2050, 'y': 267}, 'size': {'width': 600, 'height': 476}}, resolution='resolved', initial_setup=True))).node_name
+              node4_name = (await GriptapeNodes.ahandle_request(CreateNodeRequest(node_type='SubjectList', specific_library_name='Loop Prompt Demo', node_name='Subjects', metadata={'position': {'x': -648, 'y': 68}, 'library_node_metadata': {'category': 'loop-prompt-demo', 'description': 'One subject per line, out as a list', 'display_name': 'Subject List', 'tags': None, 'icon': None, 'color': None, 'group': None, 'deprecation': None, 'is_node_group': None, 'hidden_from_library': None, 'declarations': []}, 'library': 'Loop Prompt Demo', 'node_type': 'SubjectList', 'size': {'width': 600, 'height': 280}}, resolution='resolved', initial_setup=True))).node_name
+              node5_name = (await GriptapeNodes.ahandle_request(CreateNodeRequest(node_type='Text', specific_library_name='Loop Prompt Demo', node_name='Prompt Template', metadata={'position': {'x': 40, 'y': -420}, 'library_node_metadata': {'category': 'loop-prompt-demo', 'description': 'A piece of text', 'display_name': 'Text', 'tags': None, 'icon': None, 'color': None, 'group': None, 'deprecation': None, 'is_node_group': None, 'hidden_from_library': None, 'declarations': []}, 'library': 'Loop Prompt Demo', 'node_type': 'Text', 'size': {'width': 600, 'height': 236}}, resolution='resolved', initial_setup=True))).node_name
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node0_name, source_parameter_name='loop', target_node_name=node1_name, target_parameter_name='from_start', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node0_name, source_parameter_name='loop_end_condition_met_signal', target_node_name=node1_name, target_parameter_name='loop_end_condition_met_signal_input', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node1_name, source_parameter_name='trigger_next_iteration_signal_output', target_node_name=node0_name, target_parameter_name='trigger_next_iteration_signal', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node1_name, source_parameter_name='break_loop_signal_output', target_node_name=node0_name, target_parameter_name='break_loop_signal', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node0_name, source_parameter_name='exec_out', target_node_name=node2_name, target_parameter_name='exec_in', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node0_name, source_parameter_name='current_item', target_node_name=node2_name, target_parameter_name='subject', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node2_name, source_parameter_name='prompt', target_node_name=node3_name, target_parameter_name='prompt', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node3_name, source_parameter_name='exec_out', target_node_name=node1_name, target_parameter_name='add_item', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node3_name, source_parameter_name='image', target_node_name=node1_name, target_parameter_name='new_item_to_add', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node4_name, source_parameter_name='list', target_node_name=node0_name, target_parameter_name='items', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node5_name, source_parameter_name='text', target_node_name=node2_name, target_parameter_name='template', initial_setup=True))
+              await GriptapeNodes.ahandle_request(CreateConnectionRequest(source_node_name=node2_name, source_parameter_name='exec_out', target_node_name=node3_name, target_parameter_name='exec_in', initial_setup=True))
+              with GriptapeNodes.ContextManager().node(node0_name):
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='items', node_name=node0_name, value=decode_value(top_level_unique_values_dict['94ba997c4d4e8c5286d29b36406accfb']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='testing_mode', node_name=node0_name, value=decode_value(top_level_unique_values_dict['fcbcf165908dd18a9e49f7ff27810176']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='test_item_index', node_name=node0_name, value=decode_value(top_level_unique_values_dict['5feceb66ffc86f38d952786c6d696c79']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='run_in_order', node_name=node0_name, value=decode_value(top_level_unique_values_dict['b5bea41b6c623f7c09f1bf24dcae58eb']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='index', node_name=node0_name, value=decode_value(top_level_unique_values_dict['5feceb66ffc86f38d952786c6d696c79']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='progress', node_name=node0_name, value=decode_value(top_level_unique_values_dict['8aed642bf5118b9d3c859bd4be35ecac']), initial_setup=True, is_output=True))
+              with GriptapeNodes.ContextManager().node(node2_name):
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='subject', node_name=node2_name, value=decode_value(top_level_unique_values_dict['0e6bdac6a7965c2bf82652c6ebf88037']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='template', node_name=node2_name, value=decode_value(top_level_unique_values_dict['c23f791ab53fae7fd489b54b775b2802']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='prompt', node_name=node2_name, value=decode_value(top_level_unique_values_dict['5545fff7306d3a6a85679dd1baba8e94']), initial_setup=True, is_output=True))
+              with GriptapeNodes.ContextManager().node(node3_name):
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='prompt', node_name=node3_name, value=decode_value(top_level_unique_values_dict['12ae32cb1ec02d01eda3581b127c1fee']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='output_file', node_name=node3_name, value=decode_value(top_level_unique_values_dict['c00325398d6ebf8f2fe2d3b982111c2e']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='output_file', node_name=node3_name, value=decode_value(top_level_unique_values_dict['c00325398d6ebf8f2fe2d3b982111c2e']), initial_setup=True, is_output=True))
+              with GriptapeNodes.ContextManager().node(node4_name):
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='subjects', node_name=node4_name, value=decode_value(top_level_unique_values_dict['d63196eafc5e830f54a5b77656070640']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='list', node_name=node4_name, value=decode_value(top_level_unique_values_dict['94ba997c4d4e8c5286d29b36406accfb']), initial_setup=True, is_output=True))
+              with GriptapeNodes.ContextManager().node(node5_name):
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='text', node_name=node5_name, value=decode_value(top_level_unique_values_dict['c23f791ab53fae7fd489b54b775b2802']), initial_setup=True, is_output=False))
+                  await GriptapeNodes.ahandle_request(SetParameterValueRequest(parameter_name='text', node_name=node5_name, value=decode_value(top_level_unique_values_dict['c23f791ab53fae7fd489b54b775b2802']), initial_setup=True, is_output=True))
+    "workflow_file_hash": "blake2b-256:da8acb8ec08a5d07f4582a00e026786fe26b3a66fe48d515987d448d223468e4"
+# The loop-body nodes feeding the saving node data, nearest first, as this pass ran them.
+# placed_node_name is the placed node; serialized_node is the loop's copy.
+  "pass_values":
+  - "placed_node_name": "Write Prompt"
+    "serialized_node":
+      "node_commands":
+        "version": 1
+        "commands":
+          "serialized_node_commands":
+          - "create_node_command":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "node_type": "WritePrompt"
+              "specific_library_name": "Loop Prompt Demo"
+              "node_name": "Write Prompt_1"
+              "override_parent_flow_name":
+              "metadata":
+                "library_node_metadata":
+                  "category": "loop-prompt-demo"
+                  "description": "Fills {subject} in a template to make a prompt"
+                  "display_name": "Write Prompt"
+                  "tags":
+                  "icon":
+                  "color":
+                  "group":
+                  "deprecation":
+                  "is_node_group":
+                  "hidden_from_library":
+                  "declarations": []
+                "library": "Loop Prompt Demo"
+                "node_type": "WritePrompt"
+                "position":
+                  "x": 740.9377186843947
+                  "y": 12.079776067179836
+                "size":
+                  "width": 736
+                  "height": 588
+                "showaddparameter": false
+              "resolution": "resolved"
+              "initial_setup": true
+              "set_as_new_context": false
+              "create_error_proxy_on_failure": true
+              "node_names_to_add":
+              "subflow_name":
+              "parent_group_name":
+            "element_modification_commands":
+            - "request_type": "AlterParameterDetailsRequest"
+              "request":
+                "broadcast_result": true
+                "request_id":
+                "failure_log_level":
+                "fields":
+                "undo_group":
+                "undo_label":
+                "parameter_name": "subject"
+                "node_name":
+                "type":
+                "input_types":
+                "output_type":
+                "default_value":
+                "clear_default_value": false
+                "tooltip":
+                "tooltip_as_input":
+                "tooltip_as_property":
+                "tooltip_as_output":
+                "mode_allowed_input":
+                "mode_allowed_property":
+                "mode_allowed_output": true
+                "settable":
+                "allow_variable_substitution":
+                "ui_options":
+                "traits":
+                "initial_setup": true
+            - "request_type": "AlterParameterDetailsRequest"
+              "request":
+                "broadcast_result": true
+                "request_id":
+                "failure_log_level":
+                "fields":
+                "undo_group":
+                "undo_label":
+                "parameter_name": "template"
+                "node_name":
+                "type":
+                "input_types":
+                "output_type":
+                "default_value":
+                "clear_default_value": false
+                "tooltip":
+                "tooltip_as_input":
+                "tooltip_as_property":
+                "tooltip_as_output":
+                "mode_allowed_input":
+                "mode_allowed_property":
+                "mode_allowed_output": true
+                "settable":
+                "allow_variable_substitution":
+                "ui_options":
+                "traits":
+                "initial_setup": true
+            "node_dependencies":
+              "referenced_workflows": []
+              "static_files": []
+              "imports": []
+              "libraries":
+              - - "Loop Prompt Demo"
+                - "0.1.0"
+              "variable_references": []
+            "lock_node_command":
+            "is_node_group": false
+            "node_uuid": "Write Prompt_1"
+          "set_parameter_value_commands":
+            "Write Prompt_1":
+            - "set_parameter_value_command":
+                "broadcast_result": true
+                "request_id":
+                "failure_log_level":
+                "fields":
+                "undo_group":
+                "undo_label":
+                "parameter_name": "subject"
+                "value":
+                "node_name":
+                "data_type":
+                "initial_setup": true
+                "is_output": false
+                "incoming_connection_source_node_name":
+                "incoming_connection_source_parameter_name":
+              "unique_value_uuid": "0e6bdac6a7965c2bf82652c6ebf88037"
+            - "set_parameter_value_command":
+                "broadcast_result": true
+                "request_id":
+                "failure_log_level":
+                "fields":
+                "undo_group":
+                "undo_label":
+                "parameter_name": "template"
+                "value":
+                "node_name":
+                "data_type":
+                "initial_setup": true
+                "is_output": false
+                "incoming_connection_source_node_name":
+                "incoming_connection_source_parameter_name":
+              "unique_value_uuid": "c23f791ab53fae7fd489b54b775b2802"
+            - "set_parameter_value_command":
+                "broadcast_result": true
+                "request_id":
+                "failure_log_level":
+                "fields":
+                "undo_group":
+                "undo_label":
+                "parameter_name": "prompt"
+                "value":
+                "node_name":
+                "data_type":
+                "initial_setup": true
+                "is_output": true
+                "incoming_connection_source_node_name":
+                "incoming_connection_source_parameter_name":
+              "unique_value_uuid": "5545fff7306d3a6a85679dd1baba8e94"
+          "set_lock_commands_per_node": {}
+          "serialized_connection_commands": []
+      "parameter_values":
+        "0e6bdac6a7965c2bf82652c6ebf88037": "a fox"
+        "c23f791ab53fae7fd489b54b775b2802": "a watercolour of {subject}"
+        "5545fff7306d3a6a85679dd1baba8e94": "a watercolour of a fox"
+      "format": "gtn-commands-json-v1"
+  - "placed_node_name": "Prompt Template"
+    "serialized_node":
+      "node_commands":
+        "version": 1
+        "commands":
+          "serialized_node_commands":
+          - "create_node_command":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "node_type": "Text"
+              "specific_library_name": "Loop Prompt Demo"
+              "node_name": "Prompt Template_1"
+              "override_parent_flow_name":
+              "metadata":
+                "position":
+                  "x": 40
+                  "y": -420
+                "library_node_metadata":
+                  "category": "loop-prompt-demo"
+                  "description": "A piece of text"
+                  "display_name": "Text"
+                  "tags":
+                  "icon":
+                  "color":
+                  "group":
+                  "deprecation":
+                  "is_node_group":
+                  "hidden_from_library":
+                  "declarations": []
+                "library": "Loop Prompt Demo"
+                "node_type": "Text"
+                "size":
+                  "width": 600
+                  "height": 236
+              "resolution": "resolved"
+              "initial_setup": true
+              "set_as_new_context": false
+              "create_error_proxy_on_failure": true
+              "node_names_to_add":
+              "subflow_name":
+              "parent_group_name":
+            "element_modification_commands": []
+            "node_dependencies":
+              "referenced_workflows": []
+              "static_files": []
+              "imports": []
+              "libraries":
+              - - "Loop Prompt Demo"
+                - "0.1.0"
+              "variable_references": []
+            "lock_node_command":
+            "is_node_group": false
+            "node_uuid": "Prompt Template_1"
+          "set_parameter_value_commands":
+            "Prompt Template_1":
+            - "set_parameter_value_command":
+                "broadcast_result": true
+                "request_id":
+                "failure_log_level":
+                "fields":
+                "undo_group":
+                "undo_label":
+                "parameter_name": "text"
+                "value":
+                "node_name":
+                "data_type":
+                "initial_setup": true
+                "is_output": false
+                "incoming_connection_source_node_name":
+                "incoming_connection_source_parameter_name":
+              "unique_value_uuid": "c23f791ab53fae7fd489b54b775b2802"
+            - "set_parameter_value_command":
+                "broadcast_result": true
+                "request_id":
+                "failure_log_level":
+                "fields":
+                "undo_group":
+                "undo_label":
+                "parameter_name": "text"
+                "value":
+                "node_name":
+                "data_type":
+                "initial_setup": true
+                "is_output": true
+                "incoming_connection_source_node_name":
+                "incoming_connection_source_parameter_name":
+              "unique_value_uuid": "c23f791ab53fae7fd489b54b775b2802"
+          "set_lock_commands_per_node": {}
+          "serialized_connection_commands": []
+      "parameter_values":
+        "c23f791ab53fae7fd489b54b775b2802": "a watercolour of {subject}"
+      "format": "gtn-commands-json-v1"

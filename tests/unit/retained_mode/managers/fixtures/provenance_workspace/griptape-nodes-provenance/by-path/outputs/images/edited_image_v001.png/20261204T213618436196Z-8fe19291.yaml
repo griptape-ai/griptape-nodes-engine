@@ -1,0 +1,195 @@
+# Griptape Nodes artifact provenance record (schema 1.0.0).
+# One immutable record per save event; never edited or overwritten.
+# The 'payload' block is the ONLY faithful representation of node/workflow state.
+# Everything else is identity, lineage, and display-level context.
+"schema_version": "1.0.0"
+"record_id": "20261204T213618436196Z-8fe19291"
+"saved_at": "2026-12-04T21:36:18.440024+00:00"
+"capture_policy": "producing_node_only"
+"relationship": "produced"
+"engine_version": "v0.114.0"
+"summary_line": "Edit Image [EditImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — output_file='edited_image.png' → {outputs}/images/edited_image_v001.png"
+
+# The saved file's identity: final on-disk truth for this save event.
+"artifact":
+  "path_at_save": "/home/artist/workspace/outputs/images/edited_image_v001.png"
+  "macro_path": "{outputs}/images/edited_image_v001.png"
+  "file_name": "edited_image_v001.png"
+  "content_hash": "blake2b-256:d14a1e49765787d6e1f4179188dd901b4dfc990228f9253acaa1d1d4202fd810"
+  "size_bytes": 2866
+
+# Which node performed the save; identity_source says attested vs inferred.
+"producing_node":
+  "name": "Edit Image"
+  "node_type": "EditImage"
+  "library_name": "Provenance Demo"
+  "library_version": "0.1.0"
+  "identity_source": "explicit"
+
+# LOSSY display-only projection of parameter values. Do not rehydrate from this;
+# the payload block is the truth. exclude_from_metadata parameters are omitted
+# here (and named in parameters_omitted) but present in the payload, when the
+# payload holds the node.
+"parameters_preview":
+  "image":
+    "$type": "griptape.artifacts.image_url_artifact:ImageUrlArtifact"
+    "type": "ImageUrlArtifact"
+    "id": "b1499552829b4094b518639998c3f854"
+    "reference":
+    "meta": {}
+    "name": "b1499552829b4094b518639998c3f854"
+    "value": "{outputs}/images/made_image_v001.png"
+  "blur_radius": 3.0
+  "output_file": "edited_image.png"
+
+# Workflow context at save time; absent means the workflow was never saved.
+"workflow":
+  "name": "provenance_demo_workflow"
+  "flow_name": "ControlFlow_1"
+  "created": "2026-11-30T12:00:00+00:00"
+  "modified": "2026-11-30T12:00:00+00:00"
+  "engine_version_created_with": "0.114.0"
+"situation":
+  "name": "save_node_output"
+  "macro": "{outputs}/{file_extension_directory?:/}{sub_dirs?:/}{file_name_base}_v{###}.{file_extension}"
+  "policy":
+    "on_collision": "create_new"
+    "create_dirs": true
+  "variables":
+    "file_name_base": "edited_image"
+    "file_extension": "png"
+    "node_name": "Edit Image"
+
+# Lineage: one entry per artifact this save was made from. record_id null =
+# chain break (the source has no record). content_hash is the source AS CONSUMED.
+"sources":
+- "path_at_use": "/home/artist/workspace/outputs/images/made_image_v001.png"
+  "macro_path": "{outputs}/images/made_image_v001.png"
+  "parameter_name": "image"
+  "record_id": "20261204T213618168134Z-dd0a9a9e"
+  "content_hash": "blake2b-256:6047963322315c41541387bea2b2ccb8037569d6f6527c48ffb35b2785b24d93"
+  "matches_latest_record": true
+  "summary": "Make Image [MakeImage, Provenance Demo 0.1.0] in 'provenance_demo_workflow' — output_file='made_image.png' → {outputs}/images/made_image_v001.png"
+
+# Engine-deserializable truth; each field explains itself below.
+"payload":
+# The producing node, rebuildable by an engine. node_commands holds the engine's
+# plain-data commands layout (readable AND faithful); its set-value commands key
+# into parameter_values, the encoded unique-values pool -- the same transport the
+# clipboard path uses.
+  "serialized_node":
+    "node_commands":
+      "version": 1
+      "commands":
+        "serialized_node_commands":
+        - "create_node_command":
+            "broadcast_result": true
+            "request_id":
+            "failure_log_level":
+            "fields":
+            "undo_group":
+            "undo_label":
+            "node_type": "EditImage"
+            "specific_library_name": "Provenance Demo"
+            "node_name": "Edit Image"
+            "override_parent_flow_name":
+            "metadata":
+              "library": "Provenance Demo"
+              "node_type": "EditImage"
+              "position":
+                "x": 1400.0
+                "y": 0.0
+              "library_node_metadata":
+                "category": "provenance-demo"
+                "description": "Blurs and flips an input image and saves the result"
+                "display_name": "Edit Image"
+                "tags":
+                "icon":
+                "color":
+                "group":
+                "deprecation":
+                "is_node_group":
+                "declarations": []
+            "resolution": "resolving"
+            "initial_setup": true
+            "set_as_new_context": false
+            "create_error_proxy_on_failure": true
+            "node_names_to_add":
+            "subflow_name":
+            "parent_group_name":
+          "element_modification_commands": []
+          "node_dependencies":
+            "referenced_workflows": []
+            "static_files": []
+            "imports": []
+            "libraries":
+            - - "Provenance Demo"
+              - "0.1.0"
+            "variable_references": []
+          "lock_node_command":
+          "is_node_group": false
+          "node_uuid": "Edit Image"
+        "set_parameter_value_commands":
+          "Edit Image":
+          - "set_parameter_value_command":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "parameter_name": "image"
+              "value":
+              "node_name":
+              "data_type":
+              "initial_setup": true
+              "is_output": false
+              "incoming_connection_source_node_name":
+              "incoming_connection_source_parameter_name":
+            "unique_value_uuid": "10ef1bda1d67b0ad5c47ddadb3903354"
+          - "set_parameter_value_command":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "parameter_name": "blur_radius"
+              "value":
+              "node_name":
+              "data_type":
+              "initial_setup": true
+              "is_output": false
+              "incoming_connection_source_node_name":
+              "incoming_connection_source_parameter_name":
+            "unique_value_uuid": "a416ea84421fa7e1351582da48235bac"
+          - "set_parameter_value_command":
+              "broadcast_result": true
+              "request_id":
+              "failure_log_level":
+              "fields":
+              "undo_group":
+              "undo_label":
+              "parameter_name": "output_file"
+              "value":
+              "node_name":
+              "data_type":
+              "initial_setup": true
+              "is_output": false
+              "incoming_connection_source_node_name":
+              "incoming_connection_source_parameter_name":
+            "unique_value_uuid": "4f0c91f469339df5165d78f6469a7504"
+        "set_lock_commands_per_node": {}
+        "serialized_connection_commands": []
+    "parameter_values":
+      "10ef1bda1d67b0ad5c47ddadb3903354":
+        "$type": "griptape.artifacts.image_url_artifact:ImageUrlArtifact"
+        "type": "ImageUrlArtifact"
+        "id": "b1499552829b4094b518639998c3f854"
+        "reference":
+        "meta": {}
+        "name": "b1499552829b4094b518639998c3f854"
+        "value": "{outputs}/images/made_image_v001.png"
+      "a416ea84421fa7e1351582da48235bac": 3.0
+      "4f0c91f469339df5165d78f6469a7504": "edited_image.png"
+    "format": "gtn-commands-json-v1"

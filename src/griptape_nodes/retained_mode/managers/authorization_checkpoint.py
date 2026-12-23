@@ -40,6 +40,7 @@ class CheckpointAction(StrEnum):
     READ_VIDEO_CODEC = "ReadVideoCodec"
     WRITE_VIDEO_CODEC = "WriteVideoCodec"
     INVOKE_MCP_TOOL = "InvokeMCPTool"
+    READ_PROVENANCE = "ReadArtifactProvenance"
 
 
 class CheckpointSubjectType(StrEnum):
@@ -51,6 +52,14 @@ class CheckpointSubjectType(StrEnum):
     PROJECT = "Project"
     VIDEO_CODEC = "VideoCodec"
     MCP_TOOL = "MCPTool"
+    # Provenance reads. Subject ids:
+    #   ARTIFACT: a file's absolute path (the file asked about, or a record's saved path, which may
+    #     be on another computer).
+    #   CONTENT_HASH: "blake2b-256:<hex>".
+    #   PROVENANCE_STORE: the store's absolute path, for an inventory.
+    ARTIFACT = "Artifact"
+    CONTENT_HASH = "ContentHash"
+    PROVENANCE_STORE = "ProvenanceStore"
 
 
 class CheckpointAttribute(StrEnum):

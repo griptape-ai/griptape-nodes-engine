@@ -358,6 +358,7 @@ plugins:
           - development/custom_nodes/execution_and_lifecycle.md: Lifecycle callbacks and asynchronous API integration patterns
           - development/custom_nodes/project_system.md: Saving files from nodes through the project system (situations, macros, ProjectFileParameter)
           - development/custom_nodes/direct_provider_budgets.md: Checking Griptape Cloud budgets before a direct provider call and reporting its cost after
+          - development/custom_nodes/reading_provenance.md: Reading artifact provenance records from a node, which node and sources made a file, and fetching the saved node or workflow
           - development/custom_nodes/error_handling.md: Best practices for secrets, imports, parameter payload size, validation, error handling, and logging
           - development/custom_nodes/authoring_libraries.md: Library manifests, declarations, dependency management, and contributing to the standard library
           - development/custom_nodes/advanced_libraries.md: AdvancedNodeLibrary lifecycle hooks, library-owned request handlers, post-dispatch hooks, execution and app event listeners, and registering node types without listing them in the manifest
@@ -551,6 +552,7 @@ nav:
           - Execution and Lifecycle: development/custom_nodes/execution_and_lifecycle.md
           - Project System: development/custom_nodes/project_system.md
           - Budgets for Direct Provider Calls: development/custom_nodes/direct_provider_budgets.md
+          - Reading Artifact Provenance: development/custom_nodes/reading_provenance.md
           - Best Practices and Error Handling: development/custom_nodes/error_handling.md
           - Authoring Libraries: development/custom_nodes/authoring_libraries.md
           - Advanced Libraries: development/custom_nodes/advanced_libraries.md
