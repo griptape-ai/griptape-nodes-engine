@@ -1088,7 +1088,9 @@ class TestWorkflowRequestsActOnTheWorkflowTheyAreHanded:
             # A workflow file creates its flow under the flow it runs in, in the workflow it is bound to.
             created = engine.handle_request(CreateFlowRequest(parent_flow_name=canvas, flow_name="imported_flow"))
             assert isinstance(created, CreateFlowResultSuccess), created.result_details
-            return WorkflowExecutionResult(execution_successful=True, execution_details="ok")
+            return WorkflowExecutionResult(
+                execution_successful=True, execution_details="ok", file_hash="blake2b-256:00"
+            )
 
         with patch.object(engine.workflow_manager.runner, "run_workflow", side_effect=run_workflow):
             result = _send_async(
