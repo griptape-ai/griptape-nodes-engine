@@ -83,6 +83,18 @@ class TestAgentInstructions:
         assert "Work from the node types and the current flow given below" in instructions
         assert "GriptapeNodes_EventRequestBatch" in instructions
 
+    def test_base_instructions_name_each_requests_library_field(self) -> None:
+        # The chat carried DescribeNodeTypeRequest's `library` over to CreateNodeRequest, which only
+        # takes `specific_library_name`, and the whole batch failed to construct. The base instructions
+        # are always sent, including when the node type list is left out while libraries load.
+        instructions = _build_agent_instructions(include_image_tool=False)
+
+        assert "GriptapeNodes_CreateNodeRequest takes it as `specific_library_name`" in instructions
+        assert (
+            "GriptapeNodes_DescribeNodeTypeRequest and GriptapeNodes_ListNodeTypesInLibraryRequest take it as `library`"
+            in instructions
+        )
+
     def test_base_instructions_say_what_to_do_rather_than_what_not_to(self) -> None:
         instructions = _build_agent_instructions(include_image_tool=False)
 
