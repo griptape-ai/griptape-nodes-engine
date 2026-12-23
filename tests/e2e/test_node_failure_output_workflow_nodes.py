@@ -21,10 +21,6 @@ import pytest
 
 from griptape_nodes.common.strict_mode import STRICT_MODE
 from griptape_nodes.retained_mode.events.execution_events import NodeProcessOutcome, StartFlowResultFailure
-from griptape_nodes.retained_mode.events.library_events import (
-    RegisterLibraryFromFileRequest,
-    RegisterLibraryFromFileResultSuccess,
-)
 from tests.e2e.node_failure_support import (
     DEBUG_LEVEL,
     FIXTURES_DIR,
@@ -39,7 +35,7 @@ from tests.e2e.node_failure_support import (
     register_fixture_library,
     start_flow,
 )
-from tests.e2e.workflow_node_support import write_workflow_node_library
+from tests.e2e.workflow_node_support import register_workflow_node_library
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -86,9 +82,7 @@ def host_directory(engine: Engine, tmp_path: Path, materialize_library: Callable
     directory = tmp_path / "host_library"
     directory.mkdir()
     (directory / "fail_workflow.py").write_text((WORKFLOW_LIBRARY_DIR / "fail_workflow.py").read_text())
-    library_json = write_workflow_node_library(directory, HOST_LIBRARY_NAME, WORKFLOW_NODE_TYPE, "fail_workflow.py")
-    result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
-    assert isinstance(result, RegisterLibraryFromFileResultSuccess), result
+    register_workflow_node_library(engine, directory, HOST_LIBRARY_NAME, WORKFLOW_NODE_TYPE, "fail_workflow.py")
     return directory
 
 

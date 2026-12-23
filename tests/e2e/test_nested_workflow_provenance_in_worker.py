@@ -10,7 +10,6 @@ the orchestrator answers with the whole chain. The worker here is the simulated 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
 import pytest
@@ -33,19 +32,20 @@ from griptape_nodes.testing.libraries.worker_behavior_library.worker_behavior_no
     SaveImageWithProvenanceNode,
 )
 from griptape_nodes.worker.capture_forwarding import ForwardingArtifactCaptureHook
-from tests.capture_hooks import RecordingHook
-from tests.e2e.node_failure_support import create_node_in_flow, new_flow
+from tests.capture_hooks import RecordingHook, register_image_provider
+from tests.e2e.node_failure_support import FIXTURES_DIR, create_node_in_flow, new_flow, register_fixture_library
 from tests.e2e.workflow_node_support import (
+    WORKFLOW_LIBRARY_NAME,
     MiddleNode,
     expected_level,
-    register_image_provider,
+    register_workflow_node_library,
     write_one_node_workflow,
-    write_workflow_node_library,
 )
 from tests.simulated_worker import SimulatedWorker, simulated_worker
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
+    from pathlib import Path
 
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent
@@ -54,9 +54,6 @@ if TYPE_CHECKING:
 
 pytestmark = pytest.mark.timeout(300, method="thread")
 
-FIXTURES_DIR = Path(__file__).parent / "fixtures"
-WORKFLOW_LIBRARY_DIR = FIXTURES_DIR / "workflow_node_library"
-WORKFLOW_LIBRARY_NAME = "Workflow Node Library"
 SAVER = "Saver"
 INNER_RUNNER = "Inner Runner"
 SAVE_WORKFLOW = "save_in_worker_workflow"
@@ -111,15 +108,16 @@ def workflow_files(engine: Engine, tmp_path: Path, materialize_library: Callable
     first. Each is built here rather than committed, so the test does not depend on the generated fixture files.
     """
     behavior_json = materialize_worker_behavior_library(tmp_path / "behavior_library")
-    workflow_json = materialize_library(
+    result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(behavior_json)))
+    assert isinstance(result, RegisterLibraryFromFileResultSuccess), result
+    register_fixture_library(
+        engine,
         tmp_path / "workflow_library",
-        template=WORKFLOW_LIBRARY_DIR / "griptape_nodes_library.json",
-        node_file=WORKFLOW_LIBRARY_DIR / "workflow_node_nodes.py",
-        extra_files=[WORKFLOW_LIBRARY_DIR / "shout_workflow.py"],
+        materialize_library,
+        library_dir_name="workflow_node_library",
+        node_file_name="workflow_node_nodes.py",
+        extra_files=[FIXTURES_DIR / "workflow_node_library" / "shout_workflow.py"],
     )
-    for library_json in (behavior_json, workflow_json):
-        result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
-        assert isinstance(result, RegisterLibraryFromFileResultSuccess), result
     activation = engine.handle_request(ActivateWorkspaceProjectRequest())
     assert not isinstance(activation, ResultPayloadFailure), activation
     register_image_provider(engine)
@@ -130,14 +128,14 @@ def workflow_files(engine: Engine, tmp_path: Path, materialize_library: Callable
         SAVE_WORKFLOW,
         MiddleNode(SaveImageWithProvenanceNode.__name__, SAVER, WORKER_BEHAVIOR_LIBRARY_NAME),
     )
-    _register_host_library(engine, save, SAVE_HOST_LIBRARY, SAVE_NODE_TYPE)
+    register_workflow_node_library(engine, save.parent, SAVE_HOST_LIBRARY, SAVE_NODE_TYPE, save.name)
     nested = write_one_node_workflow(
         engine,
         tmp_path / "nested_host",
         NESTED_WORKFLOW,
         MiddleNode(SAVE_NODE_TYPE, INNER_RUNNER, SAVE_HOST_LIBRARY),
     )
-    _register_host_library(engine, nested, NESTED_HOST_LIBRARY, NESTED_NODE_TYPE)
+    register_workflow_node_library(engine, nested.parent, NESTED_HOST_LIBRARY, NESTED_NODE_TYPE, nested.name)
     return WorkflowFiles(save=save, nested=nested)
 
 
@@ -182,10 +180,3 @@ async def test_a_save_in_a_worker_two_workflows_down_names_both_levels_and_the_f
         ),
         loop_passes=(),
     )
-
-
-def _register_host_library(engine: Engine, workflow_path: Path, library_name: str, node_type: str) -> None:
-    """Register a library beside `workflow_path` whose only node is a Workflow node for it."""
-    library_json = write_workflow_node_library(workflow_path.parent, library_name, node_type, workflow_path.name)
-    result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
-    assert isinstance(result, RegisterLibraryFromFileResultSuccess), result

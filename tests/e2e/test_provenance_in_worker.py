@@ -42,8 +42,7 @@ from griptape_nodes.testing.libraries.worker_behavior_library.worker_behavior_no
 )
 from griptape_nodes.worker.capture_forwarding import ForwardingArtifactCaptureHook
 from griptape_nodes.worker.wire import event_request_envelope, request_failure
-from tests.capture_hooks import RecordingHook
-from tests.e2e.workflow_node_support import register_image_provider
+from tests.capture_hooks import RecordingHook, register_image_provider
 from tests.simulated_worker import SimulatedWorker, sent_from_open_workflow, simulated_worker
 
 if TYPE_CHECKING:

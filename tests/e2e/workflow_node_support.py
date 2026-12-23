@@ -11,10 +11,6 @@ from typing import TYPE_CHECKING, NamedTuple
 
 from griptape_nodes.common.workflow_nesting import WorkflowNodeLevel
 from griptape_nodes.node_library.workflow_registry import WorkflowMetadata, WorkflowShape
-from griptape_nodes.retained_mode.events.artifact_events import (
-    RegisterArtifactProviderRequest,
-    RegisterArtifactProviderResultSuccess,
-)
 from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest
 from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
@@ -22,15 +18,16 @@ from griptape_nodes.retained_mode.events.flow_events import (
     SerializeFlowToCommandsRequest,
     SerializeFlowToCommandsResultSuccess,
 )
+from griptape_nodes.retained_mode.events.library_events import (
+    RegisterLibraryFromFileRequest,
+    RegisterLibraryFromFileResultSuccess,
+)
 from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest, CreateNodeResultSuccess
 from griptape_nodes.retained_mode.events.object_events import (
     ClearAllObjectStateRequest,
     ClearAllObjectStateResultSuccess,
 )
 from griptape_nodes.retained_mode.file_metadata.provenance import hash_content
-from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import (
-    ImageArtifactProvider,
-)
 from griptape_nodes.utils.version_utils import engine_version
 
 if TYPE_CHECKING:
@@ -55,7 +52,9 @@ class MiddleNode(NamedTuple):
 def write_one_node_workflow(engine: Engine, host_dir: Path, workflow_name: str, middle: MiddleNode) -> Path:
     """Save a Start Flow -> `middle` -> End Flow workflow as `<workflow_name>.py` in `host_dir`, and return its path.
 
-    The workflow is built in `engine` and cleared again afterwards, so the test starts from a clean slate.
+    The Workflow Node Library (`WORKFLOW_LIBRARY_NAME`), which has the Start Flow and End Flow nodes, and the
+    library of `middle` must be registered first. The workflow is built in `engine` and cleared again afterwards,
+    so the test starts from a clean slate.
     """
     host_dir.mkdir(parents=True)
     engine.context_manager.push_workflow(workflow_name=workflow_name)
@@ -114,8 +113,10 @@ def write_one_node_workflow(engine: Engine, host_dir: Path, workflow_name: str, 
     return workflow_path
 
 
-def write_workflow_node_library(host_dir: Path, library_name: str, node_type: str, workflow_file_name: str) -> Path:
-    """Write a library in `host_dir` whose only node is a Workflow node for `workflow_file_name`; return its JSON."""
+def register_workflow_node_library(
+    engine: Engine, host_dir: Path, library_name: str, node_type: str, workflow_file_name: str
+) -> None:
+    """Write and register a library in `host_dir` whose only node is a Workflow node for `workflow_file_name`."""
     schema = {
         "name": library_name,
         "library_schema_version": "0.11.0",
@@ -141,7 +142,8 @@ def write_workflow_node_library(host_dir: Path, library_name: str, node_type: st
     }
     library_json = host_dir / "griptape_nodes_library.json"
     library_json.write_text(json.dumps(schema, indent=2))
-    return library_json
+    result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(library_json)))
+    assert isinstance(result, RegisterLibraryFromFileResultSuccess), result
 
 
 def expected_level(
@@ -159,9 +161,3 @@ def expected_level(
         depth=depth,
         loop_passes=loop_passes,
     )
-
-
-def register_image_provider(engine: Engine) -> None:
-    """Only files an artifact provider claims reach a capture hook, and the test savers write `.png` files."""
-    result = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
-    assert isinstance(result, RegisterArtifactProviderResultSuccess), result.result_details

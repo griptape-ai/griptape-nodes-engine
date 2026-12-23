@@ -32,7 +32,12 @@ from griptape_nodes.retained_mode.events.library_events import (
     RegisterLibraryFromFileResultSuccess,
 )
 from griptape_nodes.retained_mode.events.parameter_events import SetParameterValueRequest
-from tests.e2e.workflow_node_support import MiddleNode, write_one_node_workflow, write_workflow_node_library
+from tests.e2e.workflow_node_support import (
+    WORKFLOW_LIBRARY_NAME,
+    MiddleNode,
+    register_workflow_node_library,
+    write_one_node_workflow,
+)
 from tests.simulated_worker import SimulatedWorker, host_libraries_on_simulated_worker, simulated_worker_engine
 
 if TYPE_CHECKING:
@@ -48,7 +53,6 @@ WORKFLOW_LIBRARY_DIR = FIXTURES_DIR / "workflow_node_library"
 WORKFLOW_LIBRARY_JSON_TEMPLATE = WORKFLOW_LIBRARY_DIR / "griptape_nodes_library.json"
 WORKFLOW_NODE_FILE = WORKFLOW_LIBRARY_DIR / "workflow_node_nodes.py"
 SHOUT_WORKFLOW_FILE = WORKFLOW_LIBRARY_DIR / "shout_workflow.py"
-WORKFLOW_LIBRARY_NAME = "Workflow Node Library"
 LEAF_LIBRARY_DIR = FIXTURES_DIR / "worker_leaf_library"
 LEAF_LIBRARY_JSON_TEMPLATE = LEAF_LIBRARY_DIR / "griptape_nodes_library.json"
 LEAF_NODE_FILE = LEAF_LIBRARY_DIR / "worker_leaf_nodes.py"
@@ -97,11 +101,9 @@ class _WorkflowNodeInWorkerBase:
             FAILING_WORKFLOW_NAME,
             MiddleNode("WorkerFailingNode", "Failing", LEAF_LIBRARY_NAME),
         )
-        host_json = write_workflow_node_library(
-            host_dir, FAILING_HOST_LIBRARY_NAME, FAILING_NODE_TYPE, f"{FAILING_WORKFLOW_NAME}.py"
+        register_workflow_node_library(
+            engine, host_dir, FAILING_HOST_LIBRARY_NAME, FAILING_NODE_TYPE, f"{FAILING_WORKFLOW_NAME}.py"
         )
-        result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(host_json)))
-        assert isinstance(result, RegisterLibraryFromFileResultSuccess), result
 
         with simulated_worker_engine(engine) as simulated:
             monkeypatch.setattr(
