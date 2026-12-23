@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import pytest
 
 from griptape_nodes.common.loop_body_scope import IterationPass, LoopBodyScope, LoopPass
-from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
+from griptape_nodes.exe_types.core_types import Parameter, ParameterList, ParameterMode
 from griptape_nodes.exe_types.node_groups import SubflowNodeGroup
 from griptape_nodes.exe_types.node_types import DataNode
 from griptape_nodes.node_library.library_registry import LibraryMetadata, LibraryRegistry, LibrarySchema, NodeMetadata
@@ -98,6 +98,16 @@ class _ForwardingGroupNode(_CollectingGroupNode):
         return super().is_proxy_parameter(parameter)
 
 
+class _ListingGroupNode(_GroupNode):
+    """A group with a list of its own, whose one row a member is wired into."""
+
+    def __init__(self, name: str, metadata: dict[Any, Any] | None = None) -> None:
+        super().__init__(name, metadata=metadata)
+        listed = ParameterList(name="listed", input_types=["str"], tooltip="")
+        self.add_parameter(listed)
+        listed.add_child_parameter()
+
+
 @pytest.fixture
 def library(engine: Engine) -> Iterator[None]:
     """The test node classes, registered, in a fresh workflow with a "main" flow."""
@@ -113,7 +123,7 @@ def library(engine: Engine) -> Iterator[None]:
         nodes=[],
     )
     registered = LibraryRegistry.generate_new_library(schema)
-    for node_class in (_Node, _GroupNode, _CollectingGroupNode, _ForwardingGroupNode):
+    for node_class in (_Node, _GroupNode, _CollectingGroupNode, _ForwardingGroupNode, _ListingGroupNode):
         registered.register_new_node_type(node_class, NodeMetadata(category="test", description="d", display_name="n"))
     engine.context_manager.push_workflow(workflow_name="parameter_sources_wf")
     flow = engine.handle_request(CreateFlowRequest(parent_flow_name=None, flow_name="main", set_as_new_context=True))
@@ -301,6 +311,17 @@ class TestWiresAndProxies:
             _source("member", target_parameter_name="collected")
         ]
 
+    def test_every_input_of_a_group_includes_the_rows_of_its_own_list(self, engine: Engine) -> None:
+        _node(engine, "member")
+        _group(engine, "Listing", ["member"], node_type="_ListingGroupNode")
+        group = engine.node_manager.get_node_by_name("Listing")
+        listed = group.get_parameter_by_name("listed")
+        assert isinstance(listed, ParameterList)
+        (row,) = listed.get_child_parameters()
+        _connect(engine, "member", "Listing", target_parameter=row.name)
+
+        assert _sources(engine, "Listing", parameter_name=None) == [_source("member", target_parameter_name=row.name)]
+
     def test_every_input_of_a_node_lists_each_wire_under_its_input(self, engine: Engine) -> None:
         _node(engine, "a")
         _node(engine, "c")
@@ -436,3 +457,35 @@ class TestLoopPasses:
 
         assert found == [_source("Start_1")]
         assert "'Body', which it was copied from, no longer exists" in caplog.text
+
+    def test_a_copy_the_pass_names_no_original_for_keeps_the_start_node_and_warns(
+        self, engine: Engine, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        iteration = _iteration_flow(engine, "iteration", "main")
+        _node(engine, "Start_1", flow_name=iteration)
+        _node(engine, "Body_1", flow_name=iteration)
+        _connect(engine, "Start_1", "Body_1")
+        _record_pass(engine, iteration, "ForEach", {}, {"Start_1"})
+
+        with caplog.at_level(logging.WARNING):
+            found = _sources(engine, "Body_1")
+
+        assert found == [_source("Start_1")]
+        assert "the pass names no node it was copied from" in caplog.text
+
+    def test_a_copy_whose_original_lacks_the_input_keeps_the_start_node_and_warns(
+        self, engine: Engine, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # The original is a group, which has no "prompt" input of its own.
+        _node(engine, "Body", node_type="_GroupNode")
+        iteration = _iteration_flow(engine, "iteration", "main")
+        _node(engine, "Start_1", flow_name=iteration)
+        _node(engine, "Body_1", flow_name=iteration)
+        _connect(engine, "Start_1", "Body_1")
+        _record_pass(engine, iteration, "ForEach", {"Body_1": "Body"}, {"Start_1"})
+
+        with caplog.at_level(logging.WARNING):
+            found = _sources(engine, "Body_1")
+
+        assert found == [_source("Start_1")]
+        assert "'Body', which it was copied from, has no such parameter" in caplog.text
