@@ -1374,6 +1374,8 @@ def _iteration_pass(loop_node_name: str, index: int, body_node_names: dict[str, 
     return IterationPass(
         loop_pass=LoopPass(loop_node_name=loop_node_name, index=index, count=3, item=f"item {index}"),
         body_node_names=body_node_names,
+        copied_from=body_node_names,
+        engine_node_names=frozenset(),
     )
 
 

@@ -144,6 +144,8 @@ async def test_while_iteration_subflow_runs_inside_the_loop_body_scope() -> None
         IterationPass(
             loop_pass=LoopPass(loop_node_name="RetryGroup", index=0, count=None, item=None),
             body_node_names={"Body_1": "Body"},
+            copied_from={"Body_1": "Body"},
+            engine_node_names=frozenset(),
         ),
     )
     engine.flow_manager.forget_iteration_flow_pass.assert_called_once_with(
@@ -172,6 +174,8 @@ def test_a_nested_loops_pass_is_recorded_under_the_loop_node_the_artist_placed()
         IterationPass(
             loop_pass=LoopPass(loop_node_name="InnerGroup", index=2, count=3, item=250),
             body_node_names={"Body_2": "Body"},
+            copied_from={"Body_2": "Body_1"},
+            engine_node_names=frozenset(),
         ),
     )
 

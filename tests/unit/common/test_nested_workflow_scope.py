@@ -15,7 +15,9 @@ from griptape_nodes.common.nested_workflow_scope import entered_nested_workflow
 class TestEnteredNestedWorkflow:
     @pytest.fixture
     def enclosing_scope(self) -> LoopBodyScope:
-        return LoopBodyScope(canvas_node_names={"Body_1": "Body"}, engine_node_names=frozenset())
+        return LoopBodyScope(
+            canvas_node_names={"Body_1": "Body"}, engine_node_names=frozenset(), copied_from={"Body_1": "Body"}
+        )
 
     def test_clears_the_scope_inside_and_restores_it_after(self, enclosing_scope: LoopBodyScope) -> None:
         with entered_loop_body_scope(enclosing_scope):

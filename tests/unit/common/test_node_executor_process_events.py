@@ -397,7 +397,9 @@ class TestLoopBodyScope:
         executor = _make_executor()
         mock_engine = cast("MagicMock", executor.engine)
         mock_engine.test_workflow.nodes.parent_flow_name.side_effect = {"Body": "Canvas Flow"}.__getitem__
-        scope = LoopBodyScope(canvas_node_names={"Body_1": "Body"}, engine_node_names=frozenset())
+        scope = LoopBodyScope(
+            canvas_node_names={"Body_1": "Body"}, engine_node_names=frozenset(), copied_from={"Body_1": "Body"}
+        )
 
         with entered_loop_body_scope(scope):
             await executor.execute(_in_workflow_of(executor, _make_node(name="Body_1")))
@@ -411,7 +413,9 @@ class TestLoopBodyScope:
     async def test_engine_made_node_runs_without_events(self) -> None:
         executor = _make_executor()
         mock_engine = cast("MagicMock", executor.engine)
-        scope = LoopBodyScope(canvas_node_names={}, engine_node_names=frozenset({"Start_Package_MultiNode_1"}))
+        scope = LoopBodyScope(
+            canvas_node_names={}, engine_node_names=frozenset({"Start_Package_MultiNode_1"}), copied_from={}
+        )
 
         with entered_loop_body_scope(scope):
             await executor.execute(_in_workflow_of(executor, _make_node(name="Start_Package_MultiNode_1")))

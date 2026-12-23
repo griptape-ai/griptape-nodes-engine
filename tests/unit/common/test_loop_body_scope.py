@@ -66,6 +66,27 @@ class TestLoopBodyScopeFor:
 
         assert inner.canvas_name_for("NotInOuter_1") is None
 
+    def test_each_copy_names_the_node_it_was_copied_from(self) -> None:
+        scope = loop_body_scope_for(
+            {"Start_Package_MultiNode": "S_1", "Body": "Body_1"},
+            engine_made_node_names=ENGINE_MADE,
+            enclosing_scope=None,
+        )
+
+        assert scope.copied_from == {"Body_1": "Body"}
+
+    def test_a_nested_copy_names_the_enclosing_pass_copy_it_was_copied_from(self) -> None:
+        outer = loop_body_scope_for({"Body": "Body_1"}, engine_made_node_names=ENGINE_MADE, enclosing_scope=None)
+
+        inner = loop_body_scope_for(
+            {"Body_1": "Body_2", "NotInOuter": "NotInOuter_2"},
+            engine_made_node_names=ENGINE_MADE,
+            enclosing_scope=outer,
+        )
+
+        # Unlike its canvas name, the node a copy was copied from is known even when it traces to no canvas node.
+        assert inner.copied_from == {"Body_2": "Body_1", "NotInOuter_2": "NotInOuter"}
+
 
 class TestEnteredLoopBodyScope:
     def test_scope_is_set_inside_and_reset_after(self) -> None:

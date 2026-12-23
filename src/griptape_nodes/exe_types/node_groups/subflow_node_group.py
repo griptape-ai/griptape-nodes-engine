@@ -788,6 +788,20 @@ class SubflowNodeGroup(BaseNodeGroup, ABC):
                 all_nodes.update(node.get_all_nodes())
         return all_nodes
 
+    def is_proxy_parameter(self, parameter: Parameter) -> bool:
+        """Whether `parameter` is a proxy this group carries a wire across its edge on, rather than one of its own.
+
+        A proxy passes on the value of the wire into it, inside or outside the group; the group's own
+        parameters (a loop's items, the item each pass works on) hold values the group sets or
+        makes. Both can be wired from inside the group, so a connection's leg doesn't tell them
+        apart. Proxies are added with `AddParameterToNodeRequest`, which marks them user-defined and
+        keeps the mark through a save, while parameters a group class adds itself are not
+        user-defined. A user-defined parameter added to the group by hand reads as a proxy too.
+
+        Override it in a group class that adds parameters of its own with `AddParameterToNodeRequest`.
+        """
+        return parameter.user_defined
+
     def map_external_connection(self, conn: Connection, *, is_incoming: bool) -> bool:
         """Track a connection to/from a node in the group and rewire it through a proxy parameter.
 
