@@ -129,13 +129,14 @@ def _catalog():  # noqa: ANN202
     )
 
 
-def _build_probe_node_with_component(
+def _build_probe_node_with_component(  # noqa: PLR0913
     *,
     model_choices: list[str],
     default_model: str,
     initial_stored_value: str | None = None,
     deprecated_values: dict[str, str] | None = None,
     keep_unlisted_values: bool = False,
+    allow_custom_values: bool = False,
 ) -> tuple[_AccessProbeNode, ModelAccessComponent, Parameter]:
     """Build node + parameter + component (fully installed) and return all three.
 
@@ -174,6 +175,7 @@ def _build_probe_node_with_component(
         default_model=default_model,
         deprecated_values=deprecated_values,
         keep_unlisted_values=keep_unlisted_values,
+        allow_custom_values=allow_custom_values,
     )
     return node, component, param
 
@@ -583,8 +585,10 @@ class TestEngineFailureIsFailClosedAtRuntime:
         with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
             helper = self._build_component_against_unresolved_node()
 
-        with pytest.raises(RuntimeError, match="couldn't check which models this node is allowed to use"):
+        with pytest.raises(RuntimeError, match="couldn't check which models this node is allowed to use") as raised:
             helper.raise_if_denied("alpha")
+        assert "can't be used right now" in str(raised.value)
+        assert "is not permitted" not in str(raised.value)
 
     def test_no_surface_blames_the_artists_license(self, caplog) -> None:  # noqa: ANN001
         """Fail-closed denies every choice, so every row and the badge carry this state at once.
@@ -1254,6 +1258,117 @@ class TestKeepUnlistedValues:
             helper.raise_if_selection_denied()
 
         assert "not permitted" not in str(raised.value)
+
+
+class TestAllowCustomValues:
+    """An artist can type any model id, and the license is asked about that id by name."""
+
+    @staticmethod
+    def _build() -> tuple[_AccessProbeNode, ModelAccessComponent, Parameter]:
+        return _build_probe_node_with_component(
+            model_choices=["alpha", "beta"],
+            default_model="beta",
+            deprecated_values={"retired": "alpha"},
+            allow_custom_values=True,
+        )
+
+    def test_a_typed_model_is_kept_and_runs(self) -> None:
+        node, helper, param = self._build()
+
+        node.set_parameter_value(param.name, "gamma")
+
+        assert node.get_parameter_value(param.name) == "gamma"
+        assert helper.selection_denial() is None
+        assert param.get_badge() is None
+
+    def test_the_parameter_is_offered_as_a_typeahead_over_the_listed_models(self) -> None:
+        _node, helper, param = self._build()
+
+        assert param.ui_options["allow_custom"] is True
+        assert [row["name"] for row in param.ui_options["data"]] == ["alpha", "beta"]
+
+        helper.reinstall_options()
+
+        assert param.ui_options["allow_custom"] is True
+
+    def test_a_retired_model_still_migrates(self) -> None:
+        node, _helper, param = self._build()
+
+        node.set_parameter_value(param.name, "retired")
+
+        assert node.get_parameter_value(param.name) == "alpha"
+
+    def test_an_allowlist_refuses_a_typed_model_it_does_not_name(self, engine: Engine) -> None:
+        from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointDenial, CheckpointFailure
+
+        def allow_only_beta(checkpoint: object) -> CheckpointDenial | None:
+            if checkpoint.attributes.get("id") == "gtc_test_beta":  # type: ignore[attr-defined]
+                return None
+            return CheckpointDenial(failures=(CheckpointFailure(detail="Not on the list."),))
+
+        engine.event_manager.add_authorization_hook(allow_only_beta)
+        try:
+            node, helper, param = self._build()
+            node.set_parameter_value(param.name, "gamma", initial_setup=True, skip_before_value_set=True)
+
+            message = helper.selection_denial_message()
+            assert message is not None
+            assert "'gamma' is not permitted" in message
+            badge = param.get_badge()
+            assert badge is not None
+            assert badge.title == "Model Not Permitted"
+
+            node.set_parameter_value(param.name, "beta")
+            assert helper.selection_denial() is None
+        finally:
+            engine.event_manager.remove_authorization_hook(allow_only_beta)
+
+    def test_a_denylist_refuses_only_the_typed_model_it_names(self, engine: Engine) -> None:
+        from griptape_nodes.retained_mode.managers.authorization_checkpoint import CheckpointDenial, CheckpointFailure
+
+        def deny_gamma(checkpoint: object) -> CheckpointDenial | None:
+            if checkpoint.attributes.get("id") == "provider/gamma":  # type: ignore[attr-defined]
+                return CheckpointDenial(failures=(CheckpointFailure(detail="Gamma not enabled."),))
+            return None
+
+        engine.event_manager.add_authorization_hook(deny_gamma)
+        try:
+            _node, helper, _param = self._build()
+
+            assert helper.query_for_denial("gamma") is not None
+            assert helper.query_for_denial("gamma-2") is None
+        finally:
+            engine.event_manager.remove_authorization_hook(deny_gamma)
+
+    def test_a_typed_model_is_refused_when_the_license_cannot_be_checked(self) -> None:
+        node, helper, param = self._build()
+        node.set_parameter_value(param.name, "gamma")
+
+        with patch(
+            "griptape_nodes.retained_mode.engine.Engine.handle_request",
+            return_value=QueryModelAccessForNodeResultFailure(result_details="library unregistered"),
+        ):
+            message = helper.selection_denial_message()
+            assert message is not None
+            assert "'gamma' can't be used right now" in message
+            assert "not permitted" not in message
+
+            helper.on_value_changed("gamma")
+            badge = param.get_badge()
+            assert badge is not None
+            assert badge.title == "Model Check Failed"
+            assert "not permitted" not in (badge.message or "")
+
+            assert helper.query_for_denial("alpha") is None
+
+    def test_it_cannot_be_combined_with_keep_unlisted_values(self) -> None:
+        with pytest.raises(ValueError, match="pass only one"):
+            _build_probe_node_with_component(
+                model_choices=["alpha", "beta"],
+                default_model="beta",
+                keep_unlisted_values=True,
+                allow_custom_values=True,
+            )
 
 
 class TestMigrateValue:

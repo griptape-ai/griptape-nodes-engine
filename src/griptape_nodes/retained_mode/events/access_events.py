@@ -29,13 +29,17 @@ class ModelAccessVerdict:
     """The per-model authorization verdict for one candidate.
 
     `model_id` is the catalog key the engine evaluated (e.g. ``gtc_claude_opus_4_7``);
-    always populated, so it is the field to match a verdict back to a candidate.
+    always populated, so it is the field to match a verdict back to a candidate. The
+    exception is a ``QueryModelAccessForNodeRequest`` candidate given as a provider's
+    own model name: its verdicts carry the matching catalog keys, or a
+    ``<provider>/<model>`` id when the catalog has none. Send such a candidate on its
+    own, so every verdict returned is for it.
     `provider_model_id` is the upstream provider's name for that model (e.g.
     ``claude-opus-4-7``), populated from the library catalog when the candidate
     resolves to a known entry. It is ``None`` both when the candidate did not
     resolve AND when it resolved to an entry that declares no ``provider_model_id``,
-    so ``None`` cannot be read as "unresolved" -- match on `model_id` for identity
-    and treat `provider_model_id` purely as the upstream display handle.
+    so ``None`` cannot be read as "unresolved". Apart from that exception, match on `model_id` for
+    identity and treat `provider_model_id` as the upstream display handle.
 
     `denial` is ``None`` when the model is allowed; a ``CheckpointDenial``
     otherwise, carrying the same failure tuple any other denied checkpoint
@@ -97,7 +101,11 @@ class QueryModelAccessForNodeRequest(RequestPayload):
 
     The checkpoint carries ``ID`` (the model id), ``NODE_TYPE = node_type``, and
     (when the id resolves against the node's library catalog) ``PROVIDER_ID`` and
-    ``MODEL_FAMILIES``. When ``candidate_model_ids`` is ``None`` the engine
+    ``MODEL_FAMILIES``. A candidate that is a provider's own name for a model
+    (``provider_model_id``), such as one an artist typed, is asked about as each
+    catalog model of the node's providers with that name. One that matches none is
+    asked about as ``<provider>/<model>``, with ``PROVIDER_ID``, when the node
+    declares a single provider, and as given otherwise. When ``candidate_model_ids`` is ``None`` the engine
     derives the list from the node's ``ModelUsageNodeProperty`` plus
     ``ModelProviderUsageNodeProperty`` expansion -- the canonical "populate a
     statically declared dropdown" flow.
@@ -111,8 +119,8 @@ class QueryModelAccessForNodeRequest(RequestPayload):
             it overrides the derivation -- useful when the caller has already
             narrowed the set or is querying a subset for badge details.
 
-    Results: ``QueryModelAccessForNodeResultSuccess`` (one verdict per
-        candidate, in declaration / input order) |
+    Results: ``QueryModelAccessForNodeResultSuccess`` (verdicts in
+        declaration / input order) |
         ``QueryModelAccessForNodeResultFailure`` (node type or library not
         found).
     """
@@ -125,11 +133,14 @@ class QueryModelAccessForNodeRequest(RequestPayload):
 @dataclass
 @PayloadRegistry.register
 class QueryModelAccessForNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
-    """One verdict per candidate, in declaration order (derived) or input order (explicit).
+    """Verdicts in declaration order (derived) or input order (explicit).
+
+    Each candidate gets one verdict, except that a ``provider_model_id`` shared by
+    several catalog models gets one for each of them.
 
     De-duplication applies only to engine-derived candidates (when
     ``candidate_model_ids`` is omitted); an explicit ``candidate_model_ids`` list
-    is evaluated as-is, one verdict per entry including any duplicates.
+    is evaluated with any duplicates.
 
     Args:
         verdicts: Ordered list of per-model verdicts. Empty when the node

@@ -24,8 +24,9 @@ a declared list). The two components own their ``Parameter`` differently and do
 not compose, but they must not disagree about whether a model is permitted, so
 the snapshot, the query, and the denial wording are common. This component
 enumerates its choices at authoring time, so it leaves
-``refuse_unrecognized`` off: an id absent from the catalog is an already-vetted
-value rather than something to gate user work on.
+``refuse_unrecognized`` off: a listed id absent from the catalog is an
+already-vetted value rather than something to gate user work on. A typed id
+(``allow_custom_values``) was never vetted, so the engine is asked about it.
 
 Usage — one construction step per parameter:
 
@@ -83,6 +84,11 @@ fails the same way a license denial does rather than quietly using another.
 The parameter's badge names it too, worded as an unlisted model rather than
 a license verdict.
 
+A node that can run any model its provider serves passes
+``allow_custom_values=True``. The list becomes suggestions, the artist can type
+any model id, and the license is asked about a typed id as the catalog model it
+names, or as ``<provider>/<model>`` when the catalog has no match.
+
 Nodes that reinstall the ``Options`` trait themselves (e.g. after a driver
 disconnect) call ``reinstall_options()`` to put the component's trait +
 decoration + badge back in place.
@@ -111,6 +117,7 @@ from typing import TYPE_CHECKING, Any
 
 from griptape_nodes.exe_types.elements import parameter_messages
 from griptape_nodes.exe_types.param_components.model_policy import (
+    CHECK_FAILED_DECORATION,
     UNLISTED_DECORATION,
     ModelPolicySnapshot,
     apply_denial_badge,
@@ -130,6 +137,19 @@ if TYPE_CHECKING:
     from griptape_nodes.traits.button import ButtonDetailsMessagePayload
 
 _REFRESH_ICON = "list-restart"
+
+# For a typed model when the engine can't answer. Compared by identity to word it as a failed check
+# rather than a license refusal.
+_UNCHECKED_DENIAL = CheckpointDenial(
+    failures=(
+        CheckpointFailure(
+            detail=(
+                "Griptape Nodes couldn't check whether your license allows this model. If its "
+                "node library is reloading, wait for that to finish, then run again."
+            )
+        ),
+    )
+)
 
 
 def _comparable(value: str) -> str:
@@ -180,6 +200,7 @@ class ModelAccessComponent:
         default_model: str,
         deprecated_values: dict[str, str] | None = None,
         keep_unlisted_values: bool = False,
+        allow_custom_values: bool = False,
     ) -> None:
         """Attach the component to an already-added Parameter and decorate it.
 
@@ -204,6 +225,11 @@ class ModelAccessComponent:
         "Model Not Available" badge naming the value, and the existing selection
         gate reports it itself -- see ``query_for_denial``.
 
+        ``allow_custom_values`` accepts any model id the artist types and runs
+        it if the license permits it. A typed ``deprecated_values`` key still
+        migrates, so map only ids the provider no longer serves. It cannot be
+        combined with ``keep_unlisted_values``, which refuses to run such a value.
+
         Preconditions (checked; a misuse raises rather than silently misbehaving):
 
         - ``parameter`` must already be attached to ``node`` (via
@@ -226,6 +252,7 @@ class ModelAccessComponent:
         self._default_model = default_model
         self._deprecated_values = dict(deprecated_values or {})
         self._keep_unlisted_values = keep_unlisted_values
+        self._allow_custom_values = allow_custom_values
         # The node's callout about a repaired dropdown. Named per parameter so a node with two
         # model parameters can hold two components.
         self._repair_message_name = f"{parameter.name}_model_list_updated"
@@ -338,10 +365,11 @@ class ModelAccessComponent:
     def on_value_changed(self, value: Any) -> None:
         """Set or clear the parameter's badge based on the new value.
 
-        Node forwards from ``after_value_set``. Cheap: local map lookup, no
-        engine round-trip. A driver / Agent connection replaces the string
-        value with a non-string object; that clears the badge because the
-        dropdown isn't the source of truth in that state.
+        Node forwards from ``after_value_set``. Cheap: local map lookup, with an
+        engine round-trip only for a typed model the snapshot cannot cover. A
+        driver / Agent connection replaces the string value with a non-string
+        object; that clears the badge because the dropdown isn't the source of
+        truth in that state.
         """
         parameter = self._parameter
         if not isinstance(value, str):
@@ -351,7 +379,9 @@ class ModelAccessComponent:
         if unlisted_denial is not None:
             apply_denial_badge(parameter, value, unlisted_denial, decoration=UNLISTED_DECORATION)
             return
-        apply_denial_badge(parameter, value, self._cached_denial(value), decoration=self._snapshot.decoration)
+        denial = self.query_for_denial(value) if self._is_custom_value(value) else self._cached_denial(value)
+        decoration = CHECK_FAILED_DECORATION if denial is _UNCHECKED_DENIAL else self._snapshot.decoration
+        apply_denial_badge(parameter, value, denial, decoration=decoration)
 
     def on_value_set(self, parameter: Parameter, value: Any) -> None:
         """Forward from ``BaseNode.after_value_set``, ignoring every other parameter.
@@ -404,9 +434,14 @@ class ModelAccessComponent:
           a **synthesized** denial saying the models could not be checked. This
           is the fail-closed contract -- a broken library registration must not
           silently let denied models through.
-        - Live engine call fails or returns no verdict for the id: return
-          ``None``. These are transient conditions or already-vetted ids not
-          in the catalog; we don't gate user work on them.
+        - A node built with ``allow_custom_values=True`` holding a typed model:
+          ask the engine about the typed id, so an allowlist refuses a model it
+          does not name.
+        - A listed model the catalog does not describe: return ``None``. The
+          library author vetted it, so we don't gate user work on it.
+        - Live engine call fails or returns no verdict: return the cached verdict,
+          or for a typed model, which has none, a denial saying it could not be
+          checked.
 
         Use directly from SuccessFailureNode / GriptapeProxyNode::
 
@@ -437,6 +472,8 @@ class ModelAccessComponent:
         # BYOK entry and a hosted-key entry can share one. All of them must be asked, and any
         # denial governs.
         catalog_ids = self._snapshot.catalog_ids_for(value)
+        if not catalog_ids and self._is_custom_value(value):
+            catalog_ids = (value,)
         if not catalog_ids:
             # Not in the catalog. `refuse_unrecognized` stays off here: these choices were
             # enumerated by the library author, so an unrecognized id is an already-vetted
@@ -451,7 +488,7 @@ class ModelAccessComponent:
             # Unanswerable now (library reloaded or unregistered mid-session). Fall back to the
             # cached verdict rather than to None: forgetting a denial we already hold would run a
             # forbidden model on a transient lookup failure.
-            return self._snapshot.denial_for(value)
+            return self._last_known_denial(value)
         return next((verdict.denial for verdict in result.verdicts if verdict.denial is not None), None)
 
     def raise_if_denied(self, value: Any) -> None:
@@ -561,9 +598,9 @@ class ModelAccessComponent:
             self._show_repair_message(retired, selected=selected, current=value)
         else:
             self._hide_repair_message()
-        if isinstance(value, str) and self._unlisted_denial(value) is not None:
+        if isinstance(value, str) and (self._unlisted_denial(value) is not None or self._is_custom_value(value)):
             # Workflow load assigns with ``initial_setup=True``, which skips ``after_value_set``,
-            # so a kept unlisted value's badge has to be raised here.
+            # so the badge for a value outside the list has to be raised here.
             self.on_value_changed(value)
         return value
 
@@ -638,6 +675,13 @@ class ModelAccessComponent:
         dropdown that silently misbehaves.
         """
         parameter = self._parameter
+        if self._keep_unlisted_values and self._allow_custom_values:
+            msg = (
+                f"ModelAccessComponent: parameter '{parameter.name}' on node '{self._node.name}' sets both "
+                "keep_unlisted_values and allow_custom_values. The first refuses to run a model outside "
+                "model_choices and the second runs it, so pass only one."
+            )
+            raise ValueError(msg)
         if self._node.get_parameter_by_name(parameter.name) is not parameter:
             msg = (
                 f"ModelAccessComponent: parameter '{parameter.name}' is not attached to node "
@@ -686,7 +730,11 @@ class ModelAccessComponent:
 
     def _build_options(self) -> Options:
         """The ``Options`` trait the component installs, over ``_dropdown_choices``."""
-        return Options(choices=self._dropdown_choices(), keep_unlisted=self._keep_unlisted_values)
+        return Options(
+            choices=self._dropdown_choices(),
+            allow_custom=self._allow_custom_values,
+            keep_unlisted=self._keep_unlisted_values,
+        )
 
     def _dropdown_choices(self) -> list[str]:
         """The list handed to ``Options.choices``: current choices plus legacy keys.
@@ -706,14 +754,16 @@ class ModelAccessComponent:
             return None
         if isinstance(value, str) and self._unlisted_denial(value) is not None:
             return denial.reason()
+        if denial is _UNCHECKED_DENIAL or self._snapshot.failure_detail is not None:
+            return f"Model '{value}' can't be used right now. {denial.reason()}"
         return f"Model '{value}' is not permitted. {denial.reason()}"
 
     def _unlisted_denial(self, value: str) -> CheckpointDenial | None:
         """The denial for ``value`` if it is a model this node does not offer, else ``None``.
 
         Only reachable on a node built with ``keep_unlisted_values=True`` and
-        holding such a value; without that flag ``Options`` replaces the value
-        on assignment, so no stored selection can ever be unlisted.
+        holding such a value. Without that flag ``Options`` replaces the value on
+        assignment, or ``allow_custom_values`` makes it one the node may run.
         """
         if not self._keep_unlisted_values or value in self._model_choices:
             return None
@@ -727,6 +777,16 @@ class ModelAccessComponent:
                 ),
             )
         )
+
+    def _last_known_denial(self, value: str) -> CheckpointDenial | None:
+        """The verdict to use when the engine can't answer: the cached one, or a denial if there is none."""
+        if self._snapshot.catalog_ids_for(value):
+            return self._snapshot.denial_for(value)
+        return _UNCHECKED_DENIAL
+
+    def _is_custom_value(self, value: str) -> bool:
+        """Whether ``value`` is a model the artist typed rather than one this node lists."""
+        return self._allow_custom_values and value not in self._model_choices
 
     def _cached_denial(self, choice: str) -> CheckpointDenial | None:
         """The cached verdict for ``choice``, via the shared snapshot rules.
