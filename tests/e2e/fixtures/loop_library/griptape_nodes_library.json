@@ -122,6 +122,24 @@
         "description": "Iterative end node",
         "display_name": "Loop End"
       }
+    },
+    {
+      "class_name": "LoopStepNode",
+      "file_path": "loop_nodes.py",
+      "metadata": {
+        "category": "test",
+        "description": "Loop Step",
+        "display_name": "Loop Step"
+      }
+    },
+    {
+      "class_name": "LoopSubflowGroupNode",
+      "file_path": "loop_nodes.py",
+      "metadata": {
+        "category": "test",
+        "description": "Loop Subflow Group",
+        "display_name": "Loop Subflow Group"
+      }
     }
   ]
 }
