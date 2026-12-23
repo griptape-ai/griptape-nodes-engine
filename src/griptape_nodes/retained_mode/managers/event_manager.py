@@ -2270,8 +2270,8 @@ class EventManager(EngineScoped):
         for an event that belongs to no workflow. Registering a callback again replaces
         its choice.
 
-        Events carry no run identifier. Within one workflow, a subscriber that only wants
-        its own run's events subscribes immediately before it triggers the run and
+        Most events carry no run identifier. Within one workflow, a subscriber that only
+        wants its own run's events subscribes immediately before it triggers the run and
         unsubscribes as soon as the run returns (see
         ``remove_listener_for_execution_event``). The agent payloads are the exception:
         they carry the ``thread_id`` of their conversation, so a subscriber can filter
