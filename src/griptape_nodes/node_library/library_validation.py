@@ -12,6 +12,11 @@ that list is non-empty.
 `detect_retired_node_declarations` runs against the *raw* JSON before Pydantic
 validation, turning declaration `type` tags that were valid in an older schema
 into targeted migration guidance instead of opaque discriminator errors.
+
+`find_unresolved_deprecation_replacements` checks each of a deprecated node's
+`deprecation.replacements` against every loaded library. A replacement can live
+in another library, so it runs once every library has loaded and again whenever
+a library registers or unloads.
 """
 
 from __future__ import annotations
@@ -30,11 +35,14 @@ from griptape_nodes.retained_mode.managers.fitness_problems.libraries import (
     DuplicateModelIdProblem,
     LibraryProblem,
     RetiredNodeDeclarationProblem,
+    UnresolvedDeprecationReplacementProblem,
     UnresolvedModelProviderUsageReferenceProblem,
     UnresolvedModelUsageReferenceProblem,
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from griptape_nodes.node_library.library_registry import LibrarySchema
 
 # Node declaration `type` tags removed in a schema version, mapped to migration guidance.
@@ -73,6 +81,50 @@ def validate_library_declarations(library_data: LibrarySchema) -> list[LibraryPr
         problems=problems,
     )
 
+    return problems
+
+
+def find_unresolved_deprecation_replacements(
+    library_data: LibrarySchema,
+    node_types_by_library: Mapping[str, set[str]],
+    deprecated_node_types_by_library: Mapping[str, set[str]] | None = None,
+) -> list[LibraryProblem]:
+    """Report each deprecated node's replacement that can't be used in its place.
+
+    A replacement can't be used when no loaded library provides it, when it is deprecated itself,
+    or when it is the deprecated node.
+
+    Args:
+        library_data: The library whose deprecated nodes are checked.
+        node_types_by_library: Every loaded library's name mapped to the node types it registered.
+        deprecated_node_types_by_library: Every loaded library's name mapped to its deprecated node types.
+    """
+    deprecated_by_library = deprecated_node_types_by_library or {}
+    nodes = [(node.class_name, node.metadata) for node in library_data.nodes]
+    nodes.extend((node.node_type, node.metadata) for node in library_data.workflow_nodes or [])
+
+    problems: list[LibraryProblem] = []
+    for node_type, metadata in nodes:
+        if metadata.deprecation is None:
+            continue
+        for replacement in metadata.deprecation.replacements:
+            replacement_library = replacement.library_name(library_data.name)
+            replacement_node_types = node_types_by_library.get(replacement_library)
+            is_self = replacement_library == library_data.name and replacement.node_type == node_type
+            is_registered = replacement_node_types is not None and replacement.node_type in replacement_node_types
+            is_deprecated = replacement.node_type in deprecated_by_library.get(replacement_library, set())
+            if is_registered and not is_self and not is_deprecated:
+                continue
+            problems.append(
+                UnresolvedDeprecationReplacementProblem(
+                    display_name=metadata.display_name,
+                    replacement_library=replacement_library,
+                    replacement_node_type=replacement.node_type,
+                    replacement_library_loaded=replacement_node_types is not None,
+                    replacement_deprecated=is_registered and is_deprecated,
+                    replacement_is_self=is_self,
+                )
+            )
     return problems
 
 
