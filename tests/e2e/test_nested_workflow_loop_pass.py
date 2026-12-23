@@ -305,6 +305,7 @@ async def test_a_workflow_node_grouped_after_a_run_keeps_its_level(
     found = probe_class.found  # pyright: ignore[reportAttributeAccessIssue]
     assert [answer.nesting for answer in found] == [expected]
 
+
 @pytest.mark.asyncio
 async def test_a_node_on_the_canvas_outside_any_loop_has_no_nesting(
     engine: Engine, probe_class: type[BaseNode]
