@@ -2088,17 +2088,14 @@ class NodeManager(EngineScoped):
         """The nodes feeding ``node.parameter``, looking through group proxy parameters.
 
         A wire that crosses a group's boundary, into it or out of it, runs through a proxy parameter on the
-        group, so the source a node sees can be the group. Following what feeds that proxy finds the node
-        at the other end.
+        group, so the source a node sees can be the group. `FlowManager.parameter_sources` follows what
+        feeds that proxy to the node at the other end.
         """
         sources: list[BaseNode] = []
-        for connection in workflow.flows.connections.get_incoming_connections_to_parameter(node, parameter):
-            if isinstance(connection.source_node, SubflowNodeGroup):
-                sources.extend(
-                    self._sources_through_group_proxies(workflow, connection.source_node, connection.source_parameter)
-                )
-            else:
-                sources.append(connection.source_node)
+        for source in self.engine.flow_manager.parameter_sources(workflow, node, parameter):
+            source_node = workflow.objects.get_as_type(source.source_node_name, BaseNode)
+            if source_node is not None:
+                sources.append(source_node)
         return sources
 
     @handles(ListParametersOnNodeRequest)

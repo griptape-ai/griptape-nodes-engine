@@ -89,6 +89,15 @@ class _CollectingGroupNode(_GroupNode):
         )
 
 
+class _ForwardingGroupNode(_CollectingGroupNode):
+    """A group that passes its own "collected" parameter through, so it counts as a proxy."""
+
+    def is_proxy_parameter(self, parameter: Parameter) -> bool:
+        if parameter.name == "collected":
+            return True
+        return super().is_proxy_parameter(parameter)
+
+
 @pytest.fixture
 def library(engine: Engine) -> Iterator[None]:
     """The test node classes, registered, in a fresh workflow with a "main" flow."""
@@ -104,7 +113,7 @@ def library(engine: Engine) -> Iterator[None]:
         nodes=[],
     )
     registered = LibraryRegistry.generate_new_library(schema)
-    for node_class in (_Node, _GroupNode, _CollectingGroupNode):
+    for node_class in (_Node, _GroupNode, _CollectingGroupNode, _ForwardingGroupNode):
         registered.register_new_node_type(node_class, NodeMetadata(category="test", description="d", display_name="n"))
     engine.context_manager.push_workflow(workflow_name="parameter_sources_wf")
     flow = engine.handle_request(CreateFlowRequest(parent_flow_name=None, flow_name="main", set_as_new_context=True))
@@ -201,7 +210,7 @@ class TestWiresAndProxies:
         proxy = _proxy_feeding(engine, "G", "b")
 
         assert _sources(engine, "b") == [
-            _source("a", via_proxies=[ProxyHop(group_node_name="G", parameter_name=proxy)])
+            _source("a", via_proxies=[ProxyHop(group_node_name="G", parameter_name=proxy, placed_group_node_name=None)])
         ]
 
     def test_nested_groups_list_each_proxy_nearest_first(self, engine: Engine) -> None:
@@ -218,8 +227,8 @@ class TestWiresAndProxies:
             _source(
                 "a",
                 via_proxies=[
-                    ProxyHop(group_node_name="Inner", parameter_name=inner_proxy),
-                    ProxyHop(group_node_name="Outer", parameter_name=outer_proxy),
+                    ProxyHop(group_node_name="Inner", parameter_name=inner_proxy, placed_group_node_name=None),
+                    ProxyHop(group_node_name="Outer", parameter_name=outer_proxy, placed_group_node_name=None),
                 ],
             )
         ]
@@ -264,6 +273,22 @@ class TestWiresAndProxies:
 
         # The group makes "collected" itself, so the group is the source, not the member wired into it.
         assert _sources(engine, "after") == [_source("Collect", source_parameter_name="collected")]
+
+    def test_a_group_that_counts_its_own_parameter_as_a_proxy_resolves_through_it(self, engine: Engine) -> None:
+        _node(engine, "member")
+        _node(engine, "after")
+        _group(engine, "Forward", ["member"], node_type="_ForwardingGroupNode")
+        _connect(engine, "member", "Forward", target_parameter="collected")
+        _connect(engine, "Forward", "after", source_parameter="collected")
+
+        assert _sources(engine, "after") == [
+            _source(
+                "member",
+                via_proxies=[
+                    ProxyHop(group_node_name="Forward", parameter_name="collected", placed_group_node_name=None)
+                ],
+            )
+        ]
 
     def test_every_input_of_a_group_leaves_out_its_proxies(self, engine: Engine) -> None:
         _node(engine, "a")

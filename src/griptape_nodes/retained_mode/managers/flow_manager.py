@@ -1968,11 +1968,15 @@ class FlowManager(EngineScoped):
 
         sources: list[ParameterSource] = []
         for parameter in parameters:
-            sources.extend(
-                self._sources_feeding(workflow, parameter.name, node, parameter, via_proxies=[], path=frozenset())
-            )
+            sources.extend(self.parameter_sources(workflow, node, parameter))
         details = f"Found {len(sources)} sources of the inputs of node '{node_name}'."
         return GetParameterSourcesResultSuccess(sources=sources, result_details=details)
+
+    def parameter_sources(
+        self, workflow: WorkflowRuntime, node: BaseNode, parameter: Parameter
+    ) -> list[ParameterSource]:
+        """The sources of the values the data wires into `node`'s `parameter` carry; see `GetParameterSourcesRequest`."""
+        return self._sources_feeding(workflow, parameter.name, node, parameter, via_proxies=[], path=frozenset())
 
     def _sources_feeding(  # noqa: PLR0913 Each argument is part of the walk back along one wire.
         self,
@@ -2029,7 +2033,11 @@ class FlowManager(EngineScoped):
                         workflow, target_parameter_name, connection, via_proxies=via_proxies, value_set_on_proxy=True
                     )
                 ]
-            hop = ProxyHop(group_node_name=source_node.name, parameter_name=source_parameter.name)
+            hop = ProxyHop(
+                group_node_name=source_node.name,
+                parameter_name=source_parameter.name,
+                placed_group_node_name=self._placed_node_name(workflow, source_node.name),
+            )
             return self._sources_feeding(
                 workflow,
                 target_parameter_name,
@@ -2106,19 +2114,21 @@ class FlowManager(EngineScoped):
     ) -> ParameterSource:
         """The source a wire's own source node is, named as the artist placed it when it is a pass's copy."""
         source_node_name = connection.source_node.name
-        loop_pass = self.loop_pass_for_node(workflow, source_node_name)
-        if loop_pass is None:
-            placed_source_node_name = None
-        else:
-            placed_source_node_name = loop_pass.placed_node_name
         return ParameterSource(
             target_parameter_name=target_parameter_name,
             source_node_name=source_node_name,
             source_parameter_name=connection.source_parameter.name,
-            placed_source_node_name=placed_source_node_name,
+            placed_source_node_name=self._placed_node_name(workflow, source_node_name),
             value_set_on_proxy=value_set_on_proxy,
             via_proxies=via_proxies,
         )
+
+    def _placed_node_name(self, workflow: WorkflowRuntime, node_name: str) -> str | None:
+        """The node the artist placed that `node_name` is a loop pass's copy of, or None for a node in no pass."""
+        loop_pass = self.loop_pass_for_node(workflow, node_name)
+        if loop_pass is None:
+            return None
+        return loop_pass.placed_node_name
 
     def _data_wires_into(self, workflow: WorkflowRuntime, node: BaseNode, parameter: Parameter) -> list[Connection]:
         """The wires into `node`'s `parameter` that carry a value rather than control flow."""

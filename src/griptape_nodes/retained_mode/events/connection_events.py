@@ -202,12 +202,16 @@ class ProxyHop:
     """A group proxy a value passed through on its way to an input.
 
     Args:
-        group_node_name: The group that carries the proxy.
+        group_node_name: The group that carries the proxy, named as it runs: a copy, when the group
+            is in a loop pass.
         parameter_name: The proxy parameter on that group.
+        placed_group_node_name: The group the artist placed that this group is a copy of, when the
+            group is a copy in a loop pass and traces back to one; otherwise None.
     """
 
     group_node_name: str
     parameter_name: str
+    placed_group_node_name: str | None
 
 
 @dataclass
@@ -243,8 +247,8 @@ class GetParameterSourcesResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuc
     """The sources of the node's inputs.
 
     Args:
-        sources: One per wire that feeds the inputs asked about, so an input wired from several
-            outputs has one per output. An input with no data wire into it has none.
+        sources: One per data wire into the inputs asked about. An input with no data wire into it
+            has none.
     """
 
     sources: list[ParameterSource]
