@@ -133,7 +133,7 @@ def _group_subflows_in(workflow: WorkflowRuntime, flow: ControlFlow) -> list[Con
 
 @pytest.mark.parametrize("newline", ["\n", "\r\n"], ids=["lf", "crlf"])
 @pytest.mark.asyncio
-async def test_an_import_records_its_workflow_file_and_the_hash_of_the_bytes_run(
+async def test_an_import_records_its_file_and_the_hash_of_the_bytes_run(
     engine: Engine, canvas_flow: str, probe_workflow_path: Path
 ) -> None:
     """The hash is of the file's bytes on disk, line endings included, not of the text Python read."""
@@ -143,12 +143,9 @@ async def test_an_import_records_its_workflow_file_and_the_hash_of_the_bytes_run
     registered = engine.workflow_registry.find_by_path(probe_workflow_path)
     assert registered is not None
     assert registered.file_path is not None
-    expected = ImportedWorkflow(
-        workflow_name=registered.name,
-        file_path=registered.file_path,
-        file_hash=hash_content(file_bytes),
-    )
+    expected = ImportedWorkflow(file_path=registered.file_path, file_hash=hash_content(file_bytes))
     assert engine.flow_manager.imported_workflow_for(imported.workflow, imported.flow) == expected
+    assert engine.flow_manager.get_referenced_workflow_name(imported.workflow, imported.flow) == registered.name
 
 
 @pytest.mark.asyncio

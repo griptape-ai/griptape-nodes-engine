@@ -29,7 +29,7 @@ class WorkflowFlows:
         self._workflow = workflow
         self.name_to_parent_name: dict[str, str | None] = {}
         self.flow_to_referenced_workflow_name: dict[ControlFlow, str] = {}
-        # The top flow of each import -> the workflow it ran, the file and that file's hash. Held in memory only.
+        # The top flow of each import -> the workflow file it ran and that file's hash. Held in memory only.
         self.flow_to_imported_workflow: dict[ControlFlow, ImportedWorkflow] = {}
         # Loop iteration flow name -> the flow holding the loop that runs it. Held in
         # memory only.

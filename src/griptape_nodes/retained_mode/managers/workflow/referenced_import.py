@@ -184,7 +184,7 @@ class ReferencedWorkflowImport(EngineScoped):
         opened = registry.get(workflow.workflow_id)
         return registry.seed_source(opened) is imported
 
-    async def _execute_workflow_import(
+    async def _execute_workflow_import(  # noqa: PLR0911
         self,
         workflow: WorkflowRuntime,
         request: ImportWorkflowAsReferencedSubFlowRequest,
@@ -220,6 +220,11 @@ class ReferencedWorkflowImport(EngineScoped):
             details = f"Attempted to import workflow '{imported.name}' as referenced sub flow. Failed because workflow execution failed: {workflow_result.execution_details}"
             return self._failed_import(workflow, created_flows, details, workflow_result=workflow_result)
 
+        file_hash = workflow_result.file_hash
+        if file_hash is None:
+            details = f"Attempted to import workflow '{imported.name}' as referenced sub flow. Failed because its file could not be read"
+            return self._failed_import(workflow, created_flows, details, workflow_result=workflow_result)
+
         if not created_flows:
             details = f"Attempted to import workflow '{imported.name}' as referenced sub flow. Failed because no new flow was created"
             return self._failed_import(workflow, created_flows, details)
@@ -253,11 +258,7 @@ class ReferencedWorkflowImport(EngineScoped):
             flow_manager.record_imported_workflow(
                 workflow,
                 created_flow,
-                ImportedWorkflow(
-                    workflow_name=imported.name,
-                    file_path=workflow_file_path,
-                    file_hash=workflow_result.file_hash,
-                ),
+                ImportedWorkflow(file_path=workflow_file_path, file_hash=file_hash),
             )
 
         details = f"Successfully imported workflow '{imported.name}' as referenced sub flow '{created_flow_name}'"

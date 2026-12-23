@@ -38,6 +38,7 @@ PARENT = "Parent"
 OUTER = "Outer"
 INNER = "Inner"
 GROUP_BODY = "Group_Body"
+FILE_HASH = "blake2b-256:00"
 NESTED = "Nested"
 WORKFLOW_NAME = "wf"
 
@@ -207,6 +208,18 @@ class TestExecuteWorkflowImportCleanup:
     async def _run_succeeds(self, _path: str, _workflow: WorkflowRuntime | None) -> WorkflowExecutionResult:
         self._create_flows()
         return WorkflowExecutionResult(
+            execution_successful=True,
+            execution_details="ok",
+            status=WorkflowStatus.GOOD,
+            problems=(),
+            file_hash=FILE_HASH,
+        )
+
+    async def _run_succeeds_without_a_hash(
+        self, _path: str, _workflow: WorkflowRuntime | None
+    ) -> WorkflowExecutionResult:
+        self._create_flows()
+        return WorkflowExecutionResult(
             execution_successful=True, execution_details="ok", status=WorkflowStatus.GOOD, problems=()
         )
 
@@ -221,7 +234,11 @@ class TestExecuteWorkflowImportCleanup:
         # Something other than the import deletes a flow it recorded before the import returns.
         self._parents.pop(INNER)
         return WorkflowExecutionResult(
-            execution_successful=True, execution_details="ok", status=WorkflowStatus.GOOD, problems=()
+            execution_successful=True,
+            execution_details="ok",
+            status=WorkflowStatus.GOOD,
+            problems=(),
+            file_hash=FILE_HASH,
         )
 
     async def _run_raises(self, _path: str, _workflow: WorkflowRuntime | None) -> WorkflowExecutionResult:
@@ -258,6 +275,23 @@ class TestExecuteWorkflowImportCleanup:
         result = await importer._execute_workflow_import(workflow, request_payload, self._imported, PARENT)
 
         assert isinstance(result, ImportWorkflowAsReferencedSubFlowResultFailure)
+        assert deleted == [OUTER]
+
+    @pytest.mark.asyncio
+    async def test_a_run_that_reports_no_file_hash_fails_the_import_and_deletes_created_flows(
+        self,
+        importer: ReferencedWorkflowImport,
+        runner: Mock,
+        request_payload: ImportWorkflowAsReferencedSubFlowRequest,
+        workflow: Mock,
+        deleted: list[str],
+    ) -> None:
+        runner.run_workflow.side_effect = self._run_succeeds_without_a_hash
+
+        result = await importer._execute_workflow_import(workflow, request_payload, self._imported, PARENT)
+
+        assert isinstance(result, ImportWorkflowAsReferencedSubFlowResultFailure)
+        assert "Failed because its file could not be read" in str(result.result_details)
         assert deleted == [OUTER]
 
     @pytest.mark.asyncio

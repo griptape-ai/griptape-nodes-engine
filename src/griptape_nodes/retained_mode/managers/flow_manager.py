@@ -427,14 +427,14 @@ class FlowManager(EngineScoped):
     def record_imported_workflow(
         self, workflow: WorkflowRuntime, flow: ControlFlow, imported: ImportedWorkflow
     ) -> None:
-        """Remember which workflow, file and file hash the import whose top flow is `flow` ran.
+        """Remember which file the import whose top flow is `flow` ran, and the hash of the bytes it ran.
 
         Deleting the flow removes the record. Held in memory only.
         """
         workflow.flows.flow_to_imported_workflow[flow] = imported
 
     def imported_workflow_for(self, workflow: WorkflowRuntime, flow: ControlFlow) -> ImportedWorkflow | None:
-        """The workflow the import whose top flow is `flow` ran, or None when `flow` isn't an import's top flow."""
+        """The workflow file the import whose top flow is `flow` ran, or None when `flow` isn't an import's top flow."""
         return workflow.flows.flow_to_imported_workflow.get(flow)
 
     def loop_pass_for_node(self, workflow: WorkflowRuntime, node_name: str) -> LoopPassForNode | None:
