@@ -4,8 +4,9 @@ Provides the Start Flow / End Flow pair and a transform node that ``shout_workfl
 together, plus ``CountdownNode``, a branching node that ``countdown_workflow.py`` uses to stop
 its own recursion, ``FailingNode``, which always raises, ``IndexFailingNode``, which raises a
 different error for even and odd indexes, ``FixtureGroupNode``, a group that runs its
-members, ``ImportAndRunWorkflowNode``, which runs a workflow the way the standard library's Subflow
-Workflow node does, and ``NestingProbeNode``, which records the loop pass the engine reports for it. The library JSON declares ``shout_workflow.py`` in its ``workflow_nodes`` list, so
+members, ``ImportAndRunWorkflowNode``, which runs a workflow the way the standard library's
+``SubflowWorkflowNode`` does, and ``NestingProbeNode``, which records the loop pass the engine
+reports for it. The library JSON declares ``shout_workflow.py`` in its ``workflow_nodes`` list, so
 registering this library also produces a ``ShoutWorkflow`` node type generated from the workflow
 file.
 """

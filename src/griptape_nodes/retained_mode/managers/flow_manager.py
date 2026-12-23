@@ -427,8 +427,8 @@ class FlowManager(EngineScoped):
         """The loop pass a node is running in, or None when it isn't a placed node's copy in a loop pass.
 
         Walks outward from the node's flow through the flows that run it, collecting the pass each
-        loop iteration flow records. It stops at the workflow behind a Workflow node, whose nodes
-        are named as they are there, so the loops around the Workflow node don't apply to them.
+        loop iteration flow records. It stops at an imported workflow, whose nodes are named as its
+        file names them, so the loops around the node that runs it don't apply to them.
 
         Raises:
             KeyError: No node of that name is in the workflow.
@@ -524,7 +524,7 @@ class FlowManager(EngineScoped):
         return workflow.flows.flow_to_referenced_workflow_name.get(flow)
 
     def is_imported_workflow_top_flow(self, workflow: WorkflowRuntime, flow: ControlFlow) -> bool:
-        """Whether `flow` is the top flow of an imported workflow, the flow a Workflow node runs.
+        """Whether `flow` is the top flow of an imported workflow, the flow a node that runs a workflow starts.
 
         Every flow created while a workflow is imported is tagged with that workflow, including the subflows of
         the groups inside it, so a group's subflow is excluded.

@@ -2,7 +2,7 @@
 
 The imported workflow is `loop_probe_workflow.py`: a for-each loop group whose body node records what the
 engine reports for it. It runs inside another for-each loop on the canvas, through a Workflow node or through a
-node that imports and runs it the way the standard library's Subflow Workflow node does.
+node that imports and runs it the way the standard library's `SubflowWorkflowNode` does.
 """
 
 from __future__ import annotations
