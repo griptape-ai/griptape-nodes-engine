@@ -26,6 +26,7 @@ from griptape_nodes.retained_mode.events.library_events import (
     RegisterLibraryFromFileRequest,
     RegisterLibraryFromFileResultSuccess,
 )
+from griptape_nodes.retained_mode.events.node_events import AddNodesToNodeGroupRequest
 from griptape_nodes.retained_mode.events.parameter_events import SetParameterValueRequest
 from tests.e2e.node_failure_support import create_node_in_flow, new_flow
 from tests.e2e.workflow_node_support import expected_level
@@ -278,6 +279,31 @@ async def test_each_level_of_a_workflow_that_runs_itself_names_its_node_file_and
     assert [answer.nesting for answer in found] == expected
     assert [answer.loop_pass for answer in found] == [None] * len(expected)
 
+
+@pytest.mark.asyncio
+async def test_a_workflow_node_grouped_after_a_run_keeps_its_level(
+    engine: Engine, library_dir: Path, probe_class: type[BaseNode]
+) -> None:
+    """A Workflow node keeps its import when moved into a group, and the probe inside still names it."""
+    flow_name = new_flow(engine, "grouped_runner_nesting")
+    runner = create_node_in_flow(engine, COUNTDOWN_PROBE_NODE_TYPE, RUNNER_NAME, flow_name, library_name=LIBRARY_NAME)
+    first = await engine.ahandle_request(StartFlowRequest(flow_name=flow_name, flow_node_name=runner))
+    assert isinstance(first, StartFlowResultSuccess), first
+    group = create_node_in_flow(engine, "FixtureGroupNode", "Group", flow_name, library_name=LIBRARY_NAME)
+    grouped = engine.handle_request(AddNodesToNodeGroupRequest(node_names=[runner], node_group_name=group))
+    assert grouped.succeeded(), grouped
+    probe_class.found.clear()  # pyright: ignore[reportAttributeAccessIssue]
+
+    second = await engine.ahandle_request(StartFlowRequest(flow_name=flow_name, flow_node_name=group))
+
+    assert isinstance(second, StartFlowResultSuccess), second
+    expected = NodeNesting(
+        node_name=PROBE_NAME,
+        workflow_nodes=(expected_level(engine, library_dir / f"{COUNTDOWN_PROBE_STEM}.py", RUNNER_NAME, 1),),
+        loop_passes=(),
+    )
+    found = probe_class.found  # pyright: ignore[reportAttributeAccessIssue]
+    assert [answer.nesting for answer in found] == [expected]
 
 @pytest.mark.asyncio
 async def test_a_node_on_the_canvas_outside_any_loop_has_no_nesting(

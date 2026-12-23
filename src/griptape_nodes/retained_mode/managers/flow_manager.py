@@ -232,9 +232,10 @@ class StartFlowFromNodeSpec(RunSpec):
 
 @dataclass(frozen=True)
 class _WorkflowRun:
-    """A node that runs an imported workflow, and the workflow it runs."""
+    """A node that runs an imported workflow, the flow holding that node, and the workflow it runs."""
 
     node_name: str
+    flow_name: str
     workflow_name: str
     imported: ImportedWorkflow
 
@@ -495,7 +496,7 @@ class FlowManager(EngineScoped):
 
         Walks outward from the node's flow through the flows that run it. A loop iteration flow adds
         its pass. An import's top flow that a node runs ends one workflow: the walk carries on from
-        the node that runs it, in the workflow holding that node. None when the node runs in neither
+        the flow holding the node that runs it. None when the node runs in neither
         a loop pass nor an imported workflow.
 
         Raises:
@@ -517,6 +518,8 @@ class FlowManager(EngineScoped):
                 runs.append(run)
                 running_name = run.node_name
                 iteration_passes = []
+                flow_name = run.flow_name
+                continue
             flow_name = self.get_enclosing_flow(workflow, flow_name)
         named.append(self._named_in_workflow(workflow, running_name, iteration_passes, inside_import=False))
 
@@ -2063,8 +2066,9 @@ class FlowManager(EngineScoped):
     def _workflow_run_of(self, workflow: WorkflowRuntime, flow_name: str) -> _WorkflowRun | None:
         """The node that runs the imported workflow whose top flow is `flow_name`, or None when no node does.
 
-        Such a node imports the workflow into the flow holding it and names the import in its
-        `subflow_name` metadata. A workflow dropped onto the canvas has no such node.
+        Such a node names the import in its `subflow_name` metadata. It is looked for in every flow, not
+        only the one the import was made in: the node keeps its import across runs, so a node moved into
+        or out of a group since still runs it. A workflow dropped onto the canvas has no such node.
         """
         flow = workflow.objects.get_as_type(flow_name, ControlFlow)
         if flow is None:
@@ -2073,16 +2077,14 @@ class FlowManager(EngineScoped):
         workflow_name = self.get_referenced_workflow_name(workflow, flow)
         if imported is None or workflow_name is None:
             return None
-        parent_flow_name = workflow.flows.name_to_parent_name.get(flow_name)
-        if parent_flow_name is None:
-            return None
-        parent_flow = workflow.objects.get_as_type(parent_flow_name, ControlFlow)
-        if parent_flow is None:
-            return None
-        owners = [node for node in parent_flow.nodes.values() if node.metadata.get(SUBFLOW_NAME_KEY) == flow_name]
-        if not owners:
-            return None
-        return _WorkflowRun(node_name=owners[0].name, workflow_name=workflow_name, imported=imported)
+        # A snapshot, since another thread may add or delete nodes while a capture hook asks.
+        for node_name, node_flow_name in list(workflow.nodes.name_to_parent_flow_name.items()):
+            node = workflow.objects.get_as_type(node_name, BaseNode)
+            if node is not None and node.metadata.get(SUBFLOW_NAME_KEY) == flow_name:
+                return _WorkflowRun(
+                    node_name=node_name, flow_name=node_flow_name, workflow_name=workflow_name, imported=imported
+                )
+        return None
 
     def _named_in_workflow(
         self,
