@@ -12,6 +12,7 @@ from griptape_nodes.retained_mode.managers.run_queue import RunQueue
 
 if TYPE_CHECKING:
     from griptape_nodes.common.loop_body_scope import IterationPass
+    from griptape_nodes.common.workflow_nesting import ImportedWorkflow
     from griptape_nodes.exe_types.flow import ControlFlow
     from griptape_nodes.machines.control_flow import ControlFlowMachine
     from griptape_nodes.retained_mode.events.base_events import ExecutionGriptapeNodeEvent, ExecutionPayload
@@ -28,6 +29,8 @@ class WorkflowFlows:
         self._workflow = workflow
         self.name_to_parent_name: dict[str, str | None] = {}
         self.flow_to_referenced_workflow_name: dict[ControlFlow, str] = {}
+        # The top flow of each import -> the workflow it ran, the file and that file's hash. Held in memory only.
+        self.flow_to_imported_workflow: dict[ControlFlow, ImportedWorkflow] = {}
         # Loop iteration flow name -> the flow holding the loop that runs it. Held in
         # memory only.
         self.iteration_flow_to_owner_flow_name: dict[str, str] = {}
