@@ -15,11 +15,7 @@ from unittest.mock import patch
 
 import pytest
 
-from griptape_nodes.retained_mode.engine import Engine, current_engine
-from griptape_nodes.retained_mode.events.artifact_events import (
-    RegisterArtifactProviderRequest,
-    RegisterArtifactProviderResultSuccess,
-)
+from griptape_nodes.retained_mode.engine import current_engine
 from griptape_nodes.retained_mode.events.base_events import EventRequest, ResultPayloadFailure
 from griptape_nodes.retained_mode.events.execution_events import (
     ExecuteNodeRequest,
@@ -40,16 +36,13 @@ from griptape_nodes.retained_mode.events.worker_events import (
     RollbackForwardedCaptureRequest,
 )
 from griptape_nodes.retained_mode.file_metadata.provenance import ProducingNodeIdentity, ProducingNodeIdentitySource
-from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import (
-    ImageArtifactProvider,
-)
 from griptape_nodes.testing.libraries import WORKER_BEHAVIOR_LIBRARY_NAME, materialize_worker_behavior_library
 from griptape_nodes.testing.libraries.worker_behavior_library.worker_behavior_nodes import (
     SaveImageWithProvenanceNode,
 )
 from griptape_nodes.worker.capture_forwarding import ForwardingArtifactCaptureHook
 from griptape_nodes.worker.wire import event_request_envelope, request_failure
-from tests.capture_hooks import RecordingHook
+from tests.capture_hooks import RecordingHook, register_image_provider
 from tests.simulated_worker import SimulatedWorker, sent_from_open_workflow, simulated_worker
 
 if TYPE_CHECKING:
@@ -68,7 +61,7 @@ def _register_library(tmp_path: Path) -> None:
     assert isinstance(result, RegisterLibraryFromFileResultSuccess), getattr(result, "result_details", result)
     activation = current_engine().handle_request(ActivateWorkspaceProjectRequest())
     assert not isinstance(activation, ResultPayloadFailure), getattr(activation, "result_details", activation)
-    _register_image_provider(current_engine())
+    register_image_provider(current_engine())
 
 
 @pytest.fixture
@@ -84,7 +77,7 @@ def hook(tmp_path: Path) -> Iterator[RecordingHook]:
 def worker() -> Iterator[SimulatedWorker]:
     """A worker for every node of the library, forwarding its saves' provenance as a real one is told to."""
     with simulated_worker(current_engine(), WORKER_BEHAVIOR_LIBRARY_NAME) as simulated:
-        _register_image_provider(simulated.engine)
+        register_image_provider(simulated.engine)
         simulated.engine.event_manager.set_artifact_capture_hook(
             ForwardingArtifactCaptureHook(simulated.engine, current_engine().engine_identity_manager.engine_name)
         )
@@ -95,12 +88,6 @@ def worker() -> Iterator[SimulatedWorker]:
 def out_dir(tmp_path: Path) -> Path:
     """A folder outside every project directory, so the file's path is known before the run."""
     return tmp_path / "out"
-
-
-def _register_image_provider(engine: Engine) -> None:
-    """Only files an artifact provider claims reach a capture hook, and the saver writes a `.png`."""
-    result = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
-    assert isinstance(result, RegisterArtifactProviderResultSuccess), result.result_details
 
 
 def _create_saver(**values: Any) -> None:

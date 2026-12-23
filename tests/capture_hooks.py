@@ -1,4 +1,7 @@
-"""A capture hook for tests that records each call and writes a real record file through the engine."""
+"""A capture hook for tests that records each call and writes a real record file through the engine.
+
+Also registers the image artifact provider, which a test needs before any `.png` save reaches a hook.
+"""
 
 import asyncio
 from collections.abc import Mapping
@@ -8,6 +11,10 @@ from typing import Any
 
 from griptape_nodes.common.project_templates.provenance_settings import ProvenanceCapturePolicy
 from griptape_nodes.retained_mode.engine import Engine
+from griptape_nodes.retained_mode.events.artifact_events import (
+    RegisterArtifactProviderRequest,
+    RegisterArtifactProviderResultSuccess,
+)
 from griptape_nodes.retained_mode.events.os_events import ExistingFilePolicy, WriteFileRequest, WriteFileResultSuccess
 from griptape_nodes.retained_mode.file_metadata.provenance import ProvenanceContent, ProvenanceWriteDetails
 from griptape_nodes.retained_mode.managers.artifact_capture import (
@@ -15,6 +22,9 @@ from griptape_nodes.retained_mode.managers.artifact_capture import (
     PathOnAnotherMachine,
     ProvenanceCapturePlan,
     ProvenanceCaptureResult,
+)
+from griptape_nodes.retained_mode.managers.artifact_providers.image.image_artifact_provider import (
+    ImageArtifactProvider,
 )
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 
@@ -146,3 +156,9 @@ class RecordingHook:
         if not self.store.exists():
             return []
         return sorted(p.name for p in self.store.iterdir())
+
+
+def register_image_provider(engine: Engine) -> None:
+    """Only files an artifact provider claims reach a capture hook, and the test savers write `.png` files."""
+    result = engine.handle_request(RegisterArtifactProviderRequest(provider_class=ImageArtifactProvider))
+    assert isinstance(result, RegisterArtifactProviderResultSuccess), result.result_details

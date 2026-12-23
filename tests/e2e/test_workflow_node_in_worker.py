@@ -8,7 +8,6 @@ libraries' workers as usual. The worker here is the simulated worker from
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock
@@ -16,9 +15,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from griptape_nodes.exe_types.workflow_node import WorkflowNode
-from griptape_nodes.node_library.workflow_registry import WorkflowMetadata, WorkflowShape
 from griptape_nodes.retained_mode.events import converters
-from griptape_nodes.retained_mode.events.connection_events import CreateConnectionRequest
 from griptape_nodes.retained_mode.events.execution_events import (
     ExecuteNodeResultFailure,
     ExecuteNodeResultSuccess,
@@ -29,20 +26,18 @@ from griptape_nodes.retained_mode.events.execution_events import (
 from griptape_nodes.retained_mode.events.flow_events import (
     CreateFlowRequest,
     CreateFlowResultSuccess,
-    SerializeFlowToCommandsRequest,
-    SerializeFlowToCommandsResultSuccess,
 )
 from griptape_nodes.retained_mode.events.library_events import (
     RegisterLibraryFromFileRequest,
     RegisterLibraryFromFileResultSuccess,
 )
-from griptape_nodes.retained_mode.events.node_events import CreateNodeRequest, CreateNodeResultSuccess
-from griptape_nodes.retained_mode.events.object_events import (
-    ClearAllObjectStateRequest,
-    ClearAllObjectStateResultSuccess,
-)
 from griptape_nodes.retained_mode.events.parameter_events import SetParameterValueRequest
-from griptape_nodes.utils.version_utils import engine_version
+from tests.e2e.workflow_node_support import (
+    WORKFLOW_LIBRARY_NAME,
+    MiddleNode,
+    register_workflow_node_library,
+    write_one_node_workflow,
+)
 from tests.simulated_worker import SimulatedWorker, host_libraries_on_simulated_worker, simulated_worker_engine
 
 if TYPE_CHECKING:
@@ -58,7 +53,6 @@ WORKFLOW_LIBRARY_DIR = FIXTURES_DIR / "workflow_node_library"
 WORKFLOW_LIBRARY_JSON_TEMPLATE = WORKFLOW_LIBRARY_DIR / "griptape_nodes_library.json"
 WORKFLOW_NODE_FILE = WORKFLOW_LIBRARY_DIR / "workflow_node_nodes.py"
 SHOUT_WORKFLOW_FILE = WORKFLOW_LIBRARY_DIR / "shout_workflow.py"
-WORKFLOW_LIBRARY_NAME = "Workflow Node Library"
 LEAF_LIBRARY_DIR = FIXTURES_DIR / "worker_leaf_library"
 LEAF_LIBRARY_JSON_TEMPLATE = LEAF_LIBRARY_DIR / "griptape_nodes_library.json"
 LEAF_NODE_FILE = LEAF_LIBRARY_DIR / "worker_leaf_nodes.py"
@@ -101,10 +95,15 @@ class _WorkflowNodeInWorkerBase:
             assert isinstance(result, RegisterLibraryFromFileResultSuccess), result
 
         host_dir = tmp_path / "failing_host_library"
-        self._write_failing_workflow(engine, host_dir)
-        host_json = self._write_failing_host_library(host_dir)
-        result = engine.handle_request(RegisterLibraryFromFileRequest(file_path=str(host_json)))
-        assert isinstance(result, RegisterLibraryFromFileResultSuccess), result
+        write_one_node_workflow(
+            engine,
+            host_dir,
+            FAILING_WORKFLOW_NAME,
+            MiddleNode("WorkerFailingNode", "Failing", LEAF_LIBRARY_NAME),
+        )
+        register_workflow_node_library(
+            engine, host_dir, FAILING_HOST_LIBRARY_NAME, FAILING_NODE_TYPE, f"{FAILING_WORKFLOW_NAME}.py"
+        )
 
         with simulated_worker_engine(engine) as simulated:
             monkeypatch.setattr(
@@ -161,100 +160,6 @@ class _WorkflowNodeInWorkerBase:
             return raw
 
         return route_to_worker
-
-    def _write_failing_workflow(self, engine: Engine, host_dir: Path) -> None:
-        """Save a Start -> failing leaf node -> End workflow into `host_dir`.
-
-        Built at runtime rather than committed, so this test does not depend on the generated fixture files.
-        """
-        host_dir.mkdir(parents=True)
-        engine.context_manager.push_workflow(workflow_name=FAILING_WORKFLOW_NAME)
-        flow_result = engine.handle_request(
-            CreateFlowRequest(parent_flow_name=None, flow_name="ControlFlow_1", set_as_new_context=False)
-        )
-        assert isinstance(flow_result, CreateFlowResultSuccess), flow_result
-        flow_name = flow_result.flow_name
-
-        nodes = [
-            ("TextStartNode", "Start Flow", WORKFLOW_LIBRARY_NAME),
-            ("WorkerFailingNode", "Failing", LEAF_LIBRARY_NAME),
-            ("TextEndNode", "End Flow", WORKFLOW_LIBRARY_NAME),
-        ]
-        for node_type, node_name, library_name in nodes:
-            node_result = engine.handle_request(
-                CreateNodeRequest(
-                    node_type=node_type,
-                    specific_library_name=library_name,
-                    node_name=node_name,
-                    override_parent_flow_name=flow_name,
-                    initial_setup=True,
-                )
-            )
-            assert isinstance(node_result, CreateNodeResultSuccess), node_result
-        for source, target in [("Start Flow", "Failing"), ("Failing", "End Flow")]:
-            connection_result = engine.handle_request(
-                CreateConnectionRequest(
-                    source_node_name=source,
-                    source_parameter_name="exec_out",
-                    target_node_name=target,
-                    target_parameter_name="exec_in",
-                )
-            )
-            assert connection_result.succeeded(), connection_result
-
-        workflow_manager = engine.workflow_manager
-        shape = workflow_manager.extract_workflow_shape(FAILING_WORKFLOW_NAME, flow_name=flow_name)
-        serialize_result = engine.handle_request(SerializeFlowToCommandsRequest(flow_name=flow_name))
-        assert isinstance(serialize_result, SerializeFlowToCommandsResultSuccess), serialize_result
-        commands = serialize_result.serialized_flow_commands
-        metadata = WorkflowMetadata(
-            name=FAILING_WORKFLOW_NAME,
-            schema_version=WorkflowMetadata.LATEST_SCHEMA_VERSION,
-            engine_version_created_with="0.0.0",
-            node_libraries_referenced=list(commands.node_dependencies.libraries),
-            workflow_shape=WorkflowShape(inputs=shape["input"], outputs=shape["output"]),
-        )
-        content = workflow_manager.codegen.generate_workflow_file_content(
-            serialized_flow_commands=commands, workflow_metadata=metadata
-        )
-        (host_dir / f"{FAILING_WORKFLOW_NAME}.py").write_text(content)
-
-        # Drop the in-process build so the test starts from a clean slate.
-        clear_result = engine.handle_request(ClearAllObjectStateRequest(i_know_what_im_doing=True))
-        assert isinstance(clear_result, ClearAllObjectStateResultSuccess), clear_result
-
-    def _write_failing_host_library(self, host_dir: Path) -> Path:
-        """Write a library whose only node is a Workflow node for the failing workflow."""
-        schema = {
-            "name": FAILING_HOST_LIBRARY_NAME,
-            "library_schema_version": "0.11.0",
-            "metadata": {
-                "author": "Test Fixture",
-                "description": "Library holding a Workflow node whose workflow fails in a leaf node",
-                "library_version": "0.1.0",
-                "engine_version": engine_version,
-                "tags": ["test"],
-                "dependencies": {"pip_dependencies": []},
-            },
-            "categories": [
-                {"test": {"title": "test", "description": "Test nodes", "color": "border-gray-500", "icon": "Folder"}}
-            ],
-            "nodes": [],
-            "workflow_nodes": [
-                {
-                    "node_type": FAILING_NODE_TYPE,
-                    "workflow_path": f"{FAILING_WORKFLOW_NAME}.py",
-                    "metadata": {
-                        "category": "test",
-                        "description": "Runs the failing workflow",
-                        "display_name": "Failing Workflow",
-                    },
-                }
-            ],
-        }
-        library_json = host_dir / "griptape_nodes_library.json"
-        library_json.write_text(json.dumps(schema, indent=2))
-        return library_json
 
 
 class TestWorkflowNodeInWorkerLibrary(_WorkflowNodeInWorkerBase):

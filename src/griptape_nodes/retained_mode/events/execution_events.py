@@ -3,6 +3,7 @@ from enum import StrEnum
 from typing import Any, Required, TypedDict
 
 from griptape_nodes.common.loop_body_scope import LoopPassForNode
+from griptape_nodes.common.workflow_nesting import NodeNesting
 from griptape_nodes.retained_mode.events.base_events import (
     ExecutionEvent,
     ExecutionPayload,
@@ -158,14 +159,17 @@ class StartLocalSubflowResultFailure(ResultPayloadFailure, CarriesFailureTree):
 @dataclass
 @PayloadRegistry.register
 class GetLoopPassForNodeRequest(RequestPayload):
-    """Find which loop pass a node is running in.
+    """Find which loop pass a node is running in, and which workflows it runs inside.
 
-    Use when: Recording which pass of a loop made something, such as a provenance capture hook
-    naming the pass a save came from. A loop runs its body as copies of the nodes the artist
-    placed; this names the placed node and the pass of each loop around it: which pass it is, how
-    many passes the loop is set to run, and the item the pass works on. Sent through the node's
-    workflow (`node.workflow.handle_request`), it answers from any thread, including threads a node
-    library starts itself.
+    Use when: Recording which pass of a loop, or which run of a nested workflow, made something,
+    such as a provenance capture hook naming where a save came from. A loop runs its body as copies
+    of the nodes the artist placed; this names the placed node and the pass of each loop around it:
+    which pass it is, how many passes the loop is set to run, and the item the pass works on. A
+    node that runs a workflow (a Workflow node, or the standard library's `SubflowWorkflowNode`)
+    runs a copy of that workflow's file; this also names each such node around the node, outermost
+    first, with the workflow file, the hash of the bytes that ran and the nesting depth. Sent
+    through the node's workflow (`node.workflow.handle_request`), it answers from any thread,
+    including threads a node library starts itself.
 
     Args:
         node_name: Name of the running node, such as a loop body's copy.
@@ -181,15 +185,20 @@ class GetLoopPassForNodeRequest(RequestPayload):
 @dataclass
 @PayloadRegistry.register
 class GetLoopPassForNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
-    """The loop pass the node is running in.
+    """The loop pass the node is running in, and the workflows it runs inside.
 
     Args:
         loop_pass: The pass, or None when the node isn't running in a loop pass. A node in an
             imported workflow sees no loop outside the node that runs that workflow: it gets None,
-            or only the passes of loops inside that workflow.
+            or only the passes of loops inside that workflow. `nesting` holds the loops outside.
+        nesting: Every node that runs an imported workflow around the node, outermost first, with
+            the loop passes around each, and the loop passes inside the innermost workflow. Inside
+            an imported workflow, nodes are named as its file names them. None when the node runs
+            in neither a loop pass nor an imported workflow.
     """
 
     loop_pass: LoopPassForNode | None
+    nesting: NodeNesting | None = None
 
 
 @dataclass

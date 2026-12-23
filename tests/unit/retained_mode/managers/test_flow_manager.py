@@ -3,8 +3,9 @@
 import asyncio
 import itertools
 import json
+import logging
 from collections.abc import Awaitable, Callable, Generator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import MagicMock, Mock, patch
@@ -16,12 +17,14 @@ from PIL import Image, ImageFile
 from PIL.PngImagePlugin import PngInfo
 
 from griptape_nodes.common.loop_body_scope import IterationPass, LoopPass, LoopPassForNode
+from griptape_nodes.common.workflow_nesting import ImportedWorkflow, NodeNesting, WorkflowNodeLevel
 from griptape_nodes.exe_types.connections import Connections
 from griptape_nodes.exe_types.core_types import Parameter, ParameterGroup, ParameterList, ParameterMode
 from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_groups.base_node_group import BaseNodeGroup
 from griptape_nodes.exe_types.node_loading import node_loading
 from griptape_nodes.exe_types.node_types import NODE_GROUP_FLOW, BaseNode, ControlNode, DataNode, StartNode
+from griptape_nodes.exe_types.workflow_node import SUBFLOW_NAME_KEY
 from griptape_nodes.machines.dag_builder import DagNodeCategories
 from griptape_nodes.node_library.advanced_node_library import AdvancedNodeLibrary
 from griptape_nodes.node_library.library_registry import LibraryRegistry
@@ -1370,6 +1373,9 @@ class TestGetEnclosingFlow:
             flow_manager.handle_flow_rename(engine.current_workflow(), "top_renamed", top.flow_name)
 
 
+INNER_IMPORT = ImportedWorkflow(file_path="/workflows/inner.py", file_hash="blake2b-256:00")
+
+
 def _iteration_pass(loop_node_name: str, index: int, body_node_names: dict[str, str]) -> IterationPass:
     return IterationPass(
         loop_pass=LoopPass(loop_node_name=loop_node_name, index=index, count=3, item=f"item {index}"),
@@ -1531,6 +1537,141 @@ class TestLoopPassForNode:
         finally:
             # Only the manager's maps were renamed, so put the name back for the object cleanup.
             flow_manager.handle_flow_rename(workflow, "renamed", flows["outer_iteration"])
+
+
+class TestNodeNesting:
+    """`node_nesting_for` names each node that runs an imported workflow around a node, outermost first."""
+
+    @pytest.fixture
+    def flows(self, engine: Engine, request: pytest.FixtureRequest) -> dict[str, ControlFlow]:
+        """A canvas flow holding two imports of `inner.py`, one inside the other, and a loop pass in the inner one.
+
+        Nothing marks either import as run by a node: tests add the owning nodes they need.
+        """
+        engine.context_manager.push_workflow(f"node_nesting_{request.node.name}")
+        workflow = engine.current_workflow()
+        flows: dict[str, ControlFlow] = {}
+        for key, parent in (
+            ("canvas", None),
+            ("outer_import", "canvas"),
+            ("inner_import", "outer_import"),
+            ("inner_iteration", "inner_import"),
+        ):
+            created = engine.handle_request(
+                CreateFlowRequest(
+                    parent_flow_name=flows[parent].name if parent else None, flow_name=key, set_as_new_context=False
+                )
+            )
+            assert isinstance(created, CreateFlowResultSuccess)
+            flow = workflow.objects.get_as_type(created.flow_name, ControlFlow)
+            assert flow is not None
+            flows[key] = flow
+        flow_manager = engine.flow_manager
+        for key in ("outer_import", "inner_import"):
+            workflow.flows.flow_to_referenced_workflow_name[flows[key]] = "inner"
+            flow_manager.record_imported_workflow(workflow, flows[key], INNER_IMPORT)
+        flow_manager.record_iteration_flow_owner(workflow, flows["inner_iteration"].name, flows["inner_import"].name)
+        return flows
+
+    @pytest.fixture
+    def placement(self, engine: Engine, flows: dict[str, ControlFlow], monkeypatch: pytest.MonkeyPatch) -> None:
+        """Place `Save` in the inner import and its loop copy `Save_1` in the inner import's loop pass."""
+        node_flows = {"Save": flows["inner_import"].name, "Save_1": flows["inner_iteration"].name}
+        monkeypatch.setattr(engine.current_workflow().nodes, "parent_flow_name", node_flows.__getitem__)
+
+    @pytest.mark.usefixtures("clean_object_state", "placement")
+    def test_a_node_in_imports_no_node_runs_has_no_nesting(self, engine: Engine) -> None:
+        """A workflow dropped onto the canvas adds no level, so outside any loop there is nothing to report."""
+        assert engine.flow_manager.node_nesting_for(engine.current_workflow(), "Save") is None
+
+    @pytest.mark.usefixtures("clean_object_state", "placement")
+    def test_a_loop_in_imports_no_node_runs_reports_only_its_pass(
+        self, engine: Engine, flows: dict[str, ControlFlow]
+    ) -> None:
+        workflow = engine.current_workflow()
+        iteration_pass = _iteration_pass("Loop", 1, {"Save_1": "Save"})
+        engine.flow_manager.record_iteration_flow_pass(workflow, flows["inner_iteration"].name, iteration_pass)
+
+        assert engine.flow_manager.node_nesting_for(workflow, "Save_1") == NodeNesting(
+            node_name="Save", workflow_nodes=(), loop_passes=(iteration_pass.loop_pass,)
+        )
+
+    @pytest.mark.usefixtures("clean_object_state", "placement")
+    def test_each_node_running_an_import_is_a_level_named_as_its_workflow_names_it(
+        self, engine: Engine, flows: dict[str, ControlFlow]
+    ) -> None:
+        """The canvas node is depth 1. Inside an import, the import's renames are undone."""
+        workflow = engine.current_workflow()
+        _place_runner(engine, flows["canvas"], "Runner", runs=flows["outer_import"])
+        _place_runner(engine, flows["outer_import"], "Again_1", runs=flows["inner_import"])
+        workflow.nodes.name_in_imported_workflow.update({"Again_1": "Again", "Save": "Save", "Loop_1": "Loop"})
+        iteration_pass = _iteration_pass("Loop_1", 1, {"Save_1": "Save"})
+        engine.flow_manager.record_iteration_flow_pass(workflow, flows["inner_iteration"].name, iteration_pass)
+
+        found = engine.flow_manager.node_nesting_for(workflow, "Save_1")
+
+        assert found == NodeNesting(
+            node_name="Save",
+            workflow_nodes=(
+                WorkflowNodeLevel(
+                    node_name="Runner",
+                    workflow_name="inner",
+                    workflow_file_path=INNER_IMPORT.file_path,
+                    workflow_file_hash=INNER_IMPORT.file_hash,
+                    depth=1,
+                    loop_passes=(),
+                ),
+                WorkflowNodeLevel(
+                    node_name="Again",
+                    workflow_name="inner",
+                    workflow_file_path=INNER_IMPORT.file_path,
+                    workflow_file_hash=INNER_IMPORT.file_hash,
+                    depth=2,
+                    loop_passes=(),
+                ),
+            ),
+            loop_passes=(replace(iteration_pass.loop_pass, loop_node_name="Loop"),),
+        )
+
+    @pytest.mark.usefixtures("clean_object_state", "placement")
+    def test_a_runner_moved_into_a_group_after_importing_keeps_its_level(
+        self, engine: Engine, flows: dict[str, ControlFlow]
+    ) -> None:
+        """A runner keeps its import when moved, so the walk goes on from the runner's flow, not the import's parent."""
+        workflow = engine.current_workflow()
+        group = engine.handle_request(
+            CreateFlowRequest(parent_flow_name=flows["canvas"].name, flow_name="group", set_as_new_context=False)
+        )
+        assert isinstance(group, CreateFlowResultSuccess)
+        group_flow = workflow.objects.get_as_type(group.flow_name, ControlFlow)
+        assert group_flow is not None
+        group_pass = _iteration_pass("Group Loop", 2, {"Runner_1": "Runner"})
+        engine.flow_manager.record_iteration_flow_pass(workflow, group_flow.name, group_pass)
+        _place_runner(engine, group_flow, "Runner_1", runs=flows["outer_import"])
+        _place_runner(engine, flows["outer_import"], "Again", runs=flows["inner_import"])
+
+        found = engine.flow_manager.node_nesting_for(workflow, "Save")
+
+        assert found is not None
+        assert [(level.node_name, level.depth, level.loop_passes) for level in found.workflow_nodes] == [
+            ("Runner", 1, (group_pass.loop_pass,)),
+            ("Again", 2, ()),
+        ]
+
+    @pytest.mark.usefixtures("clean_object_state", "placement")
+    def test_a_runner_inside_the_import_it_runs_ends_the_walk(
+        self, engine: Engine, flows: dict[str, ControlFlow], caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """Runners that each sit inside the other's import would walk round forever, so the node is not nested."""
+        workflow = engine.current_workflow()
+        _place_runner(engine, flows["inner_import"], "Runner", runs=flows["outer_import"])
+        _place_runner(engine, flows["outer_import"], "Again", runs=flows["inner_import"])
+
+        with caplog.at_level(logging.WARNING, logger="griptape_nodes"):
+            found = engine.flow_manager.node_nesting_for(workflow, "Save")
+
+        assert found is None
+        assert "runs inside itself" in caplog.text
 
 
 class TestIsImportedWorkflowTopFlow:
@@ -3291,3 +3432,12 @@ class TestTaskLocalFlowCreationRecord:
         await asyncio.gather(record("a", "b"), record("b", "a"))
 
         assert recorded_by_task == {"a": ["flow_a"], "b": ["flow_b"]}
+
+
+def _place_runner(engine: Engine, flow: ControlFlow, node_name: str, *, runs: ControlFlow) -> None:
+    """Put a stand-in for a node that ran the import `runs` into `flow`, registered as a real node is."""
+    workflow = engine.current_workflow()
+    runner = ControlNode(node_name, metadata={SUBFLOW_NAME_KEY: runs.name})
+    workflow.objects.add(node_name, runner)
+    flow.add_node(runner)
+    workflow.nodes.name_to_parent_flow_name[node_name] = flow.name

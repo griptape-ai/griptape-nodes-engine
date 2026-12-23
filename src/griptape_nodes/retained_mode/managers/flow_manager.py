@@ -5,7 +5,7 @@ import contextlib
 import logging
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar, copy_context
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from enum import StrEnum
 from queue import Queue
@@ -15,6 +15,7 @@ from uuid import uuid4
 from griptape_nodes.common.loop_body_scope import LoopPassForNode
 from griptape_nodes.common.nested_workflow_scope import entered_nested_workflow
 from griptape_nodes.common.node_executor import NodeExecutor
+from griptape_nodes.common.workflow_nesting import NodeNesting, WorkflowNodeLevel
 from griptape_nodes.exe_types.base_iterative_nodes import BaseIterativeStartNode
 from griptape_nodes.exe_types.connections import value_on_connection
 from griptape_nodes.exe_types.core_types import (
@@ -35,6 +36,7 @@ from griptape_nodes.exe_types.node_types import (
     NodeResolutionState,
     StartNode,
 )
+from griptape_nodes.exe_types.workflow_node import SUBFLOW_NAME_KEY
 from griptape_nodes.machines.control_flow import CompleteState, ControlFlowMachine
 from griptape_nodes.machines.dag_builder import DagBuilder, DagNodeCategories, NodeState
 from griptape_nodes.node_library.library_registry import LibraryRegistry
@@ -157,7 +159,7 @@ from griptape_nodes.retained_mode.request_handlers import handles
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
 
-    from griptape_nodes.common.loop_body_scope import IterationPass
+    from griptape_nodes.common.loop_body_scope import IterationPass, LoopPass
     from griptape_nodes.common.workflow_nesting import ImportedWorkflow
     from griptape_nodes.exe_types.connections import Connections
     from griptape_nodes.retained_mode.engine import Engine
@@ -226,6 +228,24 @@ class StartFlowFromNodeSpec(RunSpec):
 
     def failure(self, details: str) -> ResultPayload:
         return StartFlowFromNodeResultFailure(validation_exceptions=[], result_details=details)
+
+
+@dataclass(frozen=True)
+class _WorkflowRun:
+    """A node that runs an imported workflow, the flow holding that node, and the workflow it runs."""
+
+    node_name: str
+    flow_name: str
+    workflow_name: str
+    imported: ImportedWorkflow
+
+
+@dataclass(frozen=True)
+class _NamedInWorkflow:
+    """A node and the loop passes around it, named as the workflow holding them names them."""
+
+    node_name: str
+    loop_passes: tuple[LoopPass, ...]
 
 
 class DagExecutionType(StrEnum):
@@ -469,6 +489,70 @@ class FlowManager(EngineScoped):
             placed_node_name=placed_node_name,
             passes=tuple(iteration_pass.loop_pass for iteration_pass in reversed(iteration_passes)),
             body_node_names=dict(innermost.body_node_names),
+        )
+
+    def node_nesting_for(self, workflow: WorkflowRuntime, node_name: str) -> NodeNesting | None:
+        """Every node that runs an imported workflow around a node, and the loop passes around each.
+
+        Walks outward from the node's flow through the flows that run it. A loop iteration flow adds
+        its pass. An import's top flow that a node runs ends one workflow: the walk carries on from
+        the flow holding the node that runs it. None when the node runs in neither
+        a loop pass nor an imported workflow, or when the walk comes back to a flow it has passed.
+
+        Raises:
+            KeyError: No node of that name is in the workflow.
+        """
+        # Innermost first: named[i] is what runs[i] runs, and named[-1] is on the canvas.
+        named: list[_NamedInWorkflow] = []
+        runs: list[_WorkflowRun] = []
+        running_name = node_name
+        iteration_passes: list[IterationPass] = []
+        flow_name: str | None = workflow.nodes.parent_flow_name(node_name)
+        visited_flow_names: set[str] = set()
+        while flow_name is not None:
+            # A node inside the import it runs would send the walk round forever.
+            if flow_name in visited_flow_names:
+                logger.warning(
+                    "Attempted to find the workflows around node '%s' in workflow '%s'. Failed because flow '%s' "
+                    "runs inside itself, so the node is reported as not nested.",
+                    node_name,
+                    workflow.workflow_id,
+                    flow_name,
+                )
+                return None
+            visited_flow_names.add(flow_name)
+            iteration_pass = workflow.flows.iteration_flow_to_pass.get(flow_name)
+            if iteration_pass is not None:
+                iteration_passes.append(iteration_pass)
+            run = self._workflow_run_of(workflow, flow_name)
+            if run is not None:
+                named.append(self._named_in_workflow(workflow, running_name, iteration_passes, inside_import=True))
+                runs.append(run)
+                running_name = run.node_name
+                iteration_passes = []
+                flow_name = run.flow_name
+                continue
+            flow_name = self.get_enclosing_flow(workflow, flow_name)
+        named.append(self._named_in_workflow(workflow, running_name, iteration_passes, inside_import=False))
+
+        innermost = named[0]
+        if not runs and not innermost.loop_passes:
+            return None
+        levels = [
+            WorkflowNodeLevel(
+                node_name=named[index + 1].node_name,
+                workflow_name=run.workflow_name,
+                workflow_file_path=run.imported.file_path,
+                workflow_file_hash=run.imported.file_hash,
+                depth=len(runs) - index,
+                loop_passes=named[index + 1].loop_passes,
+            )
+            for index, run in enumerate(runs)
+        ]
+        return NodeNesting(
+            node_name=innermost.node_name,
+            workflow_nodes=tuple(reversed(levels)),
+            loop_passes=innermost.loop_passes,
         )
 
     def reparent_flow_in(self, workflow: WorkflowRuntime, flow_name: str, new_parent_flow_name: str) -> None:
@@ -1900,7 +1984,11 @@ class FlowManager(EngineScoped):
             details = f"Node '{node_name}' isn't running in a loop pass."
         else:
             details = f"Node '{node_name}' is running in pass {loop_pass.passes[-1].index + 1} of '{loop_pass.passes[-1].loop_node_name}'."
-        return GetLoopPassForNodeResultSuccess(loop_pass=loop_pass, result_details=details)
+        nesting = self.node_nesting_for(workflow, node_name)
+        if nesting is not None and nesting.workflow_nodes:
+            innermost = nesting.workflow_nodes[-1]
+            details = f"{details} It runs inside '{innermost.node_name}', which runs workflow '{innermost.workflow_name}' at nesting depth {innermost.depth}."
+        return GetLoopPassForNodeResultSuccess(loop_pass=loop_pass, nesting=nesting, result_details=details)
 
     @handles(StartLocalSubflowRequest)
     async def on_start_local_subflow_request(  # noqa: C901, PLR0911
@@ -1986,6 +2074,57 @@ class FlowManager(EngineScoped):
             ).attach_failure_tree(subflow_machine.resolution_machine.get_error_failure_tree())
 
         return StartLocalSubflowResultSuccess(result_details=f"Successfully executed local subflow '{flow_name}'")
+
+    def _workflow_run_of(self, workflow: WorkflowRuntime, flow_name: str) -> _WorkflowRun | None:
+        """The node that runs the imported workflow whose top flow is `flow_name`, or None when no node does.
+
+        Such a node names the import in its `subflow_name` metadata. It is looked for in every flow, not
+        only the one the import was made in: the node keeps its import across runs, so a node moved into
+        or out of a group since still runs it. A workflow dropped onto the canvas has no such node.
+        """
+        flow = workflow.objects.get_as_type(flow_name, ControlFlow)
+        if flow is None:
+            return None
+        imported = self.imported_workflow_for(workflow, flow)
+        workflow_name = self.get_referenced_workflow_name(workflow, flow)
+        if imported is None or workflow_name is None:
+            return None
+        # A snapshot, since another thread may add or delete nodes while a capture hook asks.
+        for node_name, node_flow_name in list(workflow.nodes.name_to_parent_flow_name.items()):
+            node = workflow.objects.get_as_type(node_name, BaseNode)
+            if node is not None and node.metadata.get(SUBFLOW_NAME_KEY) == flow_name:
+                return _WorkflowRun(
+                    node_name=node_name, flow_name=node_flow_name, workflow_name=workflow_name, imported=imported
+                )
+        return None
+
+    def _named_in_workflow(
+        self,
+        workflow: WorkflowRuntime,
+        running_name: str,
+        iteration_passes: list[IterationPass],
+        *,
+        inside_import: bool,
+    ) -> _NamedInWorkflow:
+        """Name a running node, and the passes around it (innermost first), as the workflow holding them does.
+
+        A loop's copy is named by the node placed in the workflow. Inside an import, a placed node is
+        then named by the name the workflow file gives it, which the import may have had to change.
+        """
+        placed_name = running_name
+        if iteration_passes:
+            placed_name = iteration_passes[0].body_node_names.get(running_name, running_name)
+        loop_passes = [iteration_pass.loop_pass for iteration_pass in reversed(iteration_passes)]
+        if not inside_import:
+            return _NamedInWorkflow(node_name=placed_name, loop_passes=tuple(loop_passes))
+        names_in_file = workflow.nodes.name_in_imported_workflow
+        return _NamedInWorkflow(
+            node_name=names_in_file.get(placed_name, placed_name),
+            loop_passes=tuple(
+                replace(loop_pass, loop_node_name=names_in_file.get(loop_pass.loop_node_name, loop_pass.loop_node_name))
+                for loop_pass in loop_passes
+            ),
+        )
 
     def _subflow_run_scope(self, workflow: WorkflowRuntime, flow: ControlFlow) -> AbstractContextManager[None]:
         """The scope to run `flow` in as a local subflow.
