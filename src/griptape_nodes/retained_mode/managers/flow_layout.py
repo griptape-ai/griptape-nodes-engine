@@ -1,0 +1,784 @@
+"""Layout math for AutoLayoutFlowRequest.
+
+Boxes and edges go in, positions come out. Nothing here touches the engine, so the handler in
+`FlowManager` gathers node sizes and connections and this module decides where each node goes.
+
+The layout is a small layered (Sugiyama-style) drawing:
+
+1. Layering: each node's column is the longest path to it from a node with no inputs.
+2. Ordering: rows within a column start from the order of the upstream output ports, then a
+   fixed number of median sweeps down and up the columns reduce crossing wires.
+3. Coordinates: columns and rows are running sums of real node sizes plus the requested gaps, so
+   tall nodes never overlap their neighbors. A node moves down to line up with the median of its
+   upstream nodes when there is room.
+
+When only some nodes are laid out, the others are fixed and never move. The laid-out nodes are split
+into groups that are wired to each other, and each group is placed on its own by `anchor_block`:
+
+1. Direction: wires between the fixed nodes the group attaches to and their neighbors decide
+   whether that part of the flow reads left to right or top to bottom. Left to right wins ties and
+   is the default when there are no such wires. A top-to-bottom group is laid out turned on its side.
+2. Target: one gap past the fixed nodes that feed the group, one gap before the fixed nodes it
+   feeds, or between the two when it has both. A group with neither goes past every fixed node.
+3. Free spot: when the target would come within PLACEMENT_CLEARANCE of a fixed node or an already
+   placed group, the nearest clear spot in any direction is used instead, preferring spots that
+   keep the group after its feeders and before the nodes it feeds. Only a capped number of
+   spots is tried; when none of them is clear, the group slides down from the target until it is.
+"""
+
+from __future__ import annotations
+
+import heapq
+import itertools
+import math
+import statistics
+from dataclasses import dataclass, replace
+from enum import Enum
+from typing import TYPE_CHECKING, TypeGuard
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
+# Height of a node's title bar and padding, used when the editor has not measured the node yet.
+HEADER_HEIGHT = 80.0
+# Height of one visible parameter row, used when the editor has not measured the node yet.
+PARAMETER_ROW_HEIGHT = 50.0
+# Upper bound on an estimated height, so a node with dozens of parameters doesn't push the
+# rest of its column far down the canvas.
+MAX_ESTIMATED_HEIGHT = 1200.0
+# Each round is one sweep down the columns and one sweep back up.
+ORDERING_ROUNDS = 4
+# Space kept free around fixed nodes when placing new nodes among them. Smaller than the layout
+# gaps so new nodes can fit into a hand-made layout instead of going around it.
+PLACEMENT_CLEARANCE = 60.0
+# Number of x and of y positions tried around the target when looking for a free spot, so at most
+# this many squared spots are checked before falling back to sliding down.
+PLACEMENT_SEARCH_COORDINATES = 32
+
+
+class FlowDirection(Enum):
+    """Which way data reads in a part of the flow."""
+
+    LEFT_TO_RIGHT = "left_to_right"
+    TOP_TO_BOTTOM = "top_to_bottom"
+
+
+@dataclass(frozen=True)
+class NodeBox:
+    """A node to lay out, with the size it takes on the canvas."""
+
+    name: str
+    width: float
+    height: float
+
+
+@dataclass(frozen=True)
+class BoxSize:
+    """Width and height of a node on the canvas."""
+
+    width: float
+    height: float
+
+
+@dataclass(frozen=True)
+class LayoutEdge:
+    """A wire from one node's output port to another node's input port.
+
+    Ports are indexes into each node's parameter list, so wires leaving the same node can be
+    ordered top to bottom the way the editor draws them.
+    """
+
+    source: str
+    target: str
+    source_port: int = 0
+    target_port: int = 0
+
+
+@dataclass(frozen=True)
+class PlacedBox:
+    """A node with a position: either one this module placed, or a fixed node it must avoid."""
+
+    name: str
+    x: float
+    y: float
+    width: float
+    height: float
+
+    @property
+    def right(self) -> float:
+        return self.x + self.width
+
+    @property
+    def bottom(self) -> float:
+        return self.y + self.height
+
+    def overlaps(self, other: PlacedBox) -> bool:
+        """True when the two boxes share interior area. Touching edges don't count."""
+        if self.right <= other.x or other.right <= self.x:
+            return False
+        return not (self.bottom <= other.y or other.bottom <= self.y)
+
+    def inflated(self, horizontal: float, vertical: float) -> PlacedBox:
+        """This box grown by `horizontal` on the left and right and `vertical` on the top and bottom."""
+        return PlacedBox(
+            name=self.name,
+            x=self.x - horizontal,
+            y=self.y - vertical,
+            width=self.width + 2 * horizontal,
+            height=self.height + 2 * vertical,
+        )
+
+
+@dataclass(frozen=True)
+class LayoutSpacing:
+    """Where the layout starts and the gaps it leaves between node edges."""
+
+    origin_x: float
+    origin_y: float
+    layer_spacing: float
+    row_spacing: float
+
+
+@dataclass(frozen=True)
+class LayerAssignment:
+    """Column index per node, plus the nodes that sit in or behind a cycle."""
+
+    layer_of: dict[str, int]
+    unordered: list[str]
+
+
+@dataclass(frozen=True)
+class LayoutResult:
+    """Positions for the laid-out nodes.
+
+    With no fixed boxes, `placed` is ordered by column and then by row. With fixed boxes it comes
+    one connected group at a time, each ordered by column then row in that group's own direction
+    (for a top-to-bottom group, its columns are on-screen rows).
+    """
+
+    placed: list[PlacedBox]
+    layer_count: int
+    unordered: list[str]
+
+
+def layout_nodes(
+    boxes: Sequence[NodeBox],
+    edges: Iterable[LayoutEdge],
+    spacing: LayoutSpacing,
+    fixed: Sequence[PlacedBox] = (),
+) -> LayoutResult:
+    """Lay out `boxes`, keeping clear of the `fixed` boxes.
+
+    With no fixed boxes the layout starts at the spacing's origin and reads left to right. With
+    fixed boxes the origin is ignored: each group of boxes wired to each other is laid out on its
+    own and placed by `anchor_block`. `edges` may include wires between the boxes and fixed nodes,
+    which anchor the groups, and wires between fixed nodes, which set each group's direction.
+    """
+    if not boxes:
+        return LayoutResult(placed=[], layer_count=0, unordered=[])
+
+    all_edges = list(edges)
+    boxes_by_name = {box.name: box for box in boxes}
+    internal_edges = [
+        edge
+        for edge in all_edges
+        if edge.source in boxes_by_name and edge.target in boxes_by_name and edge.source != edge.target
+    ]
+
+    if not fixed:
+        return _lay_out_group(
+            boxes_by_name, internal_edges, all_edges, fixed, spacing, direction=FlowDirection.LEFT_TO_RIGHT
+        )
+
+    placed: list[PlacedBox] = []
+    unordered: list[str] = []
+    layer_count = 0
+    for group in connected_groups(sorted(boxes_by_name), internal_edges):
+        group_boxes = {name: boxes_by_name[name] for name in group}
+        group_edges = [edge for edge in internal_edges if edge.source in group_boxes]
+        direction = local_direction(group, fixed, all_edges)
+        group_layout = _lay_out_group(group_boxes, group_edges, all_edges, fixed, spacing, direction=direction)
+        placed.extend(anchor_block(group_layout.placed, fixed, all_edges, spacing, direction=direction, avoid=placed))
+        unordered.extend(group_layout.unordered)
+        layer_count = max(layer_count, group_layout.layer_count)
+
+    return LayoutResult(placed=placed, layer_count=layer_count, unordered=sorted(unordered))
+
+
+def connected_groups(names: Sequence[str], edges: Sequence[LayoutEdge]) -> list[list[str]]:
+    """Split `names` into groups joined by `edges`, ignoring wire direction.
+
+    Each group is sorted, and groups are ordered by their first name.
+    """
+    neighbors: dict[str, set[str]] = {name: set() for name in names}
+    for edge in edges:
+        if edge.source not in neighbors or edge.target not in neighbors:
+            continue
+        neighbors[edge.source].add(edge.target)
+        neighbors[edge.target].add(edge.source)
+
+    groups: list[list[str]] = []
+    seen: set[str] = set()
+    for name in sorted(names):
+        if name in seen:
+            continue
+        group: list[str] = []
+        pending = [name]
+        seen.add(name)
+        while pending:
+            current = pending.pop()
+            group.append(current)
+            for neighbor in neighbors[current] - seen:
+                seen.add(neighbor)
+                pending.append(neighbor)
+        groups.append(sorted(group))
+    return groups
+
+
+def local_direction(group: Iterable[str], fixed: Sequence[PlacedBox], edges: Iterable[LayoutEdge]) -> FlowDirection:
+    """The direction the fixed nodes around `group` read in.
+
+    Looks at wires between fixed nodes where at least one end is a fixed node wired to the group.
+    When there are none, looks at every wire between fixed nodes. Each wire counts as top to bottom
+    when its ends are further apart vertically than horizontally, measured center to center, and
+    as left to right otherwise. Top to bottom needs a strict majority; anything else, including no
+    wires at all, is left to right.
+    """
+    group_names = set(group)
+    fixed_by_name = {box.name: box for box in fixed}
+    all_edges = list(edges)
+
+    attached: set[str] = set()
+    fixed_pairs: set[tuple[str, str]] = set()
+    for edge in all_edges:
+        if edge.source in fixed_by_name and edge.target in group_names:
+            attached.add(edge.source)
+        elif edge.target in fixed_by_name and edge.source in group_names:
+            attached.add(edge.target)
+        elif edge.source in fixed_by_name and edge.target in fixed_by_name and edge.source != edge.target:
+            fixed_pairs.add((edge.source, edge.target))
+
+    nearby_pairs = {pair for pair in fixed_pairs if pair[0] in attached or pair[1] in attached}
+    if nearby_pairs:
+        fixed_pairs = nearby_pairs
+
+    top_to_bottom_count = 0
+    left_to_right_count = 0
+    for source_name, target_name in fixed_pairs:
+        source = fixed_by_name[source_name]
+        target = fixed_by_name[target_name]
+        dx = abs(_center_x(target) - _center_x(source))
+        dy = abs(_center_y(target) - _center_y(source))
+        if dy > dx:
+            top_to_bottom_count += 1
+        else:
+            left_to_right_count += 1
+
+    if top_to_bottom_count > left_to_right_count:
+        return FlowDirection.TOP_TO_BOTTOM
+    return FlowDirection.LEFT_TO_RIGHT
+
+
+def assign_layers(names: Sequence[str], edges: Sequence[LayoutEdge]) -> LayerAssignment:
+    """Give each node the length of the longest path reaching it from a node with no inputs.
+
+    Nodes in a cycle, and nodes only reachable through one, can't be ordered; they go in column 0.
+    """
+    outgoing: dict[str, set[str]] = {name: set() for name in names}
+    in_degree: dict[str, int] = dict.fromkeys(names, 0)
+    for edge in edges:
+        # Skip edges to or from nodes outside `names`, as count_crossings and the sweeps do.
+        if edge.source not in outgoing or edge.target not in in_degree:
+            continue
+        if edge.target in outgoing[edge.source]:
+            continue
+        outgoing[edge.source].add(edge.target)
+        in_degree[edge.target] += 1
+
+    layer_of: dict[str, int] = dict.fromkeys(names, 0)
+    ready = [name for name in names if in_degree[name] == 0]
+    heapq.heapify(ready)
+    visited: set[str] = set()
+    while ready:
+        name = heapq.heappop(ready)
+        visited.add(name)
+        for child in sorted(outgoing[name]):
+            layer_of[child] = max(layer_of[child], layer_of[name] + 1)
+            in_degree[child] -= 1
+            if in_degree[child] == 0:
+                heapq.heappush(ready, child)
+
+    unordered = [name for name in names if name not in visited]
+    for name in unordered:
+        layer_of[name] = 0
+    return LayerAssignment(layer_of=layer_of, unordered=unordered)
+
+
+def order_layers(
+    layer_of: dict[str, int],
+    edges: Sequence[LayoutEdge],
+    seed_keys: dict[str, float] | None = None,
+) -> list[list[str]]:
+    """Order the nodes within each column to keep wires from crossing.
+
+    The first column is ordered by `seed_keys` (lower first), then by name. Each later column
+    starts in the order of the upstream ports feeding it. A fixed number of median sweeps then
+    reorders the columns, and the ordering with the fewest crossings seen is returned.
+    """
+    if not layer_of:
+        return []
+
+    layer_count = max(layer_of.values()) + 1
+    columns: list[list[str]] = [[] for _ in range(layer_count)]
+    for name in sorted(layer_of):
+        columns[layer_of[name]].append(name)
+
+    keys = seed_keys or {}
+    columns[0].sort(key=lambda name: (keys.get(name, math.inf), name))
+    port_scale = _port_scale(edges)
+    for layer_index in range(1, layer_count):
+        _sort_by_upstream(columns, layer_index, layer_of, edges, port_scale, use_first_port=True)
+
+    best = [list(column) for column in columns]
+    best_crossings = count_crossings(best, edges)
+    for _ in range(ORDERING_ROUNDS):
+        if best_crossings == 0:
+            break
+        for layer_index in range(1, layer_count):
+            _sort_by_upstream(columns, layer_index, layer_of, edges, port_scale, use_first_port=False)
+        for layer_index in range(layer_count - 2, -1, -1):
+            _sort_by_downstream(columns, layer_index, layer_of, edges, port_scale)
+        crossings = count_crossings(columns, edges)
+        if crossings < best_crossings:
+            best = [list(column) for column in columns]
+            best_crossings = crossings
+
+    return best
+
+
+def count_crossings(columns: Sequence[Sequence[str]], edges: Sequence[LayoutEdge]) -> int:
+    """Count pairs of wires that cross between the same two columns.
+
+    A wire's ends are placed at the node's row plus a fraction for its port, so two wires leaving
+    one node from different ports cross when their targets are in the opposite order. Wires that
+    span different pairs of columns are not compared.
+    """
+    layer_of: dict[str, int] = {}
+    rank_of: dict[str, int] = {}
+    for layer_index, column in enumerate(columns):
+        for rank, name in enumerate(column):
+            layer_of[name] = layer_index
+            rank_of[name] = rank
+
+    port_scale = _port_scale(edges)
+    by_span: dict[tuple[int, int], list[tuple[float, float]]] = {}
+    for edge in edges:
+        if edge.source not in layer_of or edge.target not in layer_of:
+            continue
+        span = (layer_of[edge.source], layer_of[edge.target])
+        source_position = rank_of[edge.source] + edge.source_port / port_scale
+        target_position = rank_of[edge.target] + edge.target_port / port_scale
+        by_span.setdefault(span, []).append((source_position, target_position))
+
+    crossings = 0
+    for wires in by_span.values():
+        for index, (source_a, target_a) in enumerate(wires):
+            for source_b, target_b in wires[index + 1 :]:
+                if (source_a - source_b) * (target_a - target_b) < 0:
+                    crossings += 1
+    return crossings
+
+
+def place_columns(
+    columns: Sequence[Sequence[str]],
+    boxes_by_name: dict[str, NodeBox],
+    edges: Sequence[LayoutEdge],
+    spacing: LayoutSpacing,
+) -> list[PlacedBox]:
+    """Turn ordered columns into positions.
+
+    A column starts `layer_spacing` to the right of the widest node in the column before it. A
+    node starts `row_spacing` below the node above it, or lower to center it on the median of its
+    upstream nodes when that leaves room.
+    """
+    upstream: dict[str, set[str]] = {}
+    for edge in edges:
+        upstream.setdefault(edge.target, set()).add(edge.source)
+
+    placed: list[PlacedBox] = []
+    placed_by_name: dict[str, PlacedBox] = {}
+    column_x = spacing.origin_x
+    for column in columns:
+        next_free_y = spacing.origin_y
+        for name in column:
+            box = boxes_by_name[name]
+            y = next_free_y
+            centered_y = _centered_on_upstream(box, upstream.get(name, set()), placed_by_name)
+            if centered_y is not None and centered_y > y:
+                y = centered_y
+            placed_box = PlacedBox(name=name, x=column_x, y=y, width=box.width, height=box.height)
+            placed.append(placed_box)
+            placed_by_name[name] = placed_box
+            next_free_y = placed_box.bottom + spacing.row_spacing
+        widest = max((boxes_by_name[name].width for name in column), default=0.0)
+        column_x += widest + spacing.layer_spacing
+    return placed
+
+
+def anchor_block(  # noqa: PLR0913
+    block: Sequence[PlacedBox],
+    fixed: Sequence[PlacedBox],
+    edges: Iterable[LayoutEdge],
+    spacing: LayoutSpacing,
+    *,
+    direction: FlowDirection = FlowDirection.LEFT_TO_RIGHT,
+    avoid: Sequence[PlacedBox] = (),
+) -> list[PlacedBox]:
+    """Move a laid-out group next to the fixed nodes it is wired to, without covering any of them.
+
+    Reading left to right, the target spot is:
+
+    - fed by fixed nodes only: one column gap right of the rightmost of them, aligned to its top;
+    - feeding fixed nodes only: one column gap left of the leftmost of them, aligned to its top;
+    - both: one column gap right of the rightmost feeder, or centered between it and the leftmost
+      node fed when there isn't that much room, and centered between the two vertically;
+    - neither: one column gap right of every fixed node, aligned to the topmost one.
+
+    Top to bottom swaps the axes, and uses the row gap where left to right uses the column gap.
+    If the group's bounding box comes within PLACEMENT_CLEARANCE of a fixed box or a box in `avoid`
+    there, it goes to the nearest clear spot in any direction, preferring spots that keep it after
+    its feeders and before the nodes it feeds (see `nearest_clear_spot`). Fixed
+    boxes never move; only the group's boxes are returned.
+    """
+    if not block:
+        return []
+    if not fixed:
+        return list(block)
+
+    if direction is FlowDirection.TOP_TO_BOTTOM:
+        turned = _anchor_left_to_right(
+            [_turned(box) for box in block],
+            [_turned(box) for box in fixed],
+            edges,
+            _turned_spacing(spacing),
+            [_turned(box) for box in avoid],
+        )
+        return [_turned(box) for box in turned]
+    return _anchor_left_to_right(block, fixed, edges, spacing, avoid)
+
+
+def nearest_clear_spot(
+    target: PlacedBox,
+    obstacles: Sequence[PlacedBox],
+    *,
+    earliest_left: float = -math.inf,
+    latest_right: float = math.inf,
+) -> PlacedBox | None:
+    """The spot closest to `target` where a box its size overlaps none of `obstacles`.
+
+    A nearest spot always has each coordinate either at the target's or touching an obstacle, so
+    those are the only positions tried: the PLACEMENT_SEARCH_COORDINATES nearest on each axis, in
+    order of straight-line distance. Spots that start left of `earliest_left` or end right of
+    `latest_right` would make wires run backwards, so they are only used when no other tried spot
+    is clear. Returns None when none of them is clear.
+    """
+    xs = {target.x}
+    ys = {target.y}
+    for obstacle in obstacles:
+        xs.update((obstacle.right, obstacle.x - target.width))
+        ys.update((obstacle.bottom, obstacle.y - target.height))
+    nearest_xs = sorted(xs, key=lambda x: (abs(x - target.x), x))[:PLACEMENT_SEARCH_COORDINATES]
+    nearest_ys = sorted(ys, key=lambda y: (abs(y - target.y), y))[:PLACEMENT_SEARCH_COORDINATES]
+
+    candidates = sorted(
+        itertools.product(nearest_xs, nearest_ys),
+        key=lambda spot: (
+            spot[0] < earliest_left or spot[0] + target.width > latest_right,
+            math.hypot(spot[0] - target.x, spot[1] - target.y),
+            spot[0],
+            spot[1],
+        ),
+    )
+    for x, y in candidates:
+        spot = replace(target, x=x, y=y)
+        if not any(spot.overlaps(obstacle) for obstacle in obstacles):
+            return spot
+    return None
+
+
+def estimate_size(metadata_size: object, parameters_hidden: Iterable[bool], default_width: float) -> BoxSize:
+    """The size a node takes on the canvas.
+
+    Uses the size the editor measured (`metadata["size"]`) when it has a positive width and height.
+    Otherwise estimates the height from the title bar plus one row per parameter that isn't
+    hidden, capped at MAX_ESTIMATED_HEIGHT, with `default_width` as the width.
+
+    Args:
+        metadata_size: The node's `metadata["size"]`, or None when it has none.
+        parameters_hidden: Each parameter's `hide` flag, in any order.
+        default_width: Width to use when the editor hasn't measured the node.
+    """
+    measured = _size_from_metadata(metadata_size)
+    if measured is not None:
+        return measured
+    visible_count = sum(1 for hidden in parameters_hidden if not hidden)
+    estimated_height = HEADER_HEIGHT + visible_count * PARAMETER_ROW_HEIGHT
+    return BoxSize(width=default_width, height=min(estimated_height, MAX_ESTIMATED_HEIGHT))
+
+
+def _size_from_metadata(metadata_size: object) -> BoxSize | None:
+    if not isinstance(metadata_size, dict):
+        return None
+    width = metadata_size.get("width")
+    height = metadata_size.get("height")
+    if not _is_positive_number(width) or not _is_positive_number(height):
+        return None
+    return BoxSize(width=float(width), height=float(height))
+
+
+def _is_positive_number(value: object) -> TypeGuard[int | float]:
+    if isinstance(value, bool):
+        return False
+    if not isinstance(value, (int, float)):
+        return False
+    return math.isfinite(value) and value > 0
+
+
+def _lay_out_group(  # noqa: PLR0913
+    boxes_by_name: dict[str, NodeBox],
+    internal_edges: Sequence[LayoutEdge],
+    all_edges: Sequence[LayoutEdge],
+    fixed: Sequence[PlacedBox],
+    spacing: LayoutSpacing,
+    *,
+    direction: FlowDirection,
+) -> LayoutResult:
+    """Layer, order, and place `boxes_by_name` from the spacing's origin, reading in `direction`."""
+    assignment = assign_layers(sorted(boxes_by_name), internal_edges)
+    seed_keys = _seed_keys_from_fixed(boxes_by_name, fixed, all_edges, direction)
+    columns = order_layers(assignment.layer_of, internal_edges, seed_keys)
+
+    if direction is FlowDirection.TOP_TO_BOTTOM:
+        turned_boxes = {
+            name: NodeBox(name=name, width=box.height, height=box.width) for name, box in boxes_by_name.items()
+        }
+        turned = place_columns(columns, turned_boxes, internal_edges, _turned_spacing(spacing))
+        placed = [_turned(box) for box in turned]
+    else:
+        placed = place_columns(columns, boxes_by_name, internal_edges, spacing)
+
+    return LayoutResult(placed=placed, layer_count=len(columns), unordered=assignment.unordered)
+
+
+def _anchor_left_to_right(
+    block: Sequence[PlacedBox],
+    fixed: Sequence[PlacedBox],
+    edges: Iterable[LayoutEdge],
+    spacing: LayoutSpacing,
+    avoid: Sequence[PlacedBox],
+) -> list[PlacedBox]:
+    block_names = {box.name for box in block}
+    fixed_by_name = {box.name: box for box in fixed}
+    feeders: list[PlacedBox] = []
+    consumers: list[PlacedBox] = []
+    for edge in edges:
+        if edge.source in fixed_by_name and edge.target in block_names:
+            feeders.append(fixed_by_name[edge.source])
+        elif edge.target in fixed_by_name and edge.source in block_names:
+            consumers.append(fixed_by_name[edge.target])
+
+    footprint = _footprint(block)
+    target = _target_spot(footprint, feeders, consumers, fixed, spacing)
+    obstacles = [box.inflated(PLACEMENT_CLEARANCE, PLACEMENT_CLEARANCE) for box in (*fixed, *avoid)]
+    # Behind the feeders or past the consumers, wires would run backwards.
+    earliest_left = max((box.right for box in feeders), default=-math.inf)
+    latest_right = min((box.x for box in consumers), default=math.inf)
+    spot = nearest_clear_spot(target, obstacles, earliest_left=earliest_left, latest_right=latest_right)
+    if spot is None:
+        spot = _slide_down_until_clear(target, obstacles)
+
+    dx = spot.x - footprint.x
+    dy = spot.y - footprint.y
+    return [replace(box, x=box.x + dx, y=box.y + dy) for box in block]
+
+
+def _target_spot(
+    footprint: PlacedBox,
+    feeders: Sequence[PlacedBox],
+    consumers: Sequence[PlacedBox],
+    fixed: Sequence[PlacedBox],
+    spacing: LayoutSpacing,
+) -> PlacedBox:
+    """Where a group's bounding box would go, ignoring anything in the way. See `anchor_block`."""
+    if not feeders and not consumers:
+        left = max(box.right for box in fixed) + spacing.layer_spacing
+        top = min(box.y for box in fixed)
+        return replace(footprint, x=left, y=top)
+
+    if not consumers:
+        feeder = min(feeders, key=lambda box: (-box.right, box.name))
+        return replace(footprint, x=feeder.right + spacing.layer_spacing, y=feeder.y)
+
+    if not feeders:
+        consumer = min(consumers, key=lambda box: (box.x, box.name))
+        return replace(footprint, x=consumer.x - spacing.layer_spacing - footprint.width, y=consumer.y)
+
+    feeder = min(feeders, key=lambda box: (-box.right, box.name))
+    consumer = min(consumers, key=lambda box: (box.x, box.name))
+    centered_offset = (consumer.x - feeder.right - footprint.width) / 2
+    left = feeder.right + min(spacing.layer_spacing, centered_offset)
+    middle = (_center_y(feeder) + _center_y(consumer)) / 2
+    return replace(footprint, x=left, y=middle - footprint.height / 2)
+
+
+def _slide_down_until_clear(target: PlacedBox, obstacles: Sequence[PlacedBox]) -> PlacedBox:
+    """Move `target` straight down until it overlaps none of `obstacles`."""
+    spot = target
+    ordered = sorted(obstacles, key=lambda box: (box.y, box.name))
+    while True:
+        blocker = next((box for box in ordered if spot.overlaps(box)), None)
+        if blocker is None:
+            return spot
+        spot = replace(spot, y=blocker.bottom)
+
+
+def _footprint(block: Sequence[PlacedBox]) -> PlacedBox:
+    """The bounding box of `block`."""
+    left = min(box.x for box in block)
+    top = min(box.y for box in block)
+    return PlacedBox(
+        name="",
+        x=left,
+        y=top,
+        width=max(box.right for box in block) - left,
+        height=max(box.bottom for box in block) - top,
+    )
+
+
+def _turned(box: PlacedBox) -> PlacedBox:
+    """`box` mirrored across the diagonal, so x and y swap. Turning twice gives back `box`."""
+    return PlacedBox(name=box.name, x=box.y, y=box.x, width=box.height, height=box.width)
+
+
+def _turned_spacing(spacing: LayoutSpacing) -> LayoutSpacing:
+    """`spacing` for a turned layout, so horizontal and vertical gaps keep their meaning on screen."""
+    return LayoutSpacing(
+        origin_x=spacing.origin_y,
+        origin_y=spacing.origin_x,
+        layer_spacing=spacing.row_spacing,
+        row_spacing=spacing.layer_spacing,
+    )
+
+
+def _center_x(box: PlacedBox) -> float:
+    return box.x + box.width / 2
+
+
+def _center_y(box: PlacedBox) -> float:
+    return box.y + box.height / 2
+
+
+def _seed_keys_from_fixed(
+    boxes_by_name: dict[str, NodeBox],
+    fixed: Sequence[PlacedBox],
+    edges: Sequence[LayoutEdge],
+    direction: FlowDirection,
+) -> dict[str, float]:
+    """For each box fed by a fixed node, where its first fixed upstream node sits across the flow.
+
+    That is the highest upstream node's y reading left to right, and the leftmost one's x reading
+    top to bottom.
+    """
+    fixed_by_name = {box.name: box for box in fixed}
+    seed_keys: dict[str, float] = {}
+    for edge in edges:
+        if edge.source not in fixed_by_name or edge.target not in boxes_by_name:
+            continue
+        source = fixed_by_name[edge.source]
+        if direction is FlowDirection.TOP_TO_BOTTOM:
+            across = source.x
+        else:
+            across = source.y
+        seed_keys[edge.target] = min(seed_keys.get(edge.target, math.inf), across)
+    return seed_keys
+
+
+def _port_scale(edges: Sequence[LayoutEdge]) -> int:
+    """One more than the highest port index, so `port / scale` stays below one row."""
+    highest = 0
+    for edge in edges:
+        highest = max(highest, edge.source_port, edge.target_port)
+    return highest + 1
+
+
+def _sort_by_upstream(  # noqa: PLR0913
+    columns: list[list[str]],
+    layer_index: int,
+    layer_of: dict[str, int],
+    edges: Sequence[LayoutEdge],
+    port_scale: int,
+    *,
+    use_first_port: bool,
+) -> None:
+    """Reorder one column by where its wires come from in earlier columns.
+
+    With `use_first_port` each node is keyed by its highest incoming wire, which seeds the order
+    from the upstream output ports. Otherwise it is keyed by the median of its incoming wires.
+    A node with no incoming wire keeps its current row as its key.
+    """
+    rank_of = _rank_of(columns)
+    positions: dict[str, list[float]] = {}
+    for edge in edges:
+        if layer_of.get(edge.target) != layer_index or layer_of.get(edge.source, layer_index) >= layer_index:
+            continue
+        position = rank_of[edge.source] + edge.source_port / port_scale
+        positions.setdefault(edge.target, []).append(position)
+
+    def key(name: str) -> tuple[float, str]:
+        incoming = positions.get(name)
+        if not incoming:
+            return (float(rank_of[name]), name)
+        if use_first_port:
+            return (min(incoming), name)
+        return (statistics.median(incoming), name)
+
+    columns[layer_index].sort(key=key)
+
+
+def _sort_by_downstream(
+    columns: list[list[str]],
+    layer_index: int,
+    layer_of: dict[str, int],
+    edges: Sequence[LayoutEdge],
+    port_scale: int,
+) -> None:
+    """Reorder one column by the median of where its wires go in later columns."""
+    rank_of = _rank_of(columns)
+    positions: dict[str, list[float]] = {}
+    for edge in edges:
+        if layer_of.get(edge.source) != layer_index or layer_of.get(edge.target, layer_index) <= layer_index:
+            continue
+        position = rank_of[edge.target] + edge.target_port / port_scale
+        positions.setdefault(edge.source, []).append(position)
+
+    def key(name: str) -> tuple[float, str]:
+        outgoing = positions.get(name)
+        if not outgoing:
+            return (float(rank_of[name]), name)
+        return (statistics.median(outgoing), name)
+
+    columns[layer_index].sort(key=key)
+
+
+def _rank_of(columns: Sequence[Sequence[str]]) -> dict[str, int]:
+    return {name: rank for column in columns for rank, name in enumerate(column)}
+
+
+def _centered_on_upstream(box: NodeBox, sources: set[str], placed_by_name: dict[str, PlacedBox]) -> float | None:
+    """The y that centers `box` on the median center of its already-placed upstream nodes."""
+    centers = [
+        placed_by_name[name].y + placed_by_name[name].height / 2 for name in sorted(sources) if name in placed_by_name
+    ]
+    if not centers:
+        return None
+    return statistics.median(centers) - box.height / 2

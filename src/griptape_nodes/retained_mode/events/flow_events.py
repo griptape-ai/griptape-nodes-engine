@@ -298,38 +298,47 @@ class NodePosition:
 @dataclass
 @PayloadRegistry.register
 class AutoLayoutFlowRequest(RequestPayload, GraphAccessMixin):
-    """Auto-place every node in a flow on a topological column-and-row grid.
+    """Arrange nodes in a flow so data reads left to right without overlaps.
 
-    Use when: an MCP client has just finished building a graph (nodes + connections) and
-    wants the editor to render it in a readable layout without having to compute pixel
-    positions by hand. Runs a topological sort over the flow's data/control edges, assigns
-    each node a layer (longest path from any source), and places layers as columns and
-    siblings within a layer as rows.
+    Use when: you have built or changed a graph (nodes and connections) and want it readable in
+    the editor without computing pixel positions yourself.
 
-    Writes the computed position into each node's `metadata["position"] = {"x", "y"}`,
-    matching the convention the editor and other engine code already use. Existing metadata
-    keys other than `position` are preserved.
+    - Building a workflow from scratch, or the user asks to re-arrange everything: omit
+      `node_names` and the whole flow is laid out.
+    - Adding nodes to an existing workflow: pass `node_names` with only the nodes you created.
+      Every other node stays exactly where it is. Each group of new nodes wired to each other goes
+      after the existing nodes that feed it and before the ones it feeds, reading left to right or
+      top to bottom like the nodes around it, in the nearest free spot. Never re-arrange a
+      workflow the user arranged by hand unless they ask.
 
-    Nodes that participate in a cycle (should not happen in a well-formed flow) are placed
-    at layer 0; a warning is logged.
+    Each node goes in a column after the nodes that feed it, and nodes in a column are ordered to
+    keep wires from crossing. Spacing uses each node's real size (`metadata["size"]`), or an
+    estimate from its visible parameters when the editor hasn't measured it yet. Nodes inside a
+    group keep their place in the group and are not moved. Writes `metadata["position"] = {"x", "y"}`
+    for each moved node and leaves other metadata keys alone.
 
     Args:
-        flow_name: Flow to lay out. Defaults to the current-context flow, matching the
-            convention used by other flow-scoped requests.
-        origin_x: X coordinate of the first column. Defaults to 0.
-        origin_y: Y coordinate of the first row. Defaults to 0.
-        layer_spacing: Horizontal spacing between columns in editor pixels. 650 is a
-            readable default that matches the pair-node spacing used elsewhere in the engine.
-        row_spacing: Vertical spacing between sibling nodes within a layer.
+        flow_name: Flow to lay out. Defaults to the current-context flow.
+        node_names: Only move these nodes. None (the default) lays out every node in the flow.
+            If any name isn't a node in the flow, the request fails and nothing moves.
+        origin_x: X coordinate of the left edge of the first column for a whole-flow layout.
+            Ignored when `node_names` is set and the flow has other nodes.
+        origin_y: Y coordinate of the top of the first row for a whole-flow layout. Ignored when
+            `node_names` is set and the flow has other nodes.
+        layer_spacing: Gap in editor pixels between the right edge of one column's widest node
+            and the left edge of the next column.
+        row_spacing: Gap in editor pixels between the bottom of one node and the top of the node
+            below it.
 
-    Results: AutoLayoutFlowResultSuccess (with per-node final positions) | AutoLayoutFlowResultFailure
+    Results: AutoLayoutFlowResultSuccess (with the moved nodes' final positions) | AutoLayoutFlowResultFailure
     """
 
     flow_name: str | None = None
+    node_names: list[str] | None = None
     origin_x: float = 0.0
     origin_y: float = 0.0
-    layer_spacing: float = 650.0
-    row_spacing: float = 300.0
+    layer_spacing: float = 250.0
+    row_spacing: float = 150.0
 
 
 @dataclass
@@ -339,8 +348,11 @@ class AutoLayoutFlowResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess):
 
     Args:
         flow_name: Flow that was laid out.
-        positioned_nodes: Final (node_name, x, y) for every node in the flow. Ordered by
-            layer then by row within a layer so callers can reason about the visual shape.
+        positioned_nodes: Final (node_name, x, y) for every node that moved. For a whole-flow
+            layout they are ordered by column, then by row within a column. With `node_names`
+            and other nodes in the flow, they come one connected group of new nodes at a time,
+            ordered by column then row within each group; a group laid out top to bottom counts
+            its on-screen rows as columns. Read positions, not list order, for the visual shape.
     """
 
     flow_name: str
@@ -350,7 +362,7 @@ class AutoLayoutFlowResultSuccess(WorkflowAlteredMixin, ResultPayloadSuccess):
 @dataclass
 @PayloadRegistry.register
 class AutoLayoutFlowResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure):
-    """Auto-layout failed. Common causes: no flow in current context, named flow not found."""
+    """Auto-layout failed. Common causes: no flow in current context, named flow not found, unknown node name."""
 
 
 # Gives a list of the flows directly parented by the node specified.
