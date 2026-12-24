@@ -983,18 +983,26 @@ class NodeExecutor(EngineScoped):
         # Make sure the start node wasn't added in the dependencies.
         all_nodes.discard(start_node.name)
 
-        # See if they're all in one NodeGroup
+        # A group's members are wired to it by internal connections, which the control walk does not
+        # follow, so they are added from the group itself.
+        groups_in_body: list[SubflowNodeGroup] = []
+        for node_name in all_nodes:
+            node_obj = node_manager.get_node_by_name_in(workflow, node_name)
+            if isinstance(node_obj, SubflowNodeGroup):
+                groups_in_body.append(node_obj)
+
         execution_type = LOCAL_EXECUTION
         node_group_name = None
-        if len(all_nodes) == 1:
-            node_inside = all_nodes.pop()
-            node_obj = node_manager.get_node_by_name_in(workflow, node_inside)
-            if isinstance(node_obj, SubflowNodeGroup):
-                execution_type = node_obj.get_parameter_value(node_obj.execution_environment.name)
-                all_nodes.update(node_obj.get_all_nodes())
-                node_group_name = node_obj.name
-            else:
-                all_nodes.add(node_inside)
+        # A group that is the whole body stands for the loop body: its execution environment is the
+        # loop's, and it is not packaged itself.
+        if len(all_nodes) == 1 and groups_in_body:
+            sole_group = groups_in_body[0]
+            execution_type = sole_group.get_parameter_value(sole_group.execution_environment.name)
+            node_group_name = sole_group.name
+            all_nodes.clear()
+
+        for group in groups_in_body:
+            all_nodes.update(group.get_all_nodes())
 
         return LoopBodyNodes(all_nodes=all_nodes, execution_type=execution_type, node_group_name=node_group_name)
 
