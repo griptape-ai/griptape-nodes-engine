@@ -45,6 +45,7 @@ from griptape_nodes.retained_mode.events.workflow_events import (
 )
 from griptape_nodes.retained_mode.managers.config_manager import ConfigManager
 from griptape_nodes.retained_mode.managers.event_manager import EventManager
+from griptape_nodes.retained_mode.managers.project_manager import WORKSPACE_PROJECT_FILE
 from griptape_nodes.retained_mode.publishing import workflow_packager
 from griptape_nodes.retained_mode.publishing.workflow_packager import (
     DOWNLOAD_MODELS_SCRIPT_NAME,
@@ -1067,6 +1068,32 @@ def _write_file_via_real_fs(request: MagicMock) -> MagicMock:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(request.content, encoding="utf-8")
     return MagicMock(spec=WriteFileResultSuccess)
+
+
+class TestWriteProjectTemplate:
+    def test_writes_template_where_workspace_discovery_looks(self, tmp_path: Path) -> None:
+        project = MagicMock()
+        project.template.to_yaml.return_value = "name: Example\n"
+
+        def handle_request(request: MagicMock) -> object:
+            if isinstance(request, GetCurrentProjectRequest):
+                return GetCurrentProjectResultSuccess(project_info=project, result_details="current")
+            return _write_file_via_real_fs(request)
+
+        with _handle_request_patch(handle_request):
+            WorkflowPackager.write_project_template(tmp_path)
+
+        assert (tmp_path / WORKSPACE_PROJECT_FILE).read_text(encoding="utf-8") == "name: Example\n"
+
+    def test_static_files_cannot_replace_workspace_template(self) -> None:
+        assert Path(WORKSPACE_PROJECT_FILE) in RESERVED_BUNDLE_PATHS
+
+    def test_no_current_project_leaves_bundle_without_template(self, tmp_path: Path) -> None:
+        with _handle_request_patch(MagicMock()) as handler:
+            WorkflowPackager.write_project_template(tmp_path)
+
+        handler.assert_called_once()
+        assert not list(tmp_path.iterdir())
 
 
 class TestGetMergedEnvMapping:
