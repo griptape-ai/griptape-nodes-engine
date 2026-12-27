@@ -72,11 +72,12 @@ class IterationPass:
 
     Args:
         loop_pass: The pass, with its loop node named as the artist placed it.
-        body_node_names: Maps each copy in the flow to the node the artist placed.
+        scope: The copies the pass runs: the node the artist placed for each, the node each was
+            copied from, and the engine's own Start and End nodes.
     """
 
     loop_pass: LoopPass
-    body_node_names: dict[str, str]
+    scope: LoopBodyScope
 
 
 @dataclass(frozen=True)
@@ -183,10 +184,14 @@ class LoopBodyScope:
         canvas_node_names: Maps each copy's name to the name of the canvas node it stands for.
         engine_node_names: Names of the copies the engine added to the body, which stand for no
             node on the canvas.
+        copied_from: Maps each copy's name to the node it was copied from, in the flow the loop
+            runs in. For a loop on the canvas that is the canvas node; for a loop nested in another
+            loop's body, the enclosing pass's copy.
     """
 
     canvas_node_names: Mapping[str, str]
     engine_node_names: frozenset[str]
+    copied_from: Mapping[str, str]
 
     def canvas_name_for(self, node_name: str) -> str | None:
         """The canvas node a copy stands for, or None when the name isn't a copy in this body."""
@@ -216,14 +221,17 @@ def loop_body_scope_for(
 
     For a loop on the canvas, the packaged names are the artist's names. For a loop nested in
     another loop's body they are the outer iteration's copies, so they are resolved through the
-    enclosing scope. A copy that can't be traced back to the canvas is left out.
+    enclosing scope. A copy that can't be traced back to the canvas is left out of
+    `canvas_node_names`, but still names the node it was copied from in `copied_from`.
     """
     canvas_node_names: dict[str, str] = {}
     engine_node_names: set[str] = set()
+    copied_from: dict[str, str] = {}
     for packaged_name, copy_name in node_name_mappings.items():
         if packaged_name in engine_made_node_names:
             engine_node_names.add(copy_name)
             continue
+        copied_from[copy_name] = packaged_name
         if enclosing_scope is None:
             canvas_node_names[copy_name] = packaged_name
             continue
@@ -231,7 +239,11 @@ def loop_body_scope_for(
         if canvas_name is None:
             continue
         canvas_node_names[copy_name] = canvas_name
-    return LoopBodyScope(canvas_node_names=canvas_node_names, engine_node_names=frozenset(engine_node_names))
+    return LoopBodyScope(
+        canvas_node_names=canvas_node_names,
+        engine_node_names=frozenset(engine_node_names),
+        copied_from=copied_from,
+    )
 
 
 @contextmanager

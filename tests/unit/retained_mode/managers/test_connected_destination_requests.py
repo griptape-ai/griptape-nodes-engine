@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any
 
 import pytest
 
+from griptape_nodes.common.loop_body_scope import IterationPass, LoopBodyScope, LoopPass
 from griptape_nodes.common.macro_parser import ParsedMacro
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode
 from griptape_nodes.exe_types.node_groups import SubflowNodeGroup
@@ -341,3 +342,49 @@ class TestAWireAcrossAGroupBoundary:
 
         assert isinstance(result, GetConnectedFileDestinationResultFailure), result
         assert "'settings' has no destination set" in str(result.result_details)
+
+
+@pytest.mark.usefixtures("nodes")
+class TestACopyInALoopPass:
+    """A loop pass runs a copy of the saver, which its engine-made Start node feeds from outside the pass."""
+
+    def test_finds_the_settings_node_outside_the_loop(self, engine: Engine) -> None:
+        _connect(engine, "settings")
+        workflow = engine.current_workflow()
+        iteration = engine.handle_request(
+            CreateFlowRequest(parent_flow_name="main", flow_name="iteration", set_as_new_context=False)
+        )
+        assert isinstance(iteration, CreateFlowResultSuccess), iteration
+        engine.flow_manager.record_iteration_flow_owner(workflow, iteration.flow_name, "main")
+        for node_type, name in (("_PlainNode", "Start_1"), ("_SaverNode", "saver_1")):
+            created = engine.handle_request(
+                CreateNodeRequest(node_type=node_type, node_name=name, override_parent_flow_name=iteration.flow_name)
+            )
+            assert isinstance(created, CreateNodeResultSuccess), created
+        wired = engine.handle_request(
+            CreateConnectionRequest(
+                source_node_name="Start_1",
+                source_parameter_name="destination",
+                target_node_name="saver_1",
+                target_parameter_name="output",
+            )
+        )
+        assert isinstance(wired, CreateConnectionResultSuccess), wired
+        engine.flow_manager.record_iteration_flow_pass(
+            workflow,
+            iteration.flow_name,
+            IterationPass(
+                loop_pass=LoopPass(loop_node_name="ForEach", index=0, count=1, item="a"),
+                scope=LoopBodyScope(
+                    canvas_node_names={"saver_1": "saver"},
+                    engine_node_names=frozenset({"Start_1"}),
+                    copied_from={"saver_1": "saver"},
+                ),
+            ),
+        )
+
+        result = engine.handle_request(GetConnectedFileDestinationRequest(node_name="saver_1", parameter_name="output"))
+
+        assert isinstance(result, GetConnectedFileDestinationResultSuccess), result
+        assert result.destination is not None
+        assert result.destination.file_path == _MACRO

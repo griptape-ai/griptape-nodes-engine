@@ -593,7 +593,11 @@ class TestAprocess:
 
     @pytest.fixture
     def enclosing_scope(self) -> LoopBodyScope:
-        return LoopBodyScope(canvas_node_names={"Shout It_1": "Shout It"}, engine_node_names=frozenset())
+        return LoopBodyScope(
+            canvas_node_names={"Shout It_1": "Shout It"},
+            engine_node_names=frozenset(),
+            copied_from={"Shout It_1": "Shout It"},
+        )
 
     @pytest.fixture
     def scope_seen_by_subflow(self) -> list[LoopBodyScope | None]:
