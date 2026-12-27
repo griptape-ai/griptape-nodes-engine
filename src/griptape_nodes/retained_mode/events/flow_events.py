@@ -195,7 +195,9 @@ class FlowSummaryNode:
             the items not fed by a connection, as {item parameter name: value}.
         multi_inputs: Names of the node's ParameterList inputs. Each item of one is its own
             parameter, so a connection into an item names the item's parameter.
-        position: Editor position as {"x": ..., "y": ...}, or None if the node has none
+        position: Editor position of the node's top-left corner as {"x": ..., "y": ...}, or None if the node has none
+        size: Editor size as {"width": ..., "height": ...}, or None until a node type or the editor has set one.
+            An expanded node is drawn at least 600 wide.
     """
 
     name: str
@@ -205,6 +207,7 @@ class FlowSummaryNode:
     values: dict[str, Any]
     multi_inputs: list[str]
     position: dict[str, float] | None
+    size: dict[str, float] | None = None
 
 
 @dataclass

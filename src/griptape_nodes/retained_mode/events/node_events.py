@@ -63,7 +63,11 @@ class CreateNodeRequest(RequestPayload):
         specific_library_name: Library to search for the node type (None for any library)
         node_name: Desired name for the node (None for auto-generated)
         override_parent_flow_name: Flow to create the node in (None for current context)
-        metadata: Initial metadata for the node (position, display properties)
+        metadata: Initial metadata for the node (position, display properties). Always pass `position`, an
+            object with `x` and `y` for the node's top-left corner; a node without one is placed at (0, 0),
+            on top of any node already there. To place it, read the positions and sizes of the nodes it
+            connects to with GetFlowSummaryRequest or GetNodeMetadataRequest, and put it to the right of the
+            node that feeds it.
         resolution: Initial resolution state (defaults to UNRESOLVED)
         initial_setup: Skip setup work when loading from file (defaults to False)
         set_as_new_context: Deprecated and ignored. Name the node on later requests instead.
@@ -245,8 +249,12 @@ class ListParametersOnNodeResultFailure(WorkflowNotAlteredMixin, ResultPayloadFa
 class GetNodeMetadataRequest(RequestPayload):
     """Retrieve metadata associated with a node.
 
-    Use when: Getting node position for layout, retrieving custom properties, implementing selection,
+    Use when: Getting node position and size for layout, retrieving custom properties, implementing selection,
     saving/loading workflow layout. Metadata doesn't affect execution but provides workflow context.
+
+    The layout keys are `position` ({"x", "y"}, the node's top-left corner on the canvas) and `size`
+    ({"width", "height"}). `size` is missing until a node type or the editor has set one. An expanded node
+    is drawn at least 600 wide.
 
     Args:
         node_name: Name of the node to get metadata for (None for current context node)
@@ -281,11 +289,17 @@ class GetNodeMetadataResultFailure(WorkflowNotAlteredMixin, ResultPayloadFailure
 class SetNodeMetadataRequest(RequestPayload):
     """Update metadata associated with a node.
 
-    Use when: Updating node position, storing custom properties/annotations, implementing styling,
+    Use when: Moving or resizing a node, storing custom properties/annotations, implementing styling,
     saving user preferences. Metadata doesn't affect execution but provides workflow context.
 
+    To move a node, set `position` to {"x": ..., "y": ...}, the node's top-left corner on the canvas.
+    To resize it, set `size` to {"width": ..., "height": ...}. Always send both width and height: a key
+    you pass replaces its whole value, so a size with only a height drops the width. The editor draws an
+    expanded node at least 600 wide, so a smaller width is shown as 600. The editor applies a new
+    position or size on the canvas right away.
+
     Args:
-        metadata: Dictionary of metadata to set (position, display properties, custom data). Keys it
+        metadata: Dictionary of metadata to set (position, size, display properties, custom data). Keys it
             leaves out keep their values.
         node_name: Name of the node to update metadata for (None for current context node)
         remove_keys: Keys to remove from the node's metadata

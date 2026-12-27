@@ -81,8 +81,10 @@ class StartFlowRequest(RequestPayload, GraphAccessMixin, RunControlMixin):
     Validates all nodes and begins execution from resolved nodes.
 
     Args:
-        flow_name: Name of the flow to start (deprecated, use flow_node_name)
-        flow_node_name: Name of the flow node to start
+        flow_name: Name of the flow to run. Left out, the flow in the current context runs.
+        flow_node_name: Name of a node, never the name of a flow. Leave it out to run the whole flow. Give it
+            to run part of the flow: the run starts at the flow's first node and stops at this node, or starts
+            at this node when it is a start node.
         debug_mode: Whether to run in debug mode (default: False)
 
     Answers once the run ends. To run in the background, wrap the call in a task. To bound it,

@@ -168,11 +168,6 @@ def _summarize_node(node: BaseNode, connections: Connections) -> FlowSummaryNode
             continue
         values[parameter.name] = summarize_value(value)
 
-    position = node.metadata.get("position")
-    position_summary = None
-    if isinstance(position, dict) and "x" in position and "y" in position:
-        position_summary = {"x": position["x"], "y": position["y"]}
-
     multi_inputs = [
         parameter.name
         for parameter in parameters
@@ -190,8 +185,17 @@ def _summarize_node(node: BaseNode, connections: Connections) -> FlowSummaryNode
         group=group_name,
         values=values,
         multi_inputs=multi_inputs,
-        position=position_summary,
+        position=_layout_values(node, "position", "x", "y"),
+        size=_layout_values(node, "size", "width", "height"),
     )
+
+
+def _layout_values(node: BaseNode, key: str, first: str, second: str) -> dict[str, float] | None:
+    """The two numbers the editor keeps in ``node.metadata[key]``, or ``None`` if it holds no such pair."""
+    value = node.metadata.get(key)
+    if isinstance(value, dict) and first in value and second in value:
+        return {first: value[first], second: value[second]}
+    return None
 
 
 def _holds_user_setting(parameter: Parameter) -> bool:

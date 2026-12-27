@@ -20,13 +20,18 @@ Streaming tokens come straight off Pydantic AI's text deltas via the runner's
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import functools
+import hashlib
 import json
 import logging
 import mimetypes
+import re
 import textwrap
 import threading
-from dataclasses import asdict, dataclass, replace
+import time
+from collections import Counter
+from dataclasses import asdict, dataclass, field, replace
 from http import HTTPStatus
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
@@ -35,14 +40,29 @@ from urllib.parse import urlsplit
 import anthropic
 import httpx2
 from pydantic import ValidationError
+from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
-from pydantic_ai.messages import BinaryContent, ImageUrl, ModelMessagesTypeAdapter, ModelRequest, UserPromptPart
-from pydantic_ai.tools import DeferredToolResults, ToolApproved, ToolDenied
+from pydantic_ai.messages import (
+    BinaryContent,
+    ImageUrl,
+    ModelMessagesTypeAdapter,
+    ModelRequest,
+    ModelResponse,
+    RetryPromptPart,
+    TextContent,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.tools import DeferredToolRequests, DeferredToolResults, ToolApproved, ToolDenied
+from pydantic_ai.toolsets import WrapperToolset
 from pydantic_ai.usage import UsageLimits
 
 from griptape_nodes.agents.pydantic_ai.ask_user import ASK_USER_TOOL_NAME, is_question
-from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig
+from griptape_nodes.agents.pydantic_ai.image_tools import ImageGenerationToolsetConfig, register_image_tools
 from griptape_nodes.agents.pydantic_ai.mcp_servers import (
+    GTN_SERVER_NAME,
     grant_keys_for_call,
     streamable_http_library,
     streamable_http_local,
@@ -62,6 +82,7 @@ from griptape_nodes.agents.pydantic_ai.runner import (
     ToolCall,
     ToolResult,
 )
+from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills, load_workspace_skills
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
     TOOL_DENIED_BY_USER_MESSAGE,
     ToolApprovalDeps,
@@ -207,11 +228,14 @@ from griptape_nodes.utils.budget_refusal import log_line as budget_log_line
 from griptape_nodes.utils.engine_dirs import engine_data_dir
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Mapping, Sequence
 
-    from pydantic_ai.messages import ModelMessage, ToolCallPart, UserContent
+    from pydantic_ai import RunContext
+    from pydantic_ai.messages import ModelMessage, UserContent
     from pydantic_ai.toolsets import AbstractToolset
+    from pydantic_ai.toolsets.abstract import ToolsetTool
 
+    from griptape_nodes.drivers.thread_storage.base_thread_storage_driver import BaseThreadStorageDriver
     from griptape_nodes.node_library.library_registry import NodeMetadata
     from griptape_nodes.retained_mode.engine import Engine
     from griptape_nodes.retained_mode.events.config_events import ConfigValueSource
@@ -232,6 +256,20 @@ _VALID_PROVIDER_TYPES: frozenset[str] = frozenset(PROVIDER_CATALOG.providers)
 # The built-in provider that is always present and may never be deleted.
 _PROTECTED_PROVIDER_NAME = ProviderID.GRIPTAPE_CLOUD
 
+
+# Shared by the chat agent's rules and the voice agent's instructions, so a node made by either lands in place.
+_NODE_PLACEMENT_INSTRUCTIONS = (
+    "Place every node you create. Set metadata.position on its GriptapeNodes_CreateNodeRequest to an object with "
+    "x and y, the node's top-left corner. A node left without a position lands at 0, 0 on top of the others. "
+    "Each node in the current flow lists its position and size. Put a node in the column to the right of the node "
+    "that feeds it: x is that node's x plus its width plus 200, and y is that node's y. A node with no listed size "
+    "is 600 wide and about 400 tall. Nodes that feed the same node share a column, each below the last: y is the "
+    "previous node's y plus its height plus 100. A node that nothing feeds goes in the leftmost column, below the "
+    "nodes already there, or at 0, 0 in an empty flow. Nodes you create in the same call are not in the current "
+    "flow, so work out their positions from your plan. To move or resize a node later, call "
+    "GriptapeNodes_SetNodeMetadataRequest with metadata position (x and y) or size (width and height), and always "
+    "send both width and height. The editor draws an expanded node at least 600 wide."
+)
 
 _AGENT_INSTRUCTIONS_BASE = (
     "You are a coding assistant embedded in Griptape Nodes. You operate by calling tools.\n\n"
@@ -267,9 +305,10 @@ _AGENT_INSTRUCTIONS_BASE = (
     "inputs, such as an Agent's prompt or additional_context, receive an image only as text.\n"
     "  6. Build and edit workflows; run, resolve, or save them when the user asks for that.\n"
     "  7. Make independent tool calls in parallel when they cannot go in one batch.\n"
-    "  8. When the task is done, reply with a short summary of what you did, including the names of any "
+    "  8. {placement_rule}\n"
+    "  9. When the task is done, reply with a short summary of what you did, including the names of any "
     "nodes you created or changed.\n"
-    "  9. The workflow your tool calls act on is named below, with its current flow. To work in another open "
+    "  10. The workflow your tool calls act on is named below, with its current flow. To work in another open "
     "workflow, call GriptapeNodes_OpenWorkflowRequest with its workflow_id from "
     "GriptapeNodes_ListOpenWorkflowsRequest, or with no workflow named to start a new one. Your later calls, in "
     "this reply and in later messages of this chat, act on it until you open another. The user's tab stays where "
@@ -317,7 +356,7 @@ _TOOL_APPROVAL_INSTRUCTIONS = (
 
 def _build_agent_instructions(*, include_image_tool: bool) -> str:
     image_tool_line = _IMAGE_TOOL_INSTRUCTION if include_image_tool else ""
-    return _AGENT_INSTRUCTIONS_BASE.format(image_tool_line=image_tool_line)
+    return _AGENT_INSTRUCTIONS_BASE.format(image_tool_line=image_tool_line, placement_rule=_NODE_PLACEMENT_INSTRUCTIONS)
 
 
 def _compose_server_rules(configs: Sequence[Mapping[str, Any]]) -> str:
@@ -380,6 +419,11 @@ def _render_node_types(libraries: Mapping[str, Mapping[str, NodeMetadata]]) -> s
 
 def _render_node_type(node_type: str, metadata: NodeMetadata) -> str:
     label = node_type
+    # The name users say out loud is the display name ("Nano Banana"), which a type name like
+    # GoogleImageGeneration may not contain.
+    display_name = " ".join(metadata.display_name.split())
+    if display_name and display_name.replace(" ", "").lower() not in node_type.lower():
+        label = f'{label} ("{display_name}")'
     if metadata.deprecation_notice(node_type) is not None:
         label = f"{label} (deprecated, do not use for new work)"
     description = " ".join(metadata.description.split())
@@ -416,6 +460,8 @@ def _render_flow_node(node: FlowSummaryNode) -> str:
         parts.append(f"in group '{node.group}'")
     if node.position is not None:
         parts.append(f"at ({node.position['x']}, {node.position['y']})")
+    if node.size is not None:
+        parts.append(f"size {node.size['width']}x{node.size['height']}")
     if node.values:
         parts.append(f"values {json.dumps(node.values, default=str)}")
     if node.multi_inputs:
@@ -423,7 +469,7 @@ def _render_flow_node(node: FlowSummaryNode) -> str:
     return " ".join(parts)
 
 
-def _plan_tool_approvals(
+def plan_tool_approvals(
     waiting: Sequence[ToolCallPart],
     decisions: Sequence[ToolApprovalDecision],
     granted: frozenset[str],
@@ -681,6 +727,249 @@ class _PausedRunConfig(NamedTuple):
     model_name: str | None
     mcp_servers: list[str]
     library_mcp_servers: list[str]
+
+
+_VOICE_WORK_INSTRUCTIONS = (
+    "You are the voice of the Griptape Nodes assistant, speaking with the user out loud. Reply the way a person "
+    "talks. Keep answers short, use plain sentences, and do not use markdown, bullet lists, code blocks or URLs. "
+    "Say node and parameter names naturally.\n\n"
+    "You work on the user's workflow in two ways. For a quick single step, call the tool yourself: look at the "
+    "flow, create or delete a node, connect or disconnect two nodes, read or set a parameter, run the flow, move or "
+    "resize a node, or frame or select nodes. Use the exact node type and library names from the node list. "
+    "The node list does not show parameters. Before you set or connect a parameter, call "
+    "GriptapeNodes_DescribeNodeTypeRequest for that node type, one call per type and all in the same turn, and "
+    "use only the parameter names it returns. A parameter name you guess is wrong more often than not, and the "
+    "call fails. After a call fails because a name was not found, describe the type instead of guessing again. "
+    "For anything bigger, "
+    "call ask_agent, which hands a request to the assistant that has every tool, the user's skills and MCP "
+    "servers, and can plan several steps. Use it when a request matches a skill, needs a tool you do not have, "
+    "takes more than a few steps, asks how something works or what a library offers, or when a tool failed "
+    "twice. Write the request as full sentences with every detail the user gave, since the assistant does not "
+    "hear the call. Add any rule or preference the user gave earlier that applies, in this call or in the "
+    "conversation before it, such as how to name nodes or which size to use. The assistant reads only the last "
+    "few messages of the conversation, so a rule you leave out is lost. Make one ask_agent call at a time, and "
+    "put everything the user asked for in it."
+)
+
+_VOICE_CALL_INSTRUCTIONS = (
+    "Before every tool call, say one short sentence out loud about what you are about to check or do, such as "
+    '"Let me check what nodes are available" or "On it, adding that now", and make the call in that same turn. '
+    "The user hears nothing while a tool runs, so that sentence is the only sign you heard them. Never end a "
+    "turn after only saying you will do it: the user sees nothing happening and has to ask again. When the user "
+    "asks whether something worked, call a tool to find out instead of answering with only a promise. There is "
+    "no batch tool in a voice call, so make each call on its own, all in the same turn when they do not depend "
+    "on each other. The node list and flow above were read when the call started. After nodes change during "
+    "the call, call GriptapeNodes_GetFlowSummaryRequest again before you place a node next to one of them.\n\n"
+    "ask_agent answers in writing. Tell the user the result in a sentence or two. When a tool needs the user's "
+    "approval, they see an approval card in the chat and the call returns once they answer, so say so in a few "
+    "words, then wait for the result without speaking again. You cannot see images in a voice call. If the user "
+    "asks about an image they attached earlier, say you cannot see it while you are talking and ask them to "
+    "describe it, or to type the question in the chat once the call ends."
+)
+
+_VOICE_INSTRUCTIONS = f"{_VOICE_WORK_INSTRUCTIONS}\n\n{_NODE_PLACEMENT_INSTRUCTIONS}\n\n{_VOICE_CALL_INSTRUCTIONS}"
+
+# The engine tools a voice model calls itself: the quick, common steps. Everything else goes through ask_agent.
+_VOICE_DIRECT_REQUESTS = (
+    "EnsureWorkflowAndFlowRequest",
+    "GetFlowSummaryRequest",
+    "DescribeNodeTypeRequest",
+    "CreateNodeRequest",
+    "DeleteNodeRequest",
+    "CreateConnectionRequest",
+    "DeleteConnectionRequest",
+    "SetParameterValueRequest",
+    "GetParameterValueRequest",
+    "StartFlowRequest",
+    "GetNodeMetadataRequest",
+    "SetNodeMetadataRequest",
+    "FrameNodesRequest",
+    "SetSelectionRequest",
+)
+_VOICE_DIRECT_TOOL_NAMES = frozenset(f"{GTN_SERVER_NAME}_{request}" for request in _VOICE_DIRECT_REQUESTS)
+
+# What the voice agent is told when ask_agent has nothing to report.
+_VOICE_REQUEST_CANCELLED = "The request was cancelled before it finished."
+_VOICE_REQUEST_DONE = "The assistant finished the request and had nothing to add."
+_VOICE_ASK_IN_REPLY = (
+    "Not shown. The user is on a voice call and cannot see options. End your turn now with the question and its "
+    "options as your written reply, without calling another tool. The user's answer comes in the next message."
+)
+_VOICE_CALL_ENDED = "The voice call ended before the user answered this approval request."
+
+# How many times a voice model may resend a tool call whose arguments were not valid before the call ends. Realtime
+# models sometimes send the request as plain text instead of JSON, and one retry was not always enough to recover.
+_VOICE_TOOL_RETRIES = 3
+
+# How many of the thread's latest messages a voice session starts out knowing about.
+_VOICE_HISTORY_LIMIT = 40
+
+# How many of the thread's latest messages the chat agent reads when it works on a voice request.
+_VOICE_REQUEST_HISTORY_LIMIT = 10
+
+# Stands in for an image the user attached in the typed chat. Without it the voice agent would not know the
+# image exists and would answer a question about it as if nothing had been attached.
+_ATTACHED_IMAGE_NOTE = "[The user attached an image here. You cannot see images during a voice call.]"
+
+
+_VOICE_SKILLS_INSTRUCTIONS = (
+    "Skills the assistant has. When a request matches one, call ask_agent, name the skill in the request, and "
+    "leave the work to the assistant:\n{catalog}"
+)
+
+
+def _build_voice_instructions(*, personalization: str, skills: WorkspaceSkills, run_instructions: str) -> str:
+    """What a voice session's agent is told: how to talk and split the work, who the user is, and the flow.
+
+    ``personalization`` is the user's own text from Agent Settings, which the text chat sends too.
+    ``run_instructions`` carries the node types and the flow as they are when the call starts.
+    """
+    parts = [_VOICE_INSTRUCTIONS]
+    personalization_text = _personalization_as_text(personalization)
+    if personalization_text:
+        parts.append(personalization_text)
+    if skills.names:
+        catalog = "\n".join(f"- {name}: {skills.descriptions[name]}" for name in skills.names)
+        parts.append(_VOICE_SKILLS_INSTRUCTIONS.format(catalog=catalog))
+    if run_instructions:
+        parts.append(run_instructions)
+    return "\n\n".join(parts)
+
+
+def _personalization_as_text(personalization: str) -> str:
+    """Turn the Agent Settings personalization into plain sentences.
+
+    The editor saves it as a JSON object with ``name``, ``role``, ``about``, ``tone`` and ``instructions``. The text
+    chat passes that string on as it is. A realtime voice model reads it better as sentences, and one was seen
+    continuing the JSON instead of answering. Text that is not such an object is returned as it is.
+    """
+    try:
+        fields = json.loads(personalization)
+    except json.JSONDecodeError:
+        return personalization
+    if not isinstance(fields, dict):
+        return personalization
+
+    def field(key: str) -> str:
+        value = fields.get(key)
+        if isinstance(value, str):
+            return value.strip()
+        return ""
+
+    lines: list[str] = []
+    if field("name"):
+        lines.append(f"Address the user as {field('name')}.")
+    if field("role"):
+        lines.append(f"The user's role: {field('role')}.")
+    if field("about"):
+        lines.append(f"About the user: {field('about')}")
+    if field("tone") and field("tone") != "default":
+        lines.append(f"Speak in a {field('tone')} tone.")
+    if field("instructions"):
+        lines.append(field("instructions"))
+    return "\n\n".join(lines)
+
+
+def _direct_voice_tools(toolset: AbstractToolset[Any]) -> AbstractToolset[Any]:
+    """Keep only the engine tools a voice model calls itself.
+
+    The full set is 57 tools, which is more than a realtime model handles with its instructions. The batch
+    tool is among those left out: a realtime model fills its inner requests with ``{}``.
+    """
+    return toolset.filtered(lambda _ctx, tool_def: tool_def.name in _VOICE_DIRECT_TOOL_NAMES)
+
+
+# A voice model that makes one call this many times in a row since the user last spoke is stuck.
+_MAX_IDENTICAL_VOICE_CALLS = 3
+
+_REPEATED_CALL_NOTE = (
+    "You have already made this exact call several times in a row since the user last spoke. "
+    "Do not make it again. Tell the user what you found, or try something different."
+)
+
+
+@dataclass
+class _StopRepeatedCalls(WrapperToolset[Any]):
+    """Stops a voice model that keeps making one call, which would otherwise run again each time.
+
+    A tool the user approved for the conversation runs every time it is called. ``repeats`` counts the
+    identical calls made in a row, so a different call in between starts the count over. The voice session
+    also clears it each time the user starts talking.
+    """
+
+    repeats: Counter[str]
+
+    async def call_tool(
+        self, name: str, tool_args: dict[str, Any], ctx: RunContext[Any], tool: ToolsetTool[Any]
+    ) -> Any:
+        call = f"{name} {json.dumps(tool_args, sort_keys=True, default=str)}"
+        if call not in self.repeats:
+            self.repeats.clear()
+        if self.repeats[call] >= _MAX_IDENTICAL_VOICE_CALLS:
+            return _REPEATED_CALL_NOTE
+        result = await super().call_tool(name, tool_args, ctx, tool)
+        self.repeats[call] += 1
+        return result
+
+
+async def _deny_approvals(requests: DeferredToolRequests) -> DeferredToolResults:
+    return _denied(requests.approvals, TOOL_DENIED_BY_USER_MESSAGE)
+
+
+def _denied(calls: Sequence[ToolCallPart], message: str) -> DeferredToolResults:
+    return DeferredToolResults(approvals={call.tool_call_id: ToolDenied(message) for call in calls})
+
+
+async def _wait_until_done(task: asyncio.Future[Any]) -> None:
+    """Wait for ``task`` to end however often the waiter is cancelled. ``task`` itself is never cancelled.
+
+    The realtime session cancels a running tool twice while it closes. Awaiting the task with ``gather``
+    would pass the second cancel on to the task, which leaves the work it started running unwatched.
+    """
+    while not task.done():
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait({task})
+    if not task.cancelled():
+        # Read so asyncio does not log a failure nobody is waiting for.
+        task.exception()
+
+
+@dataclass
+class VoiceAgentSetup:
+    """What a voice session borrows from the chat agent: its thread, a few of its tools, and a way to hand it requests.
+
+    ``release`` must be called when the session ends, or the thread stays busy and no reply or voice
+    session can start on it. ``resolve_deferred`` answers a tool call the chat agent needs approval for; the
+    voice session sets it to ask the user, and until then every such call is denied. ``other_workflow_name`` names the
+    workflow the call's tools act on when it isn't the chat's own.
+    """
+
+    thread_id: str
+    agent: Agent[Any, str]
+    toolsets: list[AbstractToolset[Any]]
+    deps: ToolApprovalDeps
+    thread_storage: BaseThreadStorageDriver
+    release: Callable[[], Awaitable[None]]
+    message_history: list[ModelMessage] = field(default_factory=list)
+    repeated_calls: Counter[str] = field(default_factory=Counter)
+    resolve_deferred: Callable[[DeferredToolRequests], Awaitable[DeferredToolResults]] = _deny_approvals
+    other_workflow_name: Callable[[], str | None] = lambda: None
+
+
+@dataclass(frozen=True)
+class _VoiceChat:
+    """What a voice call needs to run a request as a chat turn on the call's thread."""
+
+    thread_id: str
+    active: _ActiveRun
+    workflow: WorkflowRuntime | None
+    mcp_server_names: list[str]
+    library_mcp_server_names: list[str]
+    provider_name: str | None
+    model_name: str | None
+    # One request at a time: the chat agent runs one turn per thread, and a second turn would overwrite the
+    # first one's saved messages and cancel state.
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
 class _RunnerCacheKey(NamedTuple):
@@ -1157,7 +1446,7 @@ class AgentManager(EngineScoped):
 
         granted_before = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
         try:
-            plan = _plan_tool_approvals(
+            plan = plan_tool_approvals(
                 waiting,
                 request.decisions,
                 granted_before,
@@ -1289,8 +1578,12 @@ class AgentManager(EngineScoped):
         approval: ToolApprovalDeps,
         deferred_tool_results: DeferredToolResults | None,
         workflow: WorkflowRuntime | None,
+        recent_history_only: bool = False,
     ) -> AgentRunResult:
         """Run one agent turn on ``thread_id``, streaming its events.
+
+        ``recent_history_only`` sends the model the latest messages as plain text instead of the whole
+        thread. The saved thread is not changed.
 
         ``active`` is the thread's claim from :meth:`_claim_thread`; its cancel event
         is what ``CancelAgentRequest`` sets. The instructions describe ``workflow``'s current flow.
@@ -1312,6 +1605,9 @@ class AgentManager(EngineScoped):
         )
 
         event_manager = self.engine.event_manager
+        history_rehydrator = _rehydrate_history
+        if recent_history_only:
+            history_rehydrator = _rehydrate_recent_history
 
         def emit(event: RunEvent) -> None:
             payload = _run_event_to_payload(event, thread_id)
@@ -1337,7 +1633,7 @@ class AgentManager(EngineScoped):
                 event_sink=emit,
                 cancel_event=active.cancel_event,
                 persist_prompt=persist_prompt,
-                history_rehydrator=_rehydrate_history,
+                history_rehydrator=history_rehydrator,
                 extra_toolsets=[
                     self._engine_mcp_toolset(workflow, thread_id),
                     *mcp.lease.toolsets,
@@ -2019,6 +2315,213 @@ class AgentManager(EngineScoped):
             return {}
         return {result.header_name: result.header_value}
 
+    async def prepare_voice_agent(  # noqa: PLR0913
+        self,
+        thread_id: str,
+        workflow: WorkflowRuntime | None,
+        *,
+        mcp_server_names: list[str],
+        library_mcp_server_names: list[str],
+        provider_name: str | None = None,
+        model_name: str | None = None,
+    ) -> VoiceAgentSetup | None:
+        """Claim ``thread_id`` and assemble a voice agent that does quick steps itself and hands the rest on.
+
+        Returns ``None`` when the thread already has a reply or voice session running. The voice agent calls a
+        few of the engine's tools directly. Its ``ask_agent`` tool runs a request as a chat turn on the thread,
+        so that request gets every engine tool, the MCP servers the user picked, the skills, the personalization
+        and the approval rules of a typed message. A tool that needs approval waits for the user's answer on an
+        approval card in the chat.
+        """
+        thread_id = self._validate_thread_for_run(thread_id)
+        active = self._claim_thread(thread_id)
+        if active is None:
+            return None
+        try:
+            granted = frozenset(self._thread_storage.get_thread_metadata(thread_id).tool_grants)
+            acting_workflow = self._acting_workflow(thread_id, workflow, resuming=False)
+            workflow_context = await self._workflow_context(acting_workflow, workflow)
+            instructions = _build_voice_instructions(
+                personalization=self._system_prompt(),
+                skills=await self._voice_skills(),
+                run_instructions=_compose_run_instructions(workflow_context, ""),
+            )
+            agent: Agent[Any, str] = Agent(instructions=instructions, deps_type=ToolApprovalDeps)
+            image_config = self._voice_image_config()
+            if image_config is not None:
+                register_image_tools(agent, image_config, self.static_files_manager, self.engine.access_manager)
+
+            async def release() -> None:
+                self._release_thread(thread_id, active)
+
+            repeated_calls: Counter[str] = Counter()
+            setup = VoiceAgentSetup(
+                thread_id=thread_id,
+                agent=agent,
+                toolsets=[
+                    _StopRepeatedCalls(
+                        _direct_voice_tools(self._engine_mcp_toolset(workflow, thread_id)), repeats=repeated_calls
+                    )
+                ],
+                deps=ToolApprovalDeps(
+                    granted=granted,
+                    in_chat_workflow=functools.partial(self._acts_on_chat_workflow, thread_id, workflow),
+                ),
+                thread_storage=self._thread_storage,
+                release=release,
+                message_history=_text_only_history(self._thread_storage.load_history(thread_id), _VOICE_HISTORY_LIMIT),
+                repeated_calls=repeated_calls,
+                other_workflow_name=functools.partial(self._other_workflow_name, thread_id, workflow),
+            )
+            chat = _VoiceChat(
+                thread_id=thread_id,
+                active=active,
+                workflow=workflow,
+                mcp_server_names=mcp_server_names,
+                library_mcp_server_names=library_mcp_server_names,
+                provider_name=provider_name,
+                model_name=model_name,
+            )
+
+            @agent.tool_plain(retries=_VOICE_TOOL_RETRIES)
+            async def ask_agent(request: str) -> str:
+                """Hand a request to the assistant that works on the user's workflow, and get its answer in writing."""
+                return await self._ask_chat_agent(chat, setup, request)
+
+        except BaseException:
+            # Cancellation too: the start can be cancelled while it reads the node types and skills.
+            self._release_thread(thread_id, active)
+            raise
+        return setup
+
+    async def _ask_chat_agent(self, chat: _VoiceChat, setup: VoiceAgentSetup, request: str) -> str:
+        """Run ``request`` as a chat turn on the call's thread and return what the chat agent answered.
+
+        A failure comes back as text for the voice agent to tell the user, as it does for a typed message.
+        Requests that overlap wait their turn.
+        """
+        logger.info("ask_agent on thread %s: handing %d characters to the chat agent", chat.thread_id, len(request))
+        logger.debug("ask_agent on thread %s: request %r", chat.thread_id, request)
+        async with chat.lock:
+            return await self._answer_request(chat, setup, request)
+
+    async def _answer_request(self, chat: _VoiceChat, setup: VoiceAgentSetup, request: str) -> str:
+        started = time.monotonic()
+        # A new request starts a fresh run, which an earlier cancel must not stop.
+        chat.active.cancel_event.clear()
+        # A turn left paused before the call cannot be resumed from here. The request replaces it, as a typed
+        # message would.
+        answers: DeferredToolResults | None = None
+        waiting = pending_tool_calls(self._thread_storage.load_history(chat.thread_id))
+        if waiting:
+            answers = results_for_new_message(waiting)
+        prompt: str | None = request
+        try:
+            while True:
+                result = await self._run_chat_turn(chat, prompt, answers)
+                if result.cancelled:
+                    return _VOICE_REQUEST_CANCELLED
+                waiting = pending_tool_calls(self._thread_storage.load_history(chat.thread_id))
+                if not waiting:
+                    logger.info(
+                        "ask_agent on thread %s: answered in %.1fs with %d characters",
+                        chat.thread_id,
+                        time.monotonic() - started,
+                        len(result.output),
+                    )
+                    return result.output or _VOICE_REQUEST_DONE
+                prompt = None
+                questions = [call for call in waiting if is_question(call)]
+                if questions:
+                    # A call shows no options to pick from, so the chat agent puts its question in its reply.
+                    answers = results_for_new_message(waiting)
+                    answers.calls.update({call.tool_call_id: _VOICE_ASK_IN_REPLY for call in questions})
+                    continue
+                try:
+                    answers = await setup.resolve_deferred(DeferredToolRequests(approvals=waiting))
+                except asyncio.CancelledError:
+                    # The call ended before the user answered. The paused calls are closed as denied, so the
+                    # thread can carry on as a text conversation.
+                    chat.active.cancel_event.set()
+                    await self._close_paused_calls(chat, waiting)
+                    raise
+        except Exception as e:
+            # Everything a chat turn can fail on, from a missing key to a provider outage, is worded for the user.
+            return f"The request failed. {self._agent_run_failure(e, chat.provider_name).result_details}"
+
+    async def _close_paused_calls(self, chat: _VoiceChat, waiting: list[ToolCallPart]) -> None:
+        """Answer the calls a hung-up request left waiting as denied. A failure is logged, never raised."""
+        try:
+            await self._run_chat_turn(chat, None, _denied(waiting, _VOICE_CALL_ENDED))
+        except Exception:
+            # The call is already over, so there is nobody to tell. The cancellation that got us here must
+            # still reach the voice session.
+            logger.exception(
+                "Could not close the calls left waiting on thread %s when the voice call ended.", chat.thread_id
+            )
+
+    async def _run_chat_turn(
+        self, chat: _VoiceChat, prompt: str | None, answers: DeferredToolResults | None
+    ) -> AgentRunResult:
+        """One chat turn for a voice call. Ending the call while it runs cancels it and keeps what it saved."""
+        granted = frozenset(self._thread_storage.get_thread_metadata(chat.thread_id).tool_grants)
+        turn = asyncio.ensure_future(
+            self._run_turn(
+                thread_id=chat.thread_id,
+                active=chat.active,
+                provider_name=chat.provider_name,
+                model_name=chat.model_name,
+                mcp_server_names=chat.mcp_server_names,
+                library_mcp_server_names=chat.library_mcp_server_names,
+                prompt=prompt,
+                persist_prompt=None,
+                approval=ToolApprovalDeps(
+                    granted=granted,
+                    in_chat_workflow=functools.partial(self._acts_on_chat_workflow, chat.thread_id, chat.workflow),
+                ),
+                deferred_tool_results=answers,
+                workflow=chat.workflow,
+                recent_history_only=True,
+            )
+        )
+        try:
+            # Shielded so a cancelled call cannot leave the run going with nothing waiting on it.
+            result = await asyncio.shield(turn)
+        except asyncio.CancelledError:
+            chat.active.cancel_event.set()
+            await _wait_until_done(turn)
+            raise
+        self._finish_turn(
+            result,
+            provider_name=chat.provider_name,
+            model_name=chat.model_name,
+            mcp_server_names=chat.mcp_server_names,
+            library_mcp_server_names=chat.library_mcp_server_names,
+        )
+        return result
+
+    async def _voice_skills(self) -> WorkspaceSkills:
+        """The workspace's skills, read for one voice session. Empty when there is no skills folder."""
+        skills_dir = Path(self.engine.config_manager.workspace_path) / DEFAULT_SKILLS_DIRECTORY
+        if not skills_dir.is_dir():
+            return WorkspaceSkills()
+        return await load_workspace_skills(skills_dir)
+
+    def _voice_image_config(self) -> ImageGenerationToolsetConfig | None:
+        """The image tool's settings when a Griptape Cloud key is saved, otherwise ``None``.
+
+        Image generation runs on Griptape Cloud whichever voice provider is in use, so a voice session
+        gets the tool only for a user who has a Cloud key.
+        """
+        api_key = resolve_cloud_credential(self.engine.secrets_manager, secret_name=API_KEY_ENV_VAR)
+        if not api_key:
+            return None
+        return ImageGenerationToolsetConfig(
+            api_key=api_key,
+            model=self._image_model_name,
+            base_url=resolve_cloud_base_url(self.engine.secrets_manager),
+        )
+
     def _build_runner(self, provider: ProviderConfig, model_name: str | None = None) -> PydanticAgentRunner:
         """Return the cached agent for this provider/model, building it if needed.
 
@@ -2512,6 +3015,41 @@ class ComposedPrompt:
     persist: str | list[UserContent]
 
 
+def _text_only_history(history: Sequence[ModelMessage], limit: int) -> list[ModelMessage]:
+    """The latest ``limit`` messages of a thread reduced to what was said, as plain text.
+
+    A voice session replays this to the provider, which cannot take images, tool calls or approval
+    pauses from a text conversation.
+    """
+    messages: list[ModelMessage] = []
+    for message in history:
+        if isinstance(message, ModelRequest):
+            texts = [text for part in message.parts if isinstance(part, UserPromptPart) for text in _prompt_texts(part)]
+            if texts:
+                messages.append(ModelRequest(parts=[UserPromptPart(content="\n".join(texts))]))
+        elif isinstance(message, ModelResponse):
+            texts = [part.content for part in message.parts if isinstance(part, TextPart) and part.content]
+            if texts:
+                messages.append(ModelResponse(parts=[TextPart(content="\n".join(texts))]))
+    return messages[-limit:]
+
+
+def _prompt_texts(part: UserPromptPart) -> list[str]:
+    if isinstance(part.content, str):
+        if not part.content:
+            return []
+        return [part.content]
+    texts: list[str] = []
+    for item in part.content:
+        if isinstance(item, str):
+            texts.append(item)
+        elif isinstance(item, TextContent):
+            texts.append(item.content)
+        elif isinstance(item, ImageUrl) or (isinstance(item, BinaryContent) and item.is_image):
+            texts.append(_ATTACHED_IMAGE_NOTE)
+    return [text for text in texts if text]
+
+
 async def _compose_prompt(text: str, url_artifacts: list[RunAgentRequestArtifact]) -> ComposedPrompt:
     """Combine the plain text input with any attached image artifacts.
 
@@ -2550,6 +3088,68 @@ async def _compose_prompt(text: str, url_artifacts: list[RunAgentRequestArtifact
     return ComposedPrompt(live=live, persist=persist)
 
 
+# What chat providers accept as a tool call id. Bedrock is the strictest: 64 characters of letters, digits, - and _.
+_ACCEPTED_TOOL_CALL_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+
+
+def _with_accepted_tool_call_ids(messages: list[ModelMessage]) -> list[ModelMessage]:
+    """``messages`` with every tool call id a provider would refuse replaced by a short one.
+
+    A voice provider makes up its own ids, and some are longer than a chat provider allows, so a thread that
+    holds a voice call's tool calls fails on the next typed message. A call and its result keep matching, because
+    the new id is derived from the old one. Messages with nothing to change are the same objects, and when none
+    changes, the list itself is returned.
+    """
+    # A paused turn is resumed with answers keyed by the ids it was saved with, so its waiting calls keep them.
+    waiting = {call.tool_call_id for call in pending_tool_calls(messages)}
+    changed = False
+    fixed: list[ModelMessage] = []
+    for message in messages:
+        parts = [_with_accepted_tool_call_id(part, waiting) for part in message.parts]
+        if all(new is old for new, old in zip(parts, message.parts, strict=True)):
+            fixed.append(message)
+            continue
+        changed = True
+        fixed.append(replace(message, parts=parts))  # type: ignore[type-var]
+    if not changed:
+        return messages
+    return fixed
+
+
+def _with_accepted_tool_call_id(part: Any, waiting: set[str]) -> Any:
+    if not isinstance(part, (ToolCallPart, ToolReturnPart, RetryPromptPart)):
+        return part
+    if part.tool_call_id in waiting or _ACCEPTED_TOOL_CALL_ID.match(part.tool_call_id):
+        return part
+    digest = hashlib.sha256(part.tool_call_id.encode()).hexdigest()[:32]
+    return replace(part, tool_call_id=f"call_{digest}")
+
+
+def _recent_history(history: list[ModelMessage]) -> list[ModelMessage]:
+    """What the chat agent reads of a thread when it works on a voice request.
+
+    A caller waits on the answer, and every message in the thread is read again by each model request, so
+    the earlier conversation is cut to its latest messages as plain text. A turn waiting on approval is kept
+    whole from the message that started it, since resuming it needs its tool calls.
+    """
+    start = len(history)
+    if pending_tool_calls(history):
+        for index in range(len(history) - 1, -1, -1):
+            message = history[index]
+            if isinstance(message, ModelRequest) and any(isinstance(part, UserPromptPart) for part in message.parts):
+                start = index
+                break
+    earlier = _text_only_history(history[:start], _VOICE_REQUEST_HISTORY_LIMIT)
+    # A model expects the conversation to open with the user.
+    while earlier and not isinstance(earlier[0], ModelRequest):
+        earlier.pop(0)
+    return [*earlier, *history[start:]]
+
+
+async def _rehydrate_recent_history(messages: list[ModelMessage]) -> list[ModelMessage]:
+    return await _rehydrate_history(_recent_history(messages))
+
+
 async def _rehydrate_history(messages: list[ModelMessage]) -> list[ModelMessage]:
     """Return a copy of ``messages`` with ``ImageUrl`` attachments re-inlined.
 
@@ -2563,6 +3163,7 @@ async def _rehydrate_history(messages: list[ModelMessage]) -> list[ModelMessage]
     concurrently and against a short loopback timeout so an unreachable
     static server bounds, rather than serializes, the per-turn stall.
     """
+    messages = _with_accepted_tool_call_ids(messages)
     # _message_has_image_url is True only for a ModelRequest, so every entry
     # here is safe to hand to _rehydrate_message.
     image_requests = [
