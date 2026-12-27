@@ -18,7 +18,6 @@ from copy import deepcopy
 from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple
 
 from griptape_nodes.common import failure_trees
-from griptape_nodes.common.nested_workflow_scope import entered_nested_workflow
 from griptape_nodes.exe_types.core_types import Parameter, ParameterMode, ParameterTypeBuiltin
 from griptape_nodes.exe_types.flow import ControlFlow
 from griptape_nodes.exe_types.node_types import ControlNode, EndNode, StartNode
@@ -356,12 +355,11 @@ class WorkflowNode(ControlNode):
 
         self._apply_inputs(subflow_name, live_routes)
 
-        with entered_nested_workflow():
-            result = await self._ahandle_request_in_workflow(
-                # The failure is raised below and reported by the caller, so logging it here would repeat
-                # it at every nesting level.
-                StartLocalSubflowRequest(flow_name=subflow_name, failure_log_level=logging.DEBUG)
-            )
+        result = await self._ahandle_request_in_workflow(
+            # The failure is raised below and reported by the caller, so logging it here would repeat
+            # it at every nesting level.
+            StartLocalSubflowRequest(flow_name=subflow_name, failure_log_level=logging.DEBUG)
+        )
         if not isinstance(result, StartLocalSubflowResultSuccess):
             self._raise_subflow_failure(result)
 

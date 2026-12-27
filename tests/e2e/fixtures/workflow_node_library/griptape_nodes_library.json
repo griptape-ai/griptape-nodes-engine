@@ -53,6 +53,16 @@
       "metadata": {"category": "test", "description": "runs its members", "display_name": "Fixture Group"}
     },
     {
+      "class_name": "ImportAndRunWorkflowNode",
+      "file_path": "workflow_node_nodes.py",
+      "metadata": {"category": "test", "description": "imports and runs a workflow like a Subflow Workflow node", "display_name": "Import And Run Workflow"}
+    },
+    {
+      "class_name": "NestingProbeNode",
+      "file_path": "workflow_node_nodes.py",
+      "metadata": {"category": "test", "description": "records the loop pass it runs in", "display_name": "Nesting Probe"}
+    },
+    {
       "class_name": "TextEndNode",
       "file_path": "workflow_node_nodes.py",
       "metadata": {"category": "test", "description": "workflow text output", "display_name": "Text End"}
