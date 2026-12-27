@@ -6,6 +6,7 @@ from abc import abstractmethod
 from enum import StrEnum
 from typing import Any
 
+from griptape_nodes.common.loop_body_scope import LoopPassSnapshots
 from griptape_nodes.exe_types.core_types import (
     ControlParameterInput,
     ControlParameterOutput,
@@ -120,6 +121,8 @@ class BaseIterativeNodeGroup(SubflowNodeGroup):
         self._current_iteration_count = 0
         self._total_iterations = 0
         self._results_list = []
+        # What each pass of the latest run ran with, for GetLoopPassSnapshotsRequest.
+        self.pass_snapshots = LoopPassSnapshots()
 
         # Hidden boolean parameter used by node_executor for execution logic
         self.run_in_order = Parameter(

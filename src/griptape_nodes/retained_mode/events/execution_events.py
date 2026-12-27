@@ -2,7 +2,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any, Required, TypedDict
 
-from griptape_nodes.common.loop_body_scope import LoopPassForNode
+from griptape_nodes.common.loop_body_scope import LoopPassForNode, LoopPassSnapshot
 from griptape_nodes.retained_mode.events.base_events import (
     ExecutionEvent,
     ExecutionPayload,
@@ -196,6 +196,53 @@ class GetLoopPassForNodeResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSucc
 @PayloadRegistry.register
 class GetLoopPassForNodeResultFailure(ResultPayloadFailure):
     """The loop pass could not be looked up. Check result_details for the reason."""
+
+
+@dataclass
+@PayloadRegistry.register
+class GetLoopPassSnapshotsRequest(RequestPayload):
+    """Find what every pass of a loop's latest run ran with, after the loop has ended.
+
+    Use when: Recording what made a file saved after a loop, such as a provenance capture hook
+    listing the loop's nodes once per pass. A loop runs each pass as copies of the nodes the artist
+    placed and deletes them when it ends, leaving only the last pass's values on the placed nodes.
+    The engine keeps each pass's copies, serialized, until the loop runs again. Sent through the
+    loop's workflow (`node.workflow.handle_request`), it answers from any thread.
+
+    Args:
+        node_name: The loop: a loop group, or either node of a Start/End loop.
+
+    Results: GetLoopPassSnapshotsResultSuccess | GetLoopPassSnapshotsResultFailure (no node by that
+        name, or it isn't a loop)
+    """
+
+    node_name: str
+    # Only the code that asked needs the answer, and it can be large: every value of every pass.
+    broadcast_result: bool = field(default=False, kw_only=True)
+
+
+@dataclass
+@PayloadRegistry.register
+class GetLoopPassSnapshotsResultSuccess(WorkflowNotAlteredMixin, ResultPayloadSuccess):
+    """What every pass of the loop's latest run ran with.
+
+    Args:
+        passes: One snapshot per pass that delivered its result, in pass order. A pass that failed,
+            or that the skip signal dropped, has none, and the passes around it keep their own
+            indexes. Empty when the loop hasn't run, or no pass delivered its result. None when its
+            passes ran in another process (Isolated Execution in a separate process, or a library's
+            execution environment), which leaves no copies here to keep. A loop placed inside another
+            loop's body runs as copies, so its passes are kept in the outer loop's passes
+            (`inner_loop_passes` of the copy that ran it), not under its own name.
+    """
+
+    passes: list[LoopPassSnapshot] | None
+
+
+@dataclass
+@PayloadRegistry.register
+class GetLoopPassSnapshotsResultFailure(ResultPayloadFailure):
+    """The loop's passes could not be looked up. Check result_details for the reason."""
 
 
 @dataclass
