@@ -12,6 +12,7 @@ from griptape_nodes.node_library.library_registry import (
     LibraryRegistryError,
     LibrarySchema,
 )
+from griptape_nodes.node_library.library_validation import find_unresolved_deprecation_replacements
 from griptape_nodes.retained_mode.engine import EngineScoped
 from griptape_nodes.retained_mode.events.app_events import (
     AppInitializationComplete,
@@ -40,6 +41,7 @@ from griptape_nodes.retained_mode.events.library_events import (
 )
 from griptape_nodes.retained_mode.events.object_events import ClearAllObjectStateRequest
 from griptape_nodes.retained_mode.events.workflow_events import PublishWorkflowRegisteredEventData
+from griptape_nodes.retained_mode.managers.fitness_problems.libraries import UnresolvedDeprecationReplacementProblem
 from griptape_nodes.retained_mode.managers.library.catalog import LibraryCatalog
 from griptape_nodes.retained_mode.managers.library.common import (
     LIBRARY_CONFIG_FILENAME,
@@ -126,6 +128,8 @@ class LibraryManager(EngineScoped):
         self._worker_manager = worker_manager
         self._library_file_path_to_info = {}
         self._libraries_reloaded_after_import = set()
+        # Library file paths whose fitness refresh_deprecation_replacement_problems lowered to FLAWED.
+        self._libraries_flawed_by_replacements: set[str] = set()
         # Two separate handler registration systems exist in this manager:
         #
         # 1. EventManager.assign_manager_to_request_type() — singleton (one handler per
@@ -367,6 +371,8 @@ class LibraryManager(EngineScoped):
 
                 await self._load_and_track_library(lib_path, current_library_index, total_libraries)
 
+            self.refresh_deprecation_replacement_problems()
+
             # Remove any missing libraries AFTER we've loaded them for the user. Not when the
             # environment provides the libraries: the config's entries were not what loaded, and a
             # studio launch must leave the artist's own settings as it found them.
@@ -416,6 +422,56 @@ class LibraryManager(EngineScoped):
                 )
             )
         return statuses
+
+    def refresh_deprecation_replacement_problems(self) -> None:
+        """Recompute, for every loaded library, the problems for deprecated nodes whose replacement can't be used.
+
+        A replacement can live in another library, so this reads the whole registry and replaces
+        the previous verdict on every library: registering one library can resolve another's
+        replacement, and unloading one can break it. Runs after every register and unload, and
+        again once a full load finishes. A library with such a problem is FLAWED; one that this
+        made FLAWED goes back to GOOD once its replacements resolve and nothing else is wrong.
+        """
+        # A worker loads only the libraries it serves, so a replacement in another library would
+        # look missing there. The orchestrator loads them all and reports for everyone.
+        if self._is_worker:
+            return
+        node_types_by_library: dict[str, set[str]] = {}
+        deprecated_node_types_by_library: dict[str, set[str]] = {}
+        for library_name in LibraryRegistry.list_libraries():
+            library = LibraryRegistry.get_library(name=library_name)
+            node_types = set(library.get_registered_nodes())
+            node_types_by_library[library_name] = node_types
+            # Deprecated either way (a deprecation entry or its own lifecycle_stage), so not a usable replacement.
+            deprecated_node_types_by_library[library_name] = {
+                node_type
+                for node_type in node_types
+                if library.get_node_metadata(node_type).deprecation_notice(node_type) is not None
+            }
+        for file_path, library_info in self._library_file_path_to_info.items():
+            library_info.problems = [
+                problem
+                for problem in library_info.problems
+                if not isinstance(problem, UnresolvedDeprecationReplacementProblem)
+            ]
+            if file_path in self._libraries_flawed_by_replacements:
+                self._libraries_flawed_by_replacements.discard(file_path)
+                if library_info.fitness == LibraryFitness.FLAWED and not library_info.problems:
+                    library_info.fitness = LibraryFitness.GOOD
+            if library_info.lifecycle_state != LibraryLifecycleState.LOADED or library_info.library_name is None:
+                continue
+            if library_info.library_name not in node_types_by_library:
+                continue
+            library_data = LibraryRegistry.get_library(name=library_info.library_name).get_library_data()
+            problems = find_unresolved_deprecation_replacements(
+                library_data, node_types_by_library, deprecated_node_types_by_library
+            )
+            if not problems:
+                continue
+            library_info.problems.extend(problems)
+            if library_info.fitness == LibraryFitness.GOOD:
+                library_info.fitness = LibraryFitness.FLAWED
+                self._libraries_flawed_by_replacements.add(file_path)
 
     def _deprecated_nodes_of_loaded_library(self, lib_info: LibraryInfo) -> list[DeprecatedNodeNotice]:
         """The deprecated nodes of a library that loaded, or none for one that didn't.
