@@ -257,10 +257,14 @@ _AGENT_INSTRUCTIONS_BASE = (
     "name unless another node already has it, and the results give every created node's name. Then send "
     "one more batch with only the calls that failed, using the returned names, and delete any "
     "placeholder node a failed create left.\n"
-    "  4. An input that takes a list (its type is list or list[...], such as MergeImages.Images or "
-    "Agent.rulesets) takes either a whole list or one item per slot. To connect single items, add a slot "
-    "for each with GriptapeNodes_AddParameterToNodeRequest, setting parent_container_name to the input, "
-    "then connect each item to a slot name those calls return.\n"
+    "  4. Only a ParameterList input takes one item per slot. Check element_type in the "
+    "GriptapeNodes_DescribeNodeTypeRequest results: adding slots works only when element_type is "
+    '"ParameterList" (such as MergeImages.Images or Agent.rulesets), whatever the input\'s type says. '
+    "For those inputs, either connect a whole list or add a slot for each single item with "
+    "GriptapeNodes_AddParameterToNodeRequest, setting parent_container_name to the input, then connect "
+    "each item to a slot name those calls return. A list-typed input whose element_type is not "
+    '"ParameterList" (such as DisplayImageGrid.images) takes a whole list on one connection: never add '
+    "slots to it; build the list first, with a list or helper node, and connect that.\n"
     "  5. A model sees an image only through an input whose input types include an image type. To have a "
     "model look at, describe, or critique an image, use a node with such an input, such as DescribeImage, "
     "which answers a prompt about the images it is given, even when the user calls it an agent. Text "
