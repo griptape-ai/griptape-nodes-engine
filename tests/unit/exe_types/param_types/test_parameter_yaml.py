@@ -1,4 +1,4 @@
-import datetime
+import datetime as dt
 
 import pytest
 
@@ -18,7 +18,7 @@ def _rejection(value: str) -> str:
 def _stdlib_date_error(year: int, month: int, day: int) -> str:
     # The wording varies by Python version, so tests compare against the stdlib rather than a literal.
     try:
-        datetime.date(year, month, day)
+        dt.date(year, month, day)
     except ValueError as e:
         return str(e)
     msg = f"{year}-{month}-{day} is a valid date"

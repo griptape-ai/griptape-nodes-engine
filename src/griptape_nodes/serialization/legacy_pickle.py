@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import base64
 import binascii
-import datetime
+import datetime as dt
 import io
 import logging
 import pickle
@@ -36,7 +36,7 @@ logger = logging.getLogger("griptape_nodes")
 
 
 # Classes pickle needs to rebuild values the codec encodes by other means.
-_PICKLE_BUILDING_BLOCKS: frozenset[type] = frozenset({datetime.timezone})
+_PICKLE_BUILDING_BLOCKS: frozenset[type] = frozenset({dt.timezone})
 
 
 class LegacyPickleError(Exception):

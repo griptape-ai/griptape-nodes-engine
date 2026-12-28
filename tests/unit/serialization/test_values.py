@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import dataclasses
-import datetime
+import datetime as dt
 import decimal
 import enum
 import json
@@ -192,10 +192,10 @@ class TestAdapters:
             Path("/tmp/a.png"),  # noqa: S108
             PurePosixPath("a/b"),
             PureWindowsPath("C:\\a"),
-            datetime.datetime(2024, 1, 2, 3, 4, 5, tzinfo=datetime.UTC),
-            datetime.date(2024, 1, 2),
-            datetime.time(3, 4),
-            datetime.timedelta(days=2, seconds=3, microseconds=4),
+            dt.datetime(2024, 1, 2, 3, 4, 5, tzinfo=dt.UTC),
+            dt.date(2024, 1, 2),
+            dt.time(3, 4),
+            dt.timedelta(days=2, seconds=3, microseconds=4),
             uuid.UUID("12345678-1234-5678-1234-567812345678"),
             decimal.Decimal("1.10"),
             Point(x=1, y=2),

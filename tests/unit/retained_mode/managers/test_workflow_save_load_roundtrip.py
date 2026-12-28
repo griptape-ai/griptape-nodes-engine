@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import datetime as datetime_module
+import datetime as dt
 import json
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -149,7 +149,7 @@ _FIXTURE_LIBRARY_SCHEMA: dict[str, Any] = {
 }
 
 
-class _FrozenDateTime(datetime_module.datetime):
+class _FrozenDateTime(dt.datetime):
     """A ``datetime`` subclass whose ``now()`` always answers the same instant.
 
     ``WorkflowCodeGenerator.generate_workflow_metadata_from_commands`` stamps ``last_modified_date`` with
@@ -159,10 +159,10 @@ class _FrozenDateTime(datetime_module.datetime):
     serializer. Freezing the clock isolates the actual contract under test.
     """
 
-    _FIXED = datetime_module.datetime(2024, 1, 1, tzinfo=datetime_module.UTC)
+    _FIXED = dt.datetime(2024, 1, 1, tzinfo=dt.UTC)
 
     @classmethod
-    def now(cls, tz: datetime_module.tzinfo | None = None) -> datetime_module.datetime:  # noqa: ARG003
+    def now(cls, tz: dt.tzinfo | None = None) -> dt.datetime:  # noqa: ARG003
         return cls._FIXED
 
 

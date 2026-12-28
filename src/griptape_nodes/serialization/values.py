@@ -33,7 +33,7 @@ from __future__ import annotations
 import base64
 import binascii
 import dataclasses
-import datetime
+import datetime as dt
 import decimal
 import enum
 import hashlib
@@ -570,7 +570,7 @@ def _fields_state(value: Any) -> dict[str, Any]:
     return {field.name: getattr(value, field.name) for field in dataclasses.fields(value) if field.init}
 
 
-def _timedelta_state(value: datetime.timedelta) -> list[int]:
+def _timedelta_state(value: dt.timedelta) -> list[int]:
     return [value.days, value.seconds, value.microseconds]
 
 
@@ -626,10 +626,10 @@ _BUILTIN_CODECS: list[tuple[Callable[[type], bool], _Codec]] = [
     (lambda cls: issubclass(cls, enum.Enum), _Codec(lambda value: value.value, _build_from_text)),
     (lambda cls: issubclass(cls, PurePath), _Codec(str, _build_from_text)),
     (
-        lambda cls: issubclass(cls, (datetime.date, datetime.time)),
+        lambda cls: issubclass(cls, (dt.date, dt.time)),
         _Codec(lambda value: value.isoformat(), lambda cls, state: cls.fromisoformat(state)),
     ),
-    (lambda cls: issubclass(cls, datetime.timedelta), _Codec(_timedelta_state, _timedelta_from_state)),
+    (lambda cls: issubclass(cls, dt.timedelta), _Codec(_timedelta_state, _timedelta_from_state)),
     (lambda cls: issubclass(cls, (uuid.UUID, decimal.Decimal)), _Codec(str, _build_from_text)),
     (
         lambda cls: issubclass(cls, tuple) and hasattr(cls, "_fields"),
