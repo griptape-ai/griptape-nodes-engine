@@ -59,6 +59,7 @@ from griptape_nodes.agents.pydantic_ai.image_tools import (
 )
 from griptape_nodes.agents.pydantic_ai.mcp_servers import grant_keys_for_call, waiting_calls_can_switch_workflow
 from griptape_nodes.agents.pydantic_ai.model import build_model
+from griptape_nodes.agents.pydantic_ai.parameter_controls import PARAMETER_CONTROLS_TOOL_NAME
 from griptape_nodes.agents.pydantic_ai.skills import WorkspaceSkills, load_workspace_skills
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
     ToolApprovalDeps,
@@ -981,10 +982,10 @@ def _truncate(value: str, limit: int) -> str:
 def _call_args_json(call: ToolCallPart, *, is_valid: bool) -> str:
     """The call's arguments for transport to the UI.
 
-    A valid question's are sent whole: the UI parses them to draw the options, and the tool's own limits
-    bound them. Nothing bounds the ones that failed validation.
+    A valid question's or parameter controls' are sent whole: the UI parses them to draw its card, and the
+    tool's own limits bound them. Nothing bounds the ones that failed validation.
     """
-    if is_valid and is_question(call):
+    if is_valid and (is_question(call) or call.tool_name == PARAMETER_CONTROLS_TOOL_NAME):
         return call.args_as_json_str()
     return _args_json(call.args)
 

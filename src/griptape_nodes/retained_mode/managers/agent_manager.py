@@ -52,6 +52,7 @@ from griptape_nodes.agents.pydantic_ai.mcp_toolset_cache import (
     MCPToolsetCache,
     MCPToolsetLease,
 )
+from griptape_nodes.agents.pydantic_ai.parameter_controls import ParameterControlsToolset
 from griptape_nodes.agents.pydantic_ai.runner import (
     DEFAULT_SKILLS_DIRECTORY,
     AgentRunResult,
@@ -1340,6 +1341,7 @@ class AgentManager(EngineScoped):
                 history_rehydrator=_rehydrate_history,
                 extra_toolsets=[
                     self._engine_mcp_toolset(workflow, thread_id),
+                    ParameterControlsToolset(functools.partial(self._calls_workflow, thread_id, workflow)),
                     *mcp.lease.toolsets,
                     *library_toolsets,
                 ],
@@ -1406,6 +1408,19 @@ class AgentManager(EngineScoped):
             # Closed since the agent opened it, so its id is all that is left to name it by.
             return opened_id
         return self.engine.open_workflow_info(self.engine.open_workflows.get(opened_id)).display_name
+
+    def _calls_workflow(self, thread_id: str, chat_workflow: WorkflowRuntime | None) -> WorkflowRuntime | None:
+        """The workflow the chat's calls go to now, as the engine's MCP server routes them; None once it has closed.
+
+        Unlike `_acting_workflow`, it doesn't fall back to the chat's own workflow when the one the agent opened has
+        closed, or forget that one.
+        """
+        workflow_id = self._conversation_workflow_id(thread_id)
+        if workflow_id is None and chat_workflow is not None:
+            workflow_id = chat_workflow.workflow_id
+        if workflow_id is None:
+            return None
+        return self.engine.open_workflows.find(workflow_id)
 
     def _conversation_workflow_id(self, thread_id: str) -> str | None:
         """The workflow the chat's calls go to after the agent moved to one, or None when it has moved to none."""

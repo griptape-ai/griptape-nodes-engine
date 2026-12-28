@@ -12,14 +12,19 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from pydantic_ai import Tool
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.toolsets import FunctionToolset
 
 from griptape_nodes.agents.pydantic_ai.ask_user import ASK_USER_INSTRUCTIONS, ASK_USER_TOOL_NAME
 from griptape_nodes.agents.pydantic_ai.mcp_toolset_cache import MCPToolsetCache
+from griptape_nodes.agents.pydantic_ai.parameter_controls import (
+    PARAMETER_CONTROLS_INSTRUCTIONS,
+    PARAMETER_CONTROLS_TOOL_NAME,
+)
 from griptape_nodes.agents.pydantic_ai.tool_approval import (
     QUESTION_ANSWERED_BY_NEW_MESSAGE,
     TOOL_DENIED_BY_NEW_MESSAGE,
@@ -45,8 +50,10 @@ from griptape_nodes.retained_mode.events.agent_events import (
 )
 from griptape_nodes.retained_mode.events.budget_events import GetAttributionContextResultFailure
 from griptape_nodes.retained_mode.events.mcp_events import GetEnabledMCPServersResultSuccess
+from griptape_nodes.retained_mode.events.node_events import ListParametersOnNodeResultSuccess
 from griptape_nodes.retained_mode.managers.agent_manager import AgentManager, ComposedPrompt
 from griptape_nodes.retained_mode.runtime.conversation_workflows import ConversationWorkflows, conversation_key
+from griptape_nodes.retained_mode.runtime.open_workflow_set import OpenWorkflowSet
 from griptape_nodes.retained_mode.runtime.workflow_runtime import WorkflowRuntime
 from tests.unit.agents.pydantic_ai.test_tool_approval import ScriptedModel, ToolGate, runner_with
 
@@ -61,6 +68,7 @@ _AGENT_MANAGER_MODULE = "griptape_nodes.retained_mode.managers.agent_manager"
 START = "GriptapeNodes_StartFlowRequest"
 LIST = "GriptapeNodes_ListFlowsInCurrentContextRequest"
 BATCH = "GriptapeNodes_EventRequestBatch"
+OPEN = "GriptapeNodes_OpenWorkflowRequest"
 
 
 async def _plain_prompt(text: str, _url_artifacts: list[RunAgentRequestArtifact]) -> ComposedPrompt:
@@ -928,6 +936,59 @@ class TestAskingTheUser:
         instructions = harness.model.requests[0][0].instructions or ""  # type: ignore[union-attr]
         assert ASK_USER_INSTRUCTIONS.strip() in instructions
         assert "burying the question in prose" not in instructions
+
+
+@pytest.mark.asyncio
+class TestParameterControls:
+    async def test_the_agent_is_offered_controls_and_told_when_to_show_them(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        harness = _Harness(tmp_path, monkeypatch, ScriptedModel("Hello."))
+
+        await harness.send(harness.thread(), "Hi.")
+
+        assert PARAMETER_CONTROLS_TOOL_NAME in {tool.name for tool in harness.model.infos[0].function_tools}
+        instructions = harness.model.requests[0][0].instructions or ""  # type: ignore[union-attr]
+        assert PARAMETER_CONTROLS_INSTRUCTIONS.strip() in instructions
+
+    async def test_controls_are_shown_from_the_workflow_the_agent_opened_earlier_in_the_reply(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        shown = {"parameters": [{"node_name": "eq", "parameter_name": "gamma"}]}
+        model = ScriptedModel([(OPEN, {}, "o1")], [(PARAMETER_CONTROLS_TOOL_NAME, shown, "p1")], "Drag it.")
+        harness = _Harness(tmp_path, monkeypatch, model)
+        engine = MagicMock()
+        engine.ahandle_request = AsyncMock(
+            return_value=ListParametersOnNodeResultSuccess(parameter_names=["gamma"], result_details="listed")
+        )
+        open_workflows = OpenWorkflowSet(engine)
+        tab = open_workflows.open("tab")
+        opened = open_workflows.open("other")
+        harness.manager._engine.open_workflows = open_workflows  # type: ignore[attr-defined]
+
+        def engine_toolset(_workflow: WorkflowRuntime | None, conversation_id: str) -> FunctionToolset:
+            async def open_workflow() -> str:
+                harness.manager.engine.conversation_workflows.remember(
+                    conversation_key(conversation_id), opened.workflow_id
+                )
+                return "opened"
+
+            return FunctionToolset([Tool(open_workflow, name=OPEN, takes_ctx=False)])
+
+        monkeypatch.setattr(harness.manager, "_engine_mcp_toolset", engine_toolset)
+        thread_id = harness.thread()
+
+        result = await harness.send(thread_id, "Open the other one and let me change its gamma.", tab)
+
+        assert result.output["pending_approvals"] == []
+        (returned,) = [
+            part.model_response_object()
+            for message in harness.storage.load_history(thread_id)
+            if isinstance(message, ModelRequest)
+            for part in message.parts
+            if isinstance(part, ToolReturnPart) and part.tool_call_id == "p1"
+        ]
+        assert returned["workflow_id"] == opened.workflow_id
 
 
 class TestClearToolGrants:
