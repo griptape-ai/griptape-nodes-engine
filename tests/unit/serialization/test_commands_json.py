@@ -9,7 +9,7 @@ is used.
 from __future__ import annotations
 
 import dataclasses
-import datetime
+import datetime as dt
 import json
 import logging
 import sys
@@ -79,7 +79,7 @@ def _values(node: BaseNode) -> dict[str, Any]:
         "ruleset": Ruleset(id="ruleset-id", name="style", rules=[Rule("Be concise")]),
         "mode": library_module.FixtureMode.SLOW,
         "custom_artifact": library_module.FixtureUrlArtifact("https://example.com/m.glb", id="m-id", name="m"),
-        "mapping": {"tags": {"a", "b"}, "when": datetime.date(2024, 1, 2), "where": Path("out/x.png")},
+        "mapping": {"tags": {"a", "b"}, "when": dt.date(2024, 1, 2), "where": Path("out/x.png")},
         "ratio": float("inf"),
     }
 

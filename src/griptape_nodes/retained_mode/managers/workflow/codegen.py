@@ -1168,21 +1168,21 @@ class WorkflowCodeGenerator(EngineScoped):
 
         # Omit values that match default values.
         if is_dataclass(create_flow_command):
-            for field in fields(create_flow_command):
-                field_value = getattr(create_flow_command, field.name)
-                if field_value != field.default:
+            for command_field in fields(create_flow_command):
+                field_value = getattr(create_flow_command, command_field.name)
+                if field_value != command_field.default:
                     # Special handling for parent_flow_name - use variable reference if parent index provided
-                    if field.name == "parent_flow_name" and parent_flow_creation_index is not None:
+                    if command_field.name == "parent_flow_name" and parent_flow_creation_index is not None:
                         parent_flow_variable = f"flow{parent_flow_creation_index}_name"
                         create_flow_request_args.append(
                             ast.keyword(
-                                arg=field.name,
+                                arg=command_field.name,
                                 value=ast.Name(id=parent_flow_variable, ctx=ast.Load(), lineno=1, col_offset=0),
                             )
                         )
                     else:
                         create_flow_request_args.append(
-                            self._keyword_from_field_value(field.name, field_value, create_flow_command)
+                            self._keyword_from_field_value(command_field.name, field_value, create_flow_command)
                         )
 
         # Create a comment explaining the behavior
@@ -1271,11 +1271,11 @@ class WorkflowCodeGenerator(EngineScoped):
 
         # Omit values that match default values.
         if is_dataclass(import_workflow_command):
-            for field in fields(import_workflow_command):
-                field_value = getattr(import_workflow_command, field.name)
-                if field_value != field.default:
+            for command_field in fields(import_workflow_command):
+                field_value = getattr(import_workflow_command, command_field.name)
+                if field_value != command_field.default:
                     import_workflow_request_args.append(
-                        self._keyword_from_field_value(field.name, field_value, import_workflow_command)
+                        self._keyword_from_field_value(command_field.name, field_value, import_workflow_command)
                     )
 
         # Construct the AST for importing the workflow
@@ -1618,11 +1618,11 @@ class WorkflowCodeGenerator(EngineScoped):
             subflow_name_from_metadata = create_node_request.metadata.get("subflow_name")
 
         if is_dataclass(create_node_request):
-            for field in fields(create_node_request):
-                field_value = getattr(create_node_request, field.name)
-                if field_value != field.default:
+            for command_field in fields(create_node_request):
+                field_value = getattr(create_node_request, command_field.name)
+                if field_value != command_field.default:
                     # Skip subflow_name field - we'll handle it separately from metadata
-                    if field.name == "subflow_name":
+                    if command_field.name == "subflow_name":
                         continue
                     # Special handling for node_names_to_add - these are now UUIDs, convert to variable references
                     if field_value is create_node_request.node_names_to_add and field_value:
@@ -1647,7 +1647,7 @@ class WorkflowCodeGenerator(EngineScoped):
                             raise ValueError(msg)
                         create_node_request_args.append(
                             ast.keyword(
-                                arg=field.name,
+                                arg=command_field.name,
                                 value=ast.List(
                                     elts=[
                                         ast.Name(id=node_uuid_to_node_variable_name[node_uuid], ctx=ast.Load())
@@ -1659,7 +1659,7 @@ class WorkflowCodeGenerator(EngineScoped):
                         )
                     else:
                         create_node_request_args.append(
-                            self._keyword_from_field_value(field.name, field_value, create_node_request)
+                            self._keyword_from_field_value(command_field.name, field_value, create_node_request)
                         )
 
         # After processing all fields, handle subflow_name from metadata
@@ -1762,11 +1762,11 @@ class WorkflowCodeGenerator(EngineScoped):
                 # Strip default values from element_command
                 element_command_args = []
                 if is_dataclass(element_command):
-                    for field in fields(element_command):
-                        field_value = getattr(element_command, field.name)
-                        if field_value != field.default:
+                    for command_field in fields(element_command):
+                        field_value = getattr(element_command, command_field.name)
+                        if field_value != command_field.default:
                             element_command_args.append(
-                                self._keyword_from_field_value(field.name, field_value, element_command)
+                                self._keyword_from_field_value(command_field.name, field_value, element_command)
                             )
 
                 # Create the await ahandle_request call
