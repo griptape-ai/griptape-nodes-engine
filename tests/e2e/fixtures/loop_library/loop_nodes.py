@@ -20,7 +20,8 @@ from griptape_nodes.exe_types.core_types import (
     Parameter,
     ParameterMode,
 )
-from griptape_nodes.exe_types.node_types import BaseNode, DataNode, EndNode, StartNode
+from griptape_nodes.exe_types.node_groups.subflow_node_group import SubflowNodeGroup
+from griptape_nodes.exe_types.node_types import BaseNode, ControlNode, DataNode, EndNode, StartNode
 
 
 class StartFlow(StartNode):
@@ -215,6 +216,47 @@ class AnySinkDataNode(DataNode):
                 allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
             )
         )
+
+    def process(self) -> None:
+        return None
+
+
+class LoopStepNode(ControlNode):
+    """A body node on the control chain: ``result`` is ``text`` followed by ``suffix``."""
+
+    def __init__(self, name: str, metadata: dict | None = None) -> None:
+        super().__init__(name, metadata=metadata)
+        for input_name in ("text", "suffix"):
+            self.add_parameter(
+                Parameter(
+                    name=input_name,
+                    tooltip=input_name,
+                    type="str",
+                    default_value="",
+                    allowed_modes={ParameterMode.INPUT, ParameterMode.PROPERTY},
+                )
+            )
+        self.add_parameter(
+            Parameter(
+                name="result",
+                tooltip="Joined text",
+                type="str",
+                default_value="",
+                allowed_modes={ParameterMode.OUTPUT, ParameterMode.PROPERTY},
+            )
+        )
+
+    def process(self) -> None:
+        text = self.get_parameter_value("text") or ""
+        suffix = self.get_parameter_value("suffix") or ""
+        self.parameter_output_values["result"] = f"{text}{suffix}"
+
+
+class LoopSubflowGroupNode(SubflowNodeGroup):
+    """A plain Subflow group that runs its members."""
+
+    async def aprocess(self) -> None:
+        await self.execute_subflow()
 
     def process(self) -> None:
         return None

@@ -831,7 +831,9 @@ class FlowSerialization(EngineScoped):
         Node groups are rebuilt last, after this Flow's ordinary nodes and after every subflow, for
         the same reason the workflow file generator emits them last: a group claims its members by
         name at creation time, and a member can live in a subflow below the group. Rebuilding the
-        group first silently dropped members that did not exist yet, leaving an empty group.
+        group first silently dropped members that did not exist yet, leaving an empty group. A group
+        can also be a member of another group in the same Flow (a packaged loop body is flat), so it
+        is rebuilt before the group that holds it.
 
         Args:
             workflow: The workflow the Flow is rebuilt in
@@ -865,12 +867,52 @@ class FlowSerialization(EngineScoped):
             sub_flow_nodes = self._deserialize_subflow_nodes(workflow, sub_flow_commands=sub_flow_commands)
             deserialized_nodes.merge(sub_flow_nodes)
 
-        for serialized_node in node_group_commands:
+        for serialized_node in self._order_groups_members_first(node_group_commands):
             self._deserialize_and_record_node(
                 workflow, serialized_node=serialized_node, deserialized_nodes=deserialized_nodes
             )
 
         return deserialized_nodes
+
+    def _order_groups_members_first(
+        self, node_group_commands: list[SerializedNodeCommands]
+    ) -> list[SerializedNodeCommands]:
+        """Order one Flow's groups so each comes after every group among its members.
+
+        Args:
+            node_group_commands: The Flow's group commands, in the order they were serialized
+
+        Returns:
+            The same commands, members first; groups that do not contain each other keep their order
+        """
+        unplaced = {command.node_uuid: command for command in node_group_commands}
+        ordered: list[SerializedNodeCommands] = []
+        for command in node_group_commands:
+            self._place_group_after_its_members(command, unplaced=unplaced, ordered=ordered)
+        return ordered
+
+    def _place_group_after_its_members(
+        self,
+        command: SerializedNodeCommands,
+        unplaced: dict[SerializedNodeCommands.NodeUUID, SerializedNodeCommands],
+        ordered: list[SerializedNodeCommands],
+    ) -> None:
+        """Append a group to `ordered`, after appending any unplaced group it holds.
+
+        Args:
+            command: The group to place
+            unplaced: Groups not yet placed, keyed by UUID; entries are removed as they are placed
+            ordered: The order being built
+        """
+        if unplaced.pop(command.node_uuid, None) is None:
+            return
+
+        for member in command.create_node_command.node_names_to_add or []:
+            # A serialized group names its members by UUID; only the ones that are groups are here.
+            member_group = unplaced.get(SerializedNodeCommands.NodeUUID(member))
+            if member_group is not None:
+                self._place_group_after_its_members(member_group, unplaced=unplaced, ordered=ordered)
+        ordered.append(command)
 
     def _deserialize_and_record_node(
         self,
