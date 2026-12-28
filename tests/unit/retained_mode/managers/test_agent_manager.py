@@ -2363,6 +2363,29 @@ class TestActingWorkflow:
 
         assert providers_manager.engine.conversation_workflows.get(conversation_key("thread-1")) == "closed-workflow"
 
+    def test_a_tool_call_acts_on_the_chats_workflow_until_the_agent_opens_another(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, other = two_open
+
+        assert providers_manager._calls_workflow("thread-1", tab) is tab
+        providers_manager.engine.conversation_workflows.remember(conversation_key("thread-1"), other.workflow_id)
+        assert providers_manager._calls_workflow("thread-1", tab) is other
+        assert providers_manager._calls_workflow("thread-1", None) is other
+
+    def test_a_tool_call_finds_no_workflow_once_the_one_the_agent_opened_has_closed(
+        self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
+    ) -> None:
+        tab, _ = two_open
+        providers_manager.engine.conversation_workflows.remember(conversation_key("thread-1"), "closed-workflow")
+
+        assert providers_manager._calls_workflow("thread-1", tab) is None
+        # Kept, as the engine's MCP server keeps it, so the chat's calls fail until the agent opens another.
+        assert providers_manager.engine.conversation_workflows.get(conversation_key("thread-1")) == "closed-workflow"
+
+    def test_a_tool_call_in_a_chat_with_no_workflow_finds_none(self, providers_manager: AgentManager) -> None:
+        assert providers_manager._calls_workflow("thread-1", None) is None
+
     def test_grants_apply_only_while_the_chat_acts_on_its_own_workflow(
         self, providers_manager: AgentManager, two_open: tuple[WorkflowRuntime, WorkflowRuntime]
     ) -> None:

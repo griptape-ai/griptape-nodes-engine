@@ -47,6 +47,10 @@ When the agent can't continue until you pick between a few options, its reply en
 
 The question comes before anything that needs your [approval](./approvals.md). The agent waits for your answer, then asks for approval if it still needs it.
 
+## When the agent shows you controls
+
+When you ask to adjust something by eye, such as "I want to change the gamma of this image", the agent puts that parameter's control in the chat, usually beside the node's preview. Drag it there and the node's own control moves with it, and changes you make on the node show in the chat. To set an exact value, name it, such as "set the gamma to 1.4", and the agent sets it for you.
+
 ## When a budget stops a reply
 
 If your organization has set a spending budget on Griptape Cloud and a reply
