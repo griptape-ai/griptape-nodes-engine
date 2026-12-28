@@ -1,10 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import threading
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 from unittest.mock import MagicMock, patch
@@ -447,6 +448,38 @@ class TestListTools:
 
         assert all(tool.input_schema.get("type") == "object" for tool in result.tools)
 
+    @pytest.mark.asyncio
+    async def test_no_tool_schema_repeats_the_tool_name_or_description(self) -> None:
+        result = await list_tools(_NO_CONTEXT, None)
+
+        repeated = [tool.name for tool in result.tools if {"title", "description"} & tool.input_schema.keys()]
+        assert repeated == []
+
+    @pytest.mark.asyncio
+    async def test_no_tool_schema_offers_the_fields_every_request_carries(self) -> None:
+        base_fields = {field.name for field in fields(RequestPayload)}
+        result = await list_tools(_NO_CONTEXT, None)
+
+        offered = {
+            tool.name: base_fields
+            & (tool.input_schema.get("properties", {}).keys() | set(tool.input_schema.get("required", [])))
+            for tool in result.tools
+        }
+        assert {name: names for name, names in offered.items() if names} == {}
+
+    @pytest.mark.asyncio
+    async def test_request_tool_descriptions_are_dedented(self) -> None:
+        result = await list_tools(_NO_CONTEXT, None)
+
+        indented = [
+            tool.name
+            for tool in result.tools
+            if tool.name in ENGINE_TOOLS
+            and tool.description is not None
+            and tool.description != inspect.cleandoc(tool.description)
+        ]
+        assert indented == []
+
 
 class TestCallTool:
     """The 2.x low-level server no longer converts a handler raise into an error result.
@@ -736,6 +769,29 @@ def probe_library() -> Iterator[None]:
         patch.object(mcp_module.LibraryRegistry, "get_library", return_value=library),
     ):
         yield
+
+
+@dataclass
+class _ProbeUndocumentedRequest(RequestPayload):
+    thing_name: str
+
+
+class TestMCPToolDescription:
+    def test_a_request_without_a_docstring_has_no_description(self) -> None:
+        assert MCPTool(request_type=_ProbeUndocumentedRequest).description() is None
+
+    def test_a_docstring_is_dedented(self) -> None:
+        @dataclass
+        class ProbeDocumentedRequest(RequestPayload):
+            """Do a thing.
+
+            Args:
+                thing_name: The thing.
+            """
+
+        description = MCPTool(request_type=ProbeDocumentedRequest).description()
+
+        assert description == "Do a thing.\n\nArgs:\n    thing_name: The thing."
 
 
 class TestToolSelectionForRequest:

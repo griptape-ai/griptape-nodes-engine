@@ -1,9 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import inspect
+from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Any
 
 from pydantic import TypeAdapter
+
+from griptape_nodes.retained_mode.events.base_events import RequestPayload
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -14,9 +17,10 @@ if TYPE_CHECKING:
     from griptape_nodes.retained_mode.events.base_events import (
         AppPayload,
         ExecutionPayload,
-        RequestPayload,
         ResultPayload,
     )
+
+_BASE_REQUEST_FIELDS = frozenset(field.name for field in fields(RequestPayload))
 
 
 @dataclass(frozen=True)
@@ -36,12 +40,37 @@ class MCPTool:
     request_type: type[RequestPayload]
     read_only: bool = False
 
+    def description(self) -> str | None:
+        """Return the request's docstring, dedented, or None if the request has none.
+
+        A dataclass without a docstring gets one listing its signature, which names the fields
+        every request carries; that counts as none.
+        """
+        doc = self.request_type.__doc__
+        if not doc or doc.startswith(f"{self.request_type.__name__}("):
+            return None
+        return inspect.cleandoc(doc)
+
     def input_schema(self) -> dict[str, Any]:
         """Return the JSON schema of the request's fields, which agents fill in to call the tool.
 
+        The schema's own title and description are left out, since they repeat the tool's name and
+        description. So are the fields every request carries, such as `request_id`: the server or
+        its transport sets them, never an agent.
+
         Raises pydantic.errors.PydanticUserError if a field's type has no JSON schema.
         """
-        return TypeAdapter(self.request_type).json_schema()
+        schema = TypeAdapter(self.request_type).json_schema()
+        trimmed = {key: value for key, value in schema.items() if key not in ("title", "description")}
+        trimmed["properties"] = {
+            name: value for name, value in schema.get("properties", {}).items() if name not in _BASE_REQUEST_FIELDS
+        }
+        required = [name for name in schema.get("required", []) if name not in _BASE_REQUEST_FIELDS]
+        if required:
+            trimmed["required"] = required
+        else:
+            trimmed.pop("required", None)
+        return trimmed
 
 
 class AdvancedNodeLibrary:

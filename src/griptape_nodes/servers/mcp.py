@@ -1049,7 +1049,7 @@ def _tool_definition(tool: MCPTool) -> Tool:
         annotations = ToolAnnotations(read_only_hint=True)
     return Tool(
         name=request_type.__name__,
-        description=request_type.__doc__,
+        description=tool.description(),
         input_schema=tool.input_schema(),
         annotations=annotations,
     )
