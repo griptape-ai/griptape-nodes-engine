@@ -104,6 +104,13 @@ its own.
 You don't have to configure any of this; the defaults are fine for
 most artists.
 
+After you update a library, nodes you add pick up its new code. If
+the workflow you have open already has nodes from that library, the
+engine keeps running the code those nodes loaded, so a node you add
+next can still connect to them, and it tells you to refresh. Save the
+workflow, then use [Refresh Libraries](#refreshing-libraries) (or
+restart the engine) to run the new code everywhere.
+
 ## Refreshing libraries
 
 **Refresh Libraries** unloads every library and loads them again
