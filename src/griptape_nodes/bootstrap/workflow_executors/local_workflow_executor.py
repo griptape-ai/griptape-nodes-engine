@@ -145,6 +145,8 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         storage_backend: StorageBackend | None = None,
         *,
         project_file_path: Path | None = None,
+        orchestrator_workflow_file_path: str | None = None,
+        orchestrator_workflow_working_directory: str | None = None,
         skip_library_loading: bool = False,
         workflows_to_register: list[str] | None = None,
         save_on_failure_path: str | None = None,
@@ -155,6 +157,8 @@ class LocalWorkflowExecutor(WorkflowExecutor):
         if storage_backend is not None:
             self._set_storage_backend(storage_backend=storage_backend)
         self._project_file_path = project_file_path
+        self._orchestrator_workflow_file_path = orchestrator_workflow_file_path
+        self._orchestrator_workflow_working_directory = orchestrator_workflow_working_directory
         self._skip_library_loading = skip_library_loading
         self._workflows_to_register = workflows_to_register or []
         self._save_on_failure_path = save_on_failure_path
@@ -404,6 +408,32 @@ class LocalWorkflowExecutor(WorkflowExecutor):
 
         return False, None
 
+    def _apply_orchestrator_workflow_context(self) -> None:
+        """Make project `{workflow_dir}` resolve like the orchestrator's open workflow.
+
+        Isolated Execution runs a packaged copy from a temporary directory. By the time the
+        workflow is prepared, the copy has already called `push_workflow(file_path=__file__)`,
+        so path resolution would otherwise follow that temp file. Workers avoid this by adopting
+        the orchestrator's workflow context before running a node; subprocess runs mirror that
+        handoff via CLI arguments parsed into the constructor kwargs above.
+        """
+        orchestrator_file_path = getattr(self, "_orchestrator_workflow_file_path", None)
+        orchestrator_working_directory = getattr(self, "_orchestrator_workflow_working_directory", None)
+        if orchestrator_file_path is None and orchestrator_working_directory is None:
+            return
+        try:
+            workflow = GriptapeNodes.ContextManager().get_current_workflow()
+        except Exception:
+            logger.debug("No workflow is open to apply orchestrator workflow context to")
+            return
+
+        registry = GriptapeNodes.get_instance().workflow_registry
+        entry = registry.get(workflow.workflow_id)
+        if orchestrator_file_path is not None:
+            registry.set_file_path(entry, orchestrator_file_path)
+        elif orchestrator_working_directory is not None:
+            entry.working_directory = orchestrator_working_directory
+
     async def aprepare_workflow_for_run(
         self,
         flow_input: Any,
@@ -421,6 +451,8 @@ class LocalWorkflowExecutor(WorkflowExecutor):
             str: The name of the prepared flow.
         """
         GriptapeNodes.EventManager().initialize_queue()
+
+        self._apply_orchestrator_workflow_context()
 
         # Load workflow from file if workflow_path is provided
         workflow_path = kwargs.get("workflow_path")
@@ -654,4 +686,6 @@ class LocalWorkflowExecutor(WorkflowExecutor):
     def _cli_constructor_kwargs(cls, args: Namespace) -> dict[str, Any]:
         kwargs = super()._cli_constructor_kwargs(args)
         kwargs["save_on_failure_path"] = args.save_on_failure
+        kwargs["orchestrator_workflow_file_path"] = args.orchestrator_workflow_file_path
+        kwargs["orchestrator_workflow_working_directory"] = args.orchestrator_workflow_working_directory
         return kwargs

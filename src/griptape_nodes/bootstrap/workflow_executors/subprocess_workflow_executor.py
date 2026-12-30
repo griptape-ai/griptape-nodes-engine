@@ -29,6 +29,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
     from types import TracebackType
 
+    from griptape_nodes.common.workflow_context_handoff import WorkflowContextSnapshot
     from griptape_nodes.retained_mode.events.base_events import ResultPayload
 
 logger = logging.getLogger(__name__)
@@ -45,12 +46,14 @@ class SubprocessWorkflowExecutor(WorkflowExecutor, PythonSubprocessExecutor, Sub
         on_start_flow_result: Callable[[ResultPayload], None] | None = None,
         on_event: Callable[[dict], None] | None = None,
         session_id: str | None = None,
+        orchestrator_workflow_context: WorkflowContextSnapshot | None = None,
     ) -> None:
         WorkflowExecutor.__init__(self)
         PythonSubprocessExecutor.__init__(self)
         self._init_websocket_listener(session_id=session_id, on_event=on_event)
         self._workflow_path = workflow_path
         self._on_start_flow_result = on_start_flow_result
+        self._orchestrator_workflow_context = orchestrator_workflow_context
         self._stored_exception: SubprocessWorkflowExecutorError | None = None
 
     async def __aenter__(self) -> Self:
@@ -107,6 +110,12 @@ class SubprocessWorkflowExecutor(WorkflowExecutor, PythonSubprocessExecutor, Sub
                 "--workflow-path",
                 str(tmp_workflow_path),
             ]
+            if self._orchestrator_workflow_context is not None:
+                context = self._orchestrator_workflow_context
+                if context.file_path is not None:
+                    args.extend(["--orchestrator-workflow-file-path", context.file_path])
+                if context.working_directory is not None:
+                    args.extend(["--orchestrator-workflow-working-directory", context.working_directory])
 
             try:
                 await self.execute_python_script(

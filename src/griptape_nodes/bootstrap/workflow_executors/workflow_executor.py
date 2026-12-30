@@ -64,6 +64,7 @@ class WorkflowExecutor:
         """
         cls._add_storage_backend_argument(parser)
         cls._add_project_file_path_argument(parser)
+        cls._add_orchestrator_workflow_context_arguments(parser)
         cls._add_pickle_control_flow_result_argument(parser, default=pickle_control_flow_result_default)
 
     @classmethod
@@ -84,6 +85,25 @@ class WorkflowExecutor:
             "--project-file-path",
             default=None,
             help="Path to a project file to load for the workflow execution",
+        )
+
+    @classmethod
+    def _add_orchestrator_workflow_context_arguments(cls, parser: ArgumentParser) -> None:
+        parser.add_argument(
+            "--orchestrator-workflow-file-path",
+            default=None,
+            help=(
+                "Path to the orchestrator's workflow file for project path resolution "
+                "when this process runs a packaged copy in a temporary directory"
+            ),
+        )
+        parser.add_argument(
+            "--orchestrator-workflow-working-directory",
+            default=None,
+            help=(
+                "Folder of the orchestrator's open workflow when it has no file, "
+                "for project path resolution in an isolated subprocess"
+            ),
         )
 
     @classmethod
