@@ -146,6 +146,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping, Sequence
 
     from griptape_nodes.common.directed_graph import DirectedGraph
+    from griptape_nodes.common.workflow_context_handoff import WorkflowContextSnapshot
     from griptape_nodes.exe_types.connections import Connections
     from griptape_nodes.retained_mode.managers.event_manager import EventManager
     from griptape_nodes.retained_mode.managers.library_manager import LibraryManager
@@ -858,6 +859,22 @@ class NodeExecutor(EngineScoped):
 
         return published_workflow_filename
 
+    def _orchestrator_workflow_context_for_subprocess(
+        self, node: SubflowNodeGroup | None
+    ) -> WorkflowContextSnapshot | None:
+        """The open orchestrator workflow context for an isolated subprocess run."""
+        workflow: WorkflowRuntime | None = None
+        if node is not None:
+            try:
+                workflow = node._require_workflow()
+            except Exception:
+                workflow = None
+        if workflow is None:
+            workflow = self.engine.current_workflow_or_none()
+        if workflow is None:
+            return None
+        return self.engine.project_manager.workflow_context_for_dispatch(workflow)
+
     async def _execute_subprocess(
         self,
         published_workflow_filename: Path,
@@ -888,6 +905,7 @@ class NodeExecutor(EngineScoped):
         subprocess_executor = SubprocessWorkflowExecutor(
             workflow_path=str(published_workflow_filename),
             on_event=on_event,
+            orchestrator_workflow_context=self._orchestrator_workflow_context_for_subprocess(node),
         )
         async with subprocess_executor as executor:
             await executor.arun(
